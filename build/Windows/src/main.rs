@@ -32446,6 +32446,131 @@ mod tests {
     }
 
     #[test]
+    fn enhancement_swatch_opens_an_anchored_color_picker() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{
+            Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+        };
+        use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
+        use std::rc::Rc;
+        use std::sync::{Arc, Mutex};
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        let config = Config::default();
+        let snapshot = super::empty_snapshot(&config);
+        let mut fixture = ApplicationState::new(config, snapshot).unwrap();
+        fixture.banner_theme_styles[0].background = "#1122A2".into();
+        let state = Arc::new(Mutex::new(fixture));
+        let weak = ui.as_weak();
+        let selection_state = state.clone();
+        ui.on_theme_color_target_changed(move |target| {
+            let ui = weak.unwrap();
+            ui.set_theme_color_target(target);
+            super::sync_ui(&ui, &selection_state);
+        });
+        ui.set_setup_required(false);
+        ui.set_page_index(1);
+        ui.set_settings_section("Enhancement".into());
+        ui.set_appearance_mode("Dark".into());
+        ui.show().unwrap();
+
+        for (width, height) in [(1460usize, 900usize), (1000, 780)] {
+            ui.set_theme_color_target("compiled.frame".into());
+            super::sync_ui(&ui, &state);
+            window.set_size(PhysicalSize::new(width as u32, height as u32));
+            let mut pixels = vec![Rgb8Pixel::default(); width * height];
+            let draw = |pixels: &mut [Rgb8Pixel]| {
+                window.request_redraw();
+                window.draw_if_needed(|renderer| {
+                    renderer.render(pixels, width);
+                });
+            };
+            let capture = |name: &str, pixels: &[Rgb8Pixel]| {
+                if let Some(path) = std::env::var_os("SPLINED_ENHANCEMENT_TEST_SCREENSHOT") {
+                    let path = std::path::PathBuf::from(path)
+                        .join(format!("enhancement-{width}-{name}.png"));
+                    let rgb: Vec<u8> = pixels
+                        .iter()
+                        .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+                        .collect();
+                    image::save_buffer(
+                        path,
+                        &rgb,
+                        width as u32,
+                        height as u32,
+                        image::ColorType::Rgb8,
+                    )
+                    .unwrap();
+                }
+            };
+            draw(&mut pixels);
+            capture("settings", &pixels);
+            let color = Rgb8Pixel { r: 17, g: 34, b: 162 };
+            let (y, x) = pixels
+                .chunks_exact(width)
+                .enumerate()
+                .find_map(|(y, row)| {
+                    // The same color appears in the preview's narrower vertical banner.
+                    row.windows(36)
+                        .position(|span| span.iter().all(|pixel| *pixel == color))
+                        .map(|x| (y, x))
+                })
+                .expect("the first banner swatch should be visible");
+            assert!(x > width / 2, "the banner palette should be right of the wheel");
+            let click = |x, y| {
+                let position = LogicalPosition::new(x as f32, y as f32);
+                ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window().dispatch_event(WindowEvent::PointerPressed {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+                ui.window().dispatch_event(WindowEvent::PointerReleased {
+                    position,
+                    button: PointerEventButton::Left,
+                });
+            };
+            let sample = (y + 124) * width + x + 10;
+            let below_swatch = pixels[sample];
+            click(x + 18, y + 4);
+            draw(&mut pixels);
+            capture("picker", &pixels);
+            assert_eq!(ui.get_theme_color_target().as_str(), "compiled.background");
+            assert_eq!(ui.get_theme_selected_hex().as_str(), "#1122A2");
+            assert_ne!(
+                pixels[sample], below_swatch,
+                "the color picker should render below the clicked swatch"
+            );
+            assert!(
+                (y + 150..y + 180).any(|row| {
+                    pixels[row * width + x + 85..row * width + x + 215]
+                        .iter()
+                        .any(|pixel| pixel.r < 100 && pixel.g > 220 && pixel.b < 100)
+                }),
+                "the picker should show the hue strip beneath the color field"
+            );
+
+            ui.window().dispatch_event(WindowEvent::KeyPressed {
+                text: Key::Escape.into(),
+            });
+            draw(&mut pixels);
+            assert_eq!(
+                pixels[sample], below_swatch,
+                "Escape should dismiss the color picker"
+            );
+        }
+    }
+
+    #[test]
     fn harmony_preserves_the_picked_background_and_exact_input() {
         let config = Config::default();
         let snapshot = super::empty_snapshot(&config);
