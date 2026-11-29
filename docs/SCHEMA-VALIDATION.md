@@ -25,7 +25,7 @@ The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-
 | COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
 | One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
 
-**Protected JSON labels versus approved meaning:** The current canonical seed still uses the narrower display text `Missing Artist Art` for Artist Yellow and `Incomplete album tracks` for Album Red. The approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Rank/color validation is correct; a label-only JSON revision would still require an independently authorized protected-policy PR, not a docs-only edit.
+**Protected JSON labels versus approved meaning:** The canonical display text is aligned to `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red; the approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. PR #393 proposes this descriptive alignment without changing condition keys, rank, colors, defaults, or policy IDs. This is a protected-policy revision requiring independent review; it is not evidence of deployed parity or authorization to replace saved runtime policy revisions.
 
 ## Check evidence and limitations
 
@@ -119,7 +119,7 @@ extends protection after PR #318 established the canonical base:
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
-The protected JSON retains its original pre-activation gate-status metadata; do not interpret that historical value as current enforcement or amend the protected file in a documentation-only PR. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+PR #393 proposes updating the protected JSON description and enforcement-state metadata to reflect this source activation. All nine lifecycle rules, activation requirements and safeguards remain unchanged. The independent gate remains fail-closed for protected JSON edits; see the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
@@ -127,3 +127,31 @@ media or production service is changed. Current behavioral evidence and gaps
 are listed in [lifecycle-policy.md](lifecycle-policy.md); PR #307 retains the
 Windows loading/revalidation authority review, and PR #314 retains WebGUI-only
 lifecycle defects and corrections.
+
+## November 29, 2026 — permanent protected-policy revision governance
+
+PR #393's canonical label and lifecycle metadata changes entered dev despite the
+old gate failing on its rerun. The owner review comment is recorded on that PR;
+the merge does not prove the failed check was required by GitHub. PR #394 was
+merged at its bootstrap-only checkpoint. PR #395 completes the separately
+owner-authorized governance mechanism and removes the stray intent marker,
+without changing the accepted dev protected JSON content.
+
+The permanent process is specified in
+[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review) and
+mapped in the [Policy Index](POLICY-INDEX.md). Unapproved revisions fail closed;
+the owner personally posts the gate-generated exact command after reviewing
+the diff. Both canonical checks and ordinary required validation must pass on
+the current PR. Prior free-form comments remain historical authorization
+evidence and do not substitute for the exact machine-readable command.
+
+Activation is not certified until the governance change is merged and promoted
+through approved paths, the trusted-base workflow actually runs for a reviewed
+PR, and repository required-check settings are independently verified. A
+separate future controlled policy revision is needed to demonstrate end-to-end
+owner approval; PR #393 is already merged and cannot serve as that live test.
+Exact same-repository dev-to-main promotion still requires prior accepted dev
+validation and independent promotion provenance. The owner must review how to
+resolve PR #393's historical failed gate before promoting its protected changes;
+a governance merge does not retroactively turn the old failed check green.
+No deployed-client acceptance or automatic status-check invalidation is implied.

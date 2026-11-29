@@ -279,19 +279,44 @@ These rules **supplement**, but do not alter, `ART-*`, `ART-COLOR-*`, `ALB-COLOR
 
 ## Protected behavioral policy JSON
 
-**Independent gate:** The two previously protected behavioral JSONs below
-remain subject to their strict fail-closed review gate. The accepted
-`schema/lifecycle-policy.json` is now protected by the same independent gate,
-with add/change/delete/rename negative tests and no reduction to the existing
-protections. Protection is a review boundary, never a SQLite/PostgreSQL
-replication mechanism or automatic authorization to revise policy.
+**Independent gate:** All three protected behavioral JSONs remain subject to
+fail-closed review. Unchanged files pass. Intentional modifications require
+authenticated, revision-specific owner approval through the permanent review
+procedure; additions, deletions, renames and file-type changes remain rejected.
+Protection is a review boundary, never a SQLite/PostgreSQL replication mechanism
+or blanket authorization to revise policy.
 
 | ID | Approved safeguard |
 | --- | --- |
-| `GUARD-001` | Protect **both** `schema/media-state-classification.json` and `schema/comp-report-policy.json` in the independent canonical-policy PR gate. A diff, deletion or rename must trigger a **failure and owner-policy review**. |
+| `GUARD-001` | Protect **both** `schema/media-state-classification.json` and `schema/comp-report-policy.json` in the independent canonical-policy PR gate. An unapproved diff, deletion, rename or file-type change must trigger a **failure and owner-policy review**. An ordinary-file modification may pass only after the independent gate verifies exact owner authorization. |
 | `GUARD-002` | A failed check directs Codex to `AGENTS.md`, this register and [POLICY-INDEX.md](POLICY-INDEX.md). It **does not automatically revert** files or allow a test pass to stand in for approval. |
-| `GUARD-003` | Owner authorization must be explicit, narrow and auditable. GitHub required checks and rulesets remain independent; owner consent does **not** forge a green status or implicitly bypass a technical restriction. |
-| `GUARD-004` | Protect `schema/lifecycle-policy.json` independently after its accepted seed. Add, change, delete and rename operations fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
+| `GUARD-003` | Owner authorization must be explicit, narrow and auditable through a permanent authenticated GitHub procedure. Bind each approval to one PR, target branch, exact head and SHA-256 before/after protected-file digest. The owner personally records the exact command; no topic-branch authorization or agent-issued approval. GitHub required checks and rulesets remain independent; owner consent does **not** forge a green status or implicitly bypass a technical restriction. |
+| `GUARD-004` | Protect `schema/lifecycle-policy.json` independently after its accepted seed. Add, delete, rename, file-type changes and unapproved modifications fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
+
+### Permanent owner-policy revision authorization
+
+The repository owner may deliberately revise an existing protected ordinary
+JSON file through a separately scoped Draft PR and the independently enforced
+procedure described in [AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review).
+This authorizes only the exact revision and does not authorize merge,
+promotion, saved runtime policy replacement, catalog repair or deployment.
+
+The trusted verifier reads GitHub owner comments and live PR identity using
+read-only access. It binds the exact authorization command to repository,
+PR number, target branch, head and before/after protected-file content hashes.
+The owner must personally post the exact generated command; neither the PR
+author identity nor an agent's use of the owner's credentials constitutes
+independent human review. Modified or revoked decisions, missing evidence,
+wrong identity, stale head and digest mismatches fail closed on verification.
+Never change the gate or its workflow/tests in a protected-policy PR.
+The separate trusted-base workflow executes no proposed PR code. Required
+checks, authentic workflow provenance and repository protection remain
+independent; see the [Policy Index](POLICY-INDEX.md) and
+[validation ledger](SCHEMA-VALIDATION.md) for implementation and limits.
+Keep the approval comment as an audit record, without treating it as reusable
+authorization for a different revision. If the owner revokes or deletes it,
+verification must run again before merge; a prior green check is not a current
+approval.
 
 ## Codex governance — active in AGENTS.md
 
