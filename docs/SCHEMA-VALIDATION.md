@@ -25,7 +25,7 @@ The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-
 | COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
 | One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
 
-**Protected JSON labels versus approved meaning:** The canonical display text is aligned to `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red; the approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. PR #393 proposes this descriptive alignment without changing condition keys, rank, colors, defaults, or policy IDs. This is a protected-policy revision requiring independent review; it is not evidence of deployed parity or authorization to replace saved runtime policy revisions.
+**Protected JSON labels versus approved meaning:** For the temporary controlled revert of PR #393 (PR #397), the canonical seed returns to the narrower display text `Missing Artist Art` for Artist Yellow and `Incomplete album tracks` for Album Red. The approved meaning remains missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. A separately reviewed replay will restore the descriptive alignment without changing condition keys, rank, colors, defaults, or policy IDs. This intermediate source state is not a new behavioral policy or authorization to replace saved runtime policy revisions.
 
 ## Check evidence and limitations
 
@@ -119,7 +119,7 @@ extends protection after PR #318 established the canonical base:
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
-PR #393 proposes updating the protected JSON description and enforcement-state metadata to reflect this source activation. All nine lifecycle rules, activation requirements and safeguards remain unchanged. The independent gate remains fail-closed for protected JSON edits; see the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. The temporary controlled revert in PR #397 restores the former descriptive metadata, not the former enforcement state: the actual native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
@@ -155,3 +155,7 @@ validation and independent promotion provenance. The owner must review how to
 resolve PR #393's historical failed gate before promoting its protected changes;
 a governance merge does not retroactively turn the old failed check green.
 No deployed-client acceptance or automatic status-check invalidation is implied.
+
+### Controlled revert and replay — PR #397
+
+The owner requested a new, fully validated PR sequence for the earlier #393 canonical alignment. This intermediate revert restores the six original source/test/schema/guide blobs exactly and reverses only #393's two ledger descriptions, preserving the later #395 governance and historical evidence. It must independently pass both canonical-policy checks and ordinary required CI before merge into dev. Do not promote or release the intermediate revert. A fresh Draft PR must then reapply the original alignment and pass the same current checks with a new exact owner approval. The previous failed #393 run remains historical evidence; this sequence does not rewrite history or turn that run green.
