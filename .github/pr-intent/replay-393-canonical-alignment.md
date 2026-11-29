@@ -1,1 +1,0 @@
-Draft bootstrap only. DO NOT MERGE. Owner requested fully validated replay of PR #393 after the successfully reviewed revert PR #397. Restore the original alignment while preserving the permanent authorization mechanism and audit history. Remove this marker before review.

@@ -1341,7 +1341,7 @@ function albumCardState(album, artist) {
   const validating = !fallback && processed && embeddedValidation === "checking" && !missingCover;
   const dotEvidence = new Map([
     ["opposing_override", [overridden, "Opposing Album override"]],
-    ["incomplete_tracks", [incompleteEvidence, fallback ? "Selected Artist's COMP tracks incomplete" : "Incomplete album tracks"]],
+    ["incomplete_tracks", [incompleteEvidence, fallback ? "Selected Artist's COMP tracks incomplete" : "Incomplete / Error"]],
     ["missing_art", [missingArt || bypassed, missingArtist ? "Artist artwork missing" : missingCover ? "Album artwork missing" : "Bypassed"]],
     ["embedding_issues", [checkEmbedded || explicitReview, "Embedded thumbnail needs attention"]],
     ["processed", [processed && !fullyComplete, embeddedRetry ? "Embedded thumbnail validation needs retry" : embeddedPending ? "Embedded thumbnail validation pending" : "Processed; track artwork review pending"]],
@@ -1453,7 +1453,7 @@ function renderAlbumStatusKey(albums, artist) {
   const sections = [
     ["Status dots", [
       {parts: [["●", mediaPolicyColor("dark_grey")], ["Dark Grey", mediaPolicyColor("dark_grey")]], detail: "Opposing album override", count: countDot(mediaPolicyColor("dark_grey"))},
-      {parts: [["●", mediaPolicyColor("red")], ["Red", mediaPolicyColor("red")]], detail: activeMediaStatePolicy().album?.red_definition || "Incomplete album tracks", count: countDot(mediaPolicyColor("red"))},
+      {parts: [["●", mediaPolicyColor("red")], ["Red", mediaPolicyColor("red")]], detail: activeMediaStatePolicy().album?.red_definition || "Incomplete / Error", count: countDot(mediaPolicyColor("red"))},
       {parts: [["●", mediaPolicyColor("yellow")], ["Yellow", mediaPolicyColor("yellow")]], detail: "Artist/Album art missing/bypassed", count: countDot(mediaPolicyColor("yellow"))},
       {parts: [["●", mediaPolicyColor("purple")], ["Purple", mediaPolicyColor("purple")]], detail: "Embedded art needs attention", count: countDot(mediaPolicyColor("purple"))},
       {parts: [["●", mediaPolicyColor("orange")], ["Orange", mediaPolicyColor("orange")]], detail: "Processed, not yet complete", count: countDot(mediaPolicyColor("orange"))},

@@ -25,7 +25,7 @@ The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-
 | COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
 | One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
 
-**Protected JSON labels versus approved meaning:** For the temporary controlled revert of PR #393 (PR #397), the canonical seed returns to the narrower display text `Missing Artist Art` for Artist Yellow and `Incomplete album tracks` for Album Red. The approved meaning remains missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. A separately reviewed replay will restore the descriptive alignment without changing condition keys, rank, colors, defaults, or policy IDs. This intermediate source state is not a new behavioral policy or authorization to replace saved runtime policy revisions.
+**Protected JSON labels versus approved meaning:** PR #399 replays the descriptive alignment from PR #393 after the independently reviewed revert in PR #397. The canonical seed uses `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red. The approved meaning remains missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Condition keys, rank, colors, defaults and policy IDs are unchanged. Source alignment is not deployed parity or authorization to replace saved runtime policy revisions.
 
 ## Check evidence and limitations
 
@@ -119,7 +119,7 @@ extends protection after PR #318 established the canonical base:
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
-PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. The temporary controlled revert in PR #397 restores the former descriptive metadata, not the former enforcement state: the actual native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. PR #397 temporarily restored the former descriptive metadata without disabling enforcement; PR #399 replays the original metadata alignment under the permanent review mechanism. The actual native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
@@ -159,3 +159,7 @@ No deployed-client acceptance or automatic status-check invalidation is implied.
 ### Controlled revert and replay — PR #397
 
 The owner requested a new, fully validated PR sequence for the earlier #393 canonical alignment. This intermediate revert restores the six original source/test/schema/guide blobs exactly and reverses only #393's two ledger descriptions, preserving the later #395 governance and historical evidence. It must independently pass both canonical-policy checks and ordinary required CI before merge into dev. Do not promote or release the intermediate revert. A fresh Draft PR must then reapply the original alignment and pass the same current checks with a new exact owner approval. The previous failed #393 run remains historical evidence; this sequence does not rewrite history or turn that run green.
+
+### Fresh canonical alignment replay — PR #399
+
+PR #397 passed both exact-head canonical-policy review workflows after the repository owner's authenticated, digest-bound approval. Its ordinary validation [run 46315035095](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095) and independent [trusted review run 46315032971](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971) completed successfully on attempt 2. The intermediate revert entered dev and was also promoted to main. PR #399 restores the original six non-ledger files from #393 byte-for-byte and retains this accumulated ledger. Its own exact-head approval and successful required checks remain mandatory. The historic #393 workflow failure is not retroactively rewritten. This review concerns source policy labels and lifecycle activation metadata, not application classification logic, live data or installed-client parity.
