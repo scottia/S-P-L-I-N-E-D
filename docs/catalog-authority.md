@@ -1,5 +1,9 @@
 # Catalog field authority
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `ART-001..004`, `SAFE-001`, `LIFE-008`, `WEB-LIFE-008`, and `VISUAL-001..004`; [SQLite DDL](../schema/media.sql), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
+
 Windows `splined.db` is the sole authority for catalog values synchronized to
 PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
 in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
@@ -59,3 +63,5 @@ Windows mirrors acknowledged coordination rows in `splined.db` and keeps
 unsent Windows events in a durable SQLite outbox. WebGUI uses a durable cache
 outbox for the same transient-disconnection boundary. Replays are idempotent,
 and older delayed events cannot replace a newer successful writer.
+
+COMP-track presentation transfers through SWAP COMP and SAVE COMP are a separate, revision-checked coordination operation. The transfer is tied to the exact verified artwork-write event; it does not change the original writer, artwork digest, provider provenance, media, or synchronized catalog ownership. A later verified write supersedes the prior transfer. See [COMP report policy](comp-report-policy.md) and [migration 027](../build/WEBGui/webgui/migrations/027_comp_report_swap.sql).

@@ -37,7 +37,9 @@ WebGUI PR tests exercise Python, browser JavaScript, Docker image startup and di
 
 Full production music-library tests, live network shares, installed policy mirrors, source/DB revision drift and real catalog recovery require separate operator-authorized validation. **No live policy or database was changed by this documentation audit.**
 
-## Governance and remaining checks
+## November 20, 2026 — historical governance checkpoint and remaining checks
+
+The two-JSON gate and release-workflow descriptions below record the November 20 checkpoint. The subsequent November 23 source-activation and release-governance sections supersede those historical descriptions.
 
 - The single checked-in contracts are `schema/media-state-classification.json`, `schema/comp-report-policy.json`, `schema/media.sql`, `schema/settings-ui.json`; no runtime-specific duplicate policies.
 - `AGENTS.md` and [POLICY-REGISTER.md](POLICY-REGISTER.md) require independent protection of both behavioral JSONs. This PR adds the separate **Canonical policy JSON — review gate** to `validate.yml` and `.github/scripts/check_protected_policies.py` (fail closed on any protected-file diff), with canonical-contract validation. Workflow 01 checks source contracts and shared regression scripts before version stamping; submitting a Store update requires Extended Windows validation. These implement existing requirements, **not** new authority, and GitHub ruleset enforcement remains a separately verified setting.
@@ -66,7 +68,9 @@ database, media, CI enforcement rules or installed-client evidence. Existing
 deployed validation limitations above remain open; new policy acceptance gates
 must be checked against product implementation separately.
 
-## November 23, 2026 — proposed cross-client lifecycle parity contract
+## November 23, 2026 — historical lifecycle proposal (before activation)
+
+This section preserves the pre-activation evidence for PR #318. PR #320 subsequently activated the contract; the source-activation section below describes the accepted current state.
 
 The owner requested a single new declarative lifecycle JSON under
 `schema/lifecycle-policy.json` for **equivalent Windows and WebGUI behaviors**.
@@ -114,6 +118,8 @@ extends protection after PR #318 established the canonical base:
   and rename while retaining `--no-renames` fail-closed behavior.
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
+
+The protected JSON retains its original pre-activation gate-status metadata; do not interpret that historical value as current enforcement or amend the protected file in a documentation-only PR. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,

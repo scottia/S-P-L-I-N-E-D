@@ -1,5 +1,9 @@
 # Windows SQLite schema upgrade preparedness
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [SQLite DDL](../schema/media.sql), [catalog authority](catalog-authority.md), `SAFE-001`, `LIFE-008..009`, and `GUARD-001..004`; historical migration preparation is not authorization for a new migration.
+
 Windows database schema changes are explicit startup maintenance, not a
 library refresh. The first 2.0.36 Catalog Index Coordinator build advances the
 native catalog from schema v2 to v3 through an additive, one-way migration.

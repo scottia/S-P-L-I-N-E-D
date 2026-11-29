@@ -1,5 +1,9 @@
 # Shared Windows/WebGUI lifecycle policy
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [canonical lifecycle contract](../schema/lifecycle-policy.json), `LIFE-001..009`, `WEB-LIFE-001..009`, and `GUARD-004`; this mapping does not create additional behavioral requirements.
+
 The checked-in [`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json)
 defines the **common lifecycle acceptance contract** for equivalent operations
 in the supported Windows Rust/Slint application and Python/browser WebGUI.

@@ -1,5 +1,9 @@
 # Artist COMP report policy
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `AUDIO-INTEGRITY-001..006`, `LIFE-004..009`, `WEB-LIFE-004..009`, and `VISUAL-003`; [canonical COMP contract](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [catalog authority](catalog-authority.md).
+
 The canonical checked-in seed is [`schema/comp-report-policy.json`](../schema/comp-report-policy.json), protected by the repository review requirement in [POLICY-REGISTER.md](POLICY-REGISTER.md). Deliberate, validated edits to an installed policy revision through Settings do not change this checked-in source. Official Workflows 01–03 trust the reviewed dev-to-main promotion and do not repeat this source-contract validation; this is not a live policy-mirror audit.
 
 `comp-report-policy.json` is the shared, editable contract for Artist COMP
@@ -20,8 +24,10 @@ policy.
 - Standalone Windows SQLite uses the repository default.
 - Shared-SQLite-only Windows creates or adopts an editable policy in the
   selected Provider Credential Directory.
-- Coordinated Windows creates a validated local mirror only after the WebGUI
-  PostgreSQL connection and both shared policy tables validate.
+- Windows may opt into PostgreSQL artwork coordination with either local or
+  shared SQLite. Coordinated Windows adopts the COMP policy mirror only after
+  the WebGUI PostgreSQL connection and both policy snapshots validate. The
+  distinct media-state policy routing is described in [media-state policy delivery](media-state-classification-policy.md).
 
 Existing files are validated and adopted; Setup does not replace a different
 existing policy. With **Advanced** enabled, edit the policy under **Settings →

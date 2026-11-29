@@ -1,8 +1,12 @@
 # Source Policies and Range Types
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [COMP](../schema/comp-report-policy.json), `LIFE-007`, and `AUDIO-INTEGRITY-001..006`.
+
 This page explains how S:P:L:I:N:E:D evaluates artwork size, how global Resolution Range policy works, how per-source overrides refine that policy, and how AISPLINE remediation remains separate from provider acceptance.
 
-This page owns the shared Config v5 policy language. Each runtime exposes only
+This page explains the shared Config v5 policy language; approved requirements and canonical contracts retain authority. Each runtime exposes only
 the controls implemented in its interface; shared field names do not imply
 identical screens or provider behavior.
 

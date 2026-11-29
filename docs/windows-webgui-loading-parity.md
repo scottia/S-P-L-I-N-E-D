@@ -1,6 +1,10 @@
 # Windows and WebGUI library-loading parity review
 
-**Review basis:** current `dev` at
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`. This is a historical diagnostic review, not current implementation or new approval.
+
+**Historical review basis:** `dev` at
 `7aa8ac9e3e9de9cf6159b2f28da0c75fbc6b304f`, plus operator-provided Windows
 3.0.24 UI diagnostics from installed commit
 `c30489d9a3f91c4ad253e9ee5b19b45d3d16547c`.
@@ -401,4 +405,4 @@ Any later implementation must demonstrate that:
 - failed, cancelled and incomplete refreshes leave the reminder intact;
 - subsequent major-version changes require revalidation again; and
 - Windows SQLite authority, protected policy JSON, required source validation,
-  and Workflows 20–24 release boundaries remain unchanged.
+  and the approved release boundaries remain unchanged. For current official Workflows 01–03 and evaluation-only Workflow 20, see [release automation](release-automation.md).

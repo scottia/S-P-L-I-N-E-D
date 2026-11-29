@@ -1,6 +1,6 @@
 # S:P:L:I:N:E:D — policy and indexer source map
 
-**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23. This index maps approved requirements and proposed shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register.
+**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23. This index maps approved requirements and accepted shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register. [AGENTS.md](../AGENTS.md) governs repository work; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records the validation evidence and limitations.
 
 ## Two application roots and indexers
 
@@ -21,7 +21,7 @@
 
 | Source | Owner and usage | Review status |
 | --- | --- | --- |
-| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults, loaded/revisioned by WebGUI PostgreSQL and optionally mirrored in Windows credentials. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
+| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults; validated local credential-directory policy remains the fallback. After successful PostgreSQL authorization and policy validation, Windows activates the PostgreSQL snapshot in memory without a local media-state mirror. WebGUI loads/revisions the policy in PostgreSQL. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
 | [`comp-report-policy.json`](../schema/comp-report-policy.json) | Shared Artist/Recording identity, MusicBrainz ranking, source/COMP options and batch revision pinning. | Protected accepted working contract; test runtime parity independently. |
 | [`lifecycle-policy.json`](../schema/lifecycle-policy.json) | Owner-directed common lifecycle behavioral acceptance for equivalent Windows/SQLite and WebGUI/PostgreSQL workflows, with WebGUI-specific `WEB-LIFE` refinements. | Native Rust and Python consumers validate the checked-in contract before catalog/database startup; the independent review gate protects add/change/delete/rename. Behavioral and installed parity remain separately measured. |
 | [`media.sql`](../schema/media.sql) | Windows/compatible SQLite catalog DDL; not an Artist/Album color policy. | Validate schema and migrations with disposable databases before any change. |
