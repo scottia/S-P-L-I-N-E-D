@@ -80,7 +80,7 @@
         "condition": "missing_artist_art",
         "key": "missing_art",
         "ui_status_key": "bypassed",
-        "label": "Missing Artist Art",
+        "label": "Missing Artist or Album Art",
         "color": "yellow"
       },
       {
@@ -127,7 +127,7 @@
         "condition": "incomplete_tracks",
         "key": "incomplete",
         "ui_status_key": "incomplete",
-        "label": "Incomplete album tracks",
+        "label": "Incomplete / Error",
         "color": "red"
       },
       {
@@ -174,7 +174,7 @@
       },
       {
         "condition": "incomplete_tracks",
-        "label": "Incomplete album tracks",
+        "label": "Incomplete / Error",
         "color": "red"
       },
       {
@@ -204,7 +204,7 @@
         "auxiliary": true
       }
     ],
-    "red_definition": "Incomplete album tracks",
+    "red_definition": "Incomplete / Error",
     "forbidden_name_colors": [
       "white",
       "blue"
