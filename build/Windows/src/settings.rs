@@ -7,7 +7,7 @@ use crate::portable::{
 };
 use crate::safe_write::replace_text_file;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +132,8 @@ pub struct ArtistLookupOverride {
     pub musicbrainz_id: String,
 }
 
+pub type CompReportSwaps = BTreeMap<String, BTreeMap<String, String>>;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPreferences {
@@ -210,6 +212,7 @@ pub struct UiPreferences {
     pub album_filter: String,
     /// Local Navidrome lookup hints keyed by the album-tagged Artist name.
     pub artist_lookup_overrides: Vec<ArtistLookupOverride>,
+    pub compilation_report_swaps: CompReportSwaps,
     pub candidate_included_sources: Vec<String>,
     pub candidate_included_types: Vec<String>,
     pub candidate_included_policies: Vec<String>,
@@ -314,6 +317,7 @@ impl Default for UiPreferences {
             artist_filter: String::new(),
             album_filter: String::new(),
             artist_lookup_overrides: Vec::new(),
+            compilation_report_swaps: BTreeMap::new(),
             candidate_included_sources: Vec::new(),
             candidate_included_types: Vec::new(),
             candidate_included_policies: Vec::new(),

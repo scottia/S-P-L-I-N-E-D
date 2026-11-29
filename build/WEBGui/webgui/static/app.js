@@ -86,7 +86,7 @@ const state = {
   activeActionId: "", artistInfoExpanded: false,
   albumOverrides: new Map(), albumOverrideRevision: 0,
   compTrackOverrides: new Map(), compTrackOverrideRevision: 0,
-  compSwappedTrackPaths: new Set(),
+  compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
   indexStatus: null, indexJobId: null, indexActionPending: "",
@@ -345,7 +345,7 @@ function clearFocusCandidates() {
   state.fallbackPreviewOnly = false; state.fallbackRun = false; ++state.fallbackTrackRequest; ++state.fallbackStatusRequest;
   state.fallbackPreviewMode = false; state.fallbackReportExpanded = true; state.fallbackHelpExpanded = false;
   state.compGroups = []; state.compReportVisible = false; state.compReportLoading = false; state.compPreviewMode = false;
-  state.compSwappedTrackPaths = new Set();
+  state.compReportSwap = null;
   state.compCollapsed.clear(); state.compTrack = null; state.compRunIndex = -1;
   ++state.compTrackRequest; ++state.compStatusRequest; ++state.compReportRequest;
   state.sourceDiagnostics = [];
@@ -1153,27 +1153,54 @@ function compTrackOverride(track) {
   if (event?.writer === "windows" && event.readable !== true) return null;
   return event;
 }
-function compReportTrackCanSwap(track) {
-  return track?.status === "green" && !!normalizedCoordinationPath(track.coordination_path)
-    && track.side > 0 && track.width === track.side && track.height === track.side
-    && compTrackOverride(track)?.writer === "windows";
+function currentCompReportSwap() {
+  const scope = state.editorMode === "fallback" && state.album?.id ? `album:${state.album.id}`
+    : state.editorMode === "artist" && state.compReportVisible && state.artist?.id ? `artist:${state.artist.id}` : "";
+  if (!scope) return null;
+  if (state.compReportSwap?.scope !== scope) {
+    const storageKey = "splined.comp-report." + encodeURIComponent(scope);
+    let saved = new Map();
+    try {
+      const entries = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      saved = new Map(entries.filter(pair => Array.isArray(pair) && pair.length === 2
+        && pair.every(value => typeof value === "string" && value.length > 0)));
+    } catch { /* An unavailable browser store can still use a temporary swap. */ }
+    state.compReportSwap = {scope, storageKey, saved, pending: null};
+  }
+  return state.compReportSwap;
+}
+function verifiedCompReportOverride(track) {
+  if (track?.status !== "green" || !(track.side > 0) || track.width !== track.side || track.height !== track.side) return null;
+  const path = normalizedCoordinationPath(track.coordination_path);
+  const event = compTrackOverride(track);
+  return path && event?.writer === "windows" && event.event_id ? [path, event.event_id] : null;
 }
 function compReportTrackIsSwapped(track) {
-  return !!state.compSwappedTrackPaths?.has(normalizedCoordinationPath(track?.coordination_path))
-    && compReportTrackCanSwap(track);
+  const verified = verifiedCompReportOverride(track);
+  const swap = verified && currentCompReportSwap();
+  return !!swap && (swap.pending || swap.saved).get(verified[0]) === verified[1];
 }
 function compReportTrackIsOverridden(track) {
   return compTrackOverride(track)?.writer === "windows" && !compReportTrackIsSwapped(track);
 }
 function toggleCompReportSwap(tracks) {
-  if (state.compSwappedTrackPaths?.size) {
-    state.compSwappedTrackPaths.clear();
+  const swap = currentCompReportSwap();
+  if (!swap) return;
+  if (swap.pending) {
+    swap.pending = null;
     return;
   }
-  // Capture the current report membership once. Later coordination and
-  // status refreshes only change whether those exact paths are still valid.
-  state.compSwappedTrackPaths = new Set(tracks.filter(compReportTrackCanSwap)
-    .map(track => normalizedCoordinationPath(track.coordination_path)));
+  const verified = tracks.map(verifiedCompReportOverride).filter(Boolean);
+  const additions = verified.filter(([path, event]) => swap.saved.get(path) !== event);
+  if (additions.length) swap.pending = new Map([...swap.saved, ...additions]);
+  else if (verified.length) swap.pending = new Map();
+}
+function saveCompReportSwap() {
+  const swap = currentCompReportSwap();
+  if (!swap?.pending) return;
+  localStorage.setItem(swap.storageKey, JSON.stringify([...swap.pending]));
+  swap.saved = swap.pending;
+  swap.pending = null;
 }
 function albumCardState(album, artist) {
   const rawStatus = String(album.status || "unprocessed").toLowerCase();
@@ -1714,7 +1741,8 @@ function renderFallbackOverview() {
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
   launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review every blue or Windows-overridden track in this fallback album";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
-  toolbar.append(preview, heading, repair, compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
+  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+    compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
   const overridden = state.fallbackTracks.filter(compReportTrackIsOverridden).length;
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
@@ -1774,20 +1802,37 @@ async function probeFallbackStatuses() {
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${targets.length - failures} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
 }
 
+function compReportSaveControl(repair, processing) {
+  if (!currentCompReportSwap()?.pending) return repair;
+  const save = node("button", "fallback-save", "SAVE COMP");
+  save.type = "button";
+  save.disabled = processing || state.compBusy || state.writePending;
+  save.title = "Keep this COMP selection when you reopen the report in this browser";
+  save.addEventListener("click", () => {
+    if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
+    try { saveCompReportSwap(); }
+    catch { setStatus("Unable to save this COMP report in browser storage", "error"); return; }
+    renderHero(); renderCandidates(); setStatus("COMP report saved");
+  });
+  return save;
+}
+
 function compReportSwapButton(tracks, processing) {
-  const active = !!state.compSwappedTrackPaths?.size;
+  const editing = !!currentCompReportSwap()?.pending;
+  const active = tracks.some(compReportTrackIsSwapped);
   const button = node("button", "fallback-swap", "SWAP COMP");
   button.type = "button";
   button.setAttribute("aria-pressed", String(active));
   button.disabled = processing || state.compBusy || state.writePending
-    || (!active && !tracks.some(compReportTrackCanSwap));
-  button.title = active ? "Restore the swapped tracks to their opposing override status"
-    : "Treat verified opposing overrides as complete and skip them in LAUNCH COMP";
+    || (!editing && !tracks.some(verifiedCompReportOverride));
+  button.title = editing ? "Undo the unsaved COMP swap"
+    : "Swap verified COMP overrides between complete and overridden";
   button.addEventListener("click", () => {
     if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
     toggleCompReportSwap(tracks);
     renderHero(); renderCandidates();
-    setStatus(active ? "COMP overrides restored" : "Verified COMP overrides marked complete for this report");
+    if (currentCompReportSwap()?.pending) setStatus("COMP status changed · use SAVE COMP to keep it");
+    else setStatus("COMP swap undone");
   });
   return button;
 }
@@ -1825,7 +1870,8 @@ function renderArtistCompReport() {
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
   close.addEventListener("click", closeArtistCompReport);
-  toolbar.append(preview, heading, repair, compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
+  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+    compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
@@ -1877,7 +1923,7 @@ function closeArtistCompReport() {
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
   state.compReportLoading = false; state.compReportVisible = false; state.compTrack = null;
-  state.compSwappedTrackPaths = new Set();
+  state.compReportSwap = null;
   state.upscalePreview = null; state.candidates = state.artist?.local_candidates || [];
   renderHero(); renderCandidates(); renderReview();
   setStatus("COMP report closed");
@@ -1931,7 +1977,7 @@ async function openArtistCompReport(albumId = "") {
   if (!state.artist) { setStatus("Choose an Artist before opening COMP Report", "error"); return; }
   if (state.compReportLoading) return;
   const request = ++state.compReportRequest, artistId = state.artist.id;
-  if (!state.compReportVisible) state.compSwappedTrackPaths = new Set();
+  if (!state.compReportVisible) state.compReportSwap = null;
   ++state.compStatusRequest; ++state.compTrackRequest;
   state.compReportLoading = true; state.compTrack = null;
   $("compReportButton").disabled = true;

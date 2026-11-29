@@ -15,7 +15,7 @@ use crate::media_database::{
 };
 use crate::range::Range;
 use crate::settings::{
-    AdjustmentPreset, AlbumFrameThemeStyle, ArtistLookupOverride, BannerThemeStyle,
+    AdjustmentPreset, AlbumFrameThemeStyle, ArtistLookupOverride, BannerThemeStyle, CompReportSwaps,
     default_adjustment_presets, default_album_frame_theme_styles, default_banner_theme_styles,
 };
 use crate::source_policy::default_artist_art_search;
@@ -3721,6 +3721,7 @@ pub struct ApplicationState {
     /// Track-scoped last writer keyed by the local normalized track path.
     /// Fallback Album cards never consult this map.
     pub comp_track_override_writers: HashMap<String, String>,
+    pub comp_track_override_events: HashMap<String, String>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.
@@ -3938,8 +3939,9 @@ pub struct ApplicationState {
     pub compilation_report_auto_close_armed: bool,
     pub compilation_report_close_pending: bool,
     pub compilation_report_generation: u64,
-    /// Current report identity and the exact verified track paths swapped in it.
-    pub compilation_report_swap: Option<(String, HashSet<String>)>,
+    /// Unsaved changes for the open report, keyed by track path and event ID.
+    pub compilation_report_swap: Option<(String, BTreeMap<String, String>)>,
+    pub saved_compilation_report_swaps: CompReportSwaps,
     pub log: Vec<String>,
     /// A manually selected diagnostic JSON displayed in Verbose / Run Details.
     /// It is reference-only and never participates in application state restore.
@@ -4052,6 +4054,7 @@ impl ApplicationState {
             embed_album_states: HashMap::new(),
             album_override_writers: HashMap::new(),
             comp_track_override_writers: HashMap::new(),
+            comp_track_override_events: HashMap::new(),
             current_compilation_track_path: String::new(),
             recent_completed_compilation_track: None,
             pending_compilation_track_path: String::new(),
@@ -4206,6 +4209,7 @@ impl ApplicationState {
             compilation_report_close_pending: false,
             compilation_report_generation: 0,
             compilation_report_swap: None,
+            saved_compilation_report_swaps: BTreeMap::new(),
             log: vec!["SPLINED Rust application initialized.".to_string()],
             loaded_diagnostic_summary: String::new(),
             last_error: None,

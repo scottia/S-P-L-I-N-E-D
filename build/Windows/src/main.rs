@@ -104,7 +104,7 @@ use splined_core::source_policy::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::hash::{Hash, Hasher};
 use std::io::{Cursor, Read, Seek, SeekFrom, Write};
@@ -1695,6 +1695,7 @@ fn capture_ui_preferences(
             hints.sort_by_key(|hint| hint.artist.to_lowercase());
             hints
         },
+        compilation_report_swaps: state.saved_compilation_report_swaps.clone(),
         // Unlocked filters keep their fresh-run behavior. A locked filter is
         // an explicit user preference and must survive backup and restart.
         candidate_included_sources: locked_filter_values(&state.candidate_included_sources),
@@ -4311,18 +4312,24 @@ fn apply_track_coordination_states(
             changed |= state_changed || projection_changed;
         }
     }
-    let writers = accepted
-        .iter()
-        .filter_map(|(relative, state)| {
-            resolved.get(relative).and_then(|matches| {
-                (matches.len() == 1)
-                    .then(|| (matches[0].2.to_ascii_lowercase(), state.writer.clone()))
-            })
-        })
-        .collect::<HashMap<_, _>>();
+    let mut writers = HashMap::new();
+    let mut events = HashMap::new();
+    for (relative, track) in &accepted {
+        if let Some([(_, _, path)]) = resolved.get(relative).map(Vec::as_slice) {
+            let path = path.to_ascii_lowercase();
+            writers.insert(path.clone(), track.writer.clone());
+            if track.writer.eq_ignore_ascii_case("webgui") {
+                events.insert(path, track.event_id.clone());
+            }
+        }
+    }
     if app.comp_track_override_writers != writers {
         changed = true;
         app.comp_track_override_writers = writers;
+    }
+    if app.comp_track_override_events != events {
+        changed = true;
+        app.comp_track_override_events = events;
     }
     *previous = accepted;
     changed
@@ -6000,6 +6007,8 @@ fn normalize_status_bar_size(value: &str) -> &'static str {
 fn preserve_filter_state(replacement: &mut ApplicationState, previous: &ApplicationState) {
     replacement.album_override_writers = previous.album_override_writers.clone();
     replacement.comp_track_override_writers = previous.comp_track_override_writers.clone();
+    replacement.comp_track_override_events = previous.comp_track_override_events.clone();
+    replacement.saved_compilation_report_swaps = previous.saved_compilation_report_swaps.clone();
     replacement.media_filter_locked = previous.media_filter_locked;
     replacement.candidate_filter_locked = previous.candidate_filter_locked;
     replacement.library.set_view(previous.library.view);
@@ -6030,6 +6039,7 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
 }
 
 fn apply_ui_preferences(state: &mut ApplicationState, preferences: &UiPreferences) {
+    state.saved_compilation_report_swaps = preferences.compilation_report_swaps.clone();
     state.artist_lookup_overrides = preferences
         .artist_lookup_overrides
         .iter()
@@ -11544,6 +11554,21 @@ fn bind_callbacks(
             if let Ok(mut app) = state.lock() {
                 toggle_compilation_report_swap(&mut app);
             }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_save_compilation_report(move || {
+            let result = state.lock()
+                .map_err(|_| "The SPLINED application state is unavailable.".to_string())
+                .and_then(|mut app| save_compilation_report_swap(&mut app, |reports| {
+                    let mut preferences = splined_core::settings::load_ui_preferences()?;
+                    preferences.compilation_report_swaps = reports.clone();
+                    splined_core::settings::save_ui_preferences(&preferences)
+                }));
+            record_action_result(&state, result);
             refresh_weak(&weak, &state);
         });
     }
@@ -20559,7 +20584,7 @@ fn schedule_completed_compilation_report_close(
     let schedule = state.lock().ok().and_then(|mut app| {
         if !app.compilation_report_auto_close_armed
             || app.compilation_report_close_pending
-            || active_compilation_report_swap(&app).is_some()
+            || pending_compilation_report_swap(&app).is_some()
             || app.compilation_report_artist.is_empty()
             || app.library.focused_artist.as_deref() != Some(app.compilation_report_artist.as_str())
             || app.operation_busy
@@ -20600,7 +20625,7 @@ fn schedule_completed_compilation_report_close(
                 app.compilation_report_auto_close_armed = false;
                 false
             } else if all_still_green && !app.operation_busy && app.phase == RunPhase::Idle
-                && active_compilation_report_swap(&app).is_none()
+                && pending_compilation_report_swap(&app).is_none()
             {
                 close_artist_compilation_report(&mut app);
                 app.completion_dialog_visible = false;
@@ -20988,7 +21013,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
     };
-    if state.compilation_report_swap.is_some() && active_compilation_report_swap(&state).is_none() {
+    if state.compilation_report_swap.is_some() && pending_compilation_report_swap(&state).is_none() {
         state.compilation_report_swap = None;
     }
     refresh_artist_classification_statuses(&mut state);
@@ -21308,15 +21333,16 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         Vec::new()
     };
     let swapped = active_compilation_report_swap(&state);
-    ui.set_compilation_report_swap_active(swapped.is_some());
-    ui.set_compilation_report_can_swap(swapped.is_some()
-        || report_tracks.iter().any(|row| verified_compilation_override_path(row).is_some()));
+    let needs_save = pending_compilation_report_swap(&state).is_some();
+    ui.set_compilation_report_needs_save(needs_save);
+    ui.set_compilation_report_can_swap(needs_save || report_tracks.iter()
+        .any(|row| verified_compilation_override(row, &state.comp_track_override_events).is_some()));
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
-        !compilation_report_track_is_swapped(row, swapped)
+        !compilation_report_track_is_swapped(row, swapped, &state.comp_track_override_events)
             && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
     }));
     for row in &mut report_tracks {
-        if compilation_report_track_is_swapped(row, swapped) {
+        if compilation_report_track_is_swapped(row, swapped, &state.comp_track_override_events) {
             row.overridden = false;
         }
     }
@@ -24458,7 +24484,7 @@ fn select_pending_artist_compilation_report_tracks(
     let swapped = active_compilation_report_swap(app);
     let report_paths = artist_compilation_report_track_ui_rows(app)
         .into_iter()
-        .filter(|row| !compilation_report_track_is_swapped(row, swapped))
+        .filter(|row| !compilation_report_track_is_swapped(row, swapped, &app.comp_track_override_events))
         .map(|row| row.path.as_str().to_ascii_lowercase())
         .collect::<HashSet<_>>();
     let tracks = artist_compilation_report_tracks(app)
@@ -24952,33 +24978,50 @@ fn fallback_album_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilat
 }
 
 fn compilation_report_swap_scope(app: &ApplicationState) -> Option<String> {
+    let library = app.library.canonical_root.to_ascii_lowercase();
     if app.library.show_tracks {
         return app.library.focused_album_key.as_deref()
-            .map(|key| format!("album:{}", key.to_ascii_lowercase()));
+            .map(|key| format!("{library}|album:{}", key.to_ascii_lowercase()));
     }
     let artist = app.library.focused_artist.as_deref()?;
     (app.library.view == LibraryView::Artists
         && !app.compilation_report_artist.is_empty()
         && artist.eq_ignore_ascii_case(&app.compilation_report_artist))
-        .then(|| format!("artist:{}", artist.to_ascii_lowercase()))
+        .then(|| format!("{library}|artist:{}", artist_projection_identity(artist)))
 }
 
-fn active_compilation_report_swap(app: &ApplicationState) -> Option<&HashSet<String>> {
+fn pending_compilation_report_swap(app: &ApplicationState) -> Option<&BTreeMap<String, String>> {
     let (scope, paths) = app.compilation_report_swap.as_ref()?;
     (compilation_report_swap_scope(app).as_deref() == Some(scope.as_str())).then_some(paths)
 }
 
-fn verified_compilation_override_path(row: &UiCompilationReportRow) -> Option<String> {
-    (row.overridden && row.status.as_str() == "Green" && !row.path.is_empty())
-        .then(|| row.path.to_ascii_lowercase())
+fn active_compilation_report_swap(app: &ApplicationState) -> Option<&BTreeMap<String, String>> {
+    pending_compilation_report_swap(app).or_else(|| {
+        let scope = compilation_report_swap_scope(app)?;
+        app.saved_compilation_report_swaps.get(&scope)
+    })
+}
+
+fn verified_compilation_override<'a>(
+    row: &UiCompilationReportRow,
+    events: &'a HashMap<String, String>,
+) -> Option<(String, &'a str)> {
+    if !row.overridden || row.status.as_str() != "Green" || row.path.is_empty() {
+        return None;
+    }
+    let path = row.path.to_ascii_lowercase();
+    let event = events.get(&path).filter(|event| !event.is_empty())?;
+    Some((path, event))
 }
 
 fn compilation_report_track_is_swapped(
     row: &UiCompilationReportRow,
-    swapped: Option<&HashSet<String>>,
+    swapped: Option<&BTreeMap<String, String>>,
+    events: &HashMap<String, String>,
 ) -> bool {
     swapped.is_some_and(|paths| {
-        verified_compilation_override_path(row).is_some_and(|path| paths.contains(&path))
+        verified_compilation_override(row, events)
+            .is_some_and(|(path, event)| paths.get(&path).is_some_and(|saved| saved.as_str() == event))
     })
 }
 
@@ -24987,23 +25030,59 @@ fn toggle_compilation_report_swap(app: &mut ApplicationState) {
         return;
     }
     let Some(scope) = compilation_report_swap_scope(app) else { return };
-    if active_compilation_report_swap(app).is_some() {
+    if pending_compilation_report_swap(app).is_some() {
         app.compilation_report_swap = None;
-        app.operation_status = "COMP overrides restored".into();
+        app.operation_status = "COMP swap undone".into();
     } else {
         let rows = if app.library.show_tracks {
             fallback_album_report_track_ui_rows(app)
         } else {
             artist_compilation_report_track_ui_rows(app)
         };
-        let paths = rows.iter().filter_map(verified_compilation_override_path).collect::<HashSet<_>>();
-        if paths.is_empty() {
+        let verified = rows.iter()
+            .filter_map(|row| verified_compilation_override(row, &app.comp_track_override_events))
+            .collect::<Vec<_>>();
+        if verified.is_empty() {
             return;
         }
-        app.compilation_report_swap = Some((scope, paths));
-        app.operation_status = "Verified COMP overrides marked complete for this report".into();
+        let mut desired = app.saved_compilation_report_swaps.get(&scope).cloned().unwrap_or_default();
+        let additions = verified.into_iter()
+            .filter(|(path, event)| desired.get(path).is_none_or(|saved| saved.as_str() != *event))
+            .map(|(path, event)| (path, event.to_string()))
+            .collect::<Vec<_>>();
+        if additions.is_empty() {
+            desired.clear();
+        } else {
+            desired.extend(additions);
+        }
+        app.compilation_report_swap = Some((scope, desired));
+        app.operation_status = "COMP status changed · use SAVE COMP to keep it".into();
     }
     app.operation_tone = "cyan".into();
+}
+
+fn save_compilation_report_swap(
+    app: &mut ApplicationState,
+    write: impl FnOnce(&splined_core::settings::CompReportSwaps) -> Result<(), String>,
+) -> Result<(), String> {
+    if app.operation_busy || app.phase != RunPhase::Idle {
+        return Err("Finish the active operation before saving the COMP report.".into());
+    }
+    let (Some(scope), Some(desired)) = (compilation_report_swap_scope(app), pending_compilation_report_swap(app)) else {
+        return Ok(());
+    };
+    let mut reports = app.saved_compilation_report_swaps.clone();
+    if desired.is_empty() {
+        reports.remove(&scope);
+    } else {
+        reports.insert(scope, desired.clone());
+    }
+    write(&reports)?;
+    app.saved_compilation_report_swaps = reports;
+    app.compilation_report_swap = None;
+    app.operation_status = "COMP report saved".into();
+    app.operation_tone = "green".into();
+    Ok(())
 }
 
 fn select_fallback_compilation_report_tracks(
@@ -25017,8 +25096,8 @@ fn select_fallback_compilation_report_tracks(
         .map(|swapped| {
             fallback_album_report_track_ui_rows(app)
                 .iter()
-                .filter_map(verified_compilation_override_path)
-                .filter(|path| swapped.contains(path))
+                .filter(|row| compilation_report_track_is_swapped(row, Some(swapped), &app.comp_track_override_events))
+                .map(|row| row.path.to_ascii_lowercase())
                 .collect::<HashSet<_>>()
         })
         .unwrap_or_default();
@@ -27732,6 +27811,8 @@ mod tests {
             );
         app.comp_track_override_writers
             .insert("c:/music/comp/one.mp3".into(), "webgui".into());
+        app.comp_track_override_events
+            .insert("c:/music/comp/one.mp3".into(), "original-write".into());
         assert_eq!(
             select_pending_artist_compilation_report_tracks(&mut app, false),
             Ok(3)
@@ -27758,15 +27839,47 @@ mod tests {
 
         super::toggle_compilation_report_swap(&mut app);
         let swapped = super::active_compilation_report_swap(&app).unwrap();
-        assert_eq!(swapped, &HashSet::from(["c:/music/comp/one.mp3".into()]));
+        assert_eq!(swapped.get("c:/music/comp/one.mp3").map(String::as_str), Some("original-write"));
         let rows = super::artist_compilation_report_track_ui_rows(&app);
-        assert_eq!(rows.iter().filter(|row| super::compilation_report_track_is_swapped(row, Some(swapped))).count(), 1);
+        assert_eq!(rows.iter().filter(|row| super::compilation_report_track_is_swapped(
+            row, Some(swapped), &app.comp_track_override_events,
+        )).count(), 1);
         assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(2));
         assert!(!app.library.selected_compilation_track_paths.contains("c:/music/comp/one.mp3"));
         super::toggle_compilation_report_swap(&mut app);
         assert!(super::active_compilation_report_swap(&app).is_none());
         assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
         assert_eq!(app.comp_track_override_writers["c:/music/comp/one.mp3"], "webgui");
+
+        super::toggle_compilation_report_swap(&mut app);
+        assert!(super::save_compilation_report_swap(&mut app, |_| Err("write failed".into())).is_err());
+        assert!(app.saved_compilation_report_swaps.is_empty());
+        assert!(super::pending_compilation_report_swap(&app).is_some());
+        let mut saved_toml = String::new();
+        super::save_compilation_report_swap(&mut app, |reports| {
+            saved_toml = toml::to_string_pretty(&UiPreferences {
+                compilation_report_swaps: reports.clone(),
+                ..UiPreferences::default()
+            }).unwrap();
+            Ok(())
+        }).unwrap();
+        super::close_artist_compilation_report(&mut app);
+        app.saved_compilation_report_swaps = toml::from_str::<UiPreferences>(&saved_toml)
+            .unwrap().compilation_report_swaps;
+        app.compilation_report_artist = "98°".into();
+        assert!(super::pending_compilation_report_swap(&app).is_none());
+        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(2));
+        app.comp_track_override_events
+            .insert("c:/music/comp/one.mp3".into(), "new-write".into());
+        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
+        app.comp_track_override_events
+            .insert("c:/music/comp/one.mp3".into(), "original-write".into());
+        super::toggle_compilation_report_swap(&mut app);
+        super::save_compilation_report_swap(&mut app, |reports| {
+            assert!(reports.is_empty());
+            Ok(())
+        }).unwrap();
+        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
 
         app.library.show_tracks = true;
         app.library.focused_album_key = Some("comp".into());

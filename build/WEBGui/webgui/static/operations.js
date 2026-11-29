@@ -886,7 +886,7 @@ async function focusQueuedAlbum(decision) {
     if (!group || !scopeKeys.length || scopeKeys.some(key => !group.tracks.some(track => track.key === key)))
       throw new Error("Queued COMP work no longer matches this Artist's report");
     if (state.editorMode !== "artist" || !state.compReportVisible || state.artist?.id !== scopeArtistId)
-      state.compSwappedTrackPaths = new Set();
+      state.compReportSwap = null;
     ++state.compReportRequest; ++state.compStatusRequest; ++state.compTrackRequest;
     state.artist = overview.artist; state.artistMetadata = null; state.album = null;
     state.compAlbums = overview.comp_albums || []; state.compGroups = compGroups;
@@ -925,7 +925,7 @@ async function focusQueuedAlbum(decision) {
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
   state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
   state.fallbackTracks = tracks; state.fallbackTrack = null; state.upscalePreview = null;
-  state.compSwappedTrackPaths = new Set();
+  state.compReportSwap = null;
   state.compGroups = []; state.compReportVisible = false; state.compTrack = null;
   decision.previousCandidates = fallback ? [] : album.candidates || [];
   if (scanArtistId) {
