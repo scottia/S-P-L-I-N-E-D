@@ -11580,8 +11580,15 @@ fn bind_callbacks(
             let desired = desired.clone();
             let changes = app.compilation_report_swap_changes.values()
                 .map(|(id, revision, _)| (id.clone(), *revision)).collect::<Vec<_>>();
+            let report = app.compilation_report_artist.clone();
             if changes.is_empty() {
                 let result = save_compilation_report_swap(&mut app, write_compilation_report_swap_preferences);
+                if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                    log.record(format!(
+                        "comp-report-swap-save artist={report:?} shared=false saved={}",
+                        result.is_ok()
+                    ));
+                }
                 drop(app);
                 record_action_result(&state, result);
                 refresh_weak(&weak, &state);
@@ -11605,6 +11612,14 @@ fn bind_callbacks(
                         Ok(synchronize_tracks(&pool, &database).await.ok())
                     })
                 })();
+                if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                    log.record(format!(
+                        "comp-report-swap-save artist={report:?} shared=true tracks={} saved={} projected={}",
+                        changes.len(),
+                        result.is_ok(),
+                        matches!(&result, Ok(Some(_)))
+                    ));
+                }
                 if let Ok(mut app) = state.lock() {
                     app.operation_busy = false;
                     match result {
@@ -23883,8 +23898,9 @@ fn artist_overview_legend_counts(
 // LAUNCH order when grouping the Artist Overview by album type.
 fn artist_overview_sort_group(state: &ApplicationState, album: &AlbumEntry) -> u8 {
     let category = state.library.catalog_album_category(album);
+    // An incomplete Release ID does not erase an indexed Album category.
     if matches!(category, AlbumLibraryGroup::Fallback | AlbumLibraryGroup::MiscCurated)
-        || album.snapshot.album_mbid.trim().is_empty()
+        || (category == AlbumLibraryGroup::MiscUndefined && album.snapshot.album_mbid.trim().is_empty())
     {
         return 4;
     }
@@ -23926,9 +23942,6 @@ fn artist_overview_release_year(value: &str) -> i32 {
 fn artist_overview_release_banners(
     snapshot: &splined_core::media_database::MediaAlbumSnapshot,
 ) -> (bool, bool) {
-    if snapshot.album_mbid.trim().is_empty() {
-        return (false, false);
-    }
     let path_is_soundtrack = snapshot.path.split(['/', '\\']).any(|part| {
         part.eq_ignore_ascii_case("[Soundtracks]") || part.eq_ignore_ascii_case("Soundtracks")
     });
@@ -28269,7 +28282,7 @@ mod tests {
     }
 
     #[test]
-    fn release_id_soundtrack_and_various_artists_get_distinct_overview_banners() {
+    fn soundtrack_and_various_artist_evidence_survives_a_missing_release_id() {
         let mut album = MediaAlbumSnapshot {
             album_key: "soundtrack".into(),
             artist: "Various Artists".into(),
@@ -28301,11 +28314,11 @@ mod tests {
             selected_source: None,
         };
         assert_eq!(artist_overview_release_banners(&album), (true, false));
+        album.album_mbid.clear();
+        assert_eq!(artist_overview_release_banners(&album), (true, false));
         album.path = r"N:\media\music\[Various Artists]\Greatest Hits".into();
         album.title = "Greatest Hits".into();
         assert_eq!(artist_overview_release_banners(&album), (false, true));
-        album.album_mbid.clear();
-        assert_eq!(artist_overview_release_banners(&album), (false, false));
     }
 
     #[test]
@@ -28663,21 +28676,27 @@ mod tests {
                     album.artist = folder.trim_matches(['[', ']']).into();
                     album.tagged_artist = album.artist.clone();
                 }
-                if key.starts_with("comp-") {
+                if matches!(key, "artist-old" | "ost-old" | "va-old") || key.starts_with("comp-") {
                     album.album_mbid.clear();
+                }
+                if key.starts_with("comp-") {
                     album.compilation = true;
                 }
                 album
             })
             .collect();
+        let mut config = Config::default();
+        config.library.music_library = r"N:\media\music".into();
+        config.library.soundtracks_path = r"N:\media\music\[Soundtracks]".into();
+        config.library.various_artist_path = r"N:\media\music\[Various Artists]".into();
         let mut app = ApplicationState::new(
-            Config::default(),
+            config,
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: splined_core::media_database::SCHEMA_VERSION,
                 database_path: String::new(),
-                canonical_root: String::new(),
-                local_root: String::new(),
+                canonical_root: "/music".into(),
+                local_root: r"N:\media\music".into(),
                 albums,
             },
         )
@@ -28739,6 +28758,48 @@ mod tests {
         let compiled = cards.row_data(10).unwrap();
         assert!(compiled.featured, "retain the Featured association");
         assert_eq!(compiled.banner_display.replace('\n', ""), "COMPILED");
+        let banners_for = |cards: &slint::ModelRc<super::UiArtistAlbumRow>| {
+            (0..cards.row_count())
+                .filter_map(|index| cards.row_data(index))
+                .map(|row| (row.key.to_string(), row.banner_key.to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let banners = banners_for(&cards);
+        assert_eq!(banners["artist-old"], "artist");
+        assert_eq!(banners["ost-old"], "soundtrack");
+        assert_eq!(banners["va-old"], "various");
+
+        let comp_album = app.library.albums.iter_mut()
+            .find(|album| album.snapshot.album_key == "comp-new")
+            .unwrap();
+        let path = format!(r"{}\01.flac", comp_album.snapshot.path);
+        comp_album.snapshot.compilation_tracks.push(MediaTrackSnapshot {
+            path: path.clone(),
+            title: "COMP track".into(),
+            artist: "Mariah Carey".into(),
+            embedded_artwork_recorded: true,
+        });
+        let relative = super::normalized_track_coordination_path(&app.library.local_root, &path).unwrap();
+        let event = TrackWriteState {
+            album_key: "comp-new".into(),
+            relative_track_path: relative.clone(),
+            writer: "windows".into(),
+            event_id: "verified-write".into(),
+            artwork_sha256: "digest".into(),
+            revision: 1,
+            report_swapped: true,
+        };
+        let mut previous = HashMap::new();
+        assert!(apply_track_coordination_states(
+            &mut app, &HashMap::from([(relative.clone(), event.clone())]), &mut previous
+        ));
+        assert_eq!(app.comp_track_override_writers[&path.to_ascii_lowercase()], "webgui");
+        assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
+        let reversed = TrackWriteState { revision: 2, report_swapped: false, ..event };
+        assert!(apply_track_coordination_states(&mut app, &HashMap::from([(relative, reversed)]), &mut previous));
+        assert_eq!(app.comp_track_override_writers[&path.to_ascii_lowercase()], "windows");
+        assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
+        let cards = artist_overview_ui_model(&app);
         let summary = super::artist_state_overview_model(&app).unwrap();
         assert_eq!(summary.row_count(), cards.row_count());
         for index in 0..cards.row_count() {
