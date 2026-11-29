@@ -1,8 +1,13 @@
 # Credentials and Provider Setup
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and `STATE-POLICY-001..003`, `LIFE-007..008`.
+
 All supported S:P:L:I:N:E:D runtimes use Config v5 and the same
-credential-directory contract. WebGUI `config.toml` and Windows portable
-`data/config.toml` store only the directory:
+credential-directory contract. WebGUI and Windows Config v5 store only the
+directory (Windows uses the active Configuration Path; legacy portable
+`data/config.toml` remains discoverable):
 
 ```toml
 [credentials]
@@ -22,7 +27,7 @@ directory; `credential_file` and `token_file` are not Config v5 settings.
 | Discogs | `discogs.json` | Personal access token required |
 | MusicBrainz / Cover Art Archive | `musicbrainz.json` | Anonymous release authority and artwork; OAuth optional |
 | Navidrome / OpenSubsonic | `navidrome.json` | Server URL plus either a dedicated API key or username/password |
-| Album Coordination | `album-coordination.json` | Optional shared-SQLite connection to the WebGUI PostgreSQL instance |
+| Album Coordination | `album-coordination.json` | Optional Windows artwork coordination connection to the WebGUI PostgreSQL instance in either SQLite mode |
 | iTunes / Apple | none | Anonymous |
 | Cover Art Archive | none | Anonymous |
 | Deezer | none | Anonymous |
@@ -30,29 +35,17 @@ directory; `credential_file` and `token_file` are not Config v5 settings.
 
 Credential JSON is sensitive. Never commit it, attach it to an issue, or copy secrets into `config.toml`.
 
-## Windows shared SQLite and Album Coordination
+## Windows SQLite and Album Coordination
 
-Windows first-run keeps standalone SQLite simple: no coordination credential or
-external shared policy is created. Enabling **Shared/network SQLite** adds
-an inline choice:
+**Shared/network SQLite** selects the SQLite storage mode. **Coordinate with WebGUI PostgreSQL** is a separate opt-in in either local or shared SQLite mode.
 
-- **No · Shared SQLite only** creates the editable local
-  `media-state-classification.json` and `comp-report-policy.json` on Setup Save.
-- **Yes · PostgreSQL** requires the PostgreSQL URL, username, and password. Test
-  performs a read-only connection, coordination-schema, and policy-revision
-  check. It creates no files. Setup Save creates `album-coordination.json` and
-  both validated policy mirrors only after that successful Test.
+- Local SQLite without coordination does not create external shared-policy files during Setup Save. The built-in media-state default is available when no local policy exists.
+- Shared SQLite without coordination creates or adopts the local `media-state-classification.json` and `comp-report-policy.json` in the selected Provider Credential Directory.
+- PostgreSQL coordination requires successful authorization, connection and policy validation in Setup before saving the selected credential. The validated PostgreSQL media-state snapshot activates directly in memory; this PostgreSQL operation does not write a local media-state mirror. COMP policy mirroring remains a separate mechanism.
 
-Existing different files are never replaced by Setup. Use **Advanced →
-Connections → Artist & Album State Policy · JSON** and **Artist COMP Report
-Policy · JSON** for deliberate later policy changes. PostgreSQL is authoritative
-when Album Coordination is configured. The local JSON documents are bounded
-startup/runtime mirrors, not competing authorities.
+Use **Advanced → Connections → Artist & Album State Policy · JSON** and **Artist COMP Report Policy · JSON** for deliberate policy changes. The validated local media-state JSON (or built-in default if no file exists) remains the fallback until PostgreSQL policy validation succeeds. See [media-state policy delivery](media-state-classification-policy.md) and [COMP report policy](comp-report-policy.md). Never silently overwrite a conflicting local policy.
 
-Config v5 persists the choice as `scan.postgres_coordination`. For upgrade
-compatibility only, an older shared-SQLite config that lacks this field but
-already has `album-coordination.json` is treated as previously opted in. New
-configs never infer coordination from an unused credential file.
+Config v5 persists the opt-in as `scan.postgres_coordination`; `scan.sqlite_shared` controls SQLite storage and journaling independently. Restart after changing coordination or saving its credential. Artwork coordination does not transfer Windows-owned synchronized catalog fields. Older shared-SQLite configurations retain their existing compatibility handling; new configurations do not infer coordination from an unused credential file.
 
 ## Filesystem protection
 
@@ -234,8 +227,8 @@ OpenSubsonic credential and does not invent a second targeted-scan API.
 Use **Credentials** to edit provider JSON. For MusicBrainz, save the application
 fields, choose **Authorize**, approve the request, paste the returned code, and
 choose **Complete**. The in-process Rust backend performs PKCE exchange and
-atomically updates the same credential file. Root native and Python/container
-commands expose the corresponding `--mb-oauth-login` option.
+atomically updates the same credential file. The supported Python/container
+runtime exposes the corresponding `--mb-oauth-login` option.
 
 ## Moving or backing up credentials
 

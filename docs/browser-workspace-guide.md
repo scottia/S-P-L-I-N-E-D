@@ -1,5 +1,9 @@
 # SPLINED WebGUI
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, and `AUDIO-INTEGRITY-001..006`; [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
+
 This is the user guide for the Python/browser implementation. WebGUI handles
 providers, image processing, library files, and artwork-only media writes; PostgreSQL stores
 its catalog, completion ledger, audit events, administrator account, and

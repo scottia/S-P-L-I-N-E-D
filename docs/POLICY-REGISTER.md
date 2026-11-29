@@ -233,7 +233,7 @@ mirroring, or SQLite/PostgreSQL synchronization. See
 [lifecycle-policy.md](lifecycle-policy.md) for evidence and remaining gaps.
 ## Approved WebGUI lifecycle and interaction contract (November 23, 2026)
 
-**Authority and scope:** The owner approved `WEB-LIFE-001..009` as permanent WebGUI-specific acceptance refinements. The proposed shared `LIFE-001..009` above specify equivalent outcomes on both supported clients. In this context, “GUI-only” refers to the `build/WEBGui/` browser UI, Python backend, processing workers and PostgreSQL-owned operations; it does **not** automatically authorize Windows source changes or edits to Windows-owned synchronized fields.
+**Authority and scope:** The owner approved `WEB-LIFE-001..009` as permanent WebGUI-specific acceptance refinements. The accepted shared `LIFE-001..009` above specify equivalent outcomes on both supported clients. In this context, “GUI-only” refers to the `build/WEBGui/` browser UI, Python backend, processing workers and PostgreSQL-owned operations; it does **not** automatically authorize Windows source changes or edits to Windows-owned synchronized fields.
 
 These rules **supplement**, but do not alter, `ART-*`, `ART-COLOR-*`, `ALB-COLOR-*`, `VISUAL-*`, `STATE-POLICY-*`, `UI-001`, `AUDIO-INTEGRITY-*`, or the protected JSON contracts. An implementation proposal in a PR does not become owner-approved policy merely because code or tests suggest it.
 
@@ -268,6 +268,8 @@ replication mechanism or automatic authorization to revise policy.
 | `GUARD-004` | Protect `schema/lifecycle-policy.json` independently after its accepted seed. Add, change, delete and rename operations fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
 
 ## Codex governance — active in AGENTS.md
+
+See the mandatory [AGENTS.md](../AGENTS.md) operating contract and the [policy-to-source index](POLICY-INDEX.md); this register remains the normative behavioral authority.
 
 The owner directed mandatory **topic branch → Draft PR** rather than
 direct commits to the long-lived branches. The owner may authorize a
