@@ -1,3 +1,13 @@
+-- Windows SQLite catalog baseline; not WebGUI PostgreSQL DDL.
+-- Governed by docs/POLICY-REGISTER.md and docs/catalog-authority.md;
+-- source/test mapping: docs/POLICY-INDEX.md. See AGENTS.md for review rules.
+-- Native coordination supplements this baseline in
+-- build/Windows/src/override_coordination.rs (COMP track state, outbox and
+-- report-swap presentation state). WebGUI PostgreSQL coordination uses its
+-- own migrations, including build/WEBGui/webgui/migrations/027_comp_report_swap.sql.
+-- Optional coordination does not transfer synchronized catalog ownership.
+-- This header documents the existing boundary; it introduces no DDL or migration.
+
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS artists (
