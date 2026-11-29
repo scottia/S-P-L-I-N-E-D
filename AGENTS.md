@@ -22,7 +22,16 @@ written rule as technically enforced unless its GitHub protection is verified.
    evidence, not independent approval. Never choose one runtime's behavior
    over the owner's requirement or silently import stale `main` policy to
    supersede an approved `dev` correction.
-4. Before a Draft PR exists, permitted activity is **read-only preflight**
+4. For every affected technical or operator guide under `docs/`, verify its
+   direct references to the governing `AGENTS.md`, `POLICY-REGISTER.md`,
+   `POLICY-INDEX.md` and `SCHEMA-VALIDATION.md` (excluding self-links), relevant
+   stable policy IDs, and applicable canonical contracts. Identify stale
+   instructions and conflicts; documentation is descriptive unless the owner
+   has expressly made it normative. Do not add, replace or silently reinterpret
+   approved requirements in a guide. Update governance documents only in an
+   explicitly owner-authorized separate documentation PR; do not treat an
+   implementation PR, a merge or a green check as approval of a policy change.
+5. Before a Draft PR exists, permitted activity is **read-only preflight**
    and the minimum GitHub setup needed to create that Draft PR. No
    application/source/documentation corrections, migrations, tests that
    mutate state, data repair, releases, or other substantive actions may
@@ -198,6 +207,51 @@ folder-artwork tests that reject an attempted WebP replacement.
   JSON merely because Codex implements or validates a product change.
   Owner-approved **separate documentation scope** is required; report policy
   differences and preserve normative wording while making application fixes.
+## 3d. Config v5, source selection and cross-client coordination
+
+- Use the validated Config v5 contract and the applicable client example.
+  `schema/settings-ui.json` maps supported settings; it does not independently
+  authorize behavioral changes. Preserve saved user settings and validated
+  migration behavior; do not replace a user's settings with example defaults.
+  See `docs/config-v5-reference.md` and `docs/source-policies-range-types.md`.
+- Under `STATE-POLICY-001..003` and `LIFE-008`, Windows SQLite storage mode
+  (`scan.sqlite_shared`) and optional PostgreSQL artwork coordination
+  (`scan.postgres_coordination`) are independent. Do not require shared SQLite
+  to coordinate with WebGUI, or let coordination change SQLite storage,
+  journaling, synchronized field authority or the configured temporary cache.
+  Preserve the owner-directed Windows Navidrome thumbnail cache routing to
+  `scan.temporary_cache_dir` in every supported topology.
+- Windows uses its validated local media-state JSON (or embedded canonical
+  default when no local policy exists) until PostgreSQL is authorized and its
+  policy snapshots validate. An authorized PostgreSQL media-state revision
+  activates in memory; do not read, create, overwrite or mirror a local
+  media-state JSON as part of that PostgreSQL operation. A PostgreSQL settings
+  save must return a validated revision before activation. Keep COMP policy
+  delivery and revision pinning separate. Neither a policy revision nor a
+  database connection grants catalog ownership.
+- Respect configured provider enablement, priority, source-specific policy
+  and strict content evidence; do not treat provider order, a URL, image size
+  or automatic ranking as permission to bypass configured acceptance rules or
+  the user's pinned selection. Refer to the source policy guide and the
+  protected COMP contract; distinguish documented implementation behavior from
+  any new owner-approved requirement. Provider identity, catalog identity,
+  artwork selection and audio-write permission remain independent.
+- Under `VISUAL-001..003`, `LIFE-004..009` and the protected COMP contract,
+  distinguish ordinary Album artwork-write provenance from COMP-track
+  SWAP/SAVE COMP presentation transfers. A swap preview is not a write;
+  saving a transfer requires the selected verified track event and current
+  revision. Preserve the original writer, digest, media and catalog authority.
+  A later verified write supersedes a prior transfer. An opposing Album
+  override retains its applicable Dark Grey frame; a completed COMP Album
+  may show its configured Green frame only when all applicable tracks qualify
+  and no remaining opposing override prevents it. Preserve other applicable
+  evidence and independent name/dot/banner semantics; never relabel a track
+  or Album merely to manufacture completion.
+- These clarifications record owner-directed corrections in PRs #377, #378,
+  #381 and #383, not authority for a new schema, protected JSON revision,
+  database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
+  normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
+
 ## 4. Protected contracts and source ownership
 
 - BOTH `schema/media-state-classification.json` and
@@ -218,8 +272,9 @@ folder-artwork tests that reject an attempted WebP replacement.
   installed parity.
 - `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
   Config v5 UI contract, not another behavior authority. Runtime JSON
-  mirrors and persisted PostgreSQL policy revisions are delivery
-  mechanisms; report drift without silent rewrite.
+  policies and persisted PostgreSQL policy revisions are delivery mechanisms.
+  The Windows COMP mirror and media-state in-memory PostgreSQL activation are
+  distinct; report drift without silent rewrite.
 - Supported application roots are `build/Windows/` (Rust/Slint,
   authoritative `<scan.cache_dir>/splined.db` for synchronized
   Artist/Album/Track fields) and `build/WEBGui/` (Python/browser,

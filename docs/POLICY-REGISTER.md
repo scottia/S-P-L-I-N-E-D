@@ -1,7 +1,8 @@
 # S:P:L:I:N:E:D — owner-approved policy register
 
 **Authority:** The repository owner's instructions, reconfirmed November 20,
-2026. The rules below have **already been given and approved**. No repeat
+2026, with owner-directed lifecycle, Config v5 coordination and COMP
+presentation clarifications through November 29, 2026. The rules below have **already been given and approved**. No repeat
 owner approval is required to state or document them. The register is
 normative; current code, test assertions, saved database copies and old
 PR documents are not alternate policy authorities.
@@ -9,10 +10,13 @@ PR documents are not alternate policy authorities.
 **Scope:** Artist/Album FILE-LIST **name colors**, ordered multiple Album
 status dots, approved visual indicators, policy consistency across
 deployment modes, shared Windows/WebGUI lifecycle behavior, safeguards for
-changing shared policy JSON, and the **artwork-only media-write invariant**
+changing shared policy JSON, Config v5 policy routing, cross-client catalog
+and artwork-provenance boundaries, and the **artwork-only media-write invariant**
 (both runtimes, including COMP).
-For implementation verification, see
-[SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md).
+For source and regression mapping see [POLICY-INDEX.md](POLICY-INDEX.md); for
+implementation verification see [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md).
+[AGENTS.md](../AGENTS.md) governs repository work. Operational guides explain
+these requirements; they do not establish competing normative authority.
 
 ## Approved Artist identity presentation and saved Artist Art
 
@@ -153,10 +157,32 @@ to alter frames, dots, banners, COMP rows, or their counted states.
 
 | ID | Approved requirement |
 | --- | --- |
-| `STATE-POLICY-001` | Standalone Windows SQLite, Shared / Network SQLite and WebGUI/PostgreSQL coordination implement the **same Artist/Album color and dot policy**. Shared mode determines storage/coordination only, never the policy. |
+| `STATE-POLICY-001` | Standalone Windows SQLite, Shared / Network SQLite and WebGUI/PostgreSQL coordination implement the **same Artist/Album color and dot policy**. Shared SQLite mode determines SQLite storage and journaling only; optional PostgreSQL coordination is independent. Neither setting changes the approved classification rules. |
 | `STATE-POLICY-002` | `schema/media-state-classification.json` is the canonical checked-in contract. Windows may embed this **same** JSON for offline operation; it is **not** a different standalone policy. |
-| `STATE-POLICY-003` | Existing credential-directory files, PostgreSQL persisted revisions and Windows mirrors are delivery/persistence mechanisms; they must not silently substitute different name rankings, forbidden colors or dot ordering. Flag revision or behavior drift for deliberate reconciliation. |
+| `STATE-POLICY-003` | Existing credential-directory files, PostgreSQL persisted revisions and applicable COMP mirrors are delivery/persistence mechanisms; they must not silently substitute different name rankings, forbidden colors or dot ordering. Windows media-state policy uses validated local JSON (or the embedded default if absent) until PostgreSQL authorization and policy validation succeed. The validated PostgreSQL media-state snapshot activates directly in memory without local media-state JSON mirroring. A PostgreSQL policy save activates only after a successful write returns a validated revision. Keep COMP policy delivery separate. Flag revision or behavior drift for deliberate reconciliation. |
 | `STATE-POLICY-004` | `Unprocessed` is a MEDIA FILTER count, **not** a name-color or dot category. The fallback for an unmatched Artist/Album NAME remains **Red**. |
+
+## Config v5, source policies and cross-client authority
+
+The following clarifications apply the existing policy IDs; they do not amend
+protected JSON or establish a new settings schema. The owner-directed
+coordination/routing corrections are recorded in [PR #377](https://github.com/scottia/S-P-L-I-N-E-D/pull/377) and [PR #378](https://github.com/scottia/S-P-L-I-N-E-D/pull/378), promoted through [PR #380](https://github.com/scottia/S-P-L-I-N-E-D/pull/380). Source selection details remain documented in [Config v5](config-v5-reference.md), [source policies and range types](source-policies-range-types.md) and the applicable canonical contracts. A descriptive source map is not independent approval of new provider behavior.
+
+| Existing policy | Clarification / acceptance boundary |
+| --- | --- |
+| `STATE-POLICY-001..003`, `LIFE-008` | Windows local/shared SQLite storage and optional PostgreSQL artwork coordination are independent Config v5 choices. PostgreSQL authorization and validated policy snapshots are required before activating its media-state authority. Local fallback remains valid; the active PostgreSQL media-state snapshot is in memory, not a local mirror. COMP policy revision delivery remains independent. |
+| `LIFE-002..003`, `LIFE-008` | Preserve the configured Windows `scan.temporary_cache_dir` for `navidrome-thumbnails` in every topology. Coordination, shared SQLite and persistent catalog location must not reroute that temporary cache. |
+| `LIFE-007`, `ART-004`, `AUDIO-INTEGRITY-001..006` | Preserve configured source-selection and eligibility rules and the operator's pinned decisions. Provider metadata or artwork discovery does not create Artist membership, rewrite local identity or authorize audio-tag edits. Config v5 defaults, ranges, enablement, strict override, source override and fallback semantics must be evaluated against the applicable documented contract and source/test evidence; do not derive new policy approval from a current implementation. |
+| `LIFE-008`, `WEB-LIFE-008`, `SAFE-001` | Windows SQLite owns designated synchronized Artist/Album/Track fields. WebGUI PostgreSQL owns its local jobs, audit, validation and coordination evidence; standalone WebGUI retains its own catalog behavior. Reconciliation, refresh, validation and artwork presentation cannot transfer protected field ownership or silently create new Windows-owned identities. See [catalog authority](catalog-authority.md). |
+
+### Album overrides and COMP presentation transfers
+
+The owner requested reversible SWAP COMP / SAVE COMP in [PR #383](https://github.com/scottia/S-P-L-I-N-E-D/pull/383). [PR #381](https://github.com/scottia/S-P-L-I-N-E-D/pull/381) addresses verified completion and override-frame priority. Apply these decisions within existing `VISUAL-001..003`, `LIFE-004..009`, `WEB-LIFE-004..009` and COMP constraints:
+
+- Ordinary Album opposing-writer provenance and COMP-track presentation transfer are distinct. Preserve Album Dark Grey override priority when applicable, independently of status dots and file-list classification.
+- SWAP previews selected verified tracks; SAVE commits the presentation transfer only against the exact verified write event and expected current revision. Reversal is report-scoped; stale or invalid selection must not publish a transfer. Preserve original writer, artwork digest, media, and catalog ownership. A new verified write supersedes the earlier transfer.
+- When all applicable COMP tracks qualify and remaining opposing overrides have been transferred, the completed COMP Album may use its configured Green frame. Pending artwork or a remaining opposing override retains its applicable presentation. Do not suppress independently applicable dots, rewrite audio metadata, or manufacture completion merely from a swap.
+- Source-level tests and approved implementation scope do not certify installed parity. Verify both transfer directions, stale revision rejection, reversal, later-write supersession and completion/override projection on the exact reviewed source, using disposable data where necessary.
 
 ## Artwork-only audio integrity — permanent owner-approved contract
 
@@ -277,6 +303,16 @@ specific exception **only after Codex asks**, identifying the current PR
 and exact action. The approval is valid **for that PR and action only**
 and expires on PR closure/merger/cancellation.
 
+**Documentation governance:** Applicable technical and operator documents
+must trace the governing operating contract, normative register, source/test
+index and validation ledger, plus relevant stable policy IDs and contracts.
+Omit self-links. Preserve the distinction between normative requirements,
+descriptive guidance and historical evidence; report conflicting statements.
+A separate, explicitly owner-authorized governance/documentation PR is required
+for substantive policy changes, and protected JSON remains independently gated.
+PR [#389](https://github.com/scottia/S-P-L-I-N-E-D/pull/389) aligned the active
+`docs/` references; a documentation alignment is not product acceptance.
+
 This process was installed on `dev` by
 [PR #217](https://github.com/scottia/S-P-L-I-N-E-D/pull/217).
 It is **not** a blanket exception for any PR or the protected JSON gate.
@@ -295,6 +331,7 @@ approve the color rules again**.
 **Implementation outstanding:** The approved rules still require
 verification of actual on-screen name classification, Album/Artist
 evidence, preferred embedded size, and effective PostgreSQL/Windows
-policy revisions. Treat all unresolved technical gaps as implementation
+policy revisions, including validated local media-state fallback, authorized
+in-memory PostgreSQL activation, and distinct COMP delivery. Treat all unresolved technical gaps as implementation
 work—not as revocation of these owner approvals. Do not silently modify
 live data or `main`.
