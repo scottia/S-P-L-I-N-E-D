@@ -191,6 +191,7 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .fallback-toolbar{display:flex;align-items:center;gap:7px;min-width:0;color:var(--cyan);font-size:14px}
 .fallback-toolbar strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fallback-toolbar button:not(.fallback-preview-radio){flex:none;min-width:98px;height:27px;border:1px solid var(--cyan);border-radius:4px;background:#102c3d;color:var(--cyan);padding:3px 8px;font-size:11px;font-weight:800;cursor:pointer}
+.fallback-toolbar :is(.fallback-launch,.fallback-swap){width:98px;white-space:nowrap}
 .fallback-toolbar .fallback-repair{border-color:var(--violet,#9b59b6)!important;color:var(--violet,#b878dc)!important;background:#291b35!important}
 .fallback-toolbar button:disabled{opacity:.45;cursor:default}
 .fallback-toolbar .fallback-preview-radio{width:19px;height:19px;flex:none;border:2px solid var(--pink);border-radius:50%;background:#000;cursor:pointer}

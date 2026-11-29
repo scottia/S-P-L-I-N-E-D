@@ -1843,7 +1843,8 @@ test("Artist COMP renders all album groups and previews only the selected curren
   const toolbar = report.children.find(item => item.className === "fallback-toolbar");
   const actions = toolbar.children.filter(item => item.tag === "button").slice(1);
   assert.deepEqual(actions.map(item => item.text), ["REPAIR COMP", "SWAP COMP", "LAUNCH COMP", "CLOSE REPORT"]);
-  assert.equal(actions[1].className, actions[2].className);
+  assert.equal(actions[1].className, "fallback-swap");
+  assert.equal(actions[2].className, "fallback-launch");
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);
   assert.ok(albumRows.every(row => row.children[0].className === "fallback-report-toggle"));
   assert.equal(albumRows[0].children[2].text, "1 track · 1 recorded, 0 need artwork");

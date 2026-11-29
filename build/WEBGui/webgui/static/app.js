@@ -1776,7 +1776,7 @@ async function probeFallbackStatuses() {
 
 function compReportSwapButton(tracks, processing) {
   const active = !!state.compSwappedTrackPaths?.size;
-  const button = node("button", "fallback-launch", "SWAP COMP");
+  const button = node("button", "fallback-swap", "SWAP COMP");
   button.type = "button";
   button.setAttribute("aria-pressed", String(active));
   button.disabled = processing || state.compBusy || state.writePending

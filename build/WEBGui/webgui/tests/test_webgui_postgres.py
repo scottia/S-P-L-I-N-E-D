@@ -6135,11 +6135,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).to_contain_text(
                         "Because the Night", timeout=15000
                     )
+                    launch = page.locator("#fallbackReport .fallback-launch")
+                    swap = page.get_by_role("button", name="SWAP COMP", exact=True)
+                    expect(swap).to_be_visible()
+                    button_style = """button => {
+                        const style = getComputedStyle(button);
+                        return [style.width, style.height, style.color, style.backgroundColor];
+                    }"""
+                    self.assertEqual(swap.evaluate(button_style), launch.evaluate(button_style))
                     with page.expect_request(
                         lambda request: request.method == "POST"
                         and request.url.endswith("/api/jobs/comp-batch")
                     ) as launch_request:
-                        page.locator("#fallbackReport .fallback-launch").click()
+                        launch.click()
                     launch_payload = launch_request.value.post_data_json
                     self.assertEqual(
                         launch_payload["artist_id"],
