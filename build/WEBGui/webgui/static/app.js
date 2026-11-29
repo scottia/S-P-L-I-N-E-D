@@ -1153,9 +1153,10 @@ function compTrackOverride(track) {
   if (event?.writer === "windows" && event.readable !== true) return null;
   return event;
 }
-function currentCompReportSwap() {
+function currentCompReportSwap(includeClosedArtistReport = false) {
   const scope = state.editorMode === "fallback" && state.album?.id ? `album:${state.album.id}`
-    : state.editorMode === "artist" && state.compReportVisible && state.artist?.id ? `artist:${state.artist.id}` : "";
+    : state.editorMode === "artist" && (state.compReportVisible || includeClosedArtistReport) && state.artist?.id
+      ? `artist:${state.artist.id}` : "";
   if (!scope) return null;
   if (state.compReportSwap?.scope !== scope) {
     const storageKey = "splined.comp-report." + encodeURIComponent(scope);
@@ -1169,15 +1170,19 @@ function currentCompReportSwap() {
   }
   return state.compReportSwap;
 }
-function verifiedCompReportOverride(track) {
-  if (track?.status !== "green" || !(track.side > 0) || track.width !== track.side || track.height !== track.side) return null;
+function verifiedCompReportOverride(track, {forAlbumFrame = false} = {}) {
+  // A saved swap already verified this write. Retain that evidence during
+  // indexed hydration while the same readable event still records completion.
+  const recorded = forAlbumFrame && track?.completed && (track.status === "checking"
+    || (track.status === "green" && !track.width && !track.height && !track.side));
+  if (!recorded && (track?.status !== "green" || !(track.side > 0) || track.width !== track.side || track.height !== track.side)) return null;
   const path = normalizedCoordinationPath(track.coordination_path);
   const event = compTrackOverride(track);
   return path && event?.writer === "windows" && event.event_id ? [path, event.event_id] : null;
 }
-function compReportTrackIsSwapped(track) {
-  const verified = verifiedCompReportOverride(track);
-  const swap = verified && currentCompReportSwap();
+function compReportTrackIsSwapped(track, {forAlbumFrame = false} = {}) {
+  const verified = verifiedCompReportOverride(track, {forAlbumFrame});
+  const swap = verified && currentCompReportSwap(forAlbumFrame);
   return !!swap && (swap.pending || swap.saved).get(verified[0]) === verified[1];
 }
 function compReportTrackIsOverridden(track) {
@@ -1247,6 +1252,12 @@ function albumCardState(album, artist) {
   const explicitReview = rawStatus === "partial";
   const fullyComplete = fallback ? album.fallback_complete === true && !compAttention
     : staticCover && !bypassed && !explicitReview && !["timeout", "error"].includes(rawStatus) && embeddedComplete;
+  // SWAP COMP changes the report's presentation. An otherwise complete
+  // COMP card can use its green frame once all of its overrides are swapped.
+  const swappedCompFrame = fullyComplete && !albumOverridden && compTrackOverridden
+    && compTracks.every(track => ["green", "checking"].includes(normalizedCompTrackStatus(track))
+      && (compTrackOverride(track)?.writer !== "windows" || compReportTrackIsSwapped(track, {forAlbumFrame: true})));
+  const frameOverridden = overridden && !swappedCompFrame;
   const incompleteEvidence = incomplete && !fullyComplete;
   const checkEmbedded = fallback ? compAttention : embeddedKnown && !embeddedComplete;
   const embeddedRetry = !fallback && processed && embeddedValidation === "retry";
@@ -1281,9 +1292,9 @@ function albumCardState(album, artist) {
   const frames = state.graphicalEnhancement.frame_styles;
   const mixedFrame = !overridden && !fullyComplete && checkEmbedded && (processed || (fallback && album.fallback_complete === true))
     ? fallback ? "green-purple" : "orange-purple" : "";
-  const frame = overridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey") : bypassed ? mediaPolicyColor("yellow") : validating ? "#55c7d8" : fullyComplete ? frames.complete.color
+  const frame = frameOverridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey") : bypassed ? mediaPolicyColor("yellow") : validating ? "#55c7d8" : fullyComplete ? frames.complete.color
     : checkEmbedded ? frames.thumbnail.color : processed ? frames.in_process.color : mediaStatusColor(status);
-  return {dots, frame, fullyComplete, checkEmbedded, embeddedPending, embeddedRetry, validating, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, incomplete: incompleteEvidence, stateKey};
+  return {dots, frame, frameOverridden, fullyComplete, checkEmbedded, embeddedPending, embeddedRetry, validating, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, incomplete: incompleteEvidence, stateKey};
 }
 function albumEmbedIsStaged(albumId) {
   const id = String(albumId || "");
@@ -1295,7 +1306,7 @@ function albumCardPresentation(cardState, stagedForEmbedding) {
     // Opposing-app authority owns the Dark Grey frame even while this client
     // has a durable staged job. The transient indicator can still expose that
     // queue state without replacing canonical frame or dot evidence.
-    mixedFrame: cardState.overridden ? ""
+    mixedFrame: cardState.frameOverridden ? ""
       : stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
   };
 }
@@ -1378,11 +1389,11 @@ function renderAlbumStatusKey(albums, artist) {
     ]],
     ["Album card frames", [
       {parts: [["Cyan", "#55c7d8"]], detail: "Validating embedded thumbnails", count: cards.filter(card => card.state.validating && !card.state.overridden).length},
-      {parts: [["Green", mediaPolicyColor("green")]], detail: "Complete at preferred thumb size", count: cards.filter(card => card.state.fullyComplete && !card.state.overridden).length},
+      {parts: [["Green", mediaPolicyColor("green")]], detail: "Complete at preferred thumb size", count: cards.filter(card => card.state.fullyComplete && !card.state.frameOverridden).length},
       {parts: [["Orange", mediaPolicyColor("orange")], ["/", mediaPolicyColor("white")], ["Purple", mediaPolicyColor("purple")]], detail: "Processed album; thumbnail check", count: cards.filter(card => card.state.mixedFrame === "orange-purple").length},
       {parts: [["Green", mediaPolicyColor("green")], ["/", mediaPolicyColor("white")], ["Purple", mediaPolicyColor("purple")]], detail: "COMP tracks done; thumbnail check", count: cards.filter(card => card.state.mixedFrame === "green-purple").length},
       {parts: [["Yellow", mediaPolicyColor("yellow")]], detail: "BYPASSED albums with custom art", count: cards.filter(card => card.state.bypassed && !card.state.overridden).length},
-      {parts: [["Dark Grey", mediaPolicyColor("dark_grey")]], detail: "Overridden by opposing application", count: cards.filter(card => card.state.overridden).length},
+      {parts: [["Dark Grey", mediaPolicyColor("dark_grey")]], detail: "Overridden by opposing application", count: cards.filter(card => card.state.frameOverridden).length},
     ]],
     ["Banners", Object.entries(state.graphicalEnhancement.banner_styles).map(([key, style]) => ({
       parts: [[style.name, style.letters]], banner: style, detail: key === "compiled" ? "Compilation album"
@@ -1637,8 +1648,7 @@ function renderHeroContents() {
     const cardState = albumCardState(album, artist); button.style.setProperty("--frame-color", cardState.frame);
     const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const cardPresentation = albumCardPresentation(cardState, stagedForEmbedding);
-    // A COMP track override owns the dark-grey frame/dot but never greys the
-    // Curated Album thumbnail. Only an opposing whole-Album write does that.
+    // Only an opposing whole-Album write greys the Curated Album thumbnail.
     button.classList.toggle("opposing-override", cardState.albumOverridden);
     const mixedFrame = cardPresentation.mixedFrame;
     button.classList.toggle("mixed-frame", !!mixedFrame);

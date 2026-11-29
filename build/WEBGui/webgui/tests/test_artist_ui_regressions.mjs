@@ -3519,6 +3519,70 @@ test("opposing Album override keeps independent card dots and suppresses stale c
   assert.deepEqual(dotColors(complete), ["#6b737b", "#32dda0"]);
 });
 
+test("Artist COMP card frames follow pending and saved swaps only for completed albums", () => {
+  const track = key => ({
+    key, coordination_path: `comp/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200,
+  });
+  const swapped = track("swapped"), otherOverride = track("other"), local = track("local");
+  const firstEvent = {writer: "windows", readable: true, event_id: "original-write"};
+  const state = {
+    editorMode: "artist", artist: {id: "aerosmith", portrait: "artist.jpg"}, compReportVisible: true,
+    compGroups: [{id: "compilation", tracks: [swapped, local]}],
+    compTrackOverrides: new Map([[swapped.coordination_path, firstEvent]]),
+    graphicalEnhancement: {frame_styles: {
+      complete: {color: "green"}, in_process: {color: "orange"}, thumbnail: {color: "purple"},
+    }},
+  };
+  const album = {id: "compilation", fallback: true, status: "processed", fallback_complete: true};
+  const stored = new Map();
+  const context = load(albumSummaryFunctions + between(appSource, "function closeArtistCompReport", "let artistCompReportCache"), {
+    state, normalizedCompTrackStatus: item => item.status,
+    localStorage: {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)},
+    renderHero() {}, renderCandidates() {}, renderReview() {}, setStatus() {},
+  });
+  const card = () => context.albumCardState(album, state.artist);
+  const grey = "#6b737b";
+  assert.equal(card().frame, grey);
+  context.toggleCompReportSwap([swapped]);
+  assert.equal(card().frame, "green");
+  assert.deepEqual(Array.from(card().dots, ([color]) => color), [grey, "#32dda0"],
+    "the frame follows the swap while the dots still reflect coordination evidence");
+  context.closeArtistCompReport();
+  assert.equal(card().frame, grey, "closing discards an unsaved frame change");
+
+  state.compReportVisible = true;
+  context.toggleCompReportSwap([swapped]);
+  state.compTrackOverrides.set(otherOverride.coordination_path, {...firstEvent, event_id: "another-track"});
+  state.compGroups[0].tracks.push(otherOverride);
+  assert.equal(card().frame, grey, "an unswapped override still owns the frame");
+  state.compGroups[0].tracks.pop();
+  local.status = "blue";
+  assert.equal(card().frame, grey, "an incomplete track blocks the green frame");
+  local.status = "green";
+  assert.equal(context.albumCardState({...album, comp_attention: true}, state.artist).frame, grey);
+  context.saveCompReportSwap();
+  context.closeArtistCompReport();
+  assert.equal(card().frame, "green", "the saved frame survives closing the report");
+
+  state.compReportSwap = null;
+  state.compGroups[0].tracks[0] = {...swapped, status: "checking", width: 0, height: 0, side: 0};
+  assert.equal(card().frame, "green", "indexed hydration can use the saved verification for the same event");
+  state.compGroups[0].tracks[0].status = "purple";
+  assert.equal(card().frame, grey, "new thumbnail validation can supersede the saved verification");
+  state.compGroups[0].tracks[0] = swapped;
+  state.compTrackOverrides.set(swapped.coordination_path, {...firstEvent, event_id: "new-write"});
+  assert.equal(card().frame, grey, "the old swap does not apply to a newer write");
+  state.compTrackOverrides.set(swapped.coordination_path, firstEvent);
+
+  state.compReportVisible = true;
+  context.toggleCompReportSwap([swapped]);
+  assert.equal(card().frame, grey);
+  context.saveCompReportSwap();
+  context.closeArtistCompReport();
+  assert.equal(card().frame, grey, "saving a reversal restores the override frame");
+});
+
 test("selected Artist status includes its track-scoped COMP report", () => {
   const state = {
     graphicalEnhancement: {frame_styles: {
@@ -3996,13 +4060,13 @@ test("only actual staged Albums receive transient presentation and opposing Dark
   state.embedQueue = [{id: "album-1", jobState: "staged"}];
   assert.equal(context.albumEmbedIsStaged("album-1"), true);
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: false, mixedFrame: ""}, true,
+    {frameOverridden: false, mixedFrame: ""}, true,
   ))), {stagedIndicator: true, mixedFrame: "orange-purple"});
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: true, mixedFrame: "orange-purple"}, true,
+    {frameOverridden: true, mixedFrame: "orange-purple"}, true,
   ))), {stagedIndicator: true, mixedFrame: ""});
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: false, mixedFrame: "green-purple"}, false,
+    {frameOverridden: false, mixedFrame: "green-purple"}, false,
   ))), {stagedIndicator: false, mixedFrame: "green-purple"});
   assert.match(operationsSource, /jobState: job\.state/);
   assert.match(appSource, /--staged-indicator-a", mediaPolicyColor\("orange"\)/);
