@@ -378,7 +378,7 @@ def current_track_rows(database) -> list[dict[str, object]]:
         rows = db.raw.execute(
             "SELECT track_identity,album_identity,album_key,track_key,"
             "relative_track_path,writer,operation,event_id,artwork_sha256,"
-            "source_completed_ms,revision,completed_at "
+            "source_completed_ms,revision,completed_at,report_swap_event_id "
             "FROM comp_track_write_coordination ORDER BY revision"
         ).fetchall()
         groups: dict[str, list[dict[str, object]]] = {}
@@ -429,8 +429,8 @@ def current_track_rows(database) -> list[dict[str, object]]:
                     "INSERT INTO comp_track_write_coordination("
                     "track_identity,album_identity,album_key,track_key,"
                     "relative_track_path,writer,operation,event_id,artwork_sha256,"
-                    "source_completed_ms,revision,completed_at,updated_at) "
-                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
+                    "source_completed_ms,revision,completed_at,report_swap_event_id,updated_at) "
+                    "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,now())",
                     (
                         identity,
                         selected["album_identity"],
@@ -444,6 +444,7 @@ def current_track_rows(database) -> list[dict[str, object]]:
                         selected["source_completed_ms"],
                         max(int(row["revision"]) for row in group),
                         selected["completed_at"],
+                        selected["report_swap_event_id"],
                     ),
                 )
             normalized.append(selected)
@@ -452,3 +453,13 @@ def current_track_rows(database) -> list[dict[str, object]]:
             if key.startswith("_stored_"):
                 row.pop(key, None)
     return sorted(normalized, key=lambda row: int(row["revision"]))
+
+
+def save_comp_report_track_swaps(database, changes):
+    from psycopg.types.json import Jsonb
+
+    with closing(database.connect()) as db, db:
+        rows = db.raw.execute(
+            "SELECT * FROM flip_comp_report_track_swaps(%s)", (Jsonb(changes),)
+        ).fetchall()
+        return [_json_row(row) for row in rows]

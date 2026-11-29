@@ -86,6 +86,7 @@ const state = {
   activeActionId: "", artistInfoExpanded: false,
   albumOverrides: new Map(), albumOverrideRevision: 0,
   compTrackOverrides: new Map(), compTrackOverrideRevision: 0,
+  compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
   indexStatus: null, indexJobId: null, indexActionPending: "",
@@ -344,6 +345,7 @@ function clearFocusCandidates() {
   state.fallbackPreviewOnly = false; state.fallbackRun = false; ++state.fallbackTrackRequest; ++state.fallbackStatusRequest;
   state.fallbackPreviewMode = false; state.fallbackReportExpanded = true; state.fallbackHelpExpanded = false;
   state.compGroups = []; state.compReportVisible = false; state.compReportLoading = false; state.compPreviewMode = false;
+  state.compReportSwap = null;
   state.compCollapsed.clear(); state.compTrack = null; state.compRunIndex = -1;
   ++state.compTrackRequest; ++state.compStatusRequest; ++state.compReportRequest;
   state.sourceDiagnostics = [];
@@ -800,7 +802,7 @@ function renderLibraryContents() {
           const row = node("button", "library-row fallback-library-track"); row.type = "button";
           row.classList.toggle("selected", state.fallbackTrack?.key === track.key);
           row.classList.add(compTrackStatusClass(track));
-          row.classList.toggle("opposing-track-override", compTrackOverride(track)?.writer === "windows");
+          row.classList.toggle("opposing-track-override", compReportTrackIsOverridden(track));
           row.append(node("span", "fallback-library-status", "●"),
             node("span", "fallback-library-file", track.file),
             node("span", "fallback-library-select", state.fallbackTrack?.key === track.key ? "●" : "○"));
@@ -1124,28 +1126,29 @@ function normalizedCoordinationPath(value) {
 }
 function applyCompTrackCoordination(rows) {
   if (!Array.isArray(rows)) return [];
-  const next = new Map(rows.map(row => [normalizedCoordinationPath(row.relative_track_path), row]));
+  const next = new Map(rows.map(row => {
+    const path = normalizedCoordinationPath(row.relative_track_path);
+    const prior = state.compTrackOverrides.get(path);
+    return [path, Number(prior?.revision || 0) > Number(row.revision || 0) ? prior : row];
+  }));
   const changed = new Set([...next].filter(([key, row]) => {
     const prior = state.compTrackOverrides.get(key);
     return !prior || prior.event_id !== row.event_id || prior.writer !== row.writer
+      || prior.readable !== row.readable
       || Number(prior.revision || 0) !== Number(row.revision || 0);
   }).map(([key]) => key));
   for (const key of state.compTrackOverrides.keys()) if (!next.has(key)) changed.add(key);
+  const priorByPath = state.compTrackOverrides;
   state.compTrackOverrides = next;
-  for (const group of state.compGroups) for (const track of group.tracks || []) {
-    const event = next.get(normalizedCoordinationPath(track.coordination_path));
-    if (event?.writer === "windows" && event.readable === true) {
-      track.completed = true;
-      track.status = "green";
-    }
-  }
-  for (const track of state.fallbackTracks) {
-    const event = next.get(normalizedCoordinationPath(track.coordination_path));
-    if (event?.writer === "windows" && event.readable === true) {
-      track.completed = true;
-      track.status = "green";
-    }
-  }
+  const refresh = track => {
+    const path = normalizedCoordinationPath(track.coordination_path);
+    const event = next.get(path);
+    if (changed.has(path) && event?.writer === "windows" && event.readable === true
+      && (priorByPath.get(path)?.event_id !== event.event_id || priorByPath.get(path)?.readable !== true))
+      Object.assign(track, {completed: true, status: "green", width: 0, height: 0, side: 0});
+  };
+  for (const group of state.compGroups) for (const track of group.tracks || []) refresh(track);
+  for (const track of state.fallbackTracks) refresh(track);
   state.compTrackOverrideRevision = Math.max(0, ...rows.map(row => Number(row.revision || 0)));
   return [...changed];
 }
@@ -1156,16 +1159,126 @@ function compTrackOverride(track) {
   if (event?.writer === "windows" && event.readable !== true) return null;
   return event;
 }
+function compTrackPresentationWriter(event) {
+  if (event?.report_swap_event_id && event.report_swap_event_id === event.event_id)
+    return event.writer === "windows" ? "webgui" : "windows";
+  return event?.writer;
+}
+function currentCompReportSwap(includeClosedArtistReport = false) {
+  const scope = state.editorMode === "fallback" && state.album?.id ? `album:${state.album.id}`
+    : state.editorMode === "artist" && (state.compReportVisible || includeClosedArtistReport) && state.artist?.id
+      ? `artist:${state.artist.id}` : "";
+  if (!scope) return null;
+  if (state.compReportSwap?.scope !== scope) {
+    const storageKey = "splined.comp-report." + encodeURIComponent(scope);
+    let saved = new Map();
+    try {
+      const entries = JSON.parse(localStorage.getItem(storageKey) || "[]");
+      saved = new Map(entries.filter(pair => Array.isArray(pair) && pair.length === 2
+        && pair.every(value => typeof value === "string" && value.length > 0)));
+    } catch { /* An unavailable browser store can still use a temporary swap. */ }
+    state.compReportSwap = {scope, storageKey, saved, pending: null};
+  }
+  return state.compReportSwap;
+}
+function verifiedCompReportOverride(track, {forAlbumFrame = false} = {}) {
+  // A saved swap already verified this write. Retain that evidence during
+  // indexed hydration while the same readable event still records completion.
+  const recorded = forAlbumFrame && track?.completed && (track.status === "checking"
+    || (track.status === "green" && !track.width && !track.height && !track.side));
+  if (!recorded && (track?.status !== "green" || !(track.side > 0) || track.width !== track.side || track.height !== track.side)) return null;
+  const path = normalizedCoordinationPath(track.coordination_path);
+  const event = compTrackOverride(track);
+  return path && event?.event_id && (event.writer === "windows" || "report_swap_event_id" in event)
+    ? [path, event.event_id, event] : null;
+}
+function compReportTrackIsSwapped(track, {forAlbumFrame = false} = {}) {
+  const verified = verifiedCompReportOverride(track, {forAlbumFrame});
+  const swap = verified && currentCompReportSwap(forAlbumFrame);
+  if (!verified) return false;
+  const [path, id, event] = verified;
+  if ("report_swap_event_id" in event) {
+    const change = swap?.changes?.get(path);
+    if (change?.event_id === id && change.revision === event.revision) return change.toWebgui;
+    return compTrackPresentationWriter(event) === "webgui" && (event.writer === "windows" || swap?.saved.get(path) === id);
+  }
+  return !!swap && (swap.pending || swap.saved).get(verified[0]) === verified[1];
+}
+function compReportTrackIsOverridden(track) {
+  const event = typeof compTrackOverride === "function" && compTrackOverride(track);
+  if (event && "report_swap_event_id" in event) {
+    const change = currentCompReportSwap()?.changes?.get(normalizedCoordinationPath(track.coordination_path));
+    if (change?.event_id === event.event_id && change.revision === event.revision) return !change.toWebgui;
+  }
+  return compTrackPresentationWriter(event) === "windows" && !compReportTrackIsSwapped(track);
+}
+function compReportSwapChanges(tracks, swap) {
+  const changes = new Map(), reversal = new Map();
+  const albums = new Map((state.compGroups || []).flatMap(group => group.tracks.map(track => [track.key, group.id])));
+  for (const track of tracks) {
+    const verified = verifiedCompReportOverride(track);
+    if (!verified) continue;
+    const [path, eventId, event] = verified;
+    if (!("report_swap_event_id" in event)) continue;
+    const toWebgui = compTrackPresentationWriter(event) === "windows";
+    const payload = {event_id: eventId, revision: event.revision, track_key: track.key,
+      album_id: state.editorMode === "fallback" ? state.album.id : albums.get(track.key), toWebgui};
+    if (toWebgui) changes.set(path, payload);
+    else if (swap.saved.get(path) === eventId) reversal.set(path, payload);
+  }
+  return reversal.size ? reversal : changes;
+}
+function toggleCompReportSwap(tracks) {
+  const swap = currentCompReportSwap();
+  if (!swap) return;
+  if (swap.pending) {
+    swap.pending = null;
+    swap.changes = null;
+    return;
+  }
+  const changes = compReportSwapChanges(tracks, swap);
+  if (changes.size) {
+    swap.changes = changes;
+    swap.pending = new Map([...changes].filter(([, change]) => change.toWebgui)
+      .map(([path, change]) => [path, change.event_id]));
+    return;
+  }
+  const verified = tracks.map(verifiedCompReportOverride).filter(identity => identity && !("report_swap_event_id" in identity[2]));
+  const additions = verified.filter(([path, event]) => swap.saved.get(path) !== event);
+  if (additions.length) swap.pending = new Map([...swap.saved, ...additions]);
+  else if (verified.length) swap.pending = new Map();
+}
+function saveCompReportSwap() {
+  const swap = currentCompReportSwap();
+  if (!swap?.pending) return;
+  if (swap.changes?.size) {
+    const tracks = [...swap.changes.values()].map(({toWebgui, ...change}) => change);
+    return post("/api/coordination/comp-report-swap", {tracks}).then(rows => {
+      const combined = new Map(state.compTrackOverrides);
+      for (const row of rows) combined.set(normalizedCoordinationPath(row.relative_track_path), row);
+      applyCompTrackCoordination([...combined.values()]);
+      swap.saved = swap.pending;
+      swap.pending = null;
+      swap.changes = null;
+      try { localStorage.setItem(swap.storageKey, JSON.stringify([...swap.saved])); }
+      catch { /* The shared transfer is already committed. */ }
+    });
+  }
+  localStorage.setItem(swap.storageKey, JSON.stringify([...swap.pending]));
+  swap.saved = swap.pending;
+  swap.pending = null;
+}
 function albumCardState(album, artist) {
   const rawStatus = String(album.status || "unprocessed").toLowerCase();
   const status = rawMediaStatusKey(album);
   const fallback = Boolean(album.fallback || album.library_group === "fallback");
   const albumOverridden = !fallback && albumOverride(album)?.writer === "windows";
-  const compTracks = fallback
+  const compTracks = fallback && state.editorMode === "fallback" && state.album && state.album.id === album.id
+    ? state.fallbackTracks || [] : fallback
     ? ((state.compGroups || []).find(group => group.id === album.id)?.tracks
       || (state.compAlbums || []).find(group => group.id === album.id)?.tracks || [])
     : [];
-  const compTrackOverridden = compTracks.some(track => compTrackOverride(track)?.writer === "windows");
+  const compTrackOverridden = compTracks.some(track => compTrackPresentationWriter(compTrackOverride(track)) === "windows");
   const overridden = albumOverridden || compTrackOverridden;
   // A cover.webp may be previewed but cannot satisfy a static cover.*.
   // The catalog sends this evidence separately from the preview URL.
@@ -1201,6 +1314,14 @@ function albumCardState(album, artist) {
   const explicitReview = rawStatus === "partial";
   const fullyComplete = fallback ? album.fallback_complete === true && !compAttention
     : staticCover && !bypassed && !explicitReview && !["timeout", "error"].includes(rawStatus) && embeddedComplete;
+  // SWAP COMP changes the report's presentation. An otherwise complete
+  // COMP card can use its green frame once all of its overrides are swapped.
+  const swappedCompFrame = fullyComplete && !albumOverridden && compTrackOverridden
+    && compTracks.every(track => ["green", "checking"].includes(normalizedCompTrackStatus(track))
+      && (compTrackPresentationWriter(compTrackOverride(track)) !== "windows" || compReportTrackIsSwapped(track, {forAlbumFrame: true})));
+  const reversingCompFrame = compTracks.some(track => compTrackPresentationWriter(compTrackOverride(track)) === "webgui"
+    && compReportTrackIsOverridden(track));
+  const frameOverridden = (overridden && !swappedCompFrame) || reversingCompFrame;
   const incompleteEvidence = incomplete && !fullyComplete;
   const checkEmbedded = fallback ? compAttention : embeddedKnown && !embeddedComplete;
   const embeddedRetry = !fallback && processed && embeddedValidation === "retry";
@@ -1235,9 +1356,9 @@ function albumCardState(album, artist) {
   const frames = state.graphicalEnhancement.frame_styles;
   const mixedFrame = !overridden && !fullyComplete && checkEmbedded && (processed || (fallback && album.fallback_complete === true))
     ? fallback ? "green-purple" : "orange-purple" : "";
-  const frame = overridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey") : bypassed ? mediaPolicyColor("yellow") : validating ? "#55c7d8" : fullyComplete ? frames.complete.color
+  const frame = frameOverridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey") : bypassed ? mediaPolicyColor("yellow") : validating ? "#55c7d8" : fullyComplete ? frames.complete.color
     : checkEmbedded ? frames.thumbnail.color : processed ? frames.in_process.color : mediaStatusColor(status);
-  return {dots, frame, fullyComplete, checkEmbedded, embeddedPending, embeddedRetry, validating, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, incomplete: incompleteEvidence, stateKey};
+  return {dots, frame, frameOverridden, fullyComplete, checkEmbedded, embeddedPending, embeddedRetry, validating, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, incomplete: incompleteEvidence, stateKey};
 }
 function albumEmbedIsStaged(albumId) {
   const id = String(albumId || "");
@@ -1249,7 +1370,7 @@ function albumCardPresentation(cardState, stagedForEmbedding) {
     // Opposing-app authority owns the Dark Grey frame even while this client
     // has a durable staged job. The transient indicator can still expose that
     // queue state without replacing canonical frame or dot evidence.
-    mixedFrame: cardState.overridden ? ""
+    mixedFrame: cardState.frameOverridden ? ""
       : stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
   };
 }
@@ -1332,11 +1453,11 @@ function renderAlbumStatusKey(albums, artist) {
     ]],
     ["Album card frames", [
       {parts: [["Cyan", "#55c7d8"]], detail: "Validating embedded thumbnails", count: cards.filter(card => card.state.validating && !card.state.overridden).length},
-      {parts: [["Green", mediaPolicyColor("green")]], detail: "Complete at preferred thumb size", count: cards.filter(card => card.state.fullyComplete && !card.state.overridden).length},
+      {parts: [["Green", mediaPolicyColor("green")]], detail: "Complete at preferred thumb size", count: cards.filter(card => card.state.fullyComplete && !card.state.frameOverridden).length},
       {parts: [["Orange", mediaPolicyColor("orange")], ["/", mediaPolicyColor("white")], ["Purple", mediaPolicyColor("purple")]], detail: "Processed album; thumbnail check", count: cards.filter(card => card.state.mixedFrame === "orange-purple").length},
       {parts: [["Green", mediaPolicyColor("green")], ["/", mediaPolicyColor("white")], ["Purple", mediaPolicyColor("purple")]], detail: "COMP tracks done; thumbnail check", count: cards.filter(card => card.state.mixedFrame === "green-purple").length},
       {parts: [["Yellow", mediaPolicyColor("yellow")]], detail: "BYPASSED albums with custom art", count: cards.filter(card => card.state.bypassed && !card.state.overridden).length},
-      {parts: [["Dark Grey", mediaPolicyColor("dark_grey")]], detail: "Overridden by opposing application", count: cards.filter(card => card.state.overridden).length},
+      {parts: [["Dark Grey", mediaPolicyColor("dark_grey")]], detail: "Overridden by opposing application", count: cards.filter(card => card.state.frameOverridden).length},
     ]],
     ["Banners", Object.entries(state.graphicalEnhancement.banner_styles).map(([key, style]) => ({
       parts: [[style.name, style.letters]], banner: style, detail: key === "compiled" ? "Compilation album"
@@ -1591,8 +1712,7 @@ function renderHeroContents() {
     const cardState = albumCardState(album, artist); button.style.setProperty("--frame-color", cardState.frame);
     const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const cardPresentation = albumCardPresentation(cardState, stagedForEmbedding);
-    // A COMP track override owns the dark-grey frame/dot but never greys the
-    // Curated Album thumbnail. Only an opposing whole-Album write does that.
+    // Only an opposing whole-Album write greys the Curated Album thumbnail.
     button.classList.toggle("opposing-override", cardState.albumOverridden);
     const mixedFrame = cardPresentation.mixedFrame;
     button.classList.toggle("mixed-frame", !!mixedFrame);
@@ -1627,14 +1747,15 @@ function renderFallbackOverview() {
   const album = state.album, track = state.fallbackTrack;
   clear($("topGenres"));
   const total = state.fallbackTracks.length;
-  const green = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "green").length;
+  const green = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "green"
+    && !compReportTrackIsOverridden(item)).length;
   const purple = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "purple").length;
   const blue = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "blue").length;
   const checking = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "checking").length;
   const checkErrors = state.fallbackTracks.filter(item => normalizedCompTrackStatus(item) === "check-error").length;
   const complete = state.fallbackTracks.filter(item => item.completed).length;
   const pending = blue;
-  const reprocessable = state.fallbackTracks.filter(compTrackIsReprocessable).length;
+  const reprocessable = state.fallbackTracks.some(compTrackIsReprocessable);
   const hero = $("hero");
   hero.classList.remove("album-overview");
   hero.classList.add("fallback-overview");
@@ -1662,12 +1783,19 @@ function renderFallbackOverview() {
   $("albumStatusHelp").hidden = false;
   document.querySelector(".overview-actions").hidden = true;
   document.querySelector(".meta-heading").textContent = "Albums";
-  renderAlbumCountSummary([{...album, fallback_complete: !pending,
-    status: pending ? "incomplete" : "processed"}], state.artist);
+  const reportAlbum = {...album, fallback: true, fallback_complete: total > 0 && complete === total && !pending,
+    comp_attention: purple > 0 || checkErrors > 0, status: pending ? "incomplete" : "processed"};
+  renderAlbumCountSummary([reportAlbum], state.artist);
   const grid = $("albumGrid"); clear(grid);
   if (album) {
     const card = node("div", "album-card windows-card fallback-album-card");
-    card.style.setProperty("--frame-color", state.graphicalEnhancement.frame_styles.thumbnail.color);
+    const cardState = albumCardState(reportAlbum, state.artist);
+    card.style.setProperty("--frame-color", cardState.frame);
+    if (cardState.mixedFrame) {
+      card.classList.add("mixed-frame");
+      card.style.setProperty("--mixed-frame-a", mediaPolicyColor("green"));
+      card.style.setProperty("--mixed-frame-b", mediaPolicyColor("purple"));
+    }
     const cover = node("span", "album-card-picture");
     cover.append(albumArtworkNode(album, "", album.name + " album card cover", "album-placeholder", true));
     const body = node("span", "album-card-body");
@@ -1676,7 +1804,7 @@ function renderFallbackOverview() {
     banner.style.setProperty("--banner-bg", compiled.background); banner.style.setProperty("--banner-ink", compiled.letters); banner.style.borderColor = compiled.frame;
     card.append(banner, body); grid.append(card);
   }
-  renderAlbumStatusKey(album ? [album] : [], state.artist);
+  renderAlbumStatusKey([reportAlbum], state.artist);
   const report = $("fallbackReport"); clear(report); report.hidden = false;
   const toolbar = node("div", "fallback-toolbar");
   const preview = node("button", "fallback-preview-radio" + (state.fallbackPreviewMode ? " active" : ""));
@@ -1694,8 +1822,9 @@ function renderFallbackOverview() {
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
   launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review every blue or Windows-overridden track in this fallback album";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
-  toolbar.append(preview, heading, repair, launch); report.append(toolbar);
-  const overridden = state.fallbackTracks.filter(item => compTrackOverride(item)?.writer === "windows").length;
+  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+    compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
+  const overridden = state.fallbackTracks.filter(compReportTrackIsOverridden).length;
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
@@ -1715,7 +1844,7 @@ function renderFallbackOverview() {
   report.append(albumRow);
   if (state.fallbackReportExpanded) for (const item of state.fallbackTracks) {
     const row = node("button", "fallback-track" + (track?.key === item.key ? " selected" : ""));
-    row.classList.toggle("opposing-track-override", compTrackOverride(item)?.writer === "windows");
+    row.classList.toggle("opposing-track-override", compReportTrackIsOverridden(item));
     row.type = "button";
     const processing = state.launchActive && state.activeCompLaunch === compLaunchIdentity("", album?.id, item.key);
     row.disabled = processing;
@@ -1754,6 +1883,48 @@ async function probeFallbackStatuses() {
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${targets.length - failures} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
 }
 
+function compReportSaveControl(repair, processing) {
+  if (!currentCompReportSwap()?.pending) return repair;
+  const save = node("button", "fallback-save", "SAVE COMP");
+  save.type = "button";
+  save.disabled = processing || state.compBusy || state.writePending;
+  save.title = "Save the COMP status change for both clients";
+  save.addEventListener("click", async () => {
+    if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
+    state.compBusy = true;
+    renderHero();
+    try { await saveCompReportSwap(); setStatus("COMP report saved"); }
+    catch (error) { setStatus(error.message || "Unable to save this COMP report", "error"); }
+    finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); }
+  });
+  return save;
+}
+
+function compReportSwapButton(tracks, processing) {
+  const swap = currentCompReportSwap();
+  const editing = !!swap?.pending;
+  const active = tracks.some(compReportTrackIsSwapped);
+  const button = node("button", "fallback-swap", "SWAP COMP");
+  button.type = "button";
+  button.setAttribute("aria-pressed", String(active));
+  button.disabled = processing || state.compBusy || state.writePending
+    || (!editing && (!swap || (!compReportSwapChanges(tracks, swap).size
+      && !tracks.some(track => {
+        const verified = verifiedCompReportOverride(track);
+        return verified && !("report_swap_event_id" in verified[2]);
+      }))));
+  button.title = editing ? "Undo the unsaved COMP swap"
+    : "Swap verified COMP overrides between complete and overridden";
+  button.addEventListener("click", () => {
+    if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
+    toggleCompReportSwap(tracks);
+    renderHero(); renderCandidates();
+    if (currentCompReportSwap()?.pending) setStatus("COMP status changed · use SAVE COMP to keep it");
+    else setStatus("COMP swap undone");
+  });
+  return button;
+}
+
 function renderArtistCompReport() {
   const report = $("fallbackReport");
   if (state.editorMode !== "artist" || !state.compReportVisible || !state.compGroups.length) {
@@ -1761,11 +1932,12 @@ function renderArtistCompReport() {
   }
   clear(report); report.hidden = false;
   const tracks = state.compGroups.flatMap(group => group.tracks.map(track => ({...track, albumId: group.id})));
-  const green = tracks.filter(track => normalizedCompTrackStatus(track) === "green").length;
+  const green = tracks.filter(track => normalizedCompTrackStatus(track) === "green"
+    && !compReportTrackIsOverridden(track)).length;
   const purple = tracks.filter(track => normalizedCompTrackStatus(track) === "purple").length;
   const blue = tracks.filter(track => normalizedCompTrackStatus(track) === "blue").length;
-  const overridden = tracks.filter(track => compTrackOverride(track)?.writer === "windows").length;
-  const reprocessable = tracks.filter(compTrackIsReprocessable).length;
+  const overridden = tracks.filter(compReportTrackIsOverridden).length;
+  const reprocessable = tracks.some(compTrackIsReprocessable);
   const checking = tracks.filter(track => normalizedCompTrackStatus(track) === "checking").length;
   const checkErrors = tracks.filter(track => normalizedCompTrackStatus(track) === "check-error").length;
   const toolbar = node("div", "fallback-toolbar");
@@ -1786,7 +1958,8 @@ function renderArtistCompReport() {
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
   close.addEventListener("click", closeArtistCompReport);
-  toolbar.append(preview, heading, repair, launch, close); report.append(toolbar);
+  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+    compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
@@ -1819,7 +1992,7 @@ function renderArtistCompReport() {
       const processing = state.launchActive && state.activeCompLaunch === compLaunchIdentity(state.artist?.id, group.id, track.key);
       row.disabled = processing;
       if (processing) row.title = "This COMP track is already processing";
-      row.classList.toggle("opposing-track-override", compTrackOverride(track)?.writer === "windows");
+      row.classList.toggle("opposing-track-override", compReportTrackIsOverridden(track));
       row.classList.add(compTrackStatusClass(track));
       if (normalizedCompTrackStatus(track) === "check-error") row.title = track.checkError || "Thumbnail validation could not be completed; reopen the report to retry";
       row.append(node("span", "fallback-track-spacer"), node("span", "fallback-track-file", track.file),
@@ -1838,6 +2011,7 @@ function closeArtistCompReport() {
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
   state.compReportLoading = false; state.compReportVisible = false; state.compTrack = null;
+  state.compReportSwap = null;
   state.upscalePreview = null; state.candidates = state.artist?.local_candidates || [];
   renderHero(); renderCandidates(); renderReview();
   setStatus("COMP report closed");
@@ -1891,6 +2065,7 @@ async function openArtistCompReport(albumId = "") {
   if (!state.artist) { setStatus("Choose an Artist before opening COMP Report", "error"); return; }
   if (state.compReportLoading) return;
   const request = ++state.compReportRequest, artistId = state.artist.id;
+  if (!state.compReportVisible) state.compReportSwap = null;
   ++state.compStatusRequest; ++state.compTrackRequest;
   state.compReportLoading = true; state.compTrack = null;
   $("compReportButton").disabled = true;
@@ -2745,14 +2920,14 @@ function renderReview() {
   // metadata, embedded ribbon, and the separate red override notice.
   $("writeNotice").hidden = true;
   $("writeNotice").textContent = "";
-  const override = state.editorMode === "artist" && state.compReportVisible && state.compTrack
-    ? compTrackOverride(state.compTrack)
+  const compTrack = state.editorMode === "artist" && state.compReportVisible && state.compTrack
+    ? state.compTrack
     : state.editorMode === "fallback" && state.fallbackTrack
-      ? compTrackOverride(state.fallbackTrack)
-      : albumOverride(state.album);
+      ? state.fallbackTrack : null;
+  const overriding = compTrack ? compReportTrackIsOverridden(compTrack) : albumOverride(state.album)?.writer === "windows";
   const overrideNotice = $("overrideNotice");
-  overrideNotice.hidden = override?.writer !== "windows";
-  overrideNotice.textContent = override?.writer === "windows" ? "Windows override" : "";
+  overrideNotice.hidden = !overriding;
+  overrideNotice.textContent = overriding ? "Windows override" : "";
   $("reviewChoice").hidden = state.editorMode !== "artist" || !(state.selectedPortrait || state.selectedBanner);
   $("useArtist").classList.toggle("active", !state.radioBanner || state.radioArtist);
   $("useBanner").classList.toggle("active", state.radioBanner);

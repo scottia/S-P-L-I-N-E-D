@@ -737,7 +737,8 @@ const launchArtistFunction = between(
   "async function launchArtist",
   "async function enqueueComp",
 );
-const launchCompFunctions = between(
+const compSwapFunctions = between(appSource, "function compTrackPresentationWriter", "function albumCardState");
+const launchCompFunctions = compSwapFunctions + between(
   operationsSource,
   "async function enqueueComp",
   "async function stageAlbum",
@@ -920,7 +921,7 @@ const artistCompReportFunction = compReportOrderFunction + "\n" + between(
 );
 const renderArtistCompReportFunction = compTrackStatusFunction + "\n" + between(
   appSource,
-  "function renderArtistCompReport",
+  "function compReportSaveControl",
   "function closeArtistCompReport",
 );
 const repairArtistCompFunction = between(
@@ -1349,6 +1350,135 @@ test("explicit blue, purple, and green tracks launch through both COMP controls 
       {album_id: "comp-1", track_keys: [selected.key]},
     ]);
   }
+});
+
+test("SWAP COMP excludes exactly the verified overrides captured in this report", () => {
+  const done = (key, extra = {}) => ({
+    key, coordination_path: `album/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200, ...extra,
+  });
+  const event = track => ({writer: "windows", readable: true, event_id: track.key, relative_track_path: track.coordination_path});
+  const first = done("first"), later = done("later");
+  const purple = done("wrong-size", {status: "purple", width: 900, height: 900});
+  const pending = done("pending", {status: "blue", completed: false});
+  const local = done("local");
+  const state = {
+    editorMode: "artist", compReportVisible: true, artist: {id: "artist-1"},
+    compTrackOverrides: new Map([[first.coordination_path, event(first)]]),
+    compGroups: [{id: "comp-1", tracks: [first]}], fallbackTracks: [first],
+  };
+  const context = load(coordinationFunctions + launchCompFunctions, {state});
+
+  context.toggleCompReportSwap([first]);
+  assert.equal(context.compReportTrackIsOverridden(first), false);
+  assert.equal(context.artistCompLaunchGroups().length, 0);
+  assert.equal(context.fallbackCompLaunchTargets().length, 0);
+
+  state.compTrackOverrides.set(later.coordination_path, event(later));
+  state.compTrackOverrides.set(purple.coordination_path, event(purple));
+  const tracks = [first, later, purple, pending, local];
+  state.compGroups[0].tracks = state.fallbackTracks = tracks;
+  assert.equal(context.compReportTrackIsOverridden(later), true);
+  assert.deepEqual(Array.from(context.artistCompLaunchGroups()[0].keys), ["later", "wrong-size", "pending"]);
+  assert.deepEqual(Array.from(context.fallbackCompLaunchTargets(), track => track.key), ["later", "wrong-size", "pending"]);
+
+  context.toggleCompReportSwap(tracks);
+  assert.equal(context.compReportTrackIsOverridden(first), true);
+  assert.equal(context.compReportTrackIsOverridden(later), true);
+  assert.equal(state.compTrackOverrides.size, 3);
+  assert.equal(first.status, "green");
+  assert.equal(purple.status, "purple");
+
+  context.toggleCompReportSwap(tracks);
+  assert.deepEqual([...state.compReportSwap.pending.keys()], [first.coordination_path, later.coordination_path]);
+  assert.deepEqual(Array.from(context.fallbackCompLaunchTargets(), track => track.key), ["wrong-size", "pending"]);
+});
+
+test("SAVE COMP keeps the last saved selection per report and verified write", () => {
+  const path = "comp/track.mp3";
+  const track = {key: "track", coordination_path: path, status: "green", width: 1200, height: 1200, side: 1200};
+  const event = {writer: "windows", readable: true, event_id: "original-write"};
+  const state = {
+    editorMode: "artist", artist: {id: "artist-1"}, compReportVisible: true,
+    compGroups: [{id: "comp-1", tracks: [track]}], compTrackOverrides: new Map([[path, event]]),
+    album: {id: "comp-1"}, fallbackTracks: [track],
+  };
+  const persisted = new Map();
+  const localStorage = {getItem: key => persisted.get(key), setItem: (key, value) => persisted.set(key, value)};
+  const context = load(coordinationFunctions + launchCompFunctions, {state, localStorage});
+
+  context.toggleCompReportSwap([track]);
+  state.compReportSwap = null;
+  assert.equal(context.compReportTrackIsOverridden(track), true, "closing discards an unsaved swap");
+
+  context.toggleCompReportSwap([track]);
+  const originalWrite = localStorage.setItem;
+  localStorage.setItem = () => { throw new Error("storage denied"); };
+  assert.throws(() => context.saveCompReportSwap(), /storage denied/);
+  assert.equal(persisted.size, 0);
+  assert.equal(context.compReportTrackIsSwapped(track), true, "a failed save leaves changes available for retry");
+  localStorage.setItem = originalWrite;
+  context.saveCompReportSwap();
+  state.compReportSwap = null;
+  assert.equal(context.artistCompLaunchGroups().length, 0);
+
+  state.editorMode = "fallback";
+  assert.equal(context.fallbackCompLaunchTargets().length, 1, "another report keeps its own selection");
+  state.editorMode = "artist";
+  assert.equal(context.compReportTrackIsSwapped(track), true);
+  state.compTrackOverrides.set(path, {...event, event_id: "new-write"});
+  assert.equal(context.compReportTrackIsOverridden(track), true, "a newer write requires a new swap");
+  state.compTrackOverrides.set(path, event);
+
+  context.toggleCompReportSwap([track]);
+  assert.equal(context.compReportTrackIsOverridden(track), true);
+  context.saveCompReportSwap();
+  state.compReportSwap = null;
+  assert.equal(context.artistCompLaunchGroups().length, 1, "saved restoration survives reopening");
+});
+
+test("SAVE COMP transfers presentation in both directions and reverses only the saved tracks", async () => {
+  const track = key => ({key, coordination_path: `comp/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200});
+  const received = track("received"), written = track("written");
+  const event = (item, writer, revision) => ({writer, revision, event_id: item.key, readable: true,
+    relative_track_path: item.coordination_path, report_swap_event_id: null});
+  const windows = event(received, "windows", 1), webgui = event(written, "webgui", 2);
+  const stored = new Map(), requests = [];
+  const state = {
+    editorMode: "artist", artist: {id: "artist"}, compReportVisible: true,
+    compGroups: [{id: "album", tracks: [received, written]}], fallbackTracks: [],
+    compTrackOverrides: new Map([[received.coordination_path, windows], [written.coordination_path, webgui]]),
+  };
+  const context = load(coordinationFunctions, {
+    state, localStorage: {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)},
+    post: async (path, {tracks}) => {
+      requests.push([path, Array.from(tracks, change => ({...change}))]);
+      const row = state.compTrackOverrides.get(received.coordination_path);
+      return [{...row, revision: row.revision + 2, report_swap_event_id: row.report_swap_event_id ? null : row.event_id}];
+    },
+  });
+  context.toggleCompReportSwap([received, written]);
+  assert.equal(context.compReportTrackIsOverridden(received), false);
+  assert.equal(state.compTrackOverrides.get(received.coordination_path).report_swap_event_id, null);
+  await context.saveCompReportSwap();
+  assert.deepEqual(requests[0], ["/api/coordination/comp-report-swap", [
+    {album_id: "album", track_key: "received", event_id: "received", revision: 1},
+  ]]);
+  state.compReportSwap = null;
+  const saved = state.compTrackOverrides.get(received.coordination_path);
+  assert.equal(saved.writer, "windows");
+  assert.equal(context.compTrackPresentationWriter(saved), "webgui");
+  assert.equal(context.compReportTrackIsOverridden(received), false);
+
+  context.applyCompTrackCoordination([windows, {...webgui, revision: 4, report_swap_event_id: webgui.event_id}]);
+  assert.equal(context.compReportTrackIsOverridden(written), true, "a Windows save turns WebGUI's original write grey");
+  assert.equal(context.compReportTrackIsOverridden(received), false, "older polls cannot roll back a saved transfer");
+  context.toggleCompReportSwap([received, written]);
+  assert.equal(context.compReportTrackIsOverridden(received), true);
+  await context.saveCompReportSwap();
+  assert.deepEqual(requests[1][1].map(change => change.event_id), ["received"], "a reversal leaves newer overrides alone");
+  assert.equal(context.compReportTrackIsOverridden(written), true);
 });
 
 test("both Artist COMP launch controls route through the scoped COMP action", async () => {
@@ -1787,6 +1917,7 @@ test("Artist COMP renders all album groups and previews only the selected curren
     image: (src, className, alt) => ({tag: "img", src, className, alt}),
     compTrackIsReprocessable: track => ["blue", "purple", "green"].includes(track?.status),
     setStatus() {}, runAction() {}, repairArtistComp() {}, launchArtistComp() {},
+    activeLaunchJobs: () => [], renderHero: () => context.renderArtistCompReport(), renderCandidates() {},
     closeArtistCompReport() {}, selectArtistCompTrack() {},
   });
 
@@ -1796,6 +1927,11 @@ test("Artist COMP renders all album groups and previews only the selected curren
   const trackRows = report.children.filter(item => item.className.startsWith("fallback-track"));
   const previews = trackRows.flatMap(row => row.children.filter(item => item.tag === "img"));
   const counts = report.children.find(item => item.className.includes("comp-report-counts"));
+  const toolbar = report.children.find(item => item.className === "fallback-toolbar");
+  const actions = toolbar.children.filter(item => item.tag === "button").slice(1);
+  assert.deepEqual(actions.map(item => item.text), ["REPAIR COMP", "SWAP COMP", "LAUNCH COMP", "CLOSE REPORT"]);
+  assert.equal(actions[1].className, "fallback-swap");
+  assert.equal(actions[2].className, "fallback-launch");
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);
   assert.ok(albumRows.every(row => row.children[0].className === "fallback-report-toggle"));
   assert.equal(albumRows[0].children[2].text, "1 track · 1 recorded, 0 need artwork");
@@ -1810,6 +1946,24 @@ test("Artist COMP renders all album groups and previews only the selected curren
     .filter(item => item.className.startsWith("fallback-track"))
     .flatMap(row => row.children.filter(item => item.tag === "img"));
   assert.equal(previewsWhenOff.length, 0);
+
+  const verified = state.compGroups[0].tracks[0];
+  Object.assign(verified, {coordination_path: "comp/one.flac", width: 1200, height: 1200, side: 1200});
+  state.compTrackOverrides.set(verified.coordination_path, {writer: "windows", readable: true, event_id: "verified-write"});
+  const swap = () => report.children.find(row => row.className === "fallback-toolbar")
+    .children.find(button => button.text === "SWAP COMP");
+  const displayed = () => report.children.find(row => row.className.startsWith("fallback-track"));
+  context.renderArtistCompReport();
+  assert.ok(displayed().classList.values.includes("opposing-track-override"));
+  swap().listeners.click();
+  assert.ok(displayed().classList.values.includes("complete"));
+  assert.ok(!displayed().classList.values.includes("opposing-track-override"));
+  assert.equal(report.children[0].children[2].text, "SAVE COMP");
+  assert.equal(report.children.find(item => item.className.includes("comp-report-counts"))
+    .children.find(item => item.className === "comp-count-green").text, "3 green");
+  swap().listeners.click();
+  assert.ok(displayed().classList.values.includes("opposing-track-override"));
+  assert.equal(report.children[0].children[2].text, "REPAIR COMP");
 });
 
 test("Artist COMP groups use the native descending fallback order", async () => {
@@ -3409,6 +3563,70 @@ test("opposing Album override keeps independent card dots and suppresses stale c
   assert.deepEqual(dotColors(complete), ["#6b737b", "#32dda0"]);
 });
 
+test("Artist COMP card frames follow pending and saved swaps only for completed albums", () => {
+  const track = key => ({
+    key, coordination_path: `comp/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200,
+  });
+  const swapped = track("swapped"), otherOverride = track("other"), local = track("local");
+  const firstEvent = {writer: "windows", readable: true, event_id: "original-write"};
+  const state = {
+    editorMode: "artist", artist: {id: "aerosmith", portrait: "artist.jpg"}, compReportVisible: true,
+    compGroups: [{id: "compilation", tracks: [swapped, local]}],
+    compTrackOverrides: new Map([[swapped.coordination_path, firstEvent]]),
+    graphicalEnhancement: {frame_styles: {
+      complete: {color: "green"}, in_process: {color: "orange"}, thumbnail: {color: "purple"},
+    }},
+  };
+  const album = {id: "compilation", fallback: true, status: "processed", fallback_complete: true};
+  const stored = new Map();
+  const context = load(albumSummaryFunctions + between(appSource, "function closeArtistCompReport", "let artistCompReportCache"), {
+    state, normalizedCompTrackStatus: item => item.status,
+    localStorage: {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)},
+    renderHero() {}, renderCandidates() {}, renderReview() {}, setStatus() {},
+  });
+  const card = () => context.albumCardState(album, state.artist);
+  const grey = "#6b737b";
+  assert.equal(card().frame, grey);
+  context.toggleCompReportSwap([swapped]);
+  assert.equal(card().frame, "green");
+  assert.deepEqual(Array.from(card().dots, ([color]) => color), [grey, "#32dda0"],
+    "the frame follows the swap while the dots still reflect coordination evidence");
+  context.closeArtistCompReport();
+  assert.equal(card().frame, grey, "closing discards an unsaved frame change");
+
+  state.compReportVisible = true;
+  context.toggleCompReportSwap([swapped]);
+  state.compTrackOverrides.set(otherOverride.coordination_path, {...firstEvent, event_id: "another-track"});
+  state.compGroups[0].tracks.push(otherOverride);
+  assert.equal(card().frame, grey, "an unswapped override still owns the frame");
+  state.compGroups[0].tracks.pop();
+  local.status = "blue";
+  assert.equal(card().frame, grey, "an incomplete track blocks the green frame");
+  local.status = "green";
+  assert.equal(context.albumCardState({...album, comp_attention: true}, state.artist).frame, grey);
+  context.saveCompReportSwap();
+  context.closeArtistCompReport();
+  assert.equal(card().frame, "green", "the saved frame survives closing the report");
+
+  state.compReportSwap = null;
+  state.compGroups[0].tracks[0] = {...swapped, status: "checking", width: 0, height: 0, side: 0};
+  assert.equal(card().frame, "green", "indexed hydration can use the saved verification for the same event");
+  state.compGroups[0].tracks[0].status = "purple";
+  assert.equal(card().frame, grey, "new thumbnail validation can supersede the saved verification");
+  state.compGroups[0].tracks[0] = swapped;
+  state.compTrackOverrides.set(swapped.coordination_path, {...firstEvent, event_id: "new-write"});
+  assert.equal(card().frame, grey, "the old swap does not apply to a newer write");
+  state.compTrackOverrides.set(swapped.coordination_path, firstEvent);
+
+  state.compReportVisible = true;
+  context.toggleCompReportSwap([swapped]);
+  assert.equal(card().frame, grey);
+  context.saveCompReportSwap();
+  context.closeArtistCompReport();
+  assert.equal(card().frame, grey, "saving a reversal restores the override frame");
+});
+
 test("selected Artist status includes its track-scoped COMP report", () => {
   const state = {
     graphicalEnhancement: {frame_styles: {
@@ -3886,13 +4104,13 @@ test("only actual staged Albums receive transient presentation and opposing Dark
   state.embedQueue = [{id: "album-1", jobState: "staged"}];
   assert.equal(context.albumEmbedIsStaged("album-1"), true);
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: false, mixedFrame: ""}, true,
+    {frameOverridden: false, mixedFrame: ""}, true,
   ))), {stagedIndicator: true, mixedFrame: "orange-purple"});
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: true, mixedFrame: "orange-purple"}, true,
+    {frameOverridden: true, mixedFrame: "orange-purple"}, true,
   ))), {stagedIndicator: true, mixedFrame: ""});
   assert.deepEqual(JSON.parse(JSON.stringify(context.albumCardPresentation(
-    {overridden: false, mixedFrame: "green-purple"}, false,
+    {frameOverridden: false, mixedFrame: "green-purple"}, false,
   ))), {stagedIndicator: false, mixedFrame: "green-purple"});
   assert.match(operationsSource, /jobState: job\.state/);
   assert.match(appSource, /--staged-indicator-a", mediaPolicyColor\("orange"\)/);

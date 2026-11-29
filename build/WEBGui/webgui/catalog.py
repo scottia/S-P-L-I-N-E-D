@@ -3881,7 +3881,9 @@ class Catalog:
             })
         return list(groups.values())
 
-    def comp_track_status(self, album_id: str, track_key: str) -> dict[str, object]:
+    def comp_track_status(
+        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = ""
+    ) -> dict[str, object]:
         """Check one COMP thumbnail lazily so a large Artist report opens quickly."""
         with closing(self.connect()) as db:
             row = db.execute(
@@ -3906,7 +3908,7 @@ class Catalog:
             return {"status": "blue", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
         artwork = embedded_track_artwork_bytes(path)
-        if not artwork:
+        if not artwork or (expected_artwork_sha256 and hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
             return {"status": "blue", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
         try:
