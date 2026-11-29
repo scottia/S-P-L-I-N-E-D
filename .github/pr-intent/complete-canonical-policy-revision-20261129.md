@@ -1,0 +1,1 @@
+Draft bootstrap only; DO NOT MERGE. Successor to #394 (merged at intent-only checkpoint). Complete the previously owner-authorized permanent canonical policy review mechanism without any protected JSON edits; remove both temporary intent markers in the implementation. No merge or promotion authorization.
