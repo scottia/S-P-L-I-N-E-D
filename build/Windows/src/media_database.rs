@@ -1957,6 +1957,7 @@ pub fn reset_media_database(config: &Config) -> Result<DatabaseResetResult, Stri
         "catalog_change_manifest",
         "catalog_index_state",
         "catalog_generations",
+        "comp_track_report_swap_state",
         "comp_track_write_outbox",
         "comp_track_write_state",
         "album_artwork_write_outbox",

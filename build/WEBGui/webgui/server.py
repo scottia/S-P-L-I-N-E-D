@@ -1187,6 +1187,16 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     def comp_track_overrides():
         return context.require().comp_track_write_coordination()
 
+    @app.post("/api/coordination/comp-report-swap")
+    def comp_report_swap(payload: dict):
+        tracks = payload.get("tracks")
+        if not isinstance(tracks, list) or any(
+            not isinstance(track, dict) or not {"event_id", "revision", "album_id", "track_key"} <= track.keys()
+            for track in tracks
+        ):
+            raise ValueError("COMP report swap requires an exact verified track selection")
+        return context.require().save_comp_report_swaps(tracks)
+
     @app.get("/api/fallback/tracks")
     def tracks(id: str):
         services = context.require()
