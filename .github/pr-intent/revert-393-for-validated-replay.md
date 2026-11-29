@@ -1,1 +1,0 @@
-Draft bootstrap only. DO NOT MERGE. Owner requested revert/replay of PR #393 to obtain new required-check evidence under the permanent review mechanism. Preserve #395 governance and do not promote the intermediate revert or bypass checks. Remove this marker in the implementation.

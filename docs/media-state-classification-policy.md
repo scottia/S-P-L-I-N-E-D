@@ -85,8 +85,9 @@ priority is:
 6. `tracks_complete` → green
 7. `default` → red
 
-Red means independent **Incomplete/Error** evidence (canonical display label:
-`Incomplete / Error`). Missing Artist or Album art is yellow,
+Red means independent **Incomplete/Error** evidence (the current canonical
+JSON uses the narrower display label `Incomplete album tracks`). Missing
+Artist or Album art is yellow,
 not red unless independent incomplete/error evidence is also present. Blue is
 auxiliary status for an animated `cover.webp`; it is never an Album name color.
 White and blue are forbidden Album-name colors.

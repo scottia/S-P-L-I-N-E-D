@@ -59,7 +59,7 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
         )
 
 
-    def test_album_red_incomplete_error_and_override_presentation_is_complete(self) -> None:
+    def test_album_red_is_track_only_and_override_presentation_is_complete(self) -> None:
         policy = media_state_policy()
 
         self.assertEqual(
@@ -74,15 +74,7 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
             ],
             "dark_grey",
         )
-        self.assertEqual(policy["album"]["red_definition"], "Incomplete / Error")
-        self.assertEqual(
-            classify_media_state("artist", {"missing_artist_art"})["label"],
-            "Missing Artist or Album Art",
-        )
-        self.assertEqual(
-            classify_media_state("album", {"incomplete_tracks"})["label"],
-            "Incomplete / Error",
-        )
+        self.assertEqual(policy["album"]["red_definition"], "Incomplete album tracks")
         self.assertEqual(
             policy["override_presentation"],
             {
