@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "policy_id": "splined-shared-lifecycle-v1",
-  "description": "Owner-directed shared behavioral acceptance for equivalent Windows Rust/Slint/SQLite and WebGUI Python/browser/PostgreSQL workflows. A normative contract, not a data transport or already-wired runtime loader.",
+  "description": "Owner-directed shared behavioral acceptance for equivalent Windows Rust/Slint/SQLite and WebGUI Python/browser/PostgreSQL workflows. A normative contract consumed by native source validators, not a data transport or proof of installed behavioral parity.",
   "runtimes": [
     "windows",
     "webgui"
@@ -19,10 +19,10 @@
   },
   "enforcement_state": {
     "format": "declarative JSON source contract",
-    "windows_runtime_loader": "not implemented by this policy PR",
-    "webgui_runtime_loader": "not implemented by this policy PR",
+    "windows_runtime_loader": "implemented: native Rust/Slint startup loads and validates the canonical JSON before catalog/database startup",
+    "webgui_runtime_loader": "implemented: Python/browser startup loads and validates the canonical JSON before catalog/database startup",
     "automatic_sqlite_postgresql_sync": "not provided by JSON",
-    "independent_json_protection_gate": "not yet extended to this new file; requires separate owner-reviewed change"
+    "independent_json_protection_gate": "active: independent canonical-policy diff gate rejects add/change/delete/rename; intentional revisions require separate owner-reviewed authorization"
   },
   "requirements": [
     {

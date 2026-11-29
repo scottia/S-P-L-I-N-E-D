@@ -718,8 +718,10 @@ mod tests {
     }
 
     #[test]
-    fn red_album_definition_is_track_only() {
-        assert_eq!(policy().album.red_definition, "Incomplete album tracks");
+    fn red_album_definition_distinguishes_incomplete_error_from_missing_art() {
+        assert_eq!(policy().album.red_definition, "Incomplete / Error");
+        assert_eq!(classify_artist(&["missing_artist_art"]).label, "Missing Artist or Album Art");
+        assert_eq!(classify_album(&["incomplete_tracks"]).label, "Incomplete / Error");
         assert_eq!(classify_album(&["incomplete_tracks"]).color_name, "red");
         assert_eq!(classify_album(&["missing_art"]).color_name, "yellow");
     }
