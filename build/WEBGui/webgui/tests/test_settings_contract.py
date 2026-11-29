@@ -211,7 +211,8 @@ class SettingsContractTests(unittest.TestCase):
         self.assertNotIn("Live Write · WRITE saves artwork", operations)
         self.assertIn('$("writeNotice").hidden = true', operations)
         self.assertIn('$("writeNotice").hidden = true', app)
-        self.assertIn('overrideNotice.textContent = override?.writer === "windows"', app)
+        self.assertIn('compTrack ? compReportTrackIsOverridden(compTrack)', app)
+        self.assertIn('overrideNotice.textContent = overriding ? "Windows override"', app)
 
     def test_windows_candidate_filter_exposes_every_resolution_range(self) -> None:
         main = (REPOSITORY / "build/Windows/src/main.rs").read_text(encoding="utf-8")
