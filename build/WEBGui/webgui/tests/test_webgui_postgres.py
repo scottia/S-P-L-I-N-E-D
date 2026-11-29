@@ -6135,14 +6135,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).to_contain_text(
                         "Because the Night", timeout=15000
                     )
-                    launch = page.locator("#fallbackReport .fallback-launch")
-                    swap = page.get_by_role("button", name="SWAP COMP", exact=True)
+                    report = page.locator("#fallbackReport")
+                    launch = report.locator(".fallback-launch")
+                    swap = report.get_by_role("button", name="SWAP COMP", exact=True)
                     expect(swap).to_be_visible()
-                    button_style = """button => {
-                        const style = getComputedStyle(button);
-                        return [style.width, style.height, style.color, style.backgroundColor];
-                    }"""
-                    self.assertEqual(swap.evaluate(button_style), launch.evaluate(button_style))
+                    # Status polling can replace the buttons between browser
+                    # calls. Read both from the stable report in one DOM turn.
+                    swap_style, launch_style = report.evaluate("""report => {
+                        const sizesAndColors = selector => {
+                            const style = getComputedStyle(report.querySelector(selector));
+                            return [style.width, style.height, style.color, style.backgroundColor];
+                        };
+                        return [sizesAndColors('.fallback-swap'), sizesAndColors('.fallback-launch')];
+                    }""")
+                    self.assertEqual(swap_style[:2], ["98px", "27px"])
+                    self.assertEqual(swap_style, launch_style)
                     with page.expect_request(
                         lambda request: request.method == "POST"
                         and request.url.endswith("/api/jobs/comp-batch")
