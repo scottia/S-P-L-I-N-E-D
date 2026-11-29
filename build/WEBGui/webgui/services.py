@@ -20,6 +20,7 @@ import time
 
 from PIL import Image, ImageOps
 from psycopg import sql
+from psycopg.errors import SerializationFailure
 from psycopg.types.json import Jsonb
 
 import splined as core
@@ -66,6 +67,7 @@ from webgui.coordination import (
     normalized_coordination_relative,
     record_event,
     record_track_event,
+    save_comp_report_track_swaps,
 )
 
 
@@ -487,6 +489,39 @@ class Services:
             if str(row.get("writer") or "").casefold() == "windows":
                 row["readable"] = self._persist_opposing_comp_track(row)
         return rows
+
+    def save_comp_report_swaps(self, tracks: list[dict]) -> list[dict[str, object]]:
+        if not tracks:
+            raise ValueError("Choose verified COMP tracks before saving the report")
+        changes = []
+        database = self.runtime.database
+        with closing(database.connect()) as db:
+            for track in tracks:
+                event_id = str(track["event_id"])
+                revision = int(track["revision"])
+                album_id, track_key = str(track["album_id"]), str(track["track_key"])
+                match = db.execute(
+                    "SELECT tracks.path,coord.relative_track_path,coord.artwork_sha256 "
+                    "FROM tracks JOIN comp_track_write_coordination AS coord "
+                    "ON lower(tracks.album_key)=coord.album_key "
+                    "WHERE tracks.album_key=? AND tracks.track_key=? "
+                    "AND coord.event_id=? AND coord.revision=?",
+                    (album_id, track_key, event_id, revision),
+                ).fetchone()
+                if match is None or normalized_coordination_relative(
+                    relative_coordination_path(Path(match["path"]), self.runtime.music)
+                ) != match["relative_track_path"]:
+                    raise ValueError("COMP coordination changed. Reopen the report and try the swap again.")
+                if self.catalog.comp_track_status(
+                    album_id, track_key, expected_artwork_sha256=str(match["artwork_sha256"])
+                )["status"] != "green":
+                    raise ValueError("Only verified full-size COMP thumbnails can be swapped.")
+                changes.append({"event_id": event_id, "revision": revision})
+        try:
+            rows = save_comp_report_track_swaps(database, changes)
+        except SerializationFailure as error:
+            raise ValueError("COMP coordination changed. Reopen the report and try the swap again.") from error
+        return [{**row, "readable": True} for row in rows]
 
     def _persist_opposing_comp_track(self, event: dict[str, object]) -> bool:
         """Project one verified Windows track write into the exact PG ledger row."""

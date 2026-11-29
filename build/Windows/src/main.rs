@@ -78,7 +78,7 @@ use splined_core::media_state_policy::{
 use splined_core::musicbrainz::{ArtistLookup, ArtistSearchHit, MusicBrainzClient};
 use splined_core::override_coordination::{
     AlbumWriteState, TrackWriteState, connect_pool, coordination_database_url,
-    effective_track_write_states, effective_write_states_for_catalog, synchronize,
+    effective_track_write_states, effective_write_states_for_catalog, save_comp_report_swaps, synchronize,
     synchronize_tracks,
 };
 use splined_core::range::Range;
@@ -4247,8 +4247,15 @@ fn apply_track_coordination_states(
             && app
                 .comp_track_override_writers
                 .get(&path_key)
-                .is_some_and(|writer| writer.eq_ignore_ascii_case(&state.writer));
+                .is_some_and(|writer| writer.eq_ignore_ascii_case(state.presentation_writer()));
         if previous.get(relative) == Some(state) && projection_is_current {
+            continue;
+        }
+        if previous.get(relative).is_some_and(|prior| prior.event_id == state.event_id)
+            && app.library.albums[*album_index].snapshot.compilation_tracks[*track_index].embedded_artwork_recorded
+        {
+            accepted.insert(relative.clone(), state.clone());
+            changed = true;
             continue;
         }
         if state.writer.eq_ignore_ascii_case("webgui") {
@@ -4314,13 +4321,15 @@ fn apply_track_coordination_states(
     }
     let mut writers = HashMap::new();
     let mut events = HashMap::new();
+    let mut report_events = HashMap::new();
     for (relative, track) in &accepted {
         if let Some([(_, _, path)]) = resolved.get(relative).map(Vec::as_slice) {
             let path = path.to_ascii_lowercase();
-            writers.insert(path.clone(), track.writer.clone());
-            if track.writer.eq_ignore_ascii_case("webgui") {
-                events.insert(path, track.event_id.clone());
+            writers.insert(path.clone(), track.presentation_writer().into());
+            if track.presentation_writer() == "webgui" {
+                events.insert(path.clone(), track.event_id.clone());
             }
+            report_events.insert(path, track.clone());
         }
     }
     if app.comp_track_override_writers != writers {
@@ -4331,6 +4340,7 @@ fn apply_track_coordination_states(
         changed = true;
         app.comp_track_override_events = events;
     }
+    app.comp_track_report_events = report_events;
     *previous = accepted;
     changed
 }
@@ -6008,6 +6018,7 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
     replacement.album_override_writers = previous.album_override_writers.clone();
     replacement.comp_track_override_writers = previous.comp_track_override_writers.clone();
     replacement.comp_track_override_events = previous.comp_track_override_events.clone();
+    replacement.comp_track_report_events = previous.comp_track_report_events.clone();
     replacement.saved_compilation_report_swaps = previous.saved_compilation_report_swaps.clone();
     replacement.media_filter_locked = previous.media_filter_locked;
     replacement.candidate_filter_locked = previous.candidate_filter_locked;
@@ -11561,15 +11572,64 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         ui.on_save_compilation_report(move || {
-            let result = state.lock()
-                .map_err(|_| "The SPLINED application state is unavailable.".to_string())
-                .and_then(|mut app| save_compilation_report_swap(&mut app, |reports| {
-                    let mut preferences = splined_core::settings::load_ui_preferences()?;
-                    preferences.compilation_report_swaps = reports.clone();
-                    splined_core::settings::save_ui_preferences(&preferences)
-                }));
-            record_action_result(&state, result);
+            let Ok(mut app) = state.lock() else { return };
+            if app.operation_busy || app.phase != RunPhase::Idle {
+                return;
+            }
+            let (Some(scope), Some(desired)) = (compilation_report_swap_scope(&app), pending_compilation_report_swap(&app)) else { return };
+            let desired = desired.clone();
+            let changes = app.compilation_report_swap_changes.values()
+                .map(|(id, revision, _)| (id.clone(), *revision)).collect::<Vec<_>>();
+            if changes.is_empty() {
+                let result = save_compilation_report_swap(&mut app, write_compilation_report_swap_preferences);
+                drop(app);
+                record_action_result(&state, result);
+                refresh_weak(&weak, &state);
+                return;
+            }
+            app.operation_busy = true;
+            app.operation_status = "Saving shared COMP status…".into();
+            let config = app.config.clone();
+            drop(app);
             refresh_weak(&weak, &state);
+            let state = Arc::clone(&state);
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let result: Result<Option<HashMap<String, TrackWriteState>>, String> = (|| {
+                    let url = coordination_database_url(&config)?.ok_or_else(|| "Enable PostgreSQL coordination before saving a shared COMP swap.".to_string())?;
+                    let database = database_path(&config.scan.cache_dir);
+                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
+                    runtime.block_on(async {
+                        let pool = connect_pool(&url).await?;
+                        save_comp_report_swaps(&pool, &changes).await?;
+                        Ok(synchronize_tracks(&pool, &database).await.ok())
+                    })
+                })();
+                if let Ok(mut app) = state.lock() {
+                    app.operation_busy = false;
+                    match result {
+                        Ok(states) => {
+                            if let Some(states) = states {
+                                let mut previous = app.comp_track_report_events.values()
+                                    .map(|event| (event.relative_track_path.clone(), event.clone())).collect();
+                                apply_track_coordination_states(&mut app, &states, &mut previous);
+                            }
+                            if let Err(error) = persist_compilation_report_swap(&mut app, scope, desired, write_compilation_report_swap_preferences) {
+                                app.compilation_report_swap = None;
+                                app.compilation_report_swap_changes.clear();
+                                app.operation_status = "Shared COMP status saved · unable to save local reversal preference".into();
+                                app.push_log(error);
+                            }
+                        }
+                        Err(error) => {
+                            app.last_error = Some(error.clone());
+                            app.operation_status = error;
+                            app.operation_tone = "red".into();
+                        }
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
+            });
         });
     }
     {
@@ -21332,17 +21392,21 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         Vec::new()
     };
-    let swapped = active_compilation_report_swap(&state);
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
-    ui.set_compilation_report_can_swap(needs_save || report_tracks.iter()
-        .any(|row| verified_compilation_override(row, &state.comp_track_override_events).is_some()));
+    let shared_changes = compilation_report_swap_scope(&state)
+        .map(|scope| shared_compilation_report_swap_changes(&state, &scope, &report_tracks));
+    ui.set_compilation_report_can_swap(needs_save || shared_changes.is_some_and(|changes| !changes.is_empty())
+        || report_tracks.iter().any(|row| !state.comp_track_report_events.contains_key(&row.path.to_ascii_lowercase())
+            && verified_compilation_override(row, &state.comp_track_override_events).is_some()));
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
-        !compilation_report_track_is_swapped(row, swapped, &state.comp_track_override_events)
+        !compilation_report_track_is_excluded(row, &state)
             && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
     }));
     for row in &mut report_tracks {
-        if compilation_report_track_is_swapped(row, swapped, &state.comp_track_override_events) {
+        if let Some(local) = shared_compilation_report_preview(&state, row) {
+            row.overridden = !local;
+        } else if compilation_report_track_is_excluded(row, &state) {
             row.overridden = false;
         }
     }
@@ -24481,10 +24545,9 @@ fn select_pending_artist_compilation_report_tracks(
         .filter(|artist| artist.eq_ignore_ascii_case(&app.compilation_report_artist))
         .ok_or_else(|| "Open the current Artist's COMP report before launching it.".to_string())?;
     let artist = artist.to_string();
-    let swapped = active_compilation_report_swap(app);
-    let report_paths = artist_compilation_report_track_ui_rows(app)
-        .into_iter()
-        .filter(|row| !compilation_report_track_is_swapped(row, swapped, &app.comp_track_override_events))
+    let rows = artist_compilation_report_track_ui_rows(app);
+    let report_paths = rows.iter()
+        .filter(|row| !compilation_report_track_is_excluded(row, app))
         .map(|row| row.path.as_str().to_ascii_lowercase())
         .collect::<HashSet<_>>();
     let tracks = artist_compilation_report_tracks(app)
@@ -24492,7 +24555,7 @@ fn select_pending_artist_compilation_report_tracks(
         .filter(|track| report_paths.contains(&track.path.to_string_lossy().to_ascii_lowercase()))
         .collect::<Vec<_>>();
     if tracks.is_empty() {
-        app.operation_status = if swapped.is_some() {
+        app.operation_status = if report_paths.len() < rows.len() {
             "No COMP tracks remain after the swap."
         } else {
             "No COMP tracks are available in this report."
@@ -25025,6 +25088,50 @@ fn compilation_report_track_is_swapped(
     })
 }
 
+fn shared_compilation_report_swap_changes(
+    app: &ApplicationState,
+    scope: &str,
+    rows: &[UiCompilationReportRow],
+) -> BTreeMap<String, (String, i64, bool)> {
+    let saved = app.saved_compilation_report_swaps.get(scope);
+    let mut changes = BTreeMap::new();
+    let mut reversal = BTreeMap::new();
+    for row in rows.iter().filter(|row| row.status.as_str() == "Green") {
+        let path = row.path.to_ascii_lowercase();
+        let Some(event) = app.comp_track_report_events.get(&path) else { continue };
+        if event.revision <= 0 || event.artwork_sha256.is_empty() {
+            continue;
+        }
+        if event.presentation_writer() == "webgui" {
+            changes.insert(path, (event.event_id.clone(), event.revision, true));
+        } else if saved.and_then(|paths| paths.get(&path)) == Some(&event.event_id) {
+            reversal.insert(path, (event.event_id.clone(), event.revision, false));
+        }
+    }
+    if reversal.is_empty() { changes } else { reversal }
+}
+
+fn shared_compilation_report_preview(app: &ApplicationState, row: &UiCompilationReportRow) -> Option<bool> {
+    pending_compilation_report_swap(app)?;
+    let path = row.path.to_ascii_lowercase();
+    let (id, revision, local) = app.compilation_report_swap_changes.get(&path)?;
+    let event = app.comp_track_report_events.get(&path)?;
+    (id == &event.event_id && *revision == event.revision).then_some(*local)
+}
+
+fn compilation_report_track_is_excluded(row: &UiCompilationReportRow, app: &ApplicationState) -> bool {
+    if let Some(local) = shared_compilation_report_preview(app, row) {
+        return local;
+    }
+    let path = row.path.to_ascii_lowercase();
+    if let Some(event) = app.comp_track_report_events.get(&path) {
+        return row.status.as_str() == "Green" && event.presentation_writer() == "windows"
+            && (event.report_swapped || active_compilation_report_swap(app)
+                .is_some_and(|saved| saved.get(&path) == Some(&event.event_id)));
+    }
+    compilation_report_track_is_swapped(row, active_compilation_report_swap(app), &app.comp_track_override_events)
+}
+
 fn toggle_compilation_report_swap(app: &mut ApplicationState) {
     if app.operation_busy || app.phase != RunPhase::Idle {
         return;
@@ -25032,6 +25139,7 @@ fn toggle_compilation_report_swap(app: &mut ApplicationState) {
     let Some(scope) = compilation_report_swap_scope(app) else { return };
     if pending_compilation_report_swap(app).is_some() {
         app.compilation_report_swap = None;
+        app.compilation_report_swap_changes.clear();
         app.operation_status = "COMP swap undone".into();
     } else {
         let rows = if app.library.show_tracks {
@@ -25039,7 +25147,19 @@ fn toggle_compilation_report_swap(app: &mut ApplicationState) {
         } else {
             artist_compilation_report_track_ui_rows(app)
         };
+        let changes = shared_compilation_report_swap_changes(app, &scope, &rows);
+        if !changes.is_empty() {
+            let desired = changes.iter().filter(|(_, (_, _, local))| *local)
+                .map(|(path, (id, _, _))| (path.clone(), id.clone())).collect();
+            app.compilation_report_swap = Some((scope, desired));
+            app.compilation_report_swap_changes = changes;
+            app.operation_status = "COMP status changed · use SAVE COMP to keep it".into();
+            app.operation_tone = "cyan".into();
+            return;
+        }
+        app.compilation_report_swap_changes.clear();
         let verified = rows.iter()
+            .filter(|row| !app.comp_track_report_events.contains_key(&row.path.to_ascii_lowercase()))
             .filter_map(|row| verified_compilation_override(row, &app.comp_track_override_events))
             .collect::<Vec<_>>();
         if verified.is_empty() {
@@ -25071,18 +25191,34 @@ fn save_compilation_report_swap(
     let (Some(scope), Some(desired)) = (compilation_report_swap_scope(app), pending_compilation_report_swap(app)) else {
         return Ok(());
     };
+    persist_compilation_report_swap(app, scope, desired.clone(), write)
+}
+
+fn persist_compilation_report_swap(
+    app: &mut ApplicationState,
+    scope: String,
+    desired: BTreeMap<String, String>,
+    write: impl FnOnce(&splined_core::settings::CompReportSwaps) -> Result<(), String>,
+) -> Result<(), String> {
     let mut reports = app.saved_compilation_report_swaps.clone();
     if desired.is_empty() {
         reports.remove(&scope);
     } else {
-        reports.insert(scope, desired.clone());
+        reports.insert(scope, desired);
     }
     write(&reports)?;
     app.saved_compilation_report_swaps = reports;
     app.compilation_report_swap = None;
+    app.compilation_report_swap_changes.clear();
     app.operation_status = "COMP report saved".into();
     app.operation_tone = "green".into();
     Ok(())
+}
+
+fn write_compilation_report_swap_preferences(reports: &splined_core::settings::CompReportSwaps) -> Result<(), String> {
+    let mut preferences = splined_core::settings::load_ui_preferences()?;
+    preferences.compilation_report_swaps = reports.clone();
+    splined_core::settings::save_ui_preferences(&preferences)
 }
 
 fn select_fallback_compilation_report_tracks(
@@ -25090,17 +25226,16 @@ fn select_fallback_compilation_report_tracks(
     album_key: &str,
     include_bypassed: bool,
 ) -> Result<usize, SelectionResult> {
-    let excluded = active_compilation_report_swap(app)
-        .filter(|_| app.library.show_tracks
-            && app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(album_key)))
-        .map(|swapped| {
-            fallback_album_report_track_ui_rows(app)
-                .iter()
-                .filter(|row| compilation_report_track_is_swapped(row, Some(swapped), &app.comp_track_override_events))
-                .map(|row| row.path.to_ascii_lowercase())
-                .collect::<HashSet<_>>()
-        })
-        .unwrap_or_default();
+    let excluded = if app.library.show_tracks
+        && app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(album_key))
+    {
+        fallback_album_report_track_ui_rows(app).iter()
+            .filter(|row| compilation_report_track_is_excluded(row, app))
+            .map(|row| row.path.to_ascii_lowercase())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     app.library.select_pending_compilation_tracks_excluding(album_key, include_bypassed, &excluded)
 }
 
@@ -30003,6 +30138,7 @@ mod tests {
                 event_id: "windows-1".to_string(),
                 artwork_sha256: "digest".to_string(),
                 revision: 1,
+                report_swapped: false,
             },
         )]);
         let mut previous = HashMap::new();
@@ -30027,6 +30163,16 @@ mod tests {
             &states,
             &mut previous
         ));
+
+        let mut swapped = states.clone();
+        let event = swapped.values_mut().next().unwrap();
+        event.report_swapped = true;
+        event.revision += 1;
+        assert!(apply_track_coordination_states(&mut app, &swapped, &mut previous));
+        let path = track_path.to_string_lossy().to_ascii_lowercase();
+        assert_eq!(app.comp_track_override_writers[&path], "webgui");
+        assert_eq!(app.comp_track_report_events[&path].writer, "windows");
+        assert!(!apply_track_coordination_states(&mut app, &swapped, &mut previous));
     }
 
     #[test]

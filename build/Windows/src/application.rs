@@ -3722,6 +3722,7 @@ pub struct ApplicationState {
     /// Fallback Album cards never consult this map.
     pub comp_track_override_writers: HashMap<String, String>,
     pub comp_track_override_events: HashMap<String, String>,
+    pub comp_track_report_events: HashMap<String, crate::override_coordination::TrackWriteState>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.
@@ -3941,6 +3942,7 @@ pub struct ApplicationState {
     pub compilation_report_generation: u64,
     /// Unsaved changes for the open report, keyed by track path and event ID.
     pub compilation_report_swap: Option<(String, BTreeMap<String, String>)>,
+    pub compilation_report_swap_changes: BTreeMap<String, (String, i64, bool)>,
     pub saved_compilation_report_swaps: CompReportSwaps,
     pub log: Vec<String>,
     /// A manually selected diagnostic JSON displayed in Verbose / Run Details.
@@ -4055,6 +4057,7 @@ impl ApplicationState {
             album_override_writers: HashMap::new(),
             comp_track_override_writers: HashMap::new(),
             comp_track_override_events: HashMap::new(),
+            comp_track_report_events: HashMap::new(),
             current_compilation_track_path: String::new(),
             recent_completed_compilation_track: None,
             pending_compilation_track_path: String::new(),
@@ -4209,6 +4212,7 @@ impl ApplicationState {
             compilation_report_close_pending: false,
             compilation_report_generation: 0,
             compilation_report_swap: None,
+            compilation_report_swap_changes: BTreeMap::new(),
             saved_compilation_report_swaps: BTreeMap::new(),
             log: vec!["SPLINED Rust application initialized.".to_string()],
             loaded_diagnostic_summary: String::new(),

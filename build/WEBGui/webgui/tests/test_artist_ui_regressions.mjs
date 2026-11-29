@@ -737,7 +737,7 @@ const launchArtistFunction = between(
   "async function launchArtist",
   "async function enqueueComp",
 );
-const compSwapFunctions = between(appSource, "function currentCompReportSwap", "function albumCardState");
+const compSwapFunctions = between(appSource, "function compTrackPresentationWriter", "function albumCardState");
 const launchCompFunctions = compSwapFunctions + between(
   operationsSource,
   "async function enqueueComp",
@@ -1435,6 +1435,50 @@ test("SAVE COMP keeps the last saved selection per report and verified write", (
   context.saveCompReportSwap();
   state.compReportSwap = null;
   assert.equal(context.artistCompLaunchGroups().length, 1, "saved restoration survives reopening");
+});
+
+test("SAVE COMP transfers presentation in both directions and reverses only the saved tracks", async () => {
+  const track = key => ({key, coordination_path: `comp/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200});
+  const received = track("received"), written = track("written");
+  const event = (item, writer, revision) => ({writer, revision, event_id: item.key, readable: true,
+    relative_track_path: item.coordination_path, report_swap_event_id: null});
+  const windows = event(received, "windows", 1), webgui = event(written, "webgui", 2);
+  const stored = new Map(), requests = [];
+  const state = {
+    editorMode: "artist", artist: {id: "artist"}, compReportVisible: true,
+    compGroups: [{id: "album", tracks: [received, written]}], fallbackTracks: [],
+    compTrackOverrides: new Map([[received.coordination_path, windows], [written.coordination_path, webgui]]),
+  };
+  const context = load(coordinationFunctions, {
+    state, localStorage: {getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value)},
+    post: async (path, {tracks}) => {
+      requests.push([path, Array.from(tracks, change => ({...change}))]);
+      const row = state.compTrackOverrides.get(received.coordination_path);
+      return [{...row, revision: row.revision + 2, report_swap_event_id: row.report_swap_event_id ? null : row.event_id}];
+    },
+  });
+  context.toggleCompReportSwap([received, written]);
+  assert.equal(context.compReportTrackIsOverridden(received), false);
+  assert.equal(state.compTrackOverrides.get(received.coordination_path).report_swap_event_id, null);
+  await context.saveCompReportSwap();
+  assert.deepEqual(requests[0], ["/api/coordination/comp-report-swap", [
+    {album_id: "album", track_key: "received", event_id: "received", revision: 1},
+  ]]);
+  state.compReportSwap = null;
+  const saved = state.compTrackOverrides.get(received.coordination_path);
+  assert.equal(saved.writer, "windows");
+  assert.equal(context.compTrackPresentationWriter(saved), "webgui");
+  assert.equal(context.compReportTrackIsOverridden(received), false);
+
+  context.applyCompTrackCoordination([windows, {...webgui, revision: 4, report_swap_event_id: webgui.event_id}]);
+  assert.equal(context.compReportTrackIsOverridden(written), true, "a Windows save turns WebGUI's original write grey");
+  assert.equal(context.compReportTrackIsOverridden(received), false, "older polls cannot roll back a saved transfer");
+  context.toggleCompReportSwap([received, written]);
+  assert.equal(context.compReportTrackIsOverridden(received), true);
+  await context.saveCompReportSwap();
+  assert.deepEqual(requests[1][1].map(change => change.event_id), ["received"], "a reversal leaves newer overrides alone");
+  assert.equal(context.compReportTrackIsOverridden(written), true);
 });
 
 test("both Artist COMP launch controls route through the scoped COMP action", async () => {

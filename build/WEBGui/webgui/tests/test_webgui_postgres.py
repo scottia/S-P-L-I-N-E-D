@@ -47,7 +47,10 @@ from webgui.jobs import JobAdapter, JobQueue
 from webgui.reconciliation import SQLiteReconciler
 from webgui.server import create_app
 from webgui.catalog import ARTIST_PROJECTION_CACHE_KEY, embedded_track_artwork_bytes, explicit_artist_credits, normalized_artist_identity, ordered_artist_mbids
-from webgui.coordination import current_rows, current_track_rows, record_event
+from webgui.coordination import (
+    current_rows, current_track_rows, new_track_event, record_event, record_track_event,
+    save_comp_report_track_swaps,
+)
 from webgui.credentials import Credentials
 
 
@@ -1190,6 +1193,35 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             side_effect=AssertionError("durable coordination was re-read"),
         ):
             self.assertTrue(self.services._persist_opposing_comp_track(event))
+
+    def test_comp_report_swap_is_reversible_and_keeps_the_actual_writer(self):
+        events = [record_track_event(self.db, new_track_event(
+            self.row, {"path": path}, self.services.runtime.music, writer, "embed-comp-track", "verified-digest",
+        )) for path, writer in zip(self.files, ("windows", "webgui"))]
+
+        def selection(rows):
+            return [{key: row[key] for key in ("event_id", "revision")} for row in rows]
+
+        first = save_comp_report_track_swaps(self.db, selection(events[:1]))
+        self.assertEqual(first[0]["writer"], "windows")
+        self.assertEqual(first[0]["report_swap_event_id"], first[0]["event_id"])
+        with self.assertRaises(psycopg.errors.SerializationFailure):
+            save_comp_report_track_swaps(self.db, selection(events))
+        current = {row["writer"]: row for row in current_track_rows(self.db)}
+        self.assertIsNone(current["webgui"]["report_swap_event_id"], "the stale batch is atomic")
+
+        second = save_comp_report_track_swaps(self.db, selection([current["windows"], current["webgui"]]))
+        by_writer = {row["writer"]: row for row in second}
+        self.assertIsNone(by_writer["windows"]["report_swap_event_id"])
+        self.assertEqual(by_writer["webgui"]["report_swap_event_id"], by_writer["webgui"]["event_id"])
+        self.assertEqual(by_writer["webgui"]["artwork_sha256"], "verified-digest")
+        newer = new_track_event(self.row, {"path": self.files[1]}, self.services.runtime.music,
+            "webgui", "embed-comp-track", "new-digest")
+        newer["source_completed_ms"] += 1
+        record_track_event(self.db, newer)
+        current = next(row for row in current_track_rows(self.db) if row["writer"] == "webgui")
+        self.assertEqual(current["event_id"], newer["event_id"])
+        self.assertNotEqual(current["report_swap_event_id"], current["event_id"])
 
     def test_matching_opposing_comp_event_preserves_artwork_source_provenance(self):
         self.set_flac_embedded_cover(self.files[0], 300)
@@ -2356,7 +2388,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 26)
+            self.assertEqual(status.json()["database_migration"]["current"], 27)
             self.assertTrue(status.json()["database_migration"]["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(

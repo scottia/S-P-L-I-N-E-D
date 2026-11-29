@@ -332,7 +332,7 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertNotIn(".opposing-override{filter:grayscale", styles)
-        self.assertIn("const frameOverridden = overridden && !swappedCompFrame;", application)
+        self.assertIn("const frameOverridden = (overridden && !swappedCompFrame) || reversingCompFrame;", application)
         self.assertIn(
             'const frame = frameOverridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey")',
             application,

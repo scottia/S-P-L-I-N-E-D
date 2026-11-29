@@ -77,6 +77,11 @@ CREATE INDEX IF NOT EXISTS idx_comp_track_write_state_path
     ON comp_track_write_state(relative_track_path);
 CREATE INDEX IF NOT EXISTS idx_comp_track_write_outbox_order
     ON comp_track_write_outbox(source_completed_ms, event_id);
+CREATE TABLE IF NOT EXISTS comp_track_report_swap_state (
+    event_id TEXT PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    active INTEGER NOT NULL
+);
 "#;
 
 static EVENT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -125,6 +130,17 @@ pub struct TrackWriteState {
     pub event_id: String,
     pub artwork_sha256: String,
     pub revision: i64,
+    pub report_swapped: bool,
+}
+
+impl TrackWriteState {
+    pub fn presentation_writer(&self) -> &str {
+        match (self.report_swapped, self.writer.as_str()) {
+            (true, "windows") => "webgui",
+            (true, "webgui") => "windows",
+            _ => &self.writer,
+        }
+    }
 }
 
 pub fn ensure_sqlite_schema(connection: &Connection) -> Result<(), String> {
@@ -713,6 +729,12 @@ pub fn effective_track_write_states(
         .busy_timeout(Duration::from_secs(10))
         .map_err(|error| format!("Unable to configure COMP track coordination state: {error}"))?;
     ensure_sqlite_schema(&connection)?;
+    let mut swaps = connection.prepare("SELECT event_id FROM comp_track_report_swap_state WHERE active=1")
+        .map_err(|error| error.to_string())?;
+    let swaps = swaps.query_map([], |row| row.get::<_, String>(0))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<std::collections::HashSet<_>, _>>()
+        .map_err(|error| error.to_string())?;
     let mut current = HashMap::<String, TrackCoordinationEvent>::new();
     for mut event in read_track_events(&connection, "comp_track_write_state")?
         .into_iter()
@@ -739,6 +761,7 @@ pub fn effective_track_write_states(
                     album_key: event.album_key,
                     relative_track_path: event.relative_track_path,
                     writer: event.writer,
+                    report_swapped: swaps.contains(&event.event_id),
                     event_id: event.event_id,
                     artwork_sha256: event.artwork_sha256,
                     revision: event.revision,
@@ -924,7 +947,7 @@ pub async fn synchronize_tracks(
         .map_err(|error| format!("Unable to publish COMP track coordination event: {error}"))?;
     }
     let rows = sqlx::query(
-        "SELECT track_identity,album_identity,album_key,relative_track_path,writer,operation,event_id,artwork_sha256,source_completed_ms,revision,completed_at::text FROM comp_track_write_coordination ORDER BY revision",
+        "SELECT track_identity,album_identity,album_key,relative_track_path,writer,operation,event_id,artwork_sha256,source_completed_ms,revision,completed_at::text,coalesce(to_jsonb(coord)->>'report_swap_event_id'=event_id,false) FROM comp_track_write_coordination AS coord ORDER BY revision",
     )
     .fetch_all(&mut *pg)
     .await
@@ -963,11 +986,24 @@ pub async fn synchronize_tracks(
              VALUES(?,?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now')) \
              ON CONFLICT(track_identity) DO UPDATE SET album_identity=excluded.album_identity,album_key=excluded.album_key,relative_track_path=excluded.relative_track_path,writer=excluded.writer,operation=excluded.operation,event_id=excluded.event_id,artwork_sha256=excluded.artwork_sha256,source_completed_ms=excluded.source_completed_ms,revision=excluded.revision,completed_at=excluded.completed_at,updated_at=excluded.updated_at \
              WHERE excluded.source_completed_ms > comp_track_write_state.source_completed_ms \
-                OR (excluded.source_completed_ms = comp_track_write_state.source_completed_ms AND excluded.event_id >= comp_track_write_state.event_id)",
+                OR (excluded.source_completed_ms = comp_track_write_state.source_completed_ms AND excluded.event_id > comp_track_write_state.event_id) \
+                OR (excluded.event_id = comp_track_write_state.event_id AND excluded.revision >= comp_track_write_state.revision)",
             params![event.track_identity,event.album_identity,event.album_key,event.relative_track_path,
                 event.writer,event.operation,event.event_id,event.artwork_sha256,event.source_completed_ms,event.revision,event.completed_at],
         ).map_err(|error| format!("Unable to acknowledge COMP track coordination row: {error}"))?;
+        let active = row.try_get::<bool, _>(11).map_err(|error| error.to_string())?;
+        transaction.execute(
+            "INSERT INTO comp_track_report_swap_state(event_id,revision,active) VALUES(?,?,?) \
+             ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision, active=excluded.active \
+             WHERE excluded.revision >= comp_track_report_swap_state.revision",
+            params![event.event_id, event.revision, active],
+        ).map_err(|error| error.to_string())?;
     }
+    transaction.execute(
+        "DELETE FROM comp_track_report_swap_state WHERE NOT EXISTS \
+         (SELECT 1 FROM comp_track_write_state WHERE comp_track_write_state.event_id=comp_track_report_swap_state.event_id)",
+        [],
+    ).map_err(|error| error.to_string())?;
     for event in &pending {
         transaction
             .execute(
@@ -982,6 +1018,18 @@ pub async fn synchronize_tracks(
         format!("Unable to commit COMP track coordination persistence: {error}")
     })?;
     effective_track_write_states(database_path)
+}
+
+pub async fn save_comp_report_swaps(pool: &PgPool, changes: &[(String, i64)]) -> Result<(), String> {
+    let changes = changes.iter().map(|(event_id, revision)| serde_json::json!({
+        "event_id": event_id, "revision": revision,
+    })).collect::<Vec<_>>();
+    sqlx::query("SELECT 1 FROM flip_comp_report_track_swaps($1)")
+        .bind(sqlx::types::Json(changes))
+        .execute(pool)
+        .await
+        .map_err(|error| format!("Unable to save shared COMP status: {error}"))?;
+    Ok(())
 }
 
 pub fn local_writer(database_path: &Path, album_key: &str) -> Result<Option<String>, String> {

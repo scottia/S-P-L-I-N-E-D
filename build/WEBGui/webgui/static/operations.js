@@ -595,7 +595,7 @@ async function enqueueComp(albumId, keys, artistId = "", signal = null) {
 }
 function compTrackIsReprocessable(track) {
   return !compReportTrackIsSwapped(track) && (["blue", "purple", "green"].includes(track?.status)
-    || (typeof compTrackOverride === "function" && compTrackOverride(track)?.writer === "windows"));
+    || compReportTrackIsOverridden(track));
 }
 function compBulkLaunchTargets(tracks) {
   const eligible = tracks.filter(compTrackIsReprocessable);
@@ -606,7 +606,7 @@ function compBulkLaunchTargets(tracks) {
   // tracks are included only when the report is otherwise complete and the
   // owner explicitly launches it again for reprocessing.
   return eligible.filter(track => ["blue", "purple"].includes(track?.status)
-    || (typeof compTrackOverride === "function" && compTrackOverride(track)?.writer === "windows"));
+    || compReportTrackIsOverridden(track));
 }
 function fallbackCompLaunchTargets(trackKey = "") {
   if (trackKey) {
