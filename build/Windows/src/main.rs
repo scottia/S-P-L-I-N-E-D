@@ -20988,6 +20988,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
     };
+    if state.compilation_report_swap.is_some() && active_compilation_report_swap(&state).is_none() {
+        state.compilation_report_swap = None;
+    }
     refresh_artist_classification_statuses(&mut state);
 
     sync_workspace_scroll_context(ui, &state);
@@ -21286,9 +21289,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             })
         });
     let report_visible = artist_report_visible || fallback_report_visible;
-    if state.compilation_report_swap.is_some() && active_compilation_report_swap(&state).is_none() {
-        state.compilation_report_swap = None;
-    }
     let report_preview_active = report_visible && state.compilation_report_preview_mode;
     ui.set_compilation_report_visible(report_visible);
     ui.set_compilation_report_preview_mode(report_preview_active);
