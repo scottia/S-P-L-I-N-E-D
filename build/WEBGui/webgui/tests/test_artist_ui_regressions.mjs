@@ -3222,9 +3222,10 @@ test("a late API failure cannot overwrite a newer success and Audit retains its 
 test("OVERRIDE banner defaults migrate into saved palettes and follow opposing ownership", () => {
   const enhancement = load(graphicalEnhancementFunctions, {});
   const normalized = enhancement.normalizeGraphicalEnhancement({banner_styles: {
-    artist: {background: "#123ABC"},
+    artist: {background: "#123ABC", name: "1234567890123"},
   }});
   assert.equal(normalized.banner_styles.artist.background, "#123ABC");
+  assert.equal(normalized.banner_styles.artist.name, "123456789012");
   assert.deepEqual(JSON.parse(JSON.stringify(normalized.banner_styles.override)), {
     name: "OVERRIDE", background: "#D3D3D3", frame: "#FFFFFF", letters: "#FF344F",
   });

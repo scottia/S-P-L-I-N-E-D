@@ -1849,6 +1849,8 @@ function renderGraphicalEnhancement(host, draft, rerender) {
   const selectedLine = node("div", "graphical-selected-color"), selectedChip = node("span"), selectedText = node("span", "", "COMPILED background  #3478FF"); selectedLine.append(selectedChip, selectedText);
   const hueLabel = node("label", "graphical-range-label"), hueRange = node("input"); hueRange.type = "range"; hueRange.min = "0"; hueRange.max = "359"; hueRange.value = String(graphical.wheel_hue_shift_degrees); hueLabel.append(node("span", "", `Hue Range · ${hueRange.value}°`), hueRange);
   const brightnessLabel = node("label", "graphical-range-label"), brightnessRange = node("input"); brightnessRange.type = "range"; brightnessRange.min = "30"; brightnessRange.max = "170"; brightnessRange.value = String(graphical.wheel_brightness_percent); brightnessLabel.append(node("span", "", `Brightness · ${brightnessRange.value}%`), brightnessRange);
+  wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`);
+  wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100)));
   wheelColumn.append(node("h4", "", "OLED Chroma Wheel"), wheel, selectedLine, hueLabel, brightnessLabel);
 
   let selected = null, previewBannerKey = "compiled", previewFrameKey = "complete";
@@ -1892,10 +1894,15 @@ function renderGraphicalEnhancement(host, draft, rerender) {
     const label = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!graphical[key]; input.addEventListener("change", () => graphical[key] = input.checked); label.append(input, node("span", "", text)); controls.append(label);
   }
   paletteColumn.append(node("h4", "", "Banners · Rename And Edit Each Color"), controls);
-  const header = node("div", "palette-row palette-header"); for (const value of ["Name (10 max)", "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); paletteColumn.append(header);
+  const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); paletteColumn.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
-    const row = node("div", "palette-row"), name = node("input"); name.type = "text"; name.maxLength = 10; name.value = style.name;
-    name.addEventListener("input", () => { style.name = name.value.toUpperCase(); if (previewBannerKey === key) updatePreview(); });
+    const row = node("div", "palette-row"), name = node("input"); name.type = "text"; name.value = style.name;
+    name.addEventListener("input", () => {
+      const adjusted = normalizeBannerName(name.value);
+      if (name.value !== adjusted) name.value = adjusted;
+      style.name = adjusted;
+      if (previewBannerKey === key) updatePreview();
+    });
     const background = colorControl(style, "background", `${style.name} background`, key), frame = colorControl(style, "frame", `${style.name} frame`, key), letters = colorControl(style, "letters", `${style.name} letters`, key);
     const reset = node("button", "palette-reset", "○ Reset"); reset.type = "button"; reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.banner_styles[key])); name.value = style.name; background.value = style.background; frame.value = style.frame; letters.value = style.letters; updatePreview(); });
     row.append(name, background, frame, letters, reset); paletteColumn.append(row);

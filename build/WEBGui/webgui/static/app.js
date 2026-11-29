@@ -40,6 +40,7 @@ const GRAPHICAL_ENHANCEMENT_DEFAULTS = {
     {name: "Custom D", values: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], tint_color: "#FFB36B", saved: false},
   ],
 };
+const BANNER_NAME_MAX_CHARS = 12;
 function cloneGraphicalEnhancement(value) {
   return JSON.parse(JSON.stringify(value));
 }
@@ -47,12 +48,19 @@ function normalizeGraphicalEnhancement(value = {}) {
   const result = cloneGraphicalEnhancement(GRAPHICAL_ENHANCEMENT_DEFAULTS);
   for (const key of ["banner_sync_frame_letters", "banner_random_harmony", "wheel_hue_shift_degrees", "wheel_brightness_percent"])
     if (value[key] !== undefined) result[key] = value[key];
-  for (const [key, baseline] of Object.entries(result.banner_styles)) Object.assign(baseline, value.banner_styles?.[key] || {});
+  for (const [key, baseline] of Object.entries(result.banner_styles)) {
+    Object.assign(baseline, value.banner_styles?.[key] || {});
+    const name = normalizeBannerName(baseline.name);
+    baseline.name = name.trim() ? name : GRAPHICAL_ENHANCEMENT_DEFAULTS.banner_styles[key].name;
+  }
   for (const [key, baseline] of Object.entries(result.frame_styles)) Object.assign(baseline, value.frame_styles?.[key] || {});
   if (Array.isArray(value.adjustment_presets)) value.adjustment_presets.slice(0, 5).forEach((preset, index) => Object.assign(result.adjustment_presets[index], preset));
   result.wheel_hue_shift_degrees = Math.max(0, Math.min(359, Number(result.wheel_hue_shift_degrees) || 0));
   result.wheel_brightness_percent = Math.max(30, Math.min(170, Number(result.wheel_brightness_percent) || 100));
   return result;
+}
+function normalizeBannerName(value) {
+  return Array.from(String(value ?? "").toUpperCase()).slice(0, BANNER_NAME_MAX_CHARS).join("");
 }
 const state = {
   artists: [], artistTotal: null, albumsIndex: [], artist: null, artistMetadata: null, album: null,
