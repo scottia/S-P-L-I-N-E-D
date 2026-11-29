@@ -1,5 +1,9 @@
 # SPLINED for Windows
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `GUARD-001..004`, `AUDIO-INTEGRITY-006`, [Config v5 settings contract](../schema/settings-ui.json), and [release automation](release-automation.md).
+
 This is the maintainer guide for building and packaging the native Windows
 application. Installation, everyday use, backup, and troubleshooting belong in
 the [Windows user guide](windows-guide.md).
@@ -117,14 +121,7 @@ SPLINED\
   README-WINDOWS.txt
 ```
 
-Standalone SQLite Setup creates neither shared-policy JSON. Shared SQLite only
-creates or adopts `media-state-classification.json` and `comp-report-policy.json` in the selected Provider
-Credential Directory. If the user also selects WebGUI PostgreSQL coordination,
-Test validates the connection, schema, and PostgreSQL policy without writing;
-Setup Save then creates `album-coordination.json` and the validated local policy
-mirror. Conflicting existing files block Setup and are never overwritten. The
-executable carries the repository policy as an unsaved first-run default only;
-Windows packages do not install a second copy beside `splined.exe`.
+Local SQLite without coordination creates neither shared-policy JSON during Setup Save. Shared SQLite without coordination creates or adopts the local media-state and COMP policy files in the chosen Provider Credential Directory. PostgreSQL artwork coordination is an independent option in either SQLite mode. Setup validates the selected connection and both policy snapshots before saving the coordination credential; Windows activates the authorized PostgreSQL media-state snapshot in memory without writing a local media-state mirror. COMP policy mirroring remains separate. See [credentials and policy routing](credentials-providers.md) and [media-state policy delivery](media-state-classification-policy.md). The executable embeds the built-in policy defaults; packages do not install a second policy beside `splined.exe`.
 
 Portable startup discovers `config.toml` and `ui.toml` beside the executable,
 or uses an installation-scoped Windows bootstrap to locate an explicitly

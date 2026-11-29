@@ -1,5 +1,9 @@
 # MusicBrainz OAuth
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [source policies](source-policies-range-types.md), [COMP](../schema/comp-report-policy.json), `LIFE-007`, and `AUDIO-INTEGRITY-001..006`. Provider lookup or authorization never authorizes audio metadata mutation.
+
 All supported Config v5 runtimes use `musicbrainz.json` beneath the configured
 `credential_dir`. MusicBrainz supplies release and recording authority while
 Cover Art Archive supplies image bytes. The `musicbrainz` Artwork Source

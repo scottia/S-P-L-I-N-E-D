@@ -1,5 +1,9 @@
 # Official release automation
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `GUARD-001..004` and `AUDIO-INTEGRITY-006`; [build layout](build-layout.md). Official release validation and evaluation remain distinct.
+
 Official releases are single-run workflows dispatched from `main`. Operators
 do not copy candidate IDs or build run IDs between workflows.
 

@@ -1,11 +1,14 @@
 # Installation and first run
 
-SPLINED maintains a native Windows application, an Ubuntu WebGUI/Python stack,
-and a separate root-native Rust command-line implementation for Linux. Release
-artifacts vary by selected release target; use a platform's
-instructions only when the matching artifact is published, or build the
-root-native source deliberately. Keep configuration, credentials, and
-databases outside source control.
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [catalog authority](catalog-authority.md), `LIFE-002`, `LIFE-008..009`, and `GUARD-001..004`.
+
+SPLINED supports the native Windows Rust/Slint application and the
+Python/browser WebGUI deployed with PostgreSQL, including on Linux/Ubuntu.
+Use the corresponding supported distribution or source build. The retired
+root-native Linux CLI is not a supported target. Keep configuration,
+credentials, and databases outside source control.
 
 ## Windows portable
 
@@ -65,6 +68,7 @@ Setup displays the real error instead of silently continuing with defaults.
    Setup blocks a mapped-drive or UNC database path while Shared mode is off;
    this prevents an accidental network build in local WAL mode. A prominent
    warning remains when Shared mode is on but the optional extra lock is off.
+   Optional WebGUI PostgreSQL artwork coordination is independent of this SQLite choice; validate the connection before saving if enabled. See [credentials and policy routing](credentials-providers.md).
 4. Choose separate temporary cache, log, and credential directories.
 5. Review ignored subdirectories, then select **Save & Open Settings**. The
    conversion-style status panel shows the current indexing/publication phase,

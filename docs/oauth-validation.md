@@ -1,5 +1,9 @@
 # API/OAuth validation
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [credentials and providers](credentials-providers.md), `LIFE-005`, `LIFE-007`, and `LIFE-008`; provider connection evidence is not catalog ownership or installed-client parity.
+
 WebGUI exposes **Settings → Provider Credentials → Test Connection** for each saved provider. Configuration and credential editing take place in the browser. Connection tests load credentials from the configured directory, mask saved secrets, and report success or failure. MusicBrainz tests can refresh saved OAuth tokens automatically.
 
 `/credentials` is the existing Docker Config v5 default, not a validator
