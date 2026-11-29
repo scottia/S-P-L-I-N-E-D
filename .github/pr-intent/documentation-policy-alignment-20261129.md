@@ -1,0 +1,1 @@
+Draft PR bootstrap only. Owner authorized a separate documentation-only policy alignment review on November 29, 2026. Remove this temporary file before requesting final review. No product, policy JSON, workflow, database or media changes authorized.
