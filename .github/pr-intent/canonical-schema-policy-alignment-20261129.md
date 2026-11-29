@@ -1,1 +1,0 @@
-Draft PR bootstrap only. Owner requested separate Canonical Schema Policy Alignment following merged #391. Scope: proposed descriptive protected media-state labels and lifecycle activation metadata; exact text assertion alignment and affected documentation only. No gate changes, bypass, merge, database/media mutation or release authorized. Remove this marker before review.

@@ -25,7 +25,7 @@ The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-
 | COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
 | One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
 
-**Protected JSON labels versus approved meaning:** The current canonical seed still uses the narrower display text `Missing Artist Art` for Artist Yellow and `Incomplete album tracks` for Album Red. The approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Rank/color validation is correct; a label-only JSON revision would still require an independently authorized protected-policy PR, not a docs-only edit.
+**Protected JSON labels versus approved meaning:** The canonical display text is aligned to `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red; the approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. PR #393 proposes this descriptive alignment without changing condition keys, rank, colors, defaults, or policy IDs. This is a protected-policy revision requiring independent review; it is not evidence of deployed parity or authorization to replace saved runtime policy revisions.
 
 ## Check evidence and limitations
 
@@ -119,7 +119,7 @@ extends protection after PR #318 established the canonical base:
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
-The protected JSON retains its original pre-activation gate-status metadata; do not interpret that historical value as current enforcement or amend the protected file in a documentation-only PR. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+PR #393 proposes updating the protected JSON description and enforcement-state metadata to reflect this source activation. All nine lifecycle rules, activation requirements and safeguards remain unchanged. The independent gate remains fail-closed for protected JSON edits; see the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
