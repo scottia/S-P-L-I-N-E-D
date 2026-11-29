@@ -33,7 +33,7 @@
         {"path": "scan.artist_separator_regex", "label": "Artist Filename / Tag Separator Regex", "type": "regex", "default": "(?i)(?: / | feat\\. | feat | ft\\. | ft |; )", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Applied only to a single joined Artist/TPE1 value or strict numbered filename. True multi-value tags remain authoritative. The default mirrors Navidrome: spaced slash, feat./feat, ft./ft, and semicolon-space."},
         {"path": "scan.artist_separator_profile", "label": "Artist Separator Profile", "type": "statement", "default": "Navidrome default", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Saving or importing a different separator requires resetting this client's database before re-indexing."},
         {"path": "scan.cache_dir", "label": "Persistent Cache Directory", "type": "path", "required": true, "runtimes": ["windows", "webgui"], "help": "Persistent staged work and original-artwork backups."},
-        {"path": "scan.temporary_cache_dir", "label": "Temporary Cache Directory", "type": "path", "required": true, "runtimes": ["windows", "webgui"], "help": "Disposable previews, downloaded candidates, uploads, and COMP work."},
+        {"path": "scan.temporary_cache_dir", "label": "Temporary Cache Directory", "type": "path", "required": true, "runtimes": ["windows", "webgui"], "help": "Disposable previews, downloaded candidates, uploads, and COMP work. On Windows, Navidrome thumbnails use this directory independently of SQLite storage mode and PostgreSQL coordination."},
         {"path": "scan.shared_artist_art_dir", "label": "V/A / OST Artist Images Directory", "type": "path", "default": "", "runtimes": ["windows", "webgui"], "help": "Optional. Blank uses Persistent Cache Directory itself. Choose any persistent image directory or folder name. This is an IMAGE directory, NOT a database."},
         {"path": "credentials.credential_dir", "label": "Provider Credential Directory", "type": "path", "required": true, "runtimes": ["windows", "webgui"]},
         {"path": "library.ignored_subs", "label": "Ignored Folders", "type": "list", "default": [], "runtimes": ["windows", "webgui"], "help": "Comma-separated folder names. Quotes are unnecessary for names containing spaces because this is not a shell command."},
@@ -101,8 +101,8 @@
         "fields": [
           {"path": "enabled", "label": "Include in Album Art Search", "type": "boolean"},
           {"path": "include_in_artist_art_search", "label": "Include in Artist Art Search", "type": "boolean"},
-          {"path": "strict_override", "label": "Strict Range Override", "type": "boolean"},
-          {"path": "source_override", "label": "Custom Source Policy", "type": "boolean"},
+          {"path": "strict_override", "label": "Strict Range Override", "type": "boolean", "help": "For Preferred and Auto, require decoded front-art content evidence and use the global range; saved custom source policy is retained. Unverified candidates remain available for manual review."},
+          {"path": "source_override", "label": "Custom Source Policy", "type": "boolean", "help": "Use saved source-specific rules when enabled unless strict override takes precedence. Disabling this control retains the saved custom values."},
           {"path": "minimum_range_type", "label": "Minimum Range", "type": "enum", "choices": ["BelowMinimum", "LowerRange", "Ideal", "UpperRange", "Ladder", "AboveLadder"]},
           {"path": "allow_below_minimum_fallback", "label": "Adjacent Lower Fallback", "type": "boolean"},
           {"path": "primary_image_only", "label": "Primary Image Only", "type": "boolean"},
@@ -147,9 +147,9 @@
         {"path": "verbosity", "label": "Diagnostic Log Level", "type": "enum", "choices": ["none", "info", "debug", "warning", "error"], "runtimes": ["windows", "webgui"], "help": "None suppresses runtime/file logging after restart. PostgreSQL WebGUI events and native operational status remain available."},
         {"path": "logging.retention_days", "label": "Log Retention (Days)", "type": "integer", "min": 0, "runtimes": ["windows", "webgui"]},
         {"path": "logging.database_audit", "label": "Database Audit Log", "type": "boolean", "advanced": true, "runtimes": ["webgui"]},
-        {"path": "scan.sqlite_shared", "label": "Shared / Network SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"]},
-        {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"]},
-        {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"]}
+        {"path": "scan.sqlite_shared", "label": "Shared / Network SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Select SQLite shared-file storage and journaling. This does not enable PostgreSQL coordination or change catalog ownership."},
+        {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Independent opt-in for local or shared SQLite. Validate the saved coordination credential; an authorized PostgreSQL media-state revision activates in memory without local media-state mirroring. Windows retains synchronized catalog authority."},
+        {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Optional extra native client lock for shared SQLite only; independent of PostgreSQL artwork coordination."}
       ]
     },
     {
