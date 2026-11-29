@@ -127,3 +127,31 @@ media or production service is changed. Current behavioral evidence and gaps
 are listed in [lifecycle-policy.md](lifecycle-policy.md); PR #307 retains the
 Windows loading/revalidation authority review, and PR #314 retains WebGUI-only
 lifecycle defects and corrections.
+
+## November 29, 2026 — permanent protected-policy revision governance
+
+PR #393's canonical label and lifecycle metadata changes entered dev despite the
+old gate failing on its rerun. The owner review comment is recorded on that PR;
+the merge does not prove the failed check was required by GitHub. PR #394 was
+merged at its bootstrap-only checkpoint. PR #395 completes the separately
+owner-authorized governance mechanism and removes the stray intent marker,
+without changing the accepted dev protected JSON content.
+
+The permanent process is specified in
+[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review) and
+mapped in the [Policy Index](POLICY-INDEX.md). Unapproved revisions fail closed;
+the owner personally posts the gate-generated exact command after reviewing
+the diff. Both canonical checks and ordinary required validation must pass on
+the current PR. Prior free-form comments remain historical authorization
+evidence and do not substitute for the exact machine-readable command.
+
+Activation is not certified until the governance change is merged and promoted
+through approved paths, the trusted-base workflow actually runs for a reviewed
+PR, and repository required-check settings are independently verified. A
+separate future controlled policy revision is needed to demonstrate end-to-end
+owner approval; PR #393 is already merged and cannot serve as that live test.
+Exact same-repository dev-to-main promotion still requires prior accepted dev
+validation and independent promotion provenance. The owner must review how to
+resolve PR #393's historical failed gate before promoting its protected changes;
+a governance merge does not retroactively turn the old failed check green.
+No deployed-client acceptance or automatic status-check invalidation is implied.

@@ -1,0 +1,46 @@
+name: Canonical policy owner authorization
+on:
+  pull_request_target:
+    branches: [dev, main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+jobs:
+  trusted-policy-review:
+    name: Canonical policy JSON — trusted owner review
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out only the trusted target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch proposed objects without checking out or executing PR code
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+          SPLINED_POLICY_REVIEW_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ ]]
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          if [[ "$BASE_REF" == main && "$HEAD_REF" == dev && "$HEAD_REPOSITORY" == "$GITHUB_REPOSITORY" ]]; then
+            git fetch --no-tags --no-recurse-submodules origin refs/heads/main:refs/remotes/origin/main refs/heads/dev:refs/remotes/origin/dev
+            test "$(git rev-parse origin/main)" = "$BASE_SHA"
+            test "$(git rev-parse origin/dev)" = "$HEAD_SHA"
+            test "$(git merge-tree --write-tree "$BASE_SHA" "$HEAD_SHA")" = "$(git rev-parse "$HEAD_SHA^{tree}")"
+            echo "Exact same-repository dev-to-main promotion; prior dev authorization and independent promotion provenance remain required."
+          else
+            python3 .github/scripts/check_protected_policies.py "$BASE_SHA" "$HEAD_SHA"
+          fi

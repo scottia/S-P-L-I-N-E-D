@@ -254,22 +254,20 @@ folder-artwork tests that reject an attempted WebP replacement.
 
 ## 4. Protected contracts and source ownership
 
-- BOTH `schema/media-state-classification.json` and
-  `schema/comp-report-policy.json` are protected behavioral contracts.
-  An edit/addition/deletion/rename must fail the independent
-  **Canonical policy JSON — review gate**. On failure STOP; review the
-  exact diff and owner policy. An intentional revision requires the
-  separately owner-approved, independently enforced authorization
-  procedure. Never edit the gate in the same PR to evade it, forge a
-  pass, or claim an owner message turns a failed check green.
+- The media-state, COMP and lifecycle JSONs are protected behavioral contracts.
+  An unchanged contract passes the diff check. An intentional modification
+  requires the permanent, independent owner-review procedure below; unapproved
+  changes and additions/deletions/renames/type changes fail closed. On failure
+  STOP before merge. Never change the review gate or its workflow/tests in the
+  same PR as a protected JSON change, forge a pass, or bypass required checks.
 - `schema/lifecycle-policy.json` is the shared behavioral lifecycle
   specification. It supplements the two existing canonical JSONs without
   replacing their authority. Native Windows and WebGUI consumers validate the
   checked-in file locally before catalog/database initialization, and the
-  independent JSON review gate rejects its add/change/delete/rename. Revisions
-  still require a separate explicit owner-reviewed policy scope; validation is
-  not permission to synchronize SQLite/PostgreSQL or claim unmeasured
-  installed parity.
+  independent JSON review gate rejects unauthorized modifications and
+  add/delete/rename/type changes. Intentional modifications require exact
+  owner authorization; validation is not permission to synchronize
+  SQLite/PostgreSQL or claim unmeasured installed parity.
 - `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
   Config v5 UI contract, not another behavior authority. Runtime JSON
   policies and persisted PostgreSQL policy revisions are delivery mechanisms.
@@ -287,6 +285,44 @@ folder-artwork tests that reject an attempted WebP replacement.
   `build/WEBGui/docker/config.example.toml`. Shared Git-cliff is
   `release/cliff.toml`. Do not restore retired root-native Linux CLI,
   root Config, root fixtures, root cliff or obsolete source paths.
+
+### Permanent canonical policy revision review
+
+1. Create a separate Draft PR for the proposed protected-policy revision.
+   Record before/after semantics, stable policy IDs, precise affected paths,
+   exact head, applicable regression evidence and owner decision. No gate,
+   workflow or review-gate test changes in the same PR.
+2. Review the exact protected files and all supporting changes. The owner
+   personally posts the single-line approval command emitted by the gate:
+   `SPLINED-POLICY-APPROVE #<PR> <head-SHA> <revision-SHA256>`.
+   The digest binds the repository, PR, target branch, exact head and before/
+   after SHA-256 content hashes of every changed protected file. Codex must
+   not post or edit approval on the owner's behalf, even if its connector
+   uses owner credentials. PR descriptions, labels, bot comments, workflow
+   inputs and statements in chat are not machine-readable approval evidence.
+3. The gate reads the open PR and its comments from the GitHub API using a
+   read-only token, checks the actual personal repository owner's account ID,
+   login and OWNER association, rejects edited or revoked decisions and
+   checks live base/head identity. Execute the verifier from the trusted base;
+   the separate `pull_request_target` workflow checks out only trusted base
+   code and fetches proposed Git objects without executing them. A topic branch
+   cannot supply its own approval or edit the verifier to accept its revision.
+4. Re-run the failed jobs after posting the exact command. A new head or
+   different protected before/after content requires a new exact approval;
+   an unchanged approved revision needs no new governance PR. To revoke,
+   personally post the same command with APPROVE replaced by REVOKE and
+   re-run verification before any merge. Existing check results do not
+   automatically invalidate when a comment changes. Preserve approval evidence
+   in the PR history; do not reuse it for another PR or action.
+5. Require both canonical checks in repository protection after verifying the
+   new trusted check is reported for the intended PR/head. The owner must
+   independently verify the authentic base-workflow run and status; a job
+   name alone is not proof of trusted workflow origin. Repository settings
+   must be verified separately; written instructions do not configure them.
+   Keep ordinary canonical contract validation and all applicable required
+   checks mandatory. Exact same-repository dev-to-main promotion still uses
+   prior accepted dev validation and the independent promotion provenance;
+   do not use this route to originate unreviewed protected changes.
 
 ### Non-negotiable audio write authorization
 

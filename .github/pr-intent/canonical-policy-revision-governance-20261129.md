@@ -1,1 +1,0 @@
-Draft PR bootstrap only. Owner authorized a permanent, independently enforced canonical policy revision approval mechanism. Separate from PR #393; no protected JSON edits, gate bypass, production changes or merge authorized. Remove before review.
