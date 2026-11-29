@@ -28868,16 +28868,23 @@ mod tests {
         let selected_inventory = app.library.albums.iter().filter(|album| {
             ["artist-new", "artist-old", "new-new", "comp-new"]
                 .contains(&album.snapshot.album_key.as_str())
-        }).map(|album| album.snapshot.clone()).collect();
+        }).map(|album| {
+            let mut snapshot = album.snapshot.clone();
+            if snapshot.album_key == "artist-old" {
+                snapshot.album_mbid = "release-artist-old".into();
+            }
+            snapshot
+        }).collect();
         app.library.replace_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: splined_core::media_database::SCHEMA_VERSION,
             database_path: String::new(),
-            canonical_root: String::new(),
-            local_root: String::new(),
+            canonical_root: "/music".into(),
+            local_root: r"N:\media\music".into(),
             albums: selected_inventory,
         }).unwrap();
         app.library.apply_album_category_override("comp-new", "fallback").unwrap();
+        app.library.focused_artist = Some("Mariah Carey".into());
         app.library.artist_artwork_paths.insert(
             "mariah carey".into(),
             "C:/Music/Mariah Carey/artist.jpg".into(),
@@ -32432,6 +32439,10 @@ mod tests {
         assert_eq!(pasted, "#1122A2");
         assert_eq!(super::rgb_from_hex(&pasted), [17, 34, 162]);
         assert!(super::parse_theme_color("#1122GG").is_none());
+        assert_eq!(
+            splined_core::settings::normalized_banner_name("sound tracks!"),
+            "SOUND TRACKS"
+        );
     }
 
     #[test]
