@@ -1,1 +1,0 @@
-Draft PR bootstrap only. Owner requested follow-up alignment of AGENTS.md, POLICY-REGISTER.md and POLICY-INDEX.md after merged PR #389. No product, protected JSON, workflow, schema, database or media changes authorized. Remove this intent file before final review.
