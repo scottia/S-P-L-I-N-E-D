@@ -3030,6 +3030,15 @@ impl LibraryState {
         album_key: &str,
         include_bypassed: bool,
     ) -> Result<usize, SelectionResult> {
+        self.select_pending_compilation_tracks_excluding(album_key, include_bypassed, &HashSet::new())
+    }
+
+    pub fn select_pending_compilation_tracks_excluding(
+        &mut self,
+        album_key: &str,
+        include_bypassed: bool,
+        excluded_paths: &HashSet<String>,
+    ) -> Result<usize, SelectionResult> {
         let Some(album) = self
             .albums
             .iter()
@@ -3063,6 +3072,7 @@ impl LibraryState {
                     })
             })
             .map(|track| track.path.to_ascii_lowercase())
+            .filter(|path| !excluded_paths.contains(path))
             .collect::<BTreeSet<_>>();
         let count = paths.len();
         if count == 0 {
@@ -3928,6 +3938,8 @@ pub struct ApplicationState {
     pub compilation_report_auto_close_armed: bool,
     pub compilation_report_close_pending: bool,
     pub compilation_report_generation: u64,
+    /// Current report identity and the exact verified track paths swapped in it.
+    pub compilation_report_swap: Option<(String, HashSet<String>)>,
     pub log: Vec<String>,
     /// A manually selected diagnostic JSON displayed in Verbose / Run Details.
     /// It is reference-only and never participates in application state restore.
@@ -4193,6 +4205,7 @@ impl ApplicationState {
             compilation_report_auto_close_armed: false,
             compilation_report_close_pending: false,
             compilation_report_generation: 0,
+            compilation_report_swap: None,
             log: vec!["SPLINED Rust application initialized.".to_string()],
             loaded_diagnostic_summary: String::new(),
             last_error: None,

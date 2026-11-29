@@ -737,7 +737,8 @@ const launchArtistFunction = between(
   "async function launchArtist",
   "async function enqueueComp",
 );
-const launchCompFunctions = between(
+const compSwapFunctions = between(appSource, "function compReportTrackCanSwap", "function albumCardState");
+const launchCompFunctions = compSwapFunctions + between(
   operationsSource,
   "async function enqueueComp",
   "async function stageAlbum",
@@ -920,7 +921,7 @@ const artistCompReportFunction = compReportOrderFunction + "\n" + between(
 );
 const renderArtistCompReportFunction = compTrackStatusFunction + "\n" + between(
   appSource,
-  "function renderArtistCompReport",
+  "function compReportSwapButton",
   "function closeArtistCompReport",
 );
 const repairArtistCompFunction = between(
@@ -1349,6 +1350,48 @@ test("explicit blue, purple, and green tracks launch through both COMP controls 
       {album_id: "comp-1", track_keys: [selected.key]},
     ]);
   }
+});
+
+test("SWAP COMP excludes exactly the verified overrides captured in this report", () => {
+  const done = (key, extra = {}) => ({
+    key, coordination_path: `album/${key}.mp3`, completed: true,
+    status: "green", width: 1200, height: 1200, side: 1200, ...extra,
+  });
+  const event = track => ({writer: "windows", readable: true, relative_track_path: track.coordination_path});
+  const first = done("first"), later = done("later");
+  const purple = done("wrong-size", {status: "purple", width: 900, height: 900});
+  const pending = done("pending", {status: "blue", completed: false});
+  const local = done("local");
+  const state = {
+    compSwappedTrackPaths: new Set(),
+    compTrackOverrides: new Map([[first.coordination_path, event(first)]]),
+    compGroups: [{id: "comp-1", tracks: [first]}], fallbackTracks: [first],
+  };
+  const context = load(coordinationFunctions + launchCompFunctions, {state});
+
+  context.toggleCompReportSwap([first]);
+  assert.equal(context.compReportTrackIsOverridden(first), false);
+  assert.equal(context.artistCompLaunchGroups().length, 0);
+  assert.equal(context.fallbackCompLaunchTargets().length, 0);
+
+  state.compTrackOverrides.set(later.coordination_path, event(later));
+  state.compTrackOverrides.set(purple.coordination_path, event(purple));
+  const tracks = [first, later, purple, pending, local];
+  state.compGroups[0].tracks = state.fallbackTracks = tracks;
+  assert.equal(context.compReportTrackIsOverridden(later), true);
+  assert.deepEqual(Array.from(context.artistCompLaunchGroups()[0].keys), ["later", "wrong-size", "pending"]);
+  assert.deepEqual(Array.from(context.fallbackCompLaunchTargets(), track => track.key), ["later", "wrong-size", "pending"]);
+
+  context.toggleCompReportSwap(tracks);
+  assert.equal(context.compReportTrackIsOverridden(first), true);
+  assert.equal(context.compReportTrackIsOverridden(later), true);
+  assert.equal(state.compTrackOverrides.size, 3);
+  assert.equal(first.status, "green");
+  assert.equal(purple.status, "purple");
+
+  context.toggleCompReportSwap(tracks);
+  assert.deepEqual([...state.compSwappedTrackPaths], [first.coordination_path, later.coordination_path]);
+  assert.deepEqual(Array.from(context.fallbackCompLaunchTargets(), track => track.key), ["wrong-size", "pending"]);
 });
 
 test("both Artist COMP launch controls route through the scoped COMP action", async () => {
@@ -1787,6 +1830,7 @@ test("Artist COMP renders all album groups and previews only the selected curren
     image: (src, className, alt) => ({tag: "img", src, className, alt}),
     compTrackIsReprocessable: track => ["blue", "purple", "green"].includes(track?.status),
     setStatus() {}, runAction() {}, repairArtistComp() {}, launchArtistComp() {},
+    activeLaunchJobs: () => [], renderHero: () => context.renderArtistCompReport(), renderCandidates() {},
     closeArtistCompReport() {}, selectArtistCompTrack() {},
   });
 
@@ -1796,6 +1840,10 @@ test("Artist COMP renders all album groups and previews only the selected curren
   const trackRows = report.children.filter(item => item.className.startsWith("fallback-track"));
   const previews = trackRows.flatMap(row => row.children.filter(item => item.tag === "img"));
   const counts = report.children.find(item => item.className.includes("comp-report-counts"));
+  const toolbar = report.children.find(item => item.className === "fallback-toolbar");
+  const actions = toolbar.children.filter(item => item.tag === "button").slice(1);
+  assert.deepEqual(actions.map(item => item.text), ["REPAIR COMP", "SWAP COMP", "LAUNCH COMP", "CLOSE REPORT"]);
+  assert.equal(actions[1].className, actions[2].className);
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);
   assert.ok(albumRows.every(row => row.children[0].className === "fallback-report-toggle"));
   assert.equal(albumRows[0].children[2].text, "1 track · 1 recorded, 0 need artwork");
@@ -1810,6 +1858,22 @@ test("Artist COMP renders all album groups and previews only the selected curren
     .filter(item => item.className.startsWith("fallback-track"))
     .flatMap(row => row.children.filter(item => item.tag === "img"));
   assert.equal(previewsWhenOff.length, 0);
+
+  const verified = state.compGroups[0].tracks[0];
+  Object.assign(verified, {coordination_path: "comp/one.flac", width: 1200, height: 1200, side: 1200});
+  state.compTrackOverrides.set(verified.coordination_path, {writer: "windows", readable: true});
+  const swap = () => report.children.find(row => row.className === "fallback-toolbar")
+    .children.find(button => button.text === "SWAP COMP");
+  const displayed = () => report.children.find(row => row.className.startsWith("fallback-track"));
+  context.renderArtistCompReport();
+  assert.ok(displayed().classList.values.includes("opposing-track-override"));
+  swap().listeners.click();
+  assert.ok(displayed().classList.values.includes("complete"));
+  assert.ok(!displayed().classList.values.includes("opposing-track-override"));
+  assert.equal(report.children.find(item => item.className.includes("comp-report-counts"))
+    .children.find(item => item.className === "comp-count-green").text, "3 green");
+  swap().listeners.click();
+  assert.ok(displayed().classList.values.includes("opposing-track-override"));
 });
 
 test("Artist COMP groups use the native descending fallback order", async () => {
