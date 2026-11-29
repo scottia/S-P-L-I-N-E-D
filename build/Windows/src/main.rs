@@ -15325,6 +15325,13 @@ fn bind_callbacks(
                 if name == "Tint" && weak.upgrade().is_some_and(|ui| ui.get_page_index() == 0) {
                     ensure_active_tint_palette(&mut app);
                 }
+                let position = if matches!(name.as_str(), "Sharpen" | "Softness")
+                    && weak.upgrade().is_some_and(|ui| ui.get_page_index() == 1)
+                {
+                    (1.0 + position) / 2.0
+                } else {
+                    position
+                };
                 set_adjustment_position(&mut app, name.as_str(), position);
                 app.upscale_preview_only = true;
                 clear_rendered_preview_for_adjustment(&mut app);
@@ -15736,7 +15743,6 @@ fn bind_callbacks(
         ui.on_theme_color_target_changed(move |target| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_theme_color_target(target);
-                ui.set_theme_wheel_marker_visible(false);
             }
             refresh_weak(&weak, &state);
         });
@@ -15745,7 +15751,7 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         let last_drag = Rc::new(Cell::new(Instant::now() - Duration::from_millis(50)));
-        ui.on_theme_color_picked(move |x, y, scroll, dragging| {
+        ui.on_theme_color_picked(move |x, y, dragging| {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
@@ -15755,32 +15761,15 @@ fn bind_callbacks(
             if dragging {
                 last_drag.set(Instant::now());
             }
-            if scroll.abs() <= f32::EPSILON {
-                if !wheel_contains(x, y) {
-                    return;
-                }
-                ui.set_theme_wheel_marker_x(x);
-                ui.set_theme_wheel_marker_y(y);
-                ui.set_theme_wheel_marker_visible(true);
-            }
+            let (x, y) = (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0));
+            ui.set_theme_wheel_marker_x(x);
+            ui.set_theme_wheel_marker_y(y);
             let target = ui.get_theme_color_target().to_string();
             if let Ok(mut app) = state.lock() {
-                let current = theme_target_hex(&app, &target)
-                    .unwrap_or("#3478FF")
-                    .to_string();
-                let selected = wheel_rgb(
-                    x,
-                    y,
-                    scroll,
-                    &current,
-                    app.wheel_hue_shift_degrees,
-                    app.wheel_brightness_percent,
-                );
-                let seed = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_nanos() as u64)
-                    .unwrap_or(1);
-                apply_theme_selected_color(&mut app, &target, selected, seed);
+                let (hue, saturation) = wheel_position(x, y, app.wheel_hue_shift_degrees);
+                let light = (0.3 + f32::from(app.wheel_brightness_percent) / 170.0 * 0.7).min(1.0);
+                let selected = hex_from_rgb(hsv_to_rgb(hue, saturation, light));
+                apply_theme_selected_color(&mut app, &target, selected, Some(hue));
             }
             refresh_weak(&weak, &state);
         });
@@ -15790,9 +15779,6 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let last_drag = Rc::new(Cell::new(Instant::now() - Duration::from_millis(80)));
         ui.on_theme_wheel_range_changed(move |range, position, dragging| {
-            let Some(ui) = weak.upgrade() else {
-                return;
-            };
             if dragging && last_drag.get().elapsed() < Duration::from_millis(55) {
                 return;
             }
@@ -15800,7 +15786,6 @@ fn bind_callbacks(
                 last_drag.set(Instant::now());
             }
             let position = position.clamp(0.0, 1.0);
-            let target = ui.get_theme_color_target().to_string();
             if let Ok(mut app) = state.lock() {
                 match range.as_str() {
                     "hue" => app.wheel_hue_shift_degrees = (position * 359.0).round() as u16,
@@ -15810,20 +15795,36 @@ fn bind_callbacks(
                     _ => return,
                 }
                 app.enhancement_settings_dirty = true;
-                if ui.get_theme_wheel_marker_visible() {
-                    let x = ui.get_theme_wheel_marker_x();
-                    let y = ui.get_theme_wheel_marker_y();
-                    let current = theme_target_hex(&app, &target).unwrap_or("#3478FF");
-                    let selected = wheel_rgb(
-                        x,
-                        y,
-                        0.0,
-                        current,
-                        app.wheel_hue_shift_degrees,
-                        app.wheel_brightness_percent,
-                    );
-                    let seed = u64::from(x.to_bits()) << 32 | u64::from(y.to_bits());
-                    apply_theme_selected_color(&mut app, &target, selected, seed);
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_theme_exact_color_changed(move |value| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(selected) = parse_theme_color(&value)
+                && let Ok(mut app) = state.lock()
+            {
+                apply_theme_selected_color(&mut app, &ui.get_theme_color_target(), selected, None);
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_theme_color_channel_changed(move |channel, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Ok(value) = value.trim().parse::<u8>()
+                && let Ok(mut app) = state.lock()
+                && let Some(current) = theme_target_hex(&app, &ui.get_theme_color_target())
+            {
+                let mut rgb = rgb_from_hex(current);
+                if let Some(component) = rgb.get_mut(channel as usize) {
+                    *component = value;
+                    apply_theme_selected_color(&mut app, &ui.get_theme_color_target(), hex_from_rgb(rgb), None);
                 }
             }
             refresh_weak(&weak, &state);
@@ -15832,9 +15833,61 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
+        ui.on_theme_picker_color(move |hue, saturation, value| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_theme_picker_hue(hue);
+            if let Ok(mut app) = state.lock() {
+                let selected = hex_from_rgb(hsv_to_rgb(hue, saturation, value));
+                apply_theme_selected_color(&mut app, &ui.get_theme_color_target(), selected, None);
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    #[cfg(windows)]
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let picking = Arc::new(AtomicBool::new(false));
+        ui.on_pick_theme_screen_color(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if picking.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let target = ui.get_theme_color_target();
+            if let Ok(mut app) = state.lock() {
+                app.service_status = "Click a screen color or press Esc to cancel.".into();
+            }
+            refresh_weak(&weak, &state);
+            let state = Arc::clone(&state);
+            let weak = weak.clone();
+            let picking = Arc::clone(&picking);
+            std::thread::spawn(move || {
+                let selected = sample_theme_screen_color();
+                picking.store(false, Ordering::Release);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade()
+                        && ui.get_page_index() == 1 && ui.get_settings_section() == "Enhancement"
+                        && ui.get_theme_color_target() == target
+                        && let Ok(mut app) = state.lock()
+                    {
+                        app.service_status = if let Some(selected) = selected {
+                            apply_theme_selected_color(&mut app, &target, selected, None);
+                            "Screen color selected.".into()
+                        } else {
+                            "Screen color selection cancelled.".into()
+                        };
+                    }
+                    refresh_weak(&weak, &state);
+                });
+            });
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
         ui.on_banner_theme_name_changed(move |key, name| {
-            let trimmed = name.trim().chars().take(10).collect::<String>();
-            if trimmed.is_empty() {
+            let name = splined_core::settings::normalized_banner_name(&name);
+            if name.trim().is_empty() {
                 return;
             }
             if let Ok(mut app) = state.lock()
@@ -15843,7 +15896,7 @@ fn bind_callbacks(
                     .iter_mut()
                     .find(|style| style.key == key.as_str())
             {
-                style.name = trimmed;
+                style.name = name;
                 app.enhancement_settings_dirty = true;
             }
             refresh_weak(&weak, &state);
@@ -17755,91 +17808,46 @@ fn bind_service_callbacks(
     }
 }
 
-fn ensure_settings_preview_source() -> Result<PathBuf, String> {
-    let directory = std::env::temp_dir().join("splined-settings-preview");
-    std::fs::create_dir_all(&directory).map_err(|error| {
-        format!(
-            "Unable to create the Settings preview directory {}: {error}",
-            directory.display()
-        )
-    })?;
-    let path = directory.join("enhancement-source.png");
-    if path.is_file() {
-        return Ok(path);
+fn render_settings_preview(config: &Config) -> image::RgbaImage {
+    static SAMPLE: OnceLock<image::RgbaImage> = OnceLock::new();
+    let mut adjusted = SAMPLE.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
+            .expect("the bundled SPLINED preview logo must decode")
+            .thumbnail(560, 560)
+            .to_rgba8()
+    }).clone();
+    let [picture, sharpen, softness, contrast, exposure, brightness, gamma, color, hue, darkness, tint] =
+        AdjustmentState::from_config(config).slider_values().map(|value| value as f32);
+    // Match the settings-only CSS preview filter in WebGUI.
+    let bright = (1.0 + (exposure + brightness + gamma - darkness) / 120.0).max(0.35);
+    let contrast = (1.0 + (contrast + sharpen - softness) / 100.0).max(0.4);
+    let saturation = (1.0 + (picture + color.abs() * 0.08 + tint.abs() * 0.05) / 60.0).max(0.0);
+    let (sin, cos) = (hue + color * 0.25).to_radians().sin_cos();
+    let hue_matrix = [
+        [0.213 + 0.787 * cos - 0.213 * sin, 0.715 - 0.715 * cos - 0.715 * sin, 0.072 - 0.072 * cos + 0.928 * sin],
+        [0.213 - 0.213 * cos + 0.143 * sin, 0.715 + 0.285 * cos + 0.140 * sin, 0.072 - 0.072 * cos - 0.283 * sin],
+        [0.213 - 0.213 * cos - 0.787 * sin, 0.715 - 0.715 * cos + 0.715 * sin, 0.072 + 0.928 * cos + 0.072 * sin],
+    ];
+    for pixel in adjusted.pixels_mut().filter(|pixel| pixel[3] > 0) {
+        let rgb = [pixel[0], pixel[1], pixel[2]].map(|channel| {
+            let bright = (f32::from(channel) / 255.0 * bright).clamp(0.0, 1.0);
+            ((bright - 0.5) * contrast + 0.5).clamp(0.0, 1.0)
+        });
+        let luma = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
+        let rgb = rgb.map(|channel| (luma + (channel - luma) * saturation).clamp(0.0, 1.0));
+        for (channel, weights) in hue_matrix.iter().enumerate() {
+            let value: f32 = weights.iter().zip(rgb).map(|(weight, channel)| weight * channel).sum();
+            pixel[channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
     }
-    let image = image::RgbaImage::from_fn(640, 640, |x, y| {
-        let fx = x as f32 / 639.0;
-        let fy = y as f32 / 639.0;
-        let wave = (((x as f32 * 0.043).sin() + (y as f32 * 0.031).cos()) * 20.0) as i32;
-        let center = (((x as i32 - 320).pow(2) + (y as i32 - 300).pow(2)) as f32)
-            .sqrt()
-            .min(430.0);
-        let glow = ((430.0 - center) / 430.0 * 92.0) as i32;
-        let diagonal = if ((x + y) / 74).is_multiple_of(2) {
-            22
-        } else {
-            -10
-        };
-        let red = (42 + (196.0 * fx) as i32 + glow + wave / 2).clamp(0, 255) as u8;
-        let green = (35 + (170.0 * (1.0 - fy)) as i32 + glow / 2 + diagonal).clamp(0, 255) as u8;
-        let blue =
-            (74 + (156.0 * fy) as i32 + (80.0 * (1.0 - fx)) as i32 - wave / 3).clamp(0, 255) as u8;
-        image::Rgba([red, green, blue, 255])
-    });
-    image
-        .save_with_format(&path, image::ImageFormat::Png)
-        .map_err(|error| {
-            format!(
-                "Unable to create the Settings enhancement sample {}: {error}",
-                path.display()
-            )
-        })?;
-    Ok(path)
+    adjusted
 }
 
-fn render_settings_preview(config: &Config) -> Result<(String, String), String> {
-    let source_path = ensure_settings_preview_source()?;
-    let candidate = Candidate::from_file("settings", &source_path, 0)?;
-    let range = Range {
-        min: 640,
-        ideal: 640,
-        max: 640,
-        ladder: 640,
-    };
-    let prepared = prepare_existing_cover_edit(
-        &candidate,
-        &source_path,
-        &range,
-        StaticFormat::Png,
-        &config.output,
-        true,
-    )?;
-    let adjusted_path = source_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join("enhancement-adjusted.png");
-    replace_binary_file(
-        &adjusted_path,
-        &prepared.bytes,
-        "Settings enhancement preview",
-        |staged| inspect_image(staged).map(|_| ()),
-    )?;
-    let source_text = source_path.to_string_lossy().into_owned();
-    let adjusted_text = adjusted_path.to_string_lossy().into_owned();
-    if !preload_scaled_image(&source_text, PREVIEW_CACHE_DIMENSION)
-        || !preload_scaled_image(&adjusted_text, PREVIEW_CACHE_DIMENSION)
-    {
-        let _ = std::fs::remove_file(&adjusted_path);
-        return Err("Unable to load the Settings enhancement comparison.".to_string());
-    }
-    Ok((source_text, adjusted_text))
-}
-
-fn set_settings_preview_ui(ui: &AppWindow, config: &Config) -> Result<(), String> {
-    let (source, adjusted) = render_settings_preview(config)?;
-    ui.set_settings_original_preview(load_cached_preview_image(&source, ""));
-    ui.set_settings_current_preview(load_cached_preview_image(&adjusted, &source));
-    Ok(())
+fn publish_settings_preview(ui: &AppWindow, adjusted: &image::RgbaImage) {
+    let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        adjusted.as_raw(), adjusted.width(), adjusted.height(),
+    );
+    ui.set_settings_current_preview(slint::Image::from_rgba8(pixels));
 }
 
 fn set_settings_adjustment_ui(ui: &AppWindow, app: &ApplicationState, changed: bool) {
@@ -18360,7 +18368,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
         splined_core::config::SUPPORTED_SOURCE_POLICIES[0].to_string()
     };
     set_source_policy_ui(ui, config, &source);
-    let _ = set_settings_preview_ui(ui, config);
+    publish_settings_preview(ui, &render_settings_preview(config));
 }
 
 fn set_source_policy_ui(ui: &AppWindow, config: &Config, source: &str) {
@@ -19562,20 +19570,24 @@ fn schedule_settings_adjustment_preview(
         });
         let result = config
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())
-            .and_then(|config| render_settings_preview(&config));
+            .map(|config| render_settings_preview(&config));
         if revision.load(Ordering::SeqCst) != ticket {
             return;
         }
-        let _ = slint::invoke_from_event_loop(move || match result {
-            Ok((source, adjusted)) => {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_settings_original_preview(load_cached_preview_image(&source, ""));
-                    ui.set_settings_current_preview(load_cached_preview_image(&adjusted, &source));
-                }
+        let _ = slint::invoke_from_event_loop(move || {
+            if revision.load(Ordering::SeqCst) != ticket {
+                return;
             }
-            Err(error) => {
-                record_action_result(&state, Err(error));
-                refresh_weak(&weak, &state);
+            match result {
+                Ok(adjusted) => {
+                    if let Some(ui) = weak.upgrade() {
+                        publish_settings_preview(&ui, &adjusted);
+                    }
+                }
+                Err(error) => {
+                    record_action_result(&state, Err(error));
+                    refresh_weak(&weak, &state);
+                }
             }
         });
     });
@@ -21833,9 +21845,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .map(|style| UiBannerThemeRow {
                 key: style.key.clone().into(),
                 name: style.name.clone().into(),
-                background: themed_color(&style.background, &state.appearance_mode, true),
-                frame: themed_color(&style.frame, &state.appearance_mode, false),
-                letters: themed_color(&style.letters, &state.appearance_mode, false),
+                background: theme_swatch_color(&style.background),
+                frame: theme_swatch_color(&style.frame),
+                letters: theme_swatch_color(&style.letters),
                 at_baseline: state
                     .banner_theme_baseline_styles
                     .iter()
@@ -21850,7 +21862,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .map(|frame| UiAlbumFrameThemeRow {
                 key: frame.key.clone().into(),
                 name: frame.name.clone().into(),
-                color: themed_color(&frame.color, &state.appearance_mode, false),
+                color: theme_swatch_color(&frame.color),
                 at_baseline: state
                     .album_frame_theme_baseline_styles
                     .iter()
@@ -21860,8 +21872,19 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ));
     let color_target = ui.get_theme_color_target().to_string();
     let selected_hex = theme_target_hex(&state, &color_target).unwrap_or("#3478FF");
-    ui.set_theme_selected_color(themed_color(selected_hex, &state.appearance_mode, false));
+    let rgb = rgb_from_hex(selected_hex);
+    let (hue, saturation, value) = rgb_to_hsv(rgb);
+    if saturation > 0.0 {
+        ui.set_theme_picker_hue(hue);
+    }
+    ui.set_theme_picker_saturation(saturation);
+    ui.set_theme_picker_value(value);
+    let [red, green, blue] = hsv_to_rgb(ui.get_theme_picker_hue(), 1.0, 1.0);
+    ui.set_theme_picker_hue_color(Color::from_rgb_u8(red, green, blue));
+    ui.set_theme_selected_rgb(model(rgb.map(|value| SharedString::from(value.to_string())).to_vec()));
+    ui.set_theme_selected_color(theme_swatch_color(selected_hex));
     ui.set_theme_selected_hex(selected_hex.into());
+    ui.set_theme_selected_label(theme_target_label(&state, &color_target).into());
     ui.set_theme_preview_album(theme_preview_album_row(&state, &color_target));
     let preview_frame = color_target
         .strip_prefix("frame.")
@@ -21894,6 +21917,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         adjustment_row(&state, "Darkness", adjustment.darkness_percent, "%"),
         adjustment_row(&state, "Tint", adjustment.tint_percent, "%"),
     ];
+    let mut settings_rows = adjustment_rows.clone();
+    for row in &mut settings_rows[1..3] {
+        row.minimum = 0;
+        row.value = row.value.max(0);
+    }
+    if !sync_enhancement_menu_rows(ui.get_settings_enhancement_rows(), settings_rows.clone()) {
+        ui.set_settings_enhancement_rows(model(settings_rows));
+    }
     ui.set_detail_adjustment_rows(model(adjustment_rows[0..3].to_vec()));
     ui.set_light_adjustment_rows(model(vec![
         adjustment_rows[3].clone(),
@@ -23035,6 +23066,21 @@ fn theme_target_hex<'a>(state: &'a ApplicationState, target: &str) -> Option<&'a
     }
 }
 
+fn theme_target_label(state: &ApplicationState, target: &str) -> String {
+    let Some((key, part)) = target.split_once('.') else { return target.into() };
+    if key == "frame" {
+        return state.album_frame_theme_styles.iter().find(|style| style.key == part)
+            .map(|style| style.name.clone()).unwrap_or_else(|| target.into());
+    }
+    state.banner_theme_styles.iter().find(|style| style.key == key)
+        .map(|style| format!("{} {part}", style.name)).unwrap_or_else(|| target.into())
+}
+
+fn theme_swatch_color(hex: &str) -> Color {
+    let [red, green, blue] = rgb_from_hex(hex);
+    Color::from_rgb_u8(red, green, blue)
+}
+
 fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAlbumRow {
     let banner_key = target
         .split_once('.')
@@ -23078,7 +23124,7 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
         .map(|style| style.name.as_str())
         .unwrap_or("ARTIST")
         .chars()
-        .take(10)
+        .take(splined_core::settings::BANNER_NAME_MAX_CHARS)
         .map(|character| character.to_string())
         .collect::<Vec<_>>()
         .join("\n");
@@ -23136,7 +23182,7 @@ fn set_banner_theme_color(
         "frame" | "letters" => {}
         _ => return false,
     }
-    if synchronize_frame_letters {
+    if synchronize_frame_letters && matches!(part, "frame" | "letters") {
         style.frame = selected.clone();
         style.letters = selected;
     }
@@ -23147,7 +23193,7 @@ fn apply_theme_selected_color(
     app: &mut ApplicationState,
     target: &str,
     selected: String,
-    seed: u64,
+    wheel_hue: Option<f32>,
 ) -> bool {
     if let Some(key) = target.strip_prefix("frame.") {
         if let Some(style) = app
@@ -23166,19 +23212,17 @@ fn apply_theme_selected_color(
     };
     let synchronize = app.banner_sync_frame_letters;
     let random = app.banner_random_harmony;
-    let light = app.appearance_mode.eq_ignore_ascii_case("light");
     if let Some(style) = app
         .banner_theme_styles
         .iter_mut()
         .find(|style| style.key == key)
     {
-        if random {
-            let (background, frame, letters) = banner_harmony(&selected, seed, light, synchronize);
-            style.background = background;
-            style.frame = frame;
-            style.letters = letters;
-        } else if !set_banner_theme_color(style, part, selected, synchronize) {
+        if !set_banner_theme_color(style, part, selected, synchronize) {
             return false;
+        }
+        if random && part == "background" && let Some(hue) = wheel_hue {
+            style.frame = hex_from_rgb(hsv_to_rgb(hue + 145.0, 0.62, 0.86));
+            style.letters = hex_from_rgb(hsv_to_rgb(hue + 42.0, 0.72, 1.0));
         }
         app.enhancement_settings_dirty = true;
         return true;
@@ -23231,71 +23275,53 @@ fn hex_from_rgb(rgb: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
-fn next_harmony_random(seed: &mut u64) -> f32 {
-    *seed ^= *seed << 13;
-    *seed ^= *seed >> 7;
-    *seed ^= *seed << 17;
-    (*seed % 10_000) as f32 / 10_000.0
+fn parse_theme_color(value: &str) -> Option<String> {
+    let value = value.trim();
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    (hex.len() == 6 && hex.bytes().all(|digit| digit.is_ascii_hexdigit()))
+        .then(|| format!("#{}", hex.to_ascii_uppercase()))
 }
 
-fn banner_harmony(
-    anchor: &str,
-    seed: u64,
-    light: bool,
-    synchronize: bool,
-) -> (String, String, String) {
-    let (hue, saturation, value) = rgb_to_hsv(rgb_from_hex(anchor));
-    let mut seed = seed.max(1);
-    let direction = if next_harmony_random(&mut seed) < 0.5 {
-        -1.0
-    } else {
-        1.0
-    };
-    let base_hue = hue + (next_harmony_random(&mut seed) - 0.5) * 24.0;
-    let accent_hue = base_hue + direction * (15.0 + next_harmony_random(&mut seed) * 20.0);
-    let background = hex_from_rgb(hsv_to_rgb(
-        base_hue,
-        saturation.max(0.56),
-        if light {
-            value.max(0.72)
-        } else {
-            value.clamp(0.32, 0.55)
-        },
-    ));
-    let frame = hex_from_rgb(hsv_to_rgb(
-        accent_hue,
-        saturation.max(0.65),
-        if light { 0.44 } else { 0.95 },
-    ));
-    let letters = if synchronize {
-        frame.clone()
-    } else {
-        hex_from_rgb(hsv_to_rgb(
-            accent_hue + direction * (5.0 + next_harmony_random(&mut seed) * 10.0),
-            saturation.max(0.58),
-            if light { 0.28 } else { 1.0 },
-        ))
-    };
-    (background, frame, letters)
+#[cfg(windows)]
+fn sample_theme_screen_color() -> Option<String> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut released = false;
+    while Instant::now() < deadline {
+        // SAFETY: read the mouse and Escape key state, then sample one desktop pixel.
+        unsafe {
+            if GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 {
+                return None;
+            }
+            let pressed = GetAsyncKeyState(i32::from(VK_LBUTTON.0)) < 0;
+            if released && pressed {
+                let mut point = POINT::default();
+                GetCursorPos(&mut point).ok()?;
+                let desktop = GetDC(None);
+                if desktop.is_invalid() {
+                    return None;
+                }
+                let color = GetPixel(desktop, point.x, point.y).0;
+                ReleaseDC(None, desktop);
+                return (color != u32::MAX).then(|| hex_from_rgb([
+                    color as u8, (color >> 8) as u8, (color >> 16) as u8,
+                ]));
+            }
+            released |= !pressed;
+        }
+        std::thread::sleep(Duration::from_millis(12));
+    }
+    None
 }
 
-fn wheel_source() -> &'static image::RgbaImage {
-    static WHEEL: OnceLock<image::RgbaImage> = OnceLock::new();
-    WHEEL.get_or_init(|| {
-        let decoded = image::load_from_memory(include_bytes!("../gui/oled-chroma-wheel.png"))
-            .expect("the bundled OLED chroma wheel must decode")
-            .to_rgba8();
-        image::imageops::resize(&decoded, 384, 384, image::imageops::FilterType::Triangle)
-    })
-}
-
-fn transformed_wheel_rgb(rgb: [u8; 3], hue_shift: u16, brightness: u8) -> [u8; 3] {
-    let (hue, saturation, value) = rgb_to_hsv(rgb);
-    hsv_to_rgb(
-        hue + f32::from(hue_shift),
-        saturation,
-        value * f32::from(brightness) / 100.0,
-    )
+fn wheel_position(x: f32, y: f32, hue_shift: u16) -> (f32, f32) {
+    let x = x * 2.0 - 1.0;
+    let y = y * 2.0 - 1.0;
+    ((y.atan2(x).to_degrees() + f32::from(hue_shift)).rem_euclid(360.0), x.hypot(y).min(1.0))
 }
 
 thread_local! {
@@ -23309,57 +23335,42 @@ fn theme_wheel_image(hue_shift: u16, brightness: u8) -> slint::Image {
         {
             return image.clone();
         }
-        let source = wheel_source();
-        let mut pixels = Vec::with_capacity((source.width() * source.height() * 4) as usize);
-        for pixel in source.pixels() {
-            let [red, green, blue] =
-                transformed_wheel_rgb([pixel[0], pixel[1], pixel[2]], hue_shift, brightness);
-            pixels.extend_from_slice(&[red, green, blue, pixel[3]]);
-        }
+        // Match the browser's conic stops, radial white overlay and brightness.
+        const STOPS: [[f32; 3]; 8] = [
+            [255.0, 47.0, 85.0], [255.0, 155.0, 50.0], [255.0, 224.0, 67.0],
+            [54.0, 212.0, 107.0], [39.0, 215.0, 220.0], [75.0, 115.0, 255.0],
+            [189.0, 69.0, 237.0], [255.0, 47.0, 85.0],
+        ];
+        let side = 256;
+        let light = (f32::from(brightness) / 100.0).max(0.45);
+        let wheel = image::RgbaImage::from_fn(side, side, |x, y| {
+            let x = (x as f32 + 0.5) * 2.0 / side as f32 - 1.0;
+            let y = (y as f32 + 0.5) * 2.0 / side as f32 - 1.0;
+            let radius = x.hypot(y);
+            let radians = y.atan2(x).to_degrees() + 90.0 - f32::from(hue_shift);
+            let stop = radians.rem_euclid(360.0) * 7.0 / 360.0;
+            let left = (stop as usize).min(6);
+            let t = stop.fract();
+            let center = radius / std::f32::consts::SQRT_2;
+            let white = if center <= 0.34 {
+                1.0 - 0.8 * center / 0.34
+            } else {
+                (0.2 * (0.72 - center) / 0.38).max(0.0)
+            };
+            let edge = 1.0 - 0.23 * radius.powi(8).min(1.0);
+            let rgb: [u8; 3] = std::array::from_fn(|channel| {
+                let base = STOPS[left][channel] * (1.0 - t) + STOPS[left + 1][channel] * t;
+                ((base * (1.0 - white) + 255.0 * white) * edge * light).round() as u8
+            });
+            image::Rgba([rgb[0], rgb[1], rgb[2], ((1.0 - radius) * 128.0 + 0.5).clamp(0.0, 1.0).mul_add(255.0, 0.0) as u8])
+        });
         let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            &pixels,
-            source.width(),
-            source.height(),
+            wheel.as_raw(), side, side,
         );
         let image = slint::Image::from_rgba8(buffer);
         *cache.borrow_mut() = Some(((hue_shift, brightness), image.clone()));
         image
     })
-}
-
-fn wheel_contains(x: f32, y: f32) -> bool {
-    (x - 0.5).powi(2) + (y - 0.5).powi(2) <= 0.44_f32.powi(2)
-}
-
-fn wheel_rgb(
-    x: f32,
-    y: f32,
-    scroll_delta: f32,
-    current: &str,
-    hue_shift: u16,
-    brightness: u8,
-) -> String {
-    if scroll_delta.abs() > f32::EPSILON {
-        let mut rgb = rgb_from_hex(current);
-        let multiplier = if scroll_delta > 0.0 { 1.07 } else { 0.93 };
-        for channel in &mut rgb {
-            *channel = (f32::from(*channel) * multiplier).round().clamp(0.0, 255.0) as u8;
-        }
-        return format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
-    }
-    if !wheel_contains(x, y) {
-        return current.to_string();
-    }
-    let wheel = wheel_source();
-    let pixel = wheel.get_pixel(
-        (x.clamp(0.0, 1.0) * (wheel.width() - 1) as f32) as u32,
-        (y.clamp(0.0, 1.0) * (wheel.height() - 1) as f32) as u32,
-    );
-    hex_from_rgb(transformed_wheel_rgb(
-        [pixel[0], pixel[1], pixel[2]],
-        hue_shift,
-        brightness,
-    ))
 }
 
 fn canonical_webp_status(snapshot: &MediaAlbumSnapshot) -> (bool, bool) {
@@ -23562,7 +23573,7 @@ fn artist_overview_ui_model_with_show_all(
                 .unwrap_or("ARTIST");
             let banner_display = banner_text
                 .chars()
-                .take(10)
+                .take(splined_core::settings::BANNER_NAME_MAX_CHARS)
                 .map(|character| character.to_string())
                 .collect::<Vec<_>>()
                 .join("\n");
@@ -32400,46 +32411,47 @@ mod tests {
             true,
         ));
         assert_eq!(style.background, "#C38412");
-        assert_eq!(style.frame, "#C38412");
-        assert_eq!(style.letters, "#C38412");
+        assert_eq!(style.frame, "#D6A42A");
+        assert_eq!(style.letters, "#D6A42A");
         assert!(super::set_banner_theme_color(
-            &mut style,
-            "letters",
-            "#3178B1".to_string(),
-            false,
+            &mut style, "letters", "#3178B1".to_string(), false,
         ));
-        assert_eq!(style.frame, "#C38412");
+        assert_eq!(style.frame, "#D6A42A");
         assert_eq!(style.letters, "#3178B1");
     }
 
     #[test]
-    fn wheel_has_warm_gold_and_rejects_outside_clicks() {
+    fn theme_wheel_and_exact_input_match_the_web_palette() {
         let _base = super::theme_wheel_image(0, 100);
         let _cached = super::theme_wheel_image(0, 100);
         let _shifted = super::theme_wheel_image(180, 70);
-        let gold = super::wheel_rgb(0.19, 0.39, 0.0, "#000000", 0, 100);
-        let [red, green, blue] = super::rgb_from_hex(&gold);
-        assert!(red > 220 && green > 110 && blue < 60, "{gold}");
-        assert!(!super::wheel_contains(0.02, 0.02));
-        assert_eq!(
-            super::wheel_rgb(0.02, 0.02, 0.0, "#123ABC", 0, 100),
-            "#123ABC"
-        );
-        let dark = super::wheel_rgb(0.19, 0.39, 0.0, "#000000", 0, 50);
-        assert!(super::rgb_from_hex(&dark)[0] < red);
-        let rotated = super::wheel_rgb(0.19, 0.39, 0.0, "#000000", 180, 100);
-        assert_ne!(rotated, gold);
+        assert_eq!(super::wheel_position(1.0, 0.5, 0), (0.0, 1.0));
+        assert_eq!(super::wheel_position(1.0, 0.5, 120), (120.0, 1.0));
+        assert_eq!(super::wheel_position(0.5, 0.5, 80), (80.0, 0.0));
+        let pasted = super::parse_theme_color("  #1122a2  ").unwrap();
+        assert_eq!(pasted, "#1122A2");
+        assert_eq!(super::rgb_from_hex(&pasted), [17, 34, 162]);
+        assert!(super::parse_theme_color("#1122GG").is_none());
     }
 
     #[test]
-    fn random_banner_harmony_is_coordinated_and_reproducible() {
-        let first = super::banner_harmony("#D8A321", 42, false, false);
-        let second = super::banner_harmony("#D8A321", 42, false, false);
-        assert_eq!(first, second);
-        assert_ne!(first.0, first.1);
-        assert_ne!(first.1, first.2);
-        let synced = super::banner_harmony("#D8A321", 43, false, true);
-        assert_eq!(synced.1, synced.2);
+    fn harmony_preserves_the_picked_background_and_exact_input() {
+        let config = Config::default();
+        let snapshot = super::empty_snapshot(&config);
+        let mut state = ApplicationState::new(config, snapshot).unwrap();
+        state.banner_random_harmony = true;
+        assert!(super::apply_theme_selected_color(
+            &mut state, "compiled.background", "#1122A2".into(), Some(200.0),
+        ));
+        let banner = &state.banner_theme_styles[0];
+        assert_eq!(banner.background, "#1122A2");
+        assert_ne!(banner.frame, banner.letters);
+        let frame = banner.frame.clone();
+        assert!(super::apply_theme_selected_color(
+            &mut state, "compiled.background", "#123ABC".into(), None,
+        ));
+        assert_eq!(state.banner_theme_styles[0].background, "#123ABC");
+        assert_eq!(state.banner_theme_styles[0].frame, frame);
     }
 
     #[test]

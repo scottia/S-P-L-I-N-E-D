@@ -1003,108 +1003,98 @@ component CandidateCard inherits Rectangle {
         Text { text: root.candidate.dimensions; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
     }
 }
-component AdjustmentTile inherits Rectangle {
-    in property <UiAdjustmentRow> adjustment;
-    in property <bool> tint-picker-open: false;
-    callback step(string, int);
-    callback set-value(string, float);
-    callback reset(string);
-    callback promote(string);
-    callback wheel-scrolled(length);
-    callback choose-tint-color();
-    width: (190px * AppTheme.ui-scale);
-    height: (88px * AppTheme.ui-scale);
-    border-radius: (9px * AppTheme.ui-scale);
-    border-width: (0px * AppTheme.ui-scale);
-    border-color: transparent;
-    background: transparent;
-    VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-        HorizontalLayout { height: (18px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
-            Text { text: root.adjustment.name; color: AppTheme.foreground; font-weight: 700; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: root.adjustment.name == "Tint" ? 0 : 1; overflow: elide; }
-            if root.adjustment.name == "Tint": Rectangle {
-                width: (14px * AppTheme.ui-scale); height: (14px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale);
-                border-color: root.tint-picker-open ? AppTheme.green : AppTheme.magenta;
-                background: root.tint-picker-open ? AppTheme.green : #05070c;
-                TouchArea { mouse-cursor: pointer; clicked => root.choose-tint-color(); }
-            }
-            if root.adjustment.name == "Tint": Rectangle { horizontal-stretch: 1; background: transparent; }
-            if !root.adjustment.primary: InlineGlyph { glyph: "+"; width: (18px * AppTheme.ui-scale); height: (18px * AppTheme.ui-scale); clicked => root.promote(root.adjustment.name); }
-            Text { text: (root.adjustment.value > 0 ? "+" : "") + root.adjustment.value + root.adjustment.unit; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; horizontal-alignment: right; }
-        }
-        slider-tile := Rectangle { height: (20px * AppTheme.ui-scale); background: transparent;
-            Rectangle { y: (6px * AppTheme.ui-scale); width: parent.width; height: (9px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: AppTheme.recessed-surface;
-                Rectangle { width: max((4px * AppTheme.ui-scale), min(parent.width, parent.width * (root.adjustment.value - root.adjustment.minimum) / max(1, root.adjustment.maximum - root.adjustment.minimum))); height: parent.height; border-radius: (5px * AppTheme.ui-scale); background: root.adjustment.name == "Hue" || root.adjustment.name == "Tint" || root.adjustment.name == "Color" ? @linear-gradient(90deg, #2ec9ed, #7968e8, #e365b8, #f0ad42) : @linear-gradient(90deg, AppTheme.cyan, AppTheme.violet, AppTheme.magenta); }
-            }
-            Rectangle { x: max((0px * AppTheme.ui-scale), min(parent.width - (14px * AppTheme.ui-scale), parent.width * (root.adjustment.value - root.adjustment.minimum) / max(1, root.adjustment.maximum - root.adjustment.minimum) - (7px * AppTheme.ui-scale))); y: (3px * AppTheme.ui-scale); width: (14px * AppTheme.ui-scale); height: (14px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.foreground; background: root.adjustment.name == "Hue" || root.adjustment.name == "Tint" ? AppTheme.magenta : AppTheme.cyan; }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => root.set-value(root.adjustment.name, max(0, min(1, self.mouse-x / slider-tile.width)));
-                moved => { if (self.pressed) { root.set-value(root.adjustment.name, max(0, min(1, self.mouse-x / slider-tile.width))); } }
-                scroll-event(event) => { root.wheel-scrolled(event.delta-y); accept }
-            }
-        }
-        HorizontalLayout { spacing: (5px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale);
-            InlineGlyph { glyph: "−"; tone: "magenta"; width: (24px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale); clicked => root.step(root.adjustment.name, -1); }
-            Rectangle { horizontal-stretch: 1; background: transparent; }
-            InlineGlyph { glyph: "+"; width: (24px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale); clicked => root.step(root.adjustment.name, 1); }
-            NeonAction { label: "↻"; width: (26px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; clicked => root.reset(root.adjustment.name); }
+component SettingsRange inherits Rectangle {
+    in property <string> label;
+    in property <float> minimum;
+    in property <float> maximum: 100;
+    in property <float> value;
+    callback changed(float, bool);
+    private property <float> ratio: max(0, min(1, (root.value - root.minimum) / max(1, root.maximum - root.minimum)));
+    height: 19px * AppTheme.ui-scale;
+    forward-focus: keys;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: value;
+    accessible-value-minimum: minimum;
+    accessible-value-maximum: maximum;
+    accessible-value-step: 1;
+    accessible-action-set-value(text) => { if (text.is-float()) { root.set-value(text.to-float(), false); } }
+    accessible-action-increment => { root.set-value(root.value + 1, false); }
+    accessible-action-decrement => { root.set-value(root.value - 1, false); }
+    function set-value(new-value: float, dragging: bool) {
+        root.changed(round(max(root.minimum, min(root.maximum, new-value))), dragging);
+    }
+    function move-thumb(x: length, dragging: bool) {
+        root.set-value(root.minimum + (root.maximum - root.minimum) *
+            ((x - thumb.width / 2) / max(1px, track.width)), dragging);
+    }
+    track := Rectangle {
+        x: thumb.width / 2; width: parent.width - thumb.width; height: 6px * AppTheme.ui-scale;
+        y: (parent.height - self.height) / 2; border-radius: 3px * AppTheme.ui-scale;
+        background: #373737; border-color: #777777; border-width: 1px;
+        Rectangle { width: parent.width * root.ratio; height: parent.height; border-radius: parent.border-radius; background: AppTheme.cyan; }
+    }
+    thumb := Rectangle {
+        width: 14px * AppTheme.ui-scale; height: self.width; x: track.x + track.width * root.ratio - self.width / 2;
+        y: (parent.height - self.height) / 2; border-radius: self.width / 2;
+        background: AppTheme.cyan; border-width: keys.has-focus ? 2px : 0px; border-color: AppTheme.foreground;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { keys.focus(); root.move-thumb(self.mouse-x, false); } }
+        moved => { if (self.pressed) { root.move-thumb(self.mouse-x, true); } }
+        clicked => { root.move-thumb(self.mouse-x, false); }
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) { root.set-value(root.value - 1, false); return accept; }
+            if (event.text == Key.RightArrow || event.text == Key.UpArrow) { root.set-value(root.value + 1, false); return accept; }
+            if (event.text == Key.Home) { root.set-value(root.minimum, false); return accept; }
+            if (event.text == Key.End) { root.set-value(root.maximum, false); return accept; }
+            reject
         }
     }
 }
-component AdjustmentGroup inherits Rectangle {
-    in property <string> title;
-    in property <[UiAdjustmentRow]> rows;
-    in property <length> tile-width: (170px * AppTheme.ui-scale);
-    in property <bool> compact: false;
-    in-out property <bool> tint-picker-open: false;
-    in property <string> tint-color: "#FFB36B";
-    callback step(string, int);
-    callback set-value(string, float);
-    callback reset(string);
-    callback promote(string);
-    callback tint-color-changed(string);
-    callback wheel-scrolled(length);
-    width: root.compact ? (600px * AppTheme.ui-scale) : root.rows.length * (root.tile-width + (7px * AppTheme.ui-scale)) + (14px * AppTheme.ui-scale);
-    height: (112px * AppTheme.ui-scale);
-    border-radius: (9px * AppTheme.ui-scale);
-    border-width: (1px * AppTheme.ui-scale);
-    border-color: AppTheme.border;
+
+component SettingsEnhancementSlider inherits Rectangle {
+    in property <UiAdjustmentRow> item;
+    callback changed(string, float);
+    border-width: 1px; border-radius: 4px * AppTheme.ui-scale;
+    border-color: AppTheme.border; background: AppTheme.card;
+    VerticalLayout {
+        padding: 7px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
+        HorizontalLayout {
+            Text { text: root.item.name; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; }
+            Text { text: root.item.value + root.item.unit; color: AppTheme.cyan; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; }
+        }
+        SettingsRange {
+            label: root.item.name; minimum: root.item.minimum; maximum: root.item.maximum; value: root.item.value;
+            changed(value, dragging) => {
+                root.changed(root.item.name, (value - root.item.minimum) / max(1, root.item.maximum - root.item.minimum));
+            }
+        }
+    }
+}
+
+component SettingsColorSwatch inherits Rectangle {
+    in property <color> swatch;
+    in property <string> label;
+    in property <bool> selected;
+    callback activated(length, length);
+    border-radius: 4px * AppTheme.ui-scale;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? AppTheme.cyan : AppTheme.border;
     background: AppTheme.card;
-    TouchArea { scroll-event(event) => { root.wheel-scrolled(event.delta-y); accept } }
-    VerticalLayout { padding: (6px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
-        Text { text: root.title; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (16px * AppTheme.ui-scale); }
-        HorizontalLayout { spacing: (7px * AppTheme.ui-scale);
-            for adjustment in root.rows: AdjustmentTile {
-                width: root.compact ? ((600px * AppTheme.ui-scale) - (14px * AppTheme.ui-scale) - (root.rows.length - 1) * (7px * AppTheme.ui-scale)) / root.rows.length : root.tile-width;
-                adjustment: adjustment;
-                tint-picker-open: root.tint-picker-open;
-                step(name, delta) => root.step(name, delta);
-                set-value(name, position) => root.set-value(name, position);
-                reset(name) => root.reset(name);
-                promote(name) => root.promote(name);
-                wheel-scrolled(delta) => root.wheel-scrolled(delta);
-                choose-tint-color() => { root.tint-picker-open = !root.tint-picker-open; }
-            }
-        }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.open(); }
+    forward-focus: keys;
+    function open() {
+        root.activated(self.absolute-position.x, self.absolute-position.y + self.height);
     }
-    if root.title == "COLOR" && root.tint-picker-open: Rectangle {
-        x: (8px * AppTheme.ui-scale); y: (33px * AppTheme.ui-scale); width: parent.width - (16px * AppTheme.ui-scale); height: (47px * AppTheme.ui-scale);
-        border-radius: (7px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.magenta;
-        background: AppTheme.panel-background;
-        HorizontalLayout { padding: (7px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
-            Text { text: "Tint"; color: AppTheme.foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
-            for shade[i] in [#FFB36B, #F46D92, #DE78EA, #806FF5, #4E9BFF, #35C9C5, #67D585, #F2D65B]: Rectangle {
-                width: (25px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); border-radius: (13px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale);
-                border-color: root.tint-color == (i == 0 ? "#FFB36B" : i == 1 ? "#F46D92" : i == 2 ? "#DE78EA" : i == 3 ? "#806FF5" : i == 4 ? "#4E9BFF" : i == 5 ? "#35C9C5" : i == 6 ? "#67D585" : "#F2D65B") ? AppTheme.green : AppTheme.border;
-                background: shade;
-                TouchArea { mouse-cursor: pointer; clicked => {
-                    root.tint-color-changed(i == 0 ? "#FFB36B" : i == 1 ? "#F46D92" : i == 2 ? "#DE78EA" : i == 3 ? "#806FF5" : i == 4 ? "#4E9BFF" : i == 5 ? "#35C9C5" : i == 6 ? "#67D585" : "#F2D65B");
-                    root.tint-picker-open = false;
-                } }
-            }
-            Text { text: root.tint-color; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; horizontal-alignment: right; }
-        }
-    }
+    Rectangle { x: 4px * AppTheme.ui-scale; y: 4px * AppTheme.ui-scale; width: parent.width - 8px * AppTheme.ui-scale; height: parent.height - 8px * AppTheme.ui-scale; background: root.swatch; border-radius: 2px * AppTheme.ui-scale; }
+    TouchArea { mouse-cursor: pointer; clicked => { keys.focus(); root.open(); } }
+    keys := FocusScope { key-pressed(event) => { if (event.text == Key.Return || event.text == " ") { root.open(); return accept; } reject } }
 }
 
 component EnhancementMenuSlider inherits Rectangle {
@@ -1658,6 +1648,18 @@ export component AppWindow inherits Window {
     in-out property <bool> theme-banner-sync-frame-letters: false;
     in-out property <bool> theme-banner-random-harmony: false;
     in-out property <string> theme-color-target: "compiled.background";
+    in property <string> theme-selected-label;
+    in-out property <float> theme-picker-hue;
+    in property <float> theme-picker-saturation;
+    in property <float> theme-picker-value;
+    in property <color> theme-picker-hue-color: #ff0000;
+    in property <[string]> theme-selected-rgb;
+    in property <[UiAdjustmentRow]> settings-enhancement-rows;
+    private property <length> theme-picker-x;
+    private property <length> theme-picker-y;
+    private property <length> theme-picker-width: 246px * AppTheme.ui-scale;
+    private property <length> theme-picker-height: 225px * AppTheme.ui-scale;
+
     in property <color> theme-selected-color: #3478ff;
     in property <color> theme-preview-frame-color: #32dda0;
     in property <string> theme-preview-frame-label: "Complete";
@@ -1666,7 +1668,6 @@ export component AppWindow inherits Window {
     in property <image> theme-wheel-image;
     in property <int> theme-wheel-hue-shift: 0;
     in property <int> theme-wheel-brightness: 100;
-    in property <bool> theme-wheel-marker-visible: false;
     in property <float> theme-wheel-marker-x: 0.5;
     in property <float> theme-wheel-marker-y: 0.5;
     in-out property <int> preset-confirm-index: -1;
@@ -1800,7 +1801,6 @@ export component AppWindow inherits Window {
     in property <image> animated-webp-frame;
     in property <bool> animated-webp-active: false;
     in property <bool> animated-webp-loading: false;
-    in property <image> settings-original-preview;
     in property <image> settings-current-preview;
     in property <string> selected-artwork-source;
     in property <string> selected-artwork-type;
@@ -2211,7 +2211,69 @@ export component AppWindow inherits Window {
     callback tint-color-changed(string);
     callback adjustment-preset-name-changed(int, string); callback adjustment-preset-save(int); callback adjustment-preset-apply(int);
     callback settings-preset-select(int);
-    callback theme-color-target-changed(string); callback theme-color-picked(float, float, float, bool); callback theme-wheel-range-changed(string, float, bool); callback banner-theme-name-changed(string, string); callback banner-theme-sync-changed(bool); callback banner-theme-random-changed(bool); callback theme-style-reset(string);
+    function open-theme-picker(target: string, x: length, y: length) {
+        root.theme-color-target-changed(target);
+        root.theme-picker-x = max(0px, min(x, root.width - root.theme-picker-width));
+        root.theme-picker-y = y + root.theme-picker-height <= root.height ? y : max(0px, y - root.theme-picker-height - 28px * AppTheme.ui-scale);
+        theme-picker.show();
+    }
+    theme-picker := PopupWindow {
+        x: root.theme-picker-x; y: root.theme-picker-y;
+        width: root.theme-picker-width; height: root.theme-picker-height;
+        Rectangle {
+            background: #303030; border-width: 1px; border-color: #666666;
+            VerticalLayout { spacing: 7px * AppTheme.ui-scale; padding: 7px * AppTheme.ui-scale;
+                color-field := Rectangle {
+                    height: 112px * AppTheme.ui-scale;
+                    background: @linear-gradient(90deg, white, root.theme-picker-hue-color);
+                    Rectangle { width: parent.width; height: parent.height; background: @linear-gradient(180deg, transparent, black); }
+                    Rectangle {
+                        width: 13px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2;
+                        x: max(0px, min(parent.width - self.width, parent.width * root.theme-picker-saturation - self.width / 2));
+                        y: max(0px, min(parent.height - self.height, parent.height * (1 - root.theme-picker-value) - self.height / 2));
+                        border-width: 3px; border-color: white;
+                    }
+                    TouchArea {
+                        mouse-cursor: crosshair;
+                        function pick() { root.theme-picker-color(root.theme-picker-hue, max(0, min(1, self.mouse-x / self.width)), 1 - max(0, min(1, self.mouse-y / self.height))); }
+                        pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { self.pick(); } }
+                        moved => { if (self.pressed) { self.pick(); } }
+                    }
+                }
+                HorizontalLayout { spacing: 8px * AppTheme.ui-scale; height: 24px * AppTheme.ui-scale; alignment: start;
+                    NeonAction {
+                        label: "⌖"; accessible-role: button; accessible-label: "Pick screen color"; width: 24px * AppTheme.ui-scale;
+                        clicked => { theme-picker.close(); root.pick-theme-screen-color(); }
+                    }
+                    Rectangle { width: 24px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2; background: root.theme-selected-color; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        Rectangle { y: (parent.height - self.height) / 2; width: parent.width; height: 10px * AppTheme.ui-scale; border-radius: 4px; background: @linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+                        Rectangle { x: (parent.width - self.width) * root.theme-picker-hue / 360; y: (parent.height - self.height) / 2; width: 14px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2; border-width: 2px; border-color: white; }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            function pick() { root.theme-picker-color(max(0, min(359.99, self.mouse-x / self.width * 360)), root.theme-picker-saturation, root.theme-picker-value); }
+                            pointer-event(event) => { if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) { self.pick(); } }
+                            moved => { if (self.pressed) { self.pick(); } }
+                        }
+                    }
+                }
+                HorizontalLayout { spacing: 5px * AppTheme.ui-scale;
+                    for channel[index] in ["R", "G", "B"]: VerticalLayout { spacing: 2px * AppTheme.ui-scale;
+                        LineEdit { accessible-label: channel; text: root.theme-selected-rgb[index]; accepted(value) => root.theme-color-channel-changed(index, value); }
+                        Text { text: channel; horizontal-alignment: center; color: #eeeeee; font-size: 10px * AppTheme.ui-scale; }
+                    }
+                    VerticalLayout { spacing: 2px * AppTheme.ui-scale; horizontal-stretch: 2;
+                        LineEdit { text: root.theme-selected-hex; accessible-label: "Hex color"; edited(value) => { if (value.character-count == 7 || value.character-count == 6) { root.theme-exact-color-changed(value); } } accepted(value) => root.theme-exact-color-changed(value); }
+                        Text { text: "HEX"; horizontal-alignment: center; color: #eeeeee; font-size: 10px * AppTheme.ui-scale; }
+                    }
+                }
+            }
+        }
+    }
+
+    callback theme-color-target-changed(string); callback theme-color-picked(float, float, bool); callback theme-exact-color-changed(string); callback theme-color-channel-changed(int, string); callback theme-picker-color(float, float, float); callback theme-wheel-range-changed(string, float, bool); callback banner-theme-name-changed(string, string); callback banner-theme-sync-changed(bool); callback banner-theme-random-changed(bool); callback theme-style-reset(string);
+    callback pick-theme-screen-color();
     callback set-upscale-preview(bool); callback save-adjustments(); callback edit-existing-cover(bool);
     callback auto-banner-framing();
     callback prepare-embedded-thumbnail(); callback open-embed-queue();
@@ -3874,7 +3936,7 @@ export component AppWindow inherits Window {
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             Heading { text: root.settings-section == "Artwork" ? "Artwork & Embedding" : "Enhancement"; color: AppTheme.violet; horizontal-stretch: 1; }
-                            NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            NeonAction { width: (root.settings-section == "Enhancement" ? 132px : 72px) * AppTheme.ui-scale; height: (30px * AppTheme.ui-scale); label: root.settings-section == "Enhancement" ? "Save Enhancement" : "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: root.settings-section == "Artwork" ? "Set the rules for saved cover.* / artist.* / banner.* files and embedded track thumbnails." : "Set candidate resolution goals and preview the default image adjustments."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
@@ -3917,150 +3979,124 @@ export component AppWindow inherits Window {
                                 }
                                 }
                                 if root.settings-section == "Enhancement": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                Heading { text: "Theme Enhancements"; height: (28px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                                SettingsHelpTip { summary: "How does the OLED Chroma Wheel work?"; detail: "Choose a Banner or Album Card Frame swatch, then click or drag on the wheel. The ring marks your last color. Hue Range rotates the wheel's visible spectrum; Brightness changes its dark/light range. Synchronize Banner Frame & Lettering links those colors. Random Harmony uses the chosen hue to preview a coordinated background, frame, and lettering for the selected Banner only. Save Enhancement to keep changes. The round Baseline control restores one row to its first saved palette."; }
-                                NeonPanel { height: (590px * AppTheme.ui-scale);
-                                    HorizontalLayout { padding: (8px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                                        VerticalLayout { width: (366px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                            Text { text: "OLED Chroma Wheel"; color: AppTheme.cyan; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (25px * AppTheme.ui-scale); }
-                                            wheel := Rectangle { width: (340px * AppTheme.ui-scale); height: (340px * AppTheme.ui-scale); border-radius: (170px * AppTheme.ui-scale); clip: true; background: AppTheme.image-surface;
-                                                Image { source: root.theme-wheel-image; width: parent.width; height: parent.height; image-fit: contain; }
-                                                Rectangle { visible: root.theme-wheel-marker-visible; x: root.theme-wheel-marker-x * wheel.width - (11px * AppTheme.ui-scale); y: root.theme-wheel-marker-y * wheel.height - (11px * AppTheme.ui-scale); width: (22px * AppTheme.ui-scale); height: (22px * AppTheme.ui-scale); border-radius: (11px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: #111827; background: transparent;
-                                                    Rectangle { x: (3px * AppTheme.ui-scale); y: (3px * AppTheme.ui-scale); width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: #ffffff; background: transparent; }
-                                                }
-                                                TouchArea { mouse-cursor: pointer;
-                                                    clicked => root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, 0, false);
-                                                    moved => { if (self.pressed) { root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, 0, true); } }
-                                                    scroll-event(event) => { root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, event.delta-y / 1px, false); accept }
-                                                }
+                                HorizontalLayout { spacing: 12px * AppTheme.ui-scale;
+                                    Text { text: "Theme Enhancements"; color: AppTheme.cyan; font-size: 15px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 900; }
+                                    Text { text: "Choose a swatch, then click or drag on the OLED Chroma Wheel. Save Enhancement keeps the palette and processing defaults."; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; wrap: word-wrap; horizontal-stretch: 1; }
+                                }
+                                theme-layout := Rectangle {
+                                    width: max(1px, root.width - 287px * AppTheme.ui-scale);
+                                    property <bool> stacked: self.width < 660px * AppTheme.ui-scale;
+                                    property <bool> preview-inline: self.width >= 935px * AppTheme.ui-scale;
+                                    property <length> wheel-space: self.stacked ? self.width : min(300px * AppTheme.ui-scale, self.width * 0.38);
+                                    property <length> body-height: self.stacked ? wheel-column.height + palette-column.height + 14px * AppTheme.ui-scale : max(wheel-column.height, palette-column.height);
+                                    height: self.body-height + (self.preview-inline ? 0px : preview-column.height + 10px * AppTheme.ui-scale);
+                                    wheel-column := VerticalLayout {
+                                        width: theme-layout.wheel-space; spacing: 6px * AppTheme.ui-scale; alignment: start;
+                                        height: wheel.height + 130px * AppTheme.ui-scale;
+                                        Text { text: "OLED Chroma Wheel"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 19px * AppTheme.ui-scale; }
+                                        wheel := Rectangle {
+                                            width: min(280px * AppTheme.ui-scale, wheel-column.width); height: self.width;
+                                            border-radius: self.width / 2; border-width: 1px; border-color: AppTheme.border;
+                                            Image { source: root.theme-wheel-image; width: parent.width; height: parent.height; }
+                                            Rectangle {
+                                                width: 20px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2;
+                                                x: wheel.width * root.theme-wheel-marker-x - self.width / 2;
+                                                y: wheel.height * root.theme-wheel-marker-y - self.height / 2;
+                                                border-color: #111111; border-width: 2px;
+                                                Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: self.width; border-radius: self.width / 2; border-width: 2px; border-color: white; }
                                             }
-                                            HorizontalLayout { height: (25px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                                Rectangle { width: (28px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: root.theme-selected-color; border-radius: (4px * AppTheme.ui-scale); }
-                                                Text { text: root.theme-color-target + "  " + root.theme-selected-hex; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; overflow: elide; }
-                                            }
-                                            Text { text: "Hue Range · " + root.theme-wheel-hue-shift + "°"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); }
-                                            hue-track := Rectangle { width: (340px * AppTheme.ui-scale); height: (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: @linear-gradient(90deg, #f13342, #ee8e2f, #f4d64b, #34c774, #26cad9, #4374eb, #bd49e8, #f13342);
-                                                Rectangle { x: root.theme-wheel-hue-shift * (hue-track.width - (5px * AppTheme.ui-scale)) / 359; width: (5px * AppTheme.ui-scale); height: parent.height; background: #ffffff; border-width: (1px * AppTheme.ui-scale); border-color: #131923; }
-                                                TouchArea { mouse-cursor: pointer;
-                                                    clicked => root.theme-wheel-range-changed("hue", max(0, min(1, self.mouse-x / hue-track.width)), false);
-                                                    moved => { if (self.pressed) { root.theme-wheel-range-changed("hue", max(0, min(1, self.mouse-x / hue-track.width)), true); } }
-                                                }
-                                            }
-                                            Text { text: "Brightness · " + root.theme-wheel-brightness + "%"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); }
-                                            brightness-track := Rectangle { width: (340px * AppTheme.ui-scale); height: (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: @linear-gradient(90deg, #101216, #56606a, root.theme-selected-color, #ffffff);
-                                                Rectangle { x: (root.theme-wheel-brightness - 30) * (brightness-track.width - (5px * AppTheme.ui-scale)) / 140; width: (5px * AppTheme.ui-scale); height: parent.height; background: #ffffff; border-width: (1px * AppTheme.ui-scale); border-color: #131923; }
-                                                TouchArea { mouse-cursor: pointer;
-                                                    clicked => root.theme-wheel-range-changed("brightness", max(0, min(1, self.mouse-x / brightness-track.width)), false);
-                                                    moved => { if (self.pressed) { root.theme-wheel-range-changed("brightness", max(0, min(1, self.mouse-x / brightness-track.width)), true); } }
-                                                }
-                                            }
-                                        }
-                                        VerticalLayout { horizontal-stretch: 1; spacing: (6px * AppTheme.ui-scale);
-                                                Text { text: "Banners · Rename And Edit Each Color"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
-                                                RadioToggle { label: "Synchronize Banner Frame & Lettering"; checked <=> root.theme-banner-sync-frame-letters; height: (38px * AppTheme.ui-scale); toggled(value) => root.banner-theme-sync-changed(value); }
-                                                RadioToggle { label: "Random Harmony · Selected Banner"; checked <=> root.theme-banner-random-harmony; height: (38px * AppTheme.ui-scale); toggled(value) => root.banner-theme-random-changed(value); }
-                                                HorizontalLayout { height: (20px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                                    Text { text: "Name (10 max)"; width: (130px * AppTheme.ui-scale); color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                    Text { text: "Background"; width: (100px * AppTheme.ui-scale); color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                    Text { text: "Frame"; width: (70px * AppTheme.ui-scale); color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                    Text { text: "Letters"; width: (70px * AppTheme.ui-scale); color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                    Text { text: "Baseline"; width: (84px * AppTheme.ui-scale); color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                }
-                                                for style in root.theme-banner-rows: HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                                    LineEdit { text: style.name; width: (130px * AppTheme.ui-scale); edited(value) => root.banner-theme-name-changed(style.key, value); }
-                                                    Rectangle { width: (100px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.theme-color-target == style.key + ".background" ? AppTheme.cyan : AppTheme.border; background: style.background; TouchArea { mouse-cursor: pointer; clicked => root.theme-color-target-changed(style.key + ".background"); } }
-                                                    Rectangle { width: (70px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.theme-color-target == style.key + ".frame" ? AppTheme.cyan : AppTheme.border; background: style.frame; TouchArea { mouse-cursor: pointer; clicked => root.theme-color-target-changed(style.key + ".frame"); } }
-                                                    Rectangle { width: (70px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.theme-color-target == style.key + ".letters" ? AppTheme.cyan : AppTheme.border; background: style.letters; TouchArea { mouse-cursor: pointer; clicked => root.theme-color-target-changed(style.key + ".letters"); } }
-                                                    Rectangle { width: (84px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); background: transparent;
-                                                        HorizontalLayout { spacing: (3px * AppTheme.ui-scale); Text { text: style.at-baseline ? "◉" : "○"; color: style.at-baseline ? AppTheme.green : AppTheme.cyan; width: (27px * AppTheme.ui-scale); font-size: (23px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; } Text { text: "Reset"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; } }
-                                                        TouchArea { mouse-cursor: pointer; clicked => root.theme-style-reset(style.key); }
+                                            TouchArea {
+                                                mouse-cursor: crosshair;
+                                                pointer-event(event) => {
+                                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                                        root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, false);
                                                     }
                                                 }
-                                                Text { text: "Album Card Frames"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
-                                                for frame in root.theme-frame-rows: HorizontalLayout { height: (35px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                                    Text { text: frame.name; color: AppTheme.secondary-foreground; width: (130px * AppTheme.ui-scale); vertical-alignment: center; }
-                                                    Rectangle { width: (100px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.theme-color-target == "frame." + frame.key ? AppTheme.cyan : AppTheme.border; background: frame.color; TouchArea { mouse-cursor: pointer; clicked => root.theme-color-target-changed("frame." + frame.key); } }
-                                                    Rectangle { width: (84px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); background: transparent;
-                                                        HorizontalLayout { spacing: (3px * AppTheme.ui-scale); Text { text: frame.at-baseline ? "◉" : "○"; color: frame.at-baseline ? AppTheme.green : AppTheme.cyan; width: (27px * AppTheme.ui-scale); font-size: (23px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; } Text { text: "Reset"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; } }
-                                                        TouchArea { mouse-cursor: pointer; clicked => root.theme-style-reset("frame." + frame.key); }
-                                                    }
-                                                }
+                                                moved => { if (self.pressed) { root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, true); } }
+                                                clicked => root.theme-color-picked(self.mouse-x / wheel.width, self.mouse-y / wheel.height, false);
+                                            }
                                         }
-                                        VerticalLayout { width: (184px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale); alignment: start;
-                                            Text { text: "Album card preview"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (22px * AppTheme.ui-scale); }
-                                            ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; width: (165px * AppTheme.ui-scale); height: (196px * AppTheme.ui-scale); }
-                                            Text { text: "Live banner and frame preview"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                                        HorizontalLayout { height: 22px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                                            Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-width: 1px; border-color: AppTheme.border; border-radius: 3px; }
+                                            Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; overflow: elide; }
+                                        }
+                                        Text { text: "Hue Range · " + root.theme-wheel-hue-shift + "°"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                        SettingsRange { label: "Hue Range"; minimum: 0; maximum: 359; value: root.theme-wheel-hue-shift; changed(value, dragging) => root.theme-wheel-range-changed("hue", value / 359, dragging); }
+                                        Text { text: "Brightness · " + root.theme-wheel-brightness + "%"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                        SettingsRange { label: "Brightness"; minimum: 30; maximum: 170; value: root.theme-wheel-brightness; changed(value, dragging) => root.theme-wheel-range-changed("brightness", (value - 30) / 140, dragging); }
+                                    }
+                                    palette-column := VerticalLayout {
+                                        x: theme-layout.stacked ? 0px : theme-layout.wheel-space + 14px * AppTheme.ui-scale;
+                                        y: theme-layout.stacked ? wheel-column.height + 14px * AppTheme.ui-scale : 0px;
+                                        width: parent.width - self.x - (theme-layout.preview-inline ? 189px * AppTheme.ui-scale : 0px);
+                                        height: 415px * AppTheme.ui-scale;
+                                        spacing: 4px * AppTheme.ui-scale; alignment: start;
+                                        Text { text: "Banners · Rename And Edit Each Color"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 19px * AppTheme.ui-scale; }
+                                        RadioToggle { label: "Synchronize Banner Frame & Lettering"; checked: root.theme-banner-sync-frame-letters; toggled(value) => root.banner-theme-sync-changed(value); height: 28px * AppTheme.ui-scale; }
+                                        RadioToggle { label: "Random Harmony · Selected Banner"; checked: root.theme-banner-random-harmony; toggled(value) => root.banner-theme-random-changed(value); height: 28px * AppTheme.ui-scale; }
+                                        HorizontalLayout { height: 18px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                            Text { text: "Name (12 max)"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                            for heading in ["Background", "Frame", "Letters", "Baseline"]: Text { text: heading; width: 61px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                        }
+                                        for style in root.theme-banner-rows: HorizontalLayout { height: 29px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                            LineEdit { text: style.name; horizontal-stretch: 1; min-width: 65px * AppTheme.ui-scale; edited(value) => root.banner-theme-name-changed(style.key, value); }
+                                            SettingsColorSwatch { width: 61px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => root.open-theme-picker(style.key + ".background", x, y); }
+                                            SettingsColorSwatch { width: 61px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => root.open-theme-picker(style.key + ".frame", x, y); }
+                                            SettingsColorSwatch { width: 61px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => root.open-theme-picker(style.key + ".letters", x, y); }
+                                            NeonAction { label: "○ Reset"; width: 61px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                        }
+                                        Text { text: "Album Card Frames"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 23px * AppTheme.ui-scale; }
+                                        for frame in root.theme-frame-rows: HorizontalLayout { height: 29px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                            Text { text: frame.name; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                                            SettingsColorSwatch { width: 100px * AppTheme.ui-scale; label: frame.name; swatch: frame.color; selected: root.theme-color-target == "frame." + frame.key; activated(x, y) => root.open-theme-picker("frame." + frame.key, x, y); }
+                                            NeonAction { label: "○ Reset"; width: 61px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.theme-style-reset("frame." + frame.key); }
                                         }
                                     }
+                                    preview-column := VerticalLayout {
+                                        x: theme-layout.preview-inline ? parent.width - 175px * AppTheme.ui-scale : 0px;
+                                        y: theme-layout.preview-inline ? 0px : theme-layout.body-height + 8px * AppTheme.ui-scale;
+                                        width: 175px * AppTheme.ui-scale; height: 244px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale; alignment: start;
+                                        Text { text: "Album card preview"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; }
+                                        ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; width: 165px * AppTheme.ui-scale; height: 196px * AppTheme.ui-scale; }
+                                        Text { text: "Live banner and frame preview"; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                    }
                                 }
-                                Heading { text: "Enhancement Defaults"; height: (27px * AppTheme.ui-scale); }
-                                HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Rectangle { width: (28px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); background: transparent; Text { text: root.settings-preview-preset-index == 0 ? "◉" : "○"; color: AppTheme.cyan; font-size: (23px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-alignment: center; vertical-alignment: center; } TouchArea { mouse-cursor: pointer; clicked => { root.settings-preview-preset-index = 0; root.settings-preset-select(0); } } }
-                                    Text { text: "Default"; color: AppTheme.secondary-foreground; width: (78px * AppTheme.ui-scale); vertical-alignment: center; }
-                                    LineEdit { text: root.default-adjustment-preset.name; width: (150px * AppTheme.ui-scale); edited(value) => root.adjustment-preset-name-changed(0, value); }
-                                    Text { text: root.default-adjustment-preset.summary; color: AppTheme.secondary-foreground; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                                    NeonAction { label: "Save Current"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; clicked => root.adjustment-preset-save(0); }
-                                    NeonAction { label: "Apply"; width: (62px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: root.default-adjustment-preset.saved; clicked => root.adjustment-preset-apply(0); }
-                                }
-                                NeonAction { label: "Use Suggested Slider Values"; width: (220px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; clicked => root.apply-enhancement-defaults(); }
-                                Heading { text: "Artwork Slider Filtering"; height: (27px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                                SettingsHelpTip { summary: "How do saved slider filters work?"; detail: "Built-in filters are ready-to-preview starting points. Default and Custom A–D capture all eight slider values. Select a radio circle to load that slot into the comparison preview below; adjust sliders and Save Current to replace its values. Rename a slot here, then Save Enhancement. The quick button in Upscale / Enhance asks before Overwrite. None of these buttons writes artwork."; }
-                                for preset in root.custom-adjustment-presets: HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Rectangle { width: (28px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); background: transparent; Text { text: root.settings-preview-preset-index == preset.index ? "◉" : "○"; color: AppTheme.cyan; font-size: (23px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-alignment: center; vertical-alignment: center; } TouchArea { enabled: preset.saved; mouse-cursor: pointer; clicked => { root.settings-preview-preset-index = preset.index; root.settings-preset-select(preset.index); } } }
-                                    Text { text: "Custom " + (preset.index == 1 ? "A" : (preset.index == 2 ? "B" : (preset.index == 3 ? "C" : "D"))); color: AppTheme.secondary-foreground; width: (78px * AppTheme.ui-scale); vertical-alignment: center; }
-                                    LineEdit { text: preset.name; width: (150px * AppTheme.ui-scale); edited(value) => root.adjustment-preset-name-changed(preset.index, value); }
+                                Heading { text: "Enhancement Defaults"; height: 25px * AppTheme.ui-scale; }
+                                for preset in root.adjustment-preset-rows: HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                    Text { text: preset.index == 0 ? "Default" : "Custom " + (preset.index == 1 ? "A" : (preset.index == 2 ? "B" : (preset.index == 3 ? "C" : "D"))); color: AppTheme.secondary-foreground; width: 76px * AppTheme.ui-scale; vertical-alignment: center; }
+                                    LineEdit { text: preset.name; preferred-width: 145px * AppTheme.ui-scale; edited(value) => root.adjustment-preset-name-changed(preset.index, value); }
                                     Text { text: preset.summary; color: AppTheme.secondary-foreground; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                                    NeonAction { label: "Save Current"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; clicked => root.adjustment-preset-save(preset.index); }
-                                    NeonAction { label: "Apply"; width: (62px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: preset.saved; clicked => root.adjustment-preset-apply(preset.index); }
+                                    NeonAction { label: "Save Current"; width: 100px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.adjustment-preset-save(preset.index); }
+                                    NeonAction { label: "Apply"; width: 58px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; enabled: preset.saved; clicked => { root.settings-preview-preset-index = 0; root.adjustment-preset-apply(preset.index); } }
                                 }
-                                NeonPanel { height: (220px * AppTheme.ui-scale); clip: true;
-                                    HorizontalLayout { spacing: (0px * AppTheme.ui-scale);
-                                        Rectangle { horizontal-stretch: 1; background: #020913; clip: true;
-                                            Image { source: root.settings-original-preview; width: parent.width; height: parent.height; image-fit: cover; }
-                                            Rectangle { x: (10px * AppTheme.ui-scale); y: (10px * AppTheme.ui-scale); width: (84px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #c90b1527;
-                                                Text { text: "CURRENT"; color: #eef8ff; horizontal-alignment: center; vertical-alignment: center; font-weight: 800; }
-                                            }
+                                NeonAction { label: "Use Suggested Slider Values"; width: 220px * AppTheme.ui-scale; height: 29px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.apply-enhancement-defaults(); }
+                                NeonPanel { height: 150px * AppTheme.ui-scale; clip: true;
+                                    HorizontalLayout {
+                                        Rectangle { horizontal-stretch: 1; background: #071323;
+                                            Image { source: @image-url("../gui/splined-watermark.png"); width: parent.width; height: parent.height; image-fit: contain; }
+                                            Text { text: "CURRENT"; x: 8px * AppTheme.ui-scale; y: 8px * AppTheme.ui-scale; color: white; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 900; }
                                         }
-                                        Rectangle { width: (3px * AppTheme.ui-scale); background: AppTheme.cyan; }
-                                        Rectangle { horizontal-stretch: 1; background: #020913; clip: true;
-                                            Image { source: root.settings-current-preview; width: parent.width; height: parent.height; image-fit: cover; }
-                                            Rectangle { x: parent.width - (96px * AppTheme.ui-scale); y: (10px * AppTheme.ui-scale); width: (86px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #d51d21ad;
-                                                Text { text: "ADJUSTED"; color: #eef8ff; horizontal-alignment: center; vertical-alignment: center; font-weight: 800; }
-                                            }
+                                        Rectangle { width: 2px * AppTheme.ui-scale; background: AppTheme.cyan; }
+                                        Rectangle { horizontal-stretch: 1; background: #071323;
+                                            Image { source: root.settings-current-preview; width: parent.width; height: parent.height; image-fit: contain; }
+                                            Text { text: "ADJUSTED"; x: 8px * AppTheme.ui-scale; y: 8px * AppTheme.ui-scale; color: white; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 900; }
                                         }
                                     }
                                 }
-                                HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
-                                    Text { text: "Adjustment categories · wheel or drag ↔"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
-                                    NeonAction { label: "‹"; width: (28px * AppTheme.ui-scale); height: (24px * AppTheme.ui-scale); clicked => { settings-slider-scroll.content-x = min((0px * AppTheme.ui-scale), settings-slider-scroll.content-x + (340px * AppTheme.ui-scale)); } }
-                                    NeonAction { label: "›"; width: (28px * AppTheme.ui-scale); height: (24px * AppTheme.ui-scale); clicked => { settings-slider-scroll.content-x = max(settings-slider-scroll.visible-width - settings-slider-scroll.content-width, settings-slider-scroll.content-x - (340px * AppTheme.ui-scale)); } }
-                                }
-                                settings-slider-scroll := ScrollView { height: (116px * AppTheme.ui-scale); content-width: max(self.visible-width, (1800px * AppTheme.ui-scale)); mouse-drag-pan-enabled: true;
-                                    TouchArea { width: settings-slider-scroll.content-width; height: settings-slider-scroll.visible-height; scroll-event(event) => { settings-slider-scroll.content-x = max(settings-slider-scroll.visible-width - settings-slider-scroll.content-width, min((0px * AppTheme.ui-scale), settings-slider-scroll.content-x + event.delta-y)); accept } }
-                                    HorizontalLayout { spacing: (8px * AppTheme.ui-scale);
-                                        AdjustmentGroup { title: "DETAIL"; rows: root.detail-adjustment-rows; tile-width: (138px * AppTheme.ui-scale);
-                                            step(name, delta) => root.adjustment-step(name, delta); set-value(name, position) => root.adjustment-set(name, position); reset(name) => root.adjustment-reset(name); promote(name) => root.primary-adjustment-promote(name);
-                                            wheel-scrolled(delta) => { settings-slider-scroll.content-x = max(settings-slider-scroll.visible-width - settings-slider-scroll.content-width, min((0px * AppTheme.ui-scale), settings-slider-scroll.content-x + delta)); }
-                                        }
-                                        AdjustmentGroup { title: "LIGHT"; rows: root.light-adjustment-rows; tile-width: (138px * AppTheme.ui-scale);
-                                            step(name, delta) => root.adjustment-step(name, delta); set-value(name, position) => root.adjustment-set(name, position); reset(name) => root.adjustment-reset(name); promote(name) => root.primary-adjustment-promote(name);
-                                            wheel-scrolled(delta) => { settings-slider-scroll.content-x = max(settings-slider-scroll.visible-width - settings-slider-scroll.content-width, min((0px * AppTheme.ui-scale), settings-slider-scroll.content-x + delta)); }
-                                        }
-                                        AdjustmentGroup { title: "COLOR"; rows: root.color-adjustment-rows; tile-width: (138px * AppTheme.ui-scale); tint-color: root.settings-upscale-tint-color;
-                                            step(name, delta) => root.adjustment-step(name, delta); set-value(name, position) => root.adjustment-set(name, position); reset(name) => root.adjustment-reset(name); promote(name) => root.primary-adjustment-promote(name);
-                                            tint-color-changed(color) => root.tint-color-changed(color);
-                                            wheel-scrolled(delta) => { settings-slider-scroll.content-x = max(settings-slider-scroll.visible-width - settings-slider-scroll.content-width, min((0px * AppTheme.ui-scale), settings-slider-scroll.content-x + delta)); }
-                                        }
+                                slider-grid := Rectangle {
+                                    width: theme-layout.width;
+                                    property <int> columns: self.width < 420px * AppTheme.ui-scale ? 1 : self.width < 780px * AppTheme.ui-scale ? 2 : 3;
+                                    property <length> gap: 7px * AppTheme.ui-scale;
+                                    property <length> item-height: 53px * AppTheme.ui-scale;
+                                    property <length> item-width: (self.width - self.gap * (self.columns - 1)) / self.columns;
+                                    height: ceil(root.settings-enhancement-rows.length / self.columns) * (self.item-height + self.gap) - self.gap;
+                                    for row[index] in root.settings-enhancement-rows: SettingsEnhancementSlider {
+                                        width: slider-grid.item-width; height: slider-grid.item-height; item: row;
+                                        x: (index - floor(index / slider-grid.columns) * slider-grid.columns) * (self.width + slider-grid.gap);
+                                        y: floor(index / slider-grid.columns) * (self.height + slider-grid.gap);
+                                        changed(name, position) => root.adjustment-set(name, position);
                                     }
                                 }
-                                if root.settings-enhancement-changed && root.settings-preview-preset-index == 0: RadioToggle {
-                                    label: "Save Enhancement Upscale Defaults";
-                                    checked: false;
-                                    toggled(value) => {
-                                        if (value) { root.save-adjustments(); root.settings-enhancement-changed = false; }
-                                    }
-                                }
-                                if root.settings-enhancement-changed && root.settings-preview-preset-index == 0: Text { text: "Default Enhancement Values Changed; Use Suggested Slider Values to Return to the Safe Starting Point."; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                                 SettingsHelpTip { summary: "Do adjustment controls write artwork now?"; detail: "No. The current/adjusted preview and the eleven image controls change enhancement defaults. Artwork files are changed only by a later explicit WRITE or EMBED action in the workspace."; }
                                 SettingField { label: "Tint Color (#RRGGBB)"; value <=> root.settings-upscale-tint-color; hint: "#FFB36B"; edited(value) => root.tint-color-changed(value); }
                                 SettingsHelpTip { summary: "What do these resolution values mean?"; detail: "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale below Ideal permits an optional larger preview, bounded by Max upscale percent. Existing native art above Ideal is preserved instead of being reduced."; }
