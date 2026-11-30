@@ -24,10 +24,11 @@ processing evidence includes `processed_at`, `bypassed`, `timeout_until` and
 `selected_source`. PostgreSQL owns its `embedded_tracks`,
 `embedded_validation_status` and `embedded_validated_at` fields. Display
 classification, validation evidence and catalog ownership are separate.
-Artist status and counters use owned Albums plus identified compilations. An
-unidentified COMP fallback is per-track presentation for credited Artists, so
-its folder-wide progress remains on the COMP card/report and is excluded from
-their Artist aggregate.
+Artist status and counters use owned Albums plus identified compilations. A
+curated COMP fallback is track-scoped for credited Artists, so unrelated
+folder-wide progress stays on the COMP card/report and does not independently
+classify their Artist aggregate. The applicable Artist-scoped evidence and
+eligibility remain subject to ART-COLOR and ART-004.
 
 ## Association lifecycle
 

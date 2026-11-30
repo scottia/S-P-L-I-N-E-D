@@ -276,8 +276,10 @@ external tagger or filesystem operation changes the library.
 Open the circled **?** beside Albums for the complete in-app key. The practical
 summary is:
 
-- Album dots show missing identity/artwork, processing, bypass, Artist Art, or
-  embedded-thumbnail conditions.
+- Album dots show independently applicable conditions in the canonical order:
+  opposing override, incomplete/error, missing Artist/Album art, embedding
+  issues, processed, complete and auxiliary animated-WebP evidence. Identity
+  or category notices are not independent name/dot categories.
 - Card frames distinguish validation, completion, and confirmed embedded-art
   problems.
 - A restored processed Album whose embedded-thumbnail state has not been

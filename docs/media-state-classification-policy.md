@@ -106,7 +106,8 @@ animated-cover dot.
 ## Opposing-application presentation
 
 `override_presentation` defines the complete Album-card treatment when an
-ordinary Artist Album has current `opposing_override` evidence:
+ordinary Album (including applicable V/A or OST) has current
+`opposing_override` evidence:
 
 - OVERRIDE banner;
 - grayscale Album-card thumbnail;
@@ -120,7 +121,7 @@ remains editable.
 Curated/Fallback COMP is track-scoped: an opposing COMP-track event does not
 establish an ordinary whole-Album write or change the Album's stored category.
 Under the existing [Policy Register](POLICY-REGISTER.md#album-overrides-and-comp-presentation-transfers)
-and `AGENTS.md` `3d requirements, an applicable remaining opposing override
+and `AGENTS.md` section 3d requirements, an applicable remaining opposing override
 retains its Dark Grey presentation; a completed COMP Album may use its
 configured Green frame only when all applicable tracks qualify and no remaining
 opposing override prevents it. SWAP/SAVE transfers presentation for the exact
