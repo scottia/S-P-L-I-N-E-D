@@ -70,6 +70,10 @@ jobs:
           python3 .github/scripts/validation_scope.py "$BASE_SHA" "$HEAD_SHA" >> "$GITHUB_OUTPUT"
   policy-review:
     name: Canonical policy JSON — review gate
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     if: ${{ github.event_name != 'pull_request' || github.base_ref != 'main' || github.head_ref != 'dev' }}
     runs-on: ubuntu-latest
     steps:
@@ -77,16 +81,19 @@ jobs:
         with:
           ref: ${{ env.VALIDATION_HEAD_SHA }}
           fetch-depth: 0
-      - name: Reject changed protected behavioural JSON
+      - name: Verify protected JSON changes using the trusted base
         env:
           BASE_SHA: ${{ env.VALIDATION_BASE_SHA }}
           HEAD_SHA: ${{ env.VALIDATION_HEAD_SHA }}
+          SPLINED_POLICY_REVIEW_TOKEN: ${{ github.token }}
         run: |
           if [ -z "$BASE_SHA" ]; then
             git fetch origin dev
             BASE_SHA=$(git rev-parse origin/dev)
           fi
-          python3 .github/scripts/check_protected_policies.py "$BASE_SHA" "$HEAD_SHA"
+          TRUSTED_GATE="$RUNNER_TEMP/splined-policy-review.py"
+          git show "$BASE_SHA:.github/scripts/check_protected_policies.py" > "$TRUSTED_GATE"
+          python3 "$TRUSTED_GATE" "$BASE_SHA" "$HEAD_SHA"
       - name: Validate canonical policy, SQLite DDL and settings contracts
         env:
           PYTHONPATH: .:build/WEBGui:build/WEBGui/webgui/backend

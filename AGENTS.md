@@ -22,7 +22,16 @@ written rule as technically enforced unless its GitHub protection is verified.
    evidence, not independent approval. Never choose one runtime's behavior
    over the owner's requirement or silently import stale `main` policy to
    supersede an approved `dev` correction.
-4. Before a Draft PR exists, permitted activity is **read-only preflight**
+4. For every affected technical or operator guide under `docs/`, verify its
+   direct references to the governing `AGENTS.md`, `POLICY-REGISTER.md`,
+   `POLICY-INDEX.md` and `SCHEMA-VALIDATION.md` (excluding self-links), relevant
+   stable policy IDs, and applicable canonical contracts. Identify stale
+   instructions and conflicts; documentation is descriptive unless the owner
+   has expressly made it normative. Do not add, replace or silently reinterpret
+   approved requirements in a guide. Update governance documents only in an
+   explicitly owner-authorized separate documentation PR; do not treat an
+   implementation PR, a merge or a green check as approval of a policy change.
+5. Before a Draft PR exists, permitted activity is **read-only preflight**
    and the minimum GitHub setup needed to create that Draft PR. No
    application/source/documentation corrections, migrations, tests that
    mutate state, data repair, releases, or other substantive actions may
@@ -198,28 +207,72 @@ folder-artwork tests that reject an attempted WebP replacement.
   JSON merely because Codex implements or validates a product change.
   Owner-approved **separate documentation scope** is required; report policy
   differences and preserve normative wording while making application fixes.
+## 3d. Config v5, source selection and cross-client coordination
+
+- Use the validated Config v5 contract and the applicable client example.
+  `schema/settings-ui.json` maps supported settings; it does not independently
+  authorize behavioral changes. Preserve saved user settings and validated
+  migration behavior; do not replace a user's settings with example defaults.
+  See `docs/config-v5-reference.md` and `docs/source-policies-range-types.md`.
+- Under `STATE-POLICY-001..003` and `LIFE-008`, Windows SQLite storage mode
+  (`scan.sqlite_shared`) and optional PostgreSQL artwork coordination
+  (`scan.postgres_coordination`) are independent. Do not require shared SQLite
+  to coordinate with WebGUI, or let coordination change SQLite storage,
+  journaling, synchronized field authority or the configured temporary cache.
+  Preserve the owner-directed Windows Navidrome thumbnail cache routing to
+  `scan.temporary_cache_dir` in every supported topology.
+- Windows uses its validated local media-state JSON (or embedded canonical
+  default when no local policy exists) until PostgreSQL is authorized and its
+  policy snapshots validate. An authorized PostgreSQL media-state revision
+  activates in memory; do not read, create, overwrite or mirror a local
+  media-state JSON as part of that PostgreSQL operation. A PostgreSQL settings
+  save must return a validated revision before activation. Keep COMP policy
+  delivery and revision pinning separate. Neither a policy revision nor a
+  database connection grants catalog ownership.
+- Respect configured provider enablement, priority, source-specific policy
+  and strict content evidence; do not treat provider order, a URL, image size
+  or automatic ranking as permission to bypass configured acceptance rules or
+  the user's pinned selection. Refer to the source policy guide and the
+  protected COMP contract; distinguish documented implementation behavior from
+  any new owner-approved requirement. Provider identity, catalog identity,
+  artwork selection and audio-write permission remain independent.
+- Under `VISUAL-001..003`, `LIFE-004..009` and the protected COMP contract,
+  distinguish ordinary Album artwork-write provenance from COMP-track
+  SWAP/SAVE COMP presentation transfers. A swap preview is not a write;
+  saving a transfer requires the selected verified track event and current
+  revision. Preserve the original writer, digest, media and catalog authority.
+  A later verified write supersedes a prior transfer. An opposing Album
+  override retains its applicable Dark Grey frame; a completed COMP Album
+  may show its configured Green frame only when all applicable tracks qualify
+  and no remaining opposing override prevents it. Preserve other applicable
+  evidence and independent name/dot/banner semantics; never relabel a track
+  or Album merely to manufacture completion.
+- These clarifications record owner-directed corrections in PRs #377, #378,
+  #381 and #383, not authority for a new schema, protected JSON revision,
+  database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
+  normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
+
 ## 4. Protected contracts and source ownership
 
-- BOTH `schema/media-state-classification.json` and
-  `schema/comp-report-policy.json` are protected behavioral contracts.
-  An edit/addition/deletion/rename must fail the independent
-  **Canonical policy JSON — review gate**. On failure STOP; review the
-  exact diff and owner policy. An intentional revision requires the
-  separately owner-approved, independently enforced authorization
-  procedure. Never edit the gate in the same PR to evade it, forge a
-  pass, or claim an owner message turns a failed check green.
+- The media-state, COMP and lifecycle JSONs are protected behavioral contracts.
+  An unchanged contract passes the diff check. An intentional modification
+  requires the permanent, independent owner-review procedure below; unapproved
+  changes and additions/deletions/renames/type changes fail closed. On failure
+  STOP before merge. Never change the review gate or its workflow/tests in the
+  same PR as a protected JSON change, forge a pass, or bypass required checks.
 - `schema/lifecycle-policy.json` is the shared behavioral lifecycle
   specification. It supplements the two existing canonical JSONs without
   replacing their authority. Native Windows and WebGUI consumers validate the
   checked-in file locally before catalog/database initialization, and the
-  independent JSON review gate rejects its add/change/delete/rename. Revisions
-  still require a separate explicit owner-reviewed policy scope; validation is
-  not permission to synchronize SQLite/PostgreSQL or claim unmeasured
-  installed parity.
+  independent JSON review gate rejects unauthorized modifications and
+  add/delete/rename/type changes. Intentional modifications require exact
+  owner authorization; validation is not permission to synchronize
+  SQLite/PostgreSQL or claim unmeasured installed parity.
 - `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
   Config v5 UI contract, not another behavior authority. Runtime JSON
-  mirrors and persisted PostgreSQL policy revisions are delivery
-  mechanisms; report drift without silent rewrite.
+  policies and persisted PostgreSQL policy revisions are delivery mechanisms.
+  The Windows COMP mirror and media-state in-memory PostgreSQL activation are
+  distinct; report drift without silent rewrite.
 - Supported application roots are `build/Windows/` (Rust/Slint,
   authoritative `<scan.cache_dir>/splined.db` for synchronized
   Artist/Album/Track fields) and `build/WEBGui/` (Python/browser,
@@ -232,6 +285,44 @@ folder-artwork tests that reject an attempted WebP replacement.
   `build/WEBGui/docker/config.example.toml`. Shared Git-cliff is
   `release/cliff.toml`. Do not restore retired root-native Linux CLI,
   root Config, root fixtures, root cliff or obsolete source paths.
+
+### Permanent canonical policy revision review
+
+1. Create a separate Draft PR for the proposed protected-policy revision.
+   Record before/after semantics, stable policy IDs, precise affected paths,
+   exact head, applicable regression evidence and owner decision. No gate,
+   workflow or review-gate test changes in the same PR.
+2. Review the exact protected files and all supporting changes. The owner
+   personally posts the single-line approval command emitted by the gate:
+   `SPLINED-POLICY-APPROVE #<PR> <head-SHA> <revision-SHA256>`.
+   The digest binds the repository, PR, target branch, exact head and before/
+   after SHA-256 content hashes of every changed protected file. Codex must
+   not post or edit approval on the owner's behalf, even if its connector
+   uses owner credentials. PR descriptions, labels, bot comments, workflow
+   inputs and statements in chat are not machine-readable approval evidence.
+3. The gate reads the open PR and its comments from the GitHub API using a
+   read-only token, checks the actual personal repository owner's account ID,
+   login and OWNER association, rejects edited or revoked decisions and
+   checks live base/head identity. Execute the verifier from the trusted base;
+   the separate `pull_request_target` workflow checks out only trusted base
+   code and fetches proposed Git objects without executing them. A topic branch
+   cannot supply its own approval or edit the verifier to accept its revision.
+4. Re-run the failed jobs after posting the exact command. A new head or
+   different protected before/after content requires a new exact approval;
+   an unchanged approved revision needs no new governance PR. To revoke,
+   personally post the same command with APPROVE replaced by REVOKE and
+   re-run verification before any merge. Existing check results do not
+   automatically invalidate when a comment changes. Preserve approval evidence
+   in the PR history; do not reuse it for another PR or action.
+5. Require both canonical checks in repository protection after verifying the
+   new trusted check is reported for the intended PR/head. The owner must
+   independently verify the authentic base-workflow run and status; a job
+   name alone is not proof of trusted workflow origin. Repository settings
+   must be verified separately; written instructions do not configure them.
+   Keep ordinary canonical contract validation and all applicable required
+   checks mandatory. Exact same-repository dev-to-main promotion still uses
+   prior accepted dev validation and the independent promotion provenance;
+   do not use this route to originate unreviewed protected changes.
 
 ### Non-negotiable audio write authorization
 

@@ -1,5 +1,9 @@
 # Windows SQLite media database
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [SQLite DDL](../schema/media.sql), [catalog authority](catalog-authority.md), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `LIFE-008..009`, and `STATE-POLICY-001..004`.
+
 This is the authoritative reference for the native Windows SQLite catalog,
 including optional shared-file operation. It is not the WebGUI database guide.
 WebGUI requires PostgreSQL for its separate catalog and persistent queue; see

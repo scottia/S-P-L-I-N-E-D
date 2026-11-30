@@ -1,6 +1,6 @@
 # S:P:L:I:N:E:D — policy and indexer source map
 
-**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23. This index maps approved requirements and proposed shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register.
+**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23 and the owner-directed Config v5 coordination, completion and COMP presentation changes through November 29. This index maps approved requirements and accepted shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register. [AGENTS.md](../AGENTS.md) governs repository work; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records the validation evidence and limitations.
 
 ## Two application roots and indexers
 
@@ -21,7 +21,7 @@
 
 | Source | Owner and usage | Review status |
 | --- | --- | --- |
-| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults, loaded/revisioned by WebGUI PostgreSQL and optionally mirrored in Windows credentials. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
+| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults; validated local credential-directory policy remains the fallback. After successful PostgreSQL authorization and policy validation, Windows activates the PostgreSQL snapshot in memory without a local media-state mirror. WebGUI loads/revisions the policy in PostgreSQL. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
 | [`comp-report-policy.json`](../schema/comp-report-policy.json) | Shared Artist/Recording identity, MusicBrainz ranking, source/COMP options and batch revision pinning. | Protected accepted working contract; test runtime parity independently. |
 | [`lifecycle-policy.json`](../schema/lifecycle-policy.json) | Owner-directed common lifecycle behavioral acceptance for equivalent Windows/SQLite and WebGUI/PostgreSQL workflows, with WebGUI-specific `WEB-LIFE` refinements. | Native Rust and Python consumers validate the checked-in contract before catalog/database startup; the independent review gate protects add/change/delete/rename. Behavioral and installed parity remain separately measured. |
 | [`media.sql`](../schema/media.sql) | Windows/compatible SQLite catalog DDL; not an Artist/Album color policy. | Validate schema and migrations with disposable databases before any change. |
@@ -38,13 +38,36 @@ The three independently protected behavioral JSONs are media-state, COMP and sha
 | `UI-001` | Windows job/progress publication in `src/application.rs` and Slint bindings; WebGUI job state in `services.py`/`server.py` and polling/rendering in `static/operations.js` |
 | `LIFE-001..009` — shared outcomes | Canonical [shared lifecycle JSON](../schema/lifecycle-policy.json), [source/evidence map](lifecycle-policy.md), Windows loader `build/Windows/src/lifecycle_policy.rs` invoked by `main.rs`, and WebGUI loader `build/WEBGui/webgui/lifecycle_policy.py` invoked before `Context` creation in `server.py`. Native loader tests prove policy identity/scope/refinement validation; mapped behavior tests and documented gaps remain the evidence boundary for each rule. |
 | `WEB-LIFE-001..009` — WebGUI refinements | Existing approved WebGUI lifecycle refinements in the [Policy Register](POLICY-REGISTER.md) for its browser/Python/PostgreSQL queue and interaction mechanisms. The common `LIFE` contract applies to equivalent operations in both runtimes, while WebGUI-only browser/nonce details remain here. No permission to rewrite Windows-owned synchronized fields. |
-| `VISUAL-001..004` | Existing status dots, card frames/banners, override provenance and COMP-track presentation; do not infer those from NAME classification |
-| `STATE-POLICY-001..004` | Same canonical ordering in both runtimes; Windows policy loader/mirror, WebGUI PostgreSQL policy revision, inventory-derived Unprocessed count |
-| `GUARD-001..004` | Owner-approved review contract in `AGENTS.md` and the register; `.github/workflows/validate.yml` runs the independent `policy-review` job and `.github/scripts/check_protected_policies.py` rejects any diff to the media-state, COMP or lifecycle policy JSON. Focused negatives cover lifecycle add/change/delete/rename. Official Workflows 01–03 confirm the exact promoted `main` identity and rely on that prior review instead of rerunning it. Required GitHub ruleset enforcement remains a separate repository-setting check. |
+| `VISUAL-001..004` | Existing status dots, card frames/banners, Album override provenance and COMP-track presentation; do not infer those from NAME classification. Windows `src/main.rs`, `src/application.rs`, `src/override_coordination.rs`, `ui/app.slint`; WebGUI `catalog.py`, `static/app.js`, `static/operations.js`, `static/app.css`, `tests/test_artist_ui_regressions.mjs`. See PRs #381/#383 for completion and transfer evidence. |
+| `STATE-POLICY-001..004` | Same canonical ordering in both runtimes. Windows `src/media_state_policy.rs`, `src/config.rs`, `src/settings.rs`, `src/main.rs`; local validated fallback vs authorized PostgreSQL in-memory media-state activation, separate COMP delivery. WebGUI `media_state_policy.py`, PostgreSQL revision and inventory-derived Unprocessed count; `tests/test_media_state_classification_policy.py`, `tests/test_settings_contract.py`; PRs #377/#378. |
+| `GUARD-001..004` | Owner-approved review contract in `AGENTS.md` and the register; `.github/workflows/validate.yml` retains `policy-review` and executes the gate script from the base SHA; `.github/workflows/canonical-policy-owner-review.yml` independently checks trusted base code on `pull_request_target` without checking out or executing the PR. `.github/scripts/check_protected_policies.py` rejects unapproved changes and verifies exact owner authorization directly from GitHub. `.github/scripts/test_policy_owner_review.py` and `test_policy_release_gates.py` cover owner identity, digest, stale/revoked authorization, protected add/delete/rename/type changes, and mixed gate/policy changes. Official Workflows 01–03 confirm the exact promoted `main` identity and rely on that prior review instead of rerunning it. Required GitHub ruleset enforcement remains a separate repository-setting check. |
 
 | `AUDIO-INTEGRITY-001..006` | **Only embedded front art may change in audio files.** Both runtimes' writer paths above retain fail-closed guards and focused negative fixtures. Dedicated real-writer CI routines are retired; official Workflows 01–03 trust the exact validated `dev` promotion and package the selected `main` commit without treating Workflow 20 evaluation artifacts as release inputs. Separate COMP candidate/results and media-state JSON policies remain unchanged. |
 
 The test fixture that once lived under root `fixtures/` was retired; it was never a production policy. Independent Windows and WebGUI compilation tests now own the applicable release/category cases. Release scripts and synthetic Store test fixtures belong in root `release/`.
+
+## Config v5, source selection and coordination evidence map
+
+The mappings below identify implementation and regression surfaces for existing
+approved policy IDs and documented Config v5 behavior. They do not create new
+policy authority. Paths in this table are relative to each application root
+unless they explicitly begin with `schema/` or `.github/`.
+
+| Scope / existing policy | Windows sources | WebGUI sources and focused evidence |
+| --- | --- | --- |
+| Config v5 fields, defaults, validation and migration (`STATE-POLICY-001..003`, `LIFE-007..009`) | `src/config.rs`, `src/config_migration.rs`, `src/settings.rs`, `src/main.rs`, `config.example.toml`; focused native config/settings tests | `docker/config.example.toml`, `webgui/tests/test_config_v5.py`, `webgui/tests/test_settings_contract.py`; shared [settings-ui.json](../schema/settings-ui.json) is a settings contract, not a behavior-policy override. |
+| Source enablement, priority, range/fallback, strict evidence, candidate acceptance (`LIFE-007`, `AUDIO-INTEGRITY-001..006`) | `src/source_policy.rs`, `src/strict_source_policy.rs`, `src/candidate.rs`, `src/scan_musicbrainz.rs`, `src/musicbrainz.rs` | `webgui/backend/interaction/source_settings.py`, `webgui/backend/splined_strict_source_policy.py`, `webgui/tests/test_strict_source_policy.py`, `webgui/tests/test_candidate_ranking_policy.py`, `webgui/tests/test_artwork_authority_sources.py`; [source policy guide](source-policies-range-types.md). |
+| Media-state source routing and independent coordination (`STATE-POLICY-001..003`, `LIFE-008`) | `src/media_state_policy.rs`, `src/config.rs`, `src/main.rs`, `src/settings.rs`, `src/override_coordination.rs`; native local/shared settings and authority regressions | `webgui/media_state_policy.py`, `webgui/coordination.py`, migrations `025_media_state_classification_policy.sql` and `026_comp_report_policy.sql`, `webgui/tests/test_media_state_classification_policy.py`; [PR #377](https://github.com/scottia/S-P-L-I-N-E-D/pull/377), [PR #378](https://github.com/scottia/S-P-L-I-N-E-D/pull/378), [routing guide](media-state-classification-policy.md). |
+| Catalog publication/ownership and Album overrides (`LIFE-008`, `WEB-LIFE-008`, `SAFE-001`, `VISUAL-001..003`) | `src/media_database.rs`, `src/catalog_index_coordinator.rs`, `src/override_coordination.rs`, `src/application.rs` | `webgui/catalog_authority.py`, `webgui/catalog.py`, `webgui/services.py`, `webgui/index_coordinator.py`, `webgui/coordination.py`, `webgui/tests/test_catalog_authority.py`, `webgui/tests/test_coordination_identity.py`, `webgui/tests/test_webgui_postgres.py`; [catalog authority](catalog-authority.md). |
+| MusicBrainz / COMP selected result, preferred dimensions, write and completion (`LIFE-004..009`, `AUDIO-INTEGRITY-001..006`, `VISUAL-003`) | `src/comp_report_policy.rs`, `src/scan_musicbrainz.rs`, `src/scan_runtime.rs`, `src/embedded_artwork.rs` | `webgui/comp_report_policy.py`, `webgui/backend/splined_compilation_authority_policy.py`, `webgui/services.py`, `webgui/tests/test_comp_report_policy.py`, `webgui/tests/test_comp_job_scope.py`; [canonical COMP JSON](../schema/comp-report-policy.json). |
+| COMP SWAP/SAVE transfer, stale revision, reversal and card completion (`VISUAL-001..003`, `LIFE-004..009`) | `src/override_coordination.rs`, `src/media_database.rs`, `src/application.rs`, `src/main.rs`, `ui/app.slint` | `webgui/coordination.py`, `webgui/services.py`, `webgui/server.py`, `webgui/static/app.js`, `webgui/static/operations.js`, [migration 027](../build/WEBGui/webgui/migrations/027_comp_report_swap.sql), `webgui/tests/test_webgui_postgres.py`, `webgui/tests/test_artist_ui_regressions.mjs`, `webgui/tests/test_webgui_reported_defects.py`; [PR #383](https://github.com/scottia/S-P-L-I-N-E-D/pull/383). |
+
+Review the actual tests and exact-head results for each affected behavior;
+listing a source or test file is not a claim that every scenario passed.
+Required verification must be scoped to the changed policy-sensitive path,
+including the owner-approved installed acceptance where applicable. Preserve
+independent SQLite/PostgreSQL ownership and keep runtime policy snapshots
+separate from the protected source files.
 
 ## Audio mutation ownership and focused coverage
 
@@ -95,3 +118,40 @@ implement SQLite/PostgreSQL synchronization or prove installed behavioral parity
 The numbered release workflows live under `.github/workflows/`; source builds and Docker packaging use `build/Windows/` and `build/WEBGui/`, not retired root application folders. [Build layout](build-layout.md).
 
 **Still to establish independently:** native Windows Rust/Slint validation against a real build, installed Artist/Album UI appearance, saved Windows credential-directory policy revision, full deployed PostgreSQL policy/palette comparison, and end-to-end migration/indexer persistence. The owner provided read-only PostgreSQL singleton evidence for media-state revision 3 and COMP revision 1 with matching listed condition/color order; this does not verify all saved fields or Windows mirrors. Prior CI passes do not prove those deployed properties. [Validation ledger](SCHEMA-VALIDATION.md).
+
+## Permanent canonical revision review
+
+For intentional protected JSON modifications, the [AGENTS.md procedure](../AGENTS.md#permanent-canonical-policy-revision-review)
+and `GUARD-001..004` govern owner authorization. The ordinary validation job
+runs the trusted-base diff verifier then validates the canonical schema/settings
+contracts. The separate [trusted workflow](../.github/workflows/canonical-policy-owner-review.yml)
+uses read-only contents/issues/PR permissions, base checkout and fetched
+proposal objects; it never runs proposed code. The [gate script](../.github/scripts/check_protected_policies.py)
+hashes the exact changed protected content, verifies the live PR and actual
+personal repository owner identity from the GitHub API, and accepts only the
+owner's exact unedited approval command. [Focused tests](../.github/scripts/test_policy_owner_review.py)
+exercise the approval decision and failure boundaries.
+
+The status-check names are `Canonical policy JSON — review gate` and
+`Canonical policy JSON — trusted owner review`. Verify authentic workflow
+origin and check association with the current PR, and require both checks in
+repository settings. A status name is not a guarantee against a spoofed
+workflow, and the connector cannot distinguish a human from software using the
+same owner's account identity. The owner must personally review and post
+authorization, never delegate the approval command to Codex. The owner must
+re-run the failed jobs after approval or revocation; no automatic comment-based
+check invalidation is claimed. Exact same-repository dev-to-main promotion
+retains its prior accepted-dev provenance checks.
+
+## Documentation traceability and approval boundary
+
+[AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md)
+contains the owner-approved normative requirements; this index maps those
+requirements to source and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md)
+records validation evidence and limitations. The [documentation index](README.md)
+links the operational guides. Applicable guides reference these authorities and
+relevant IDs/contracts without self-links. PR [#389](https://github.com/scottia/S-P-L-I-N-E-D/pull/389)
+aligned the documentation; it did not approve a new behavioral contract or
+certify installed parity. Report conflicting policy references and seek
+separate owner-authorized documentation scope; do not edit the protected JSON
+or implementation simply to eliminate a documentation disagreement.

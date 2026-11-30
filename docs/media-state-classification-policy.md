@@ -1,85 +1,38 @@
 # Artist and Album state classification policy
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `STATE-POLICY-001..004`, `VISUAL-001..004`, `LIFE-006`, `GUARD-001..004`; [canonical media-state contract](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
+
 The owner-approved Artist/Album name colors and dot priorities are governed by
 [POLICY-REGISTER.md](POLICY-REGISTER.md). This page describes runtime policy
 delivery and persistence; it does not establish another policy authority.
 
-SPLINED uses one JSON policy schema for Artist file-list name colors, Album
-file-list name colors, Album status dots, database-monitor presentation, and
-opposing-application Album-card presentation. WebGUI stores the JSON document
-as a revisioned PostgreSQL row; coordinated Windows keeps a validated local
-`media-state-classification.json` mirror. Changing a valid policy does not
-require recompiling WebGUI or Windows.
+SPLINED uses one JSON policy schema for Artist and Album file-list name colors, independent Album status dots, database-monitor presentation, and opposing-application Album-card presentation. WebGUI stores the policy in a revisioned PostgreSQL row. Windows uses validated local policy or the authorized and validated PostgreSQL snapshot as described below.
 
 ## Where the policy is loaded
 
-The repository schema is the built-in default. A standalone Windows SQLite
-installation uses that default without writing an external JSON. WebGUI seeds
-the singleton `media_state_classification_policy` PostgreSQL row during database
-migration, then PostgreSQL is its revisioned policy authority.
+The checked-in [canonical media-state JSON](../schema/media-state-classification.json) is the built-in default. Windows portable and Store packages do not install a separate policy file beside the executable. WebGUI seeds the singleton `media_state_classification_policy` PostgreSQL row during database migration.
 
-Windows portable and Store packages do not contain an installed JSON. Windows
-Setup creates files only for an explicitly selected shared-SQLite topology:
+Windows SQLite storage mode and optional PostgreSQL artwork coordination are independent:
 
-- **Shared SQLite only:** Setup Save creates or adopts
-  `media-state-classification.json` in the selected Provider Credential
-  Directory.
-- **Shared SQLite + WebGUI PostgreSQL:** Test first validates the PostgreSQL
-  connection, coordination schema, and PostgreSQL policy without writing any
-  file. Setup Save then creates `album-coordination.json` and a validated local
-  `media-state-classification.json` mirror of that PostgreSQL revision.
-- **Standalone SQLite:** neither JSON is created during Setup.
+- **Local SQLite without PostgreSQL coordination:** load the validated credential-directory `media-state-classification.json` when present; otherwise use the built-in default. Setup does not create an external shared-policy file for this standalone mode.
+- **Shared SQLite without PostgreSQL coordination:** Setup Save creates or adopts the editable local policy in the selected Provider Credential Directory.
+- **Local or shared SQLite with PostgreSQL coordination:** the validated local policy (or built-in default when no local file exists) remains active until authorization, connection and policy validation succeed. The validated PostgreSQL media-state snapshot then activates directly in memory. The PostgreSQL operation neither reads nor writes a local media-state policy mirror. COMP policy delivery and mirroring remain separate.
 
-Setup never writes a blank JSON and never overwrites a conflicting existing
-credential or policy. Never put credentials, media paths, or database URLs in
-the classification policy. `album-coordination.json` contains only the optional
-PostgreSQL connection credential; it does not contain classification rules.
+Setup must not silently overwrite an unrelated local policy or credential. Never put credentials, media paths, or database URLs in the policy. The optional `album-coordination.json` contains connection credentials, not classification rules.
 
-The v2 classification removes white Artist/Album names. On first load, the
-shipped `splined-media-state-v1` classification is migrated to
-`splined-media-state-v2` while retaining its custom palette, database-monitor,
-and override-presentation settings. WebGUI stores that migration as a new
-PostgreSQL policy revision. Coordinated Windows normalizes the PostgreSQL
-revision before activating and mirroring it; shared-SQLite-only Setup rewrites
-only the recognized v1 policy, never an unrelated/custom policy identifier.
+The v2 classification removes white Artist/Album names. Recognized v1 policies are normalized to v2 while retaining their applicable custom palette, database-monitor and override-presentation settings. WebGUI persists its validated migration as a PostgreSQL revision; Windows validates PostgreSQL snapshots before activation without mirroring the media-state JSON locally.
 
-Coordinated Windows opens from its local validated mirrors. After the window is
-ready, a background five-second check reads both the media-state and
-[Artist COMP report](comp-report-policy.md) revisions. A newer validated
-revision activates only after processing is idle. An unavailable PostgreSQL
-server leaves the last valid mirrors active. Classification is never fetched
-during rendering or changed during an active COMP batch.
+PostgreSQL coordination checks run in the background; unvalidated or unauthorized snapshots never supersede the validated local fallback. Media-state classification does not require a network request during rendering. COMP decisions retain their own revision-pinning requirements.
 
-Use **Settings → Advanced ON → Connections → Artist & Album State Policy ·
-JSON** to edit it. Windows writes PostgreSQL first when Album Coordination is
-configured, then mirrors and activates the returned revision locally. Without
-coordination it saves only the local editable policy. WebGUI writes the same
-policy transactionally to PostgreSQL. An invalid schema, missing default rule,
-or unknown color is rejected without activating it.
+Use **Settings → Advanced ON → Connections → Artist & Album State Policy · JSON** to edit the policy. Without active PostgreSQL policy authority, Windows uses the local policy path. When saving to PostgreSQL, the returned validated snapshot and revision activate in memory only after the database write succeeds; a failed write or invalid result must not activate a new policy. WebGUI saves its revision transactionally. Policy loaders reject invalid schema, rank, default and color definitions.
 
 ## Standalone and coordinated installations
 
-The same JSON works in every supported topology:
+The same approved classification rules apply in every supported topology. SQLite storage and journal mode remain controlled by `scan.sqlite_shared`; optional cross-client coordination is controlled independently by `scan.postgres_coordination`. PostgreSQL may supply the authorized active media-state revision and opposing artwork provenance, but never supersedes Windows SQLite ownership of designated synchronized catalog fields.
 
-- Windows with standalone SQLite classifies local evidence with the built-in
-  default and needs no JSON file.
-- Windows with shared SQLite and no PostgreSQL can use an editable local JSON.
-- WebGUI with only PostgreSQL classifies its local PostgreSQL evidence.
-- When both clients use Album Coordination, the coordination tables add
-  `opposing_override` evidence and PostgreSQL owns the shared revisioned policy.
-  Coordination is optional and does not replace local classification.
-
-The policy synchronizes definitions, priorities, labels, and colors. It does
-not copy a database or manufacture evidence that is absent from a standalone
-catalog.
-
-Album and COMP coordination records are the cross-client ownership evidence.
-Their `writer` decides whether the other application presents a dark-grey
-override. Artwork-source provenance remains independent: a track written by
-Windows may still retain `itunes`, `local`, `existing`, or another provider as
-its `source_kind`. A matching durable artwork digest is sufficient to apply
-the opposing override, and neither application rewrites the provider merely
-to change a status color.
+The policy synchronizes definitions, priorities, labels, and colors. It does not copy a database or manufacture artwork evidence. Album override provenance identifies the last verified writer. COMP SWAP/SAVE is a distinct presentation transfer tied to a verified track-write event and revision; it does not change the original writer or artwork digest. Artwork-source provenance remains independent of either presentation decision. See [catalog authority](catalog-authority.md) and [COMP report policy](comp-report-policy.md).
 
 Windows-authored COMP coordination also restores Windows' in-memory completed
 track state after an index reload. Re-reading the same unchanged coordination
@@ -132,9 +85,8 @@ priority is:
 6. `tracks_complete` → green
 7. `default` → red
 
-Red means independent **Incomplete/Error** evidence (the current canonical
-JSON uses the narrower display label `Incomplete album tracks`). Missing
-Artist or Album art is yellow,
+Red means independent **Incomplete/Error** evidence (canonical display label:
+`Incomplete / Error`). Missing Artist or Album art is yellow,
 not red unless independent incomplete/error evidence is also present. Blue is
 auxiliary status for an animated `cover.webp`; it is never an Album name color.
 White and blue are forbidden Album-name colors.
@@ -166,7 +118,7 @@ Album rankings, and reference only names present in `colors`. Light-theme
 values belong in `light_colors`. `ui_status_colors` maps the shared state keys
 to named colors used by both interfaces.
 
-The existing Windows and WebGUI policy loaders validate the owner-approved source ordering. Official Workflows 01–03 and the independent pull-request policy-review gate check canonical source contracts; they do not automatically change saved PostgreSQL policy revisions or Windows credential-directory mirrors.
+The Windows and WebGUI policy loaders validate the owner-approved source ordering. The independent pull-request policy-review gate protects the checked-in source contracts; official Workflows 01–03 trust the exact validated promotion instead of repeating source validation. These checks do not automatically change saved PostgreSQL revisions or local credential-directory policies.
 
 The order of each `ranked_*` array is behavior: the first matching condition
 wins. Album `status_dots` are not mutually exclusive and their array order is

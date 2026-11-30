@@ -1,5 +1,9 @@
 # Windows application guide
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.
+
 SPLINED for Windows is one native Rust/Slint application. This guide covers
 installation, everyday artwork work, Settings, backup, updates, and support.
 It does not apply to the separate browser/PostgreSQL WebGUI.
@@ -318,7 +322,7 @@ lock or error. Browsing, search, preview, enhancement and upscaling do not clear
 it. A successful Windows WRITE or EMBED returns the Windows card to normal and
 makes WebGUI show the opposing notice. Failed and cancelled work never changes
 the writer. Windows retains unsent notices in SQLite while PostgreSQL is
-unavailable and recovers them after reconnect.
+unavailable and recovers them after reconnect. COMP-track SWAP/SAVE transfers presentation for selected verified track events without changing the original writer, artwork bytes, or catalog ownership. See [catalog authority](catalog-authority.md).
 
 ### Arrange the workspace
 
@@ -328,7 +332,7 @@ Selected Artwork, and Candidate Artwork. Collapsing a pane preserves its last
 expanded size.
 
 Window geometry, pane sizes, the active workspace, filter locks, theme, and
-other presentation choices live in `data\ui.toml`, separately from Config v5.
+other presentation choices live in `ui.toml` at the active Configuration Path, separately from Config v5. Legacy `data\ui.toml` remains discoverable for compatibility.
 Choose **System**, **Dark**, **Light**, or **Chalk** from the Theme menu.
 Artist Overview can also show Similar Artists, combined Artist/Featured genres,
 biography, and Navidrome Top Songs when that supplemental data is available.
@@ -559,10 +563,7 @@ Settings uses task-based sections:
 With **Advanced** enabled, Connections also contains the editable
 [`media-state-classification.json`](media-state-classification-policy.md)
 and [`comp-report-policy.json`](comp-report-policy.md) above Optional AISPLINED
-Provider. **Save Connections** validates both JSON documents, writes them to
-the configured Provider Credential Directory, and activates them immediately
-when idle. When Album Coordination is configured, PostgreSQL is updated first
-and the returned revisions are mirrored locally.
+Provider. **Save Connections** validates policy changes before activation. Windows uses the local media-state policy when PostgreSQL authority has not been successfully authorized and validated. When saving the media-state policy to PostgreSQL, the database write must return a validated revision before the new snapshot activates in memory; the PostgreSQL operation does not mirror that JSON to the local credential directory. COMP policy delivery remains separate. PostgreSQL artwork coordination is optional in either SQLite mode; see [credentials and policy routing](credentials-providers.md).
 
 Each section saves its own draft into one validated Config v5 document. There
 is no separate Slint configuration authority and raw TOML is not the normal

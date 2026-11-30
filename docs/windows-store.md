@@ -1,5 +1,9 @@
 # Microsoft Store Windows channel
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** `GUARD-001..004`, `AUDIO-INTEGRITY-006`, [Config v5 settings contract](../schema/settings-ui.json), and [release automation](release-automation.md).
+
 SPLINED is approved and publicly available from the Microsoft Store. The Store
 is the managed-install/update option for Windows users; the portable ZIP is the
 separate no-install/direct option. Both are current supported distribution
@@ -54,9 +58,7 @@ executable, updater executable, hidden SPLINED process, or executable extraction
 
 The installed package uses its per-user package LocalState for Config v5 and UI
 state because the MSIX installation directory is read-only. Configured absolute,
-mapped-drive, and UNC paths remain unchanged. The portable ZIP continues to use
-root-relative `data\config.toml` and `data\ui.toml`; it is a separate distribution
-channel and does not require package identity.
+mapped-drive, and UNC paths remain unchanged. The portable ZIP uses `config.toml` and `ui.toml` at the active Configuration Path, initially the executable directory unless relocated; legacy `data\config.toml` and `data\ui.toml` remain discoverable. It is a separate distribution channel and does not require package identity.
 
 ## Store release and update package
 

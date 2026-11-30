@@ -25,7 +25,7 @@ The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-
 | COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
 | One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
 
-**Protected JSON labels versus approved meaning:** The current canonical seed still uses the narrower display text `Missing Artist Art` for Artist Yellow and `Incomplete album tracks` for Album Red. The approved meaning is missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Rank/color validation is correct; a label-only JSON revision would still require an independently authorized protected-policy PR, not a docs-only edit.
+**Protected JSON labels versus approved meaning:** PR #399 replays the descriptive alignment from PR #393 after the independently reviewed revert in PR #397. The canonical seed uses `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red. The approved meaning remains missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Condition keys, rank, colors, defaults and policy IDs are unchanged. Source alignment is not deployed parity or authorization to replace saved runtime policy revisions.
 
 ## Check evidence and limitations
 
@@ -37,7 +37,9 @@ WebGUI PR tests exercise Python, browser JavaScript, Docker image startup and di
 
 Full production music-library tests, live network shares, installed policy mirrors, source/DB revision drift and real catalog recovery require separate operator-authorized validation. **No live policy or database was changed by this documentation audit.**
 
-## Governance and remaining checks
+## November 20, 2026 — historical governance checkpoint and remaining checks
+
+The two-JSON gate and release-workflow descriptions below record the November 20 checkpoint. The subsequent November 23 source-activation and release-governance sections supersede those historical descriptions.
 
 - The single checked-in contracts are `schema/media-state-classification.json`, `schema/comp-report-policy.json`, `schema/media.sql`, `schema/settings-ui.json`; no runtime-specific duplicate policies.
 - `AGENTS.md` and [POLICY-REGISTER.md](POLICY-REGISTER.md) require independent protection of both behavioral JSONs. This PR adds the separate **Canonical policy JSON — review gate** to `validate.yml` and `.github/scripts/check_protected_policies.py` (fail closed on any protected-file diff), with canonical-contract validation. Workflow 01 checks source contracts and shared regression scripts before version stamping; submitting a Store update requires Extended Windows validation. These implement existing requirements, **not** new authority, and GitHub ruleset enforcement remains a separately verified setting.
@@ -66,7 +68,9 @@ database, media, CI enforcement rules or installed-client evidence. Existing
 deployed validation limitations above remain open; new policy acceptance gates
 must be checked against product implementation separately.
 
-## November 23, 2026 — proposed cross-client lifecycle parity contract
+## November 23, 2026 — historical lifecycle proposal (before activation)
+
+This section preserves the pre-activation evidence for PR #318. PR #320 subsequently activated the contract; the source-activation section below describes the accepted current state.
 
 The owner requested a single new declarative lifecycle JSON under
 `schema/lifecycle-policy.json` for **equivalent Windows and WebGUI behaviors**.
@@ -115,9 +119,47 @@ extends protection after PR #318 established the canonical base:
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
+PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. PR #397 temporarily restored the former descriptive metadata without disabling enforcement; PR #399 replays the original metadata alignment under the permanent review mechanism. The actual native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
 media or production service is changed. Current behavioral evidence and gaps
 are listed in [lifecycle-policy.md](lifecycle-policy.md); PR #307 retains the
 Windows loading/revalidation authority review, and PR #314 retains WebGUI-only
 lifecycle defects and corrections.
+
+## November 29, 2026 — permanent protected-policy revision governance
+
+PR #393's canonical label and lifecycle metadata changes entered dev despite the
+old gate failing on its rerun. The owner review comment is recorded on that PR;
+the merge does not prove the failed check was required by GitHub. PR #394 was
+merged at its bootstrap-only checkpoint. PR #395 completes the separately
+owner-authorized governance mechanism and removes the stray intent marker,
+without changing the accepted dev protected JSON content.
+
+The permanent process is specified in
+[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review) and
+mapped in the [Policy Index](POLICY-INDEX.md). Unapproved revisions fail closed;
+the owner personally posts the gate-generated exact command after reviewing
+the diff. Both canonical checks and ordinary required validation must pass on
+the current PR. Prior free-form comments remain historical authorization
+evidence and do not substitute for the exact machine-readable command.
+
+Activation is not certified until the governance change is merged and promoted
+through approved paths, the trusted-base workflow actually runs for a reviewed
+PR, and repository required-check settings are independently verified. A
+separate future controlled policy revision is needed to demonstrate end-to-end
+owner approval; PR #393 is already merged and cannot serve as that live test.
+Exact same-repository dev-to-main promotion still requires prior accepted dev
+validation and independent promotion provenance. The owner must review how to
+resolve PR #393's historical failed gate before promoting its protected changes;
+a governance merge does not retroactively turn the old failed check green.
+No deployed-client acceptance or automatic status-check invalidation is implied.
+
+### Controlled revert and replay — PR #397
+
+The owner requested a new, fully validated PR sequence for the earlier #393 canonical alignment. This intermediate revert restores the six original source/test/schema/guide blobs exactly and reverses only #393's two ledger descriptions, preserving the later #395 governance and historical evidence. It must independently pass both canonical-policy checks and ordinary required CI before merge into dev. Do not promote or release the intermediate revert. A fresh Draft PR must then reapply the original alignment and pass the same current checks with a new exact owner approval. The previous failed #393 run remains historical evidence; this sequence does not rewrite history or turn that run green.
+
+### Fresh canonical alignment replay — PR #399
+
+PR #397 passed both exact-head canonical-policy review workflows after the repository owner's authenticated, digest-bound approval. Its ordinary validation [run 46315035095](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095) and independent [trusted review run 46315032971](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971) completed successfully on attempt 2. The intermediate revert entered dev and was also promoted to main. PR #399 restores the original six non-ledger files from #393 byte-for-byte and retains this accumulated ledger. Its own exact-head approval and successful required checks remain mandatory. The historic #393 workflow failure is not retroactively rewritten. This review concerns source policy labels and lifecycle activation metadata, not application classification logic, live data or installed-client parity.

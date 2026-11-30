@@ -1,5 +1,9 @@
 # Config v5 and WebGUI Settings Reference
 
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
+>
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.
+
 This is the permanent field and behavior reference opened by **Settings HELP**
 in the SPLINED WebGUI. Browser Settings is the normal editor; Config v5 is its
 saved, validated configuration contract. The container-ready example is
@@ -116,7 +120,7 @@ under their credited Artists (the Rob rule), without manufacturing synthetic
 | `temporary_cache_dir` | WebGUI `"/_cache/_tmp"`; Windows `"_cache"` | **Temporary Cache Directory** for disposable previews, downloaded candidates, uploads, and COMP work; an older Config v5 file that omits it falls back to `cache_dir` |
 | `shared_artist_art_dir` | empty | **V/A / OST Artist Images Directory** for shared Soundtrack or Various Artists portrait/banner files; blank uses Persistent Cache Directory itself, while any other persistent server-visible directory or preferred folder name may be selected |
 | `sqlite_shared` | `false` | Opt in when one physical `splined.db` is opened through multiple OS/filesystem views; native-client shared-file behavior; WebGUI uses PostgreSQL instead |
-| `postgres_coordination` | `false` | Windows-only explicit opt in to the tested `album-coordination.json` PostgreSQL connection; inactive unless `sqlite_shared` is also true |
+| `postgres_coordination` | `false` | Windows-only explicit opt in to the tested `album-coordination.json` PostgreSQL connection; independent of `sqlite_shared` and available in either SQLite mode |
 | `windows_client_lock` | `false` | Windows-only optional `.client-lock` coordination for shared SQLite. Has no effect unless `sqlite_shared` is true; older Config v5 files default to off |
 | `log_dir` | `"/_logs"` in WebGUI | **Log Directory**, edited under **Processing & Logs → Logging** |
 
@@ -143,6 +147,7 @@ PostgreSQL backup.
 Windows uses `<scan.cache_dir>/splined.db` and a separate Temporary Run Cache.
 Its optional `sqlite_shared` and `.client-lock` settings apply to intentional
 native shared-file deployments. They do not configure WebGUI's PostgreSQL store.
+Optional `postgres_coordination` independently enables artwork coordination in either SQLite mode; it does not transfer catalog ownership. The Windows `navidrome-thumbnails` cache follows `scan.temporary_cache_dir`, independent of SQLite mode and PostgreSQL coordination.
 See [media database](splined-media-database.md) and the
 [WebGUI guide](browser-workspace-guide.md).
 

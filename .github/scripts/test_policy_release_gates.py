@@ -88,7 +88,8 @@ class CanonicalReleaseContractTests(unittest.TestCase):
     def test_pr_policy_check_is_independent_of_windows_advisory(self) -> None:
         content = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
         self.assertIn("Canonical policy JSON — review gate", content)
-        self.assertIn("python3 .github/scripts/check_protected_policies.py", content)
+        self.assertIn('git show "$BASE_SHA:.github/scripts/check_protected_policies.py"', content)
+        self.assertIn('python3 "$TRUSTED_GATE"', content)
         self.assertIn("python3 .github/scripts/validate_release_policy_contracts.py", content)
         self.assertNotIn("continue-on-error: true\n    steps:\n      - uses: actions/checkout@", content.split("  policy-review:", 1)[1].split("  webgui:", 1)[0])
 
