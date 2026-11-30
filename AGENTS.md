@@ -57,7 +57,7 @@ written rule as technically enforced unless its GitHub protection is verified.
    gaps, remaining risks, and the specific next owner decision. Record
    material approvals in the PR; keep changes restricted to the agreed scope.
 5. An owner-requested `dev` → `main` promotion may explicitly use
-   `dev` as the PR head (for example, Draft PR #221). This **does not**
+   `dev` as the PR head. This **does not**
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
 
@@ -69,15 +69,25 @@ full evidence requirements are in `docs/POLICY-REGISTER.md`. The same
 rules govern standalone SQLite, shared/network SQLite, and WebGUI with
 PostgreSQL coordination. No mode-specific color policy is permitted.
 
+**Owner-directed classification revision — protected contract alignment pending.** The owner clarified these requirements on November 30, 2026. The existing checked-in media-state and lifecycle JSONs and some production consumers still encode the retired Red no-match default and legacy frame presentation; the COMP JSON does not yet define the complete independent row/frame transition rules. This documentation records the intended behavior, not a claim that the current source or installed clients enforce it. Reconcile the protected contracts, native validators/consumers and focused acceptance evidence through the independent owner-approval process before promoting the revised governance. Do not silently reinterpret, delete or update a saved runtime policy or implement a new cross-database state transport.
+
 | Display surface | Highest → lowest priority | No matching category |
 | --- | --- | --- |
-| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | **Red** |
-| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | **Red** |
+| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | No synthetic fallback; resolve applicable evidence |
+| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | No synthetic fallback; resolve applicable evidence |
 | Album CARD status dots | **Dark Grey > Red > Yellow > Purple > Orange > Green > Blue** | Show every applicable dot, in order |
 
 - **NEVER render an Artist or Album NAME White**, blank/neutral, or copied
-  from the theme. Both names must receive their **independent** policy
-  classification; an unmatched name is Red, not an invented category.
+  from the theme as a classified name. Both names must receive independent,
+  evidence-backed classifications. **Red is never a default for unknown,
+  undefined or unmatched evidence.** Retain current verified evidence during
+  hydration; a genuinely unclassified initial record needs evidence, not a
+  fabricated color. The exact no-match UI handling is an open implementation
+  acceptance detail; no new name color is authorized.
+- **Red:** Artist NAME requires applicable Albums remaining to process
+  (nonzero, including applicable COMP/Fallback); Album NAME/dot requires
+  explicit Incomplete/Error evidence. Red may report an actual COMP report
+  error, not a COMP track name or Album Card Frame.
 - Artist NAME may **never** be White, Dark Grey, Orange, Gold or Blue;
   Album NAME may **never** be White or Blue. Processed/Bypassed/Override
   filters and COMP track colors do **not** confer those name colors.
@@ -96,16 +106,22 @@ PostgreSQL coordination. No mode-specific color policy is permitted.
   the raw internal `unprocessed` label into a NAME category/status dot
   or independent Red-error evidence. Count it from its intended
   inventory, separately from ranked name-color classification.
-- An animated `cover.webp` adds the auxiliary **Blue Album dot only**:
-  it cannot satisfy the static-cover requirement or turn a NAME Blue.
-- All applicable Album status dots are displayed simultaneously in
-  canonical priority order, even when the Album NAME selects only
-  one color. Preserve the owner's accepted card frames, banners and
-  Blue/Green/Purple COMP-track row colors independently.
+- An animated `cover.webp` adds the auxiliary **Blue Album dot** only for
+  that artwork condition; it cannot satisfy the static-cover requirement or
+  turn a NAME Blue. Blue **Pending Artwork** is a separate Album Card Frame
+  and COMP Track ROW state, not the animated dot.
+- All applicable Album status dots are displayed simultaneously in canonical
+  priority order. **Never use a Red Album Card Frame**. Blue **Pending Artwork**
+  replaces legacy Cyan **Validating embedded thumbnails** on Album Card Frames.
+  Preserve the other approved frame/banner states and independent COMP Track
+  ROW colors (Blue, Green, Purple, Dark Grey); COMP rows are not ranked.
+  Apply only evidenced opposing-state/selected-track actions. See the
+  Policy Register and COMP contract alignment requirements.
 
-These rankings and separations have **already been approved**. Never
-request new approval merely to restate or document them; investigate
-implementation drift independently against the exact policy.
+These classifications and separations are owner-directed. Do not request
+new consent merely to restate them. A change to protected canonical JSON
+still requires exact owner authorization under the permanent review process;
+implementation drift and unresolved acceptance details remain separate.
 
 ## 3a. Owner-approved Artist presentation and physical Art
 
@@ -199,8 +215,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   configured COMP embedded-size authority, and cross-client DB ownership.
 - Selection, focus or transient hydration must not invent a new Artist/Album
   name classification: preserve existing verified state until current evidence
-  establishes a different result. Canonical ranking and unmatched defaults
-  retain their approved meanings.
+  establishes a different result. Unknown or transient evidence must not
+  manufacture a Red status; applicable ranked conditions retain their approved meanings.
 - Preserve Windows-owned synchronized field authority. Unresolved cross-client
   data semantics require separate owner review, never unilateral policy edits.
 - Do not amend `AGENTS.md`, normative policy documents or protected policy
@@ -247,10 +263,12 @@ folder-artwork tests that reject an attempted WebP replacement.
   and no remaining opposing override prevents it. Preserve other applicable
   evidence and independent name/dot/banner semantics; never relabel a track
   or Album merely to manufacture completion.
-- These clarifications record owner-directed corrections in PRs #377, #378,
-  #381 and #383, not authority for a new schema, protected JSON revision,
-  database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
-  normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
+- These clarifications do not authorize a new database schema, protected JSON
+  revision, database repair or cross-client write. Use `docs/POLICY-REGISTER.md`
+  for normative scope and `docs/POLICY-INDEX.md` for source/test mapping.
+- Permanent documentation uses stable policy IDs, contract paths, source
+  functions and dated evidence. Record individual pull-request references in
+  review history rather than in the permanent requirements or guides.
 
 ## 4. Protected contracts and source ownership
 

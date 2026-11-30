@@ -34,18 +34,25 @@ The same approved classification rules apply in every supported topology. SQLite
 
 The policy synchronizes definitions, priorities, labels, and colors. It does not copy a database or manufacture artwork evidence. Album override provenance identifies the last verified writer. COMP SWAP/SAVE is a distinct presentation transfer tied to a verified track-write event and revision; it does not change the original writer or artwork digest. Artwork-source provenance remains independent of either presentation decision. See [catalog authority](catalog-authority.md) and [COMP report policy](comp-report-policy.md).
 
-Windows-authored COMP coordination also restores Windows' in-memory completed
-track state after an index reload. Re-reading the same unchanged coordination
-revision is a no-op; it does not refresh the file list, move scroll focus, or
-re-open the music file. The COMP report's lazy artwork inspection remains the
-authority for preferred-size green versus attention-required purple/blue.
+Windows currently uses local catalog and validation evidence plus mirrored
+writer coordination. Its COMP coordination projection also restores local
+completion state after index reload; unchanged accepted coordination revisions
+are intended to avoid redundant report publication and audio reads. Verified
+artwork dimensions and authoritative COMP identity/completion are independent
+requirements. The receiving-path completion concern and the difference in
+Album validation evidence sources are recorded in the [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment).
+The shared classifier does not obtain that evidence by reading the policy
+JSON. See [catalog authority](catalog-authority.md) for the observed transport;
+a shared status-only database protocol or mandatory per-Album read trigger is
+not specified by these documents.
 
 ## Database connection badge
 
 `database_monitor` maps backend names and connection states to badge labels and
-semantic colors. It does not decide database health. Windows and WebGUI perform
-one lightweight connection/query validation at launch, after Test or Save, on
-manual retry, and at most once every three minutes.
+semantic colors. It does not decide database health. The default badge-monitor
+interval is 180 seconds, configured by `database_monitor.poll_seconds`; launch,
+Test or Save and manual retry have their own check triggers. This interval
+is not the artwork-writer coordination polling interval.
 
 - Green: the configured connection validated.
 - Yellow: the connection is available to configure but is missing or invalid.
@@ -55,17 +62,21 @@ manual retry, and at most once every three minutes.
 The compact badge in **Selected Artwork** is clickable only while yellow or
 red. Clicking it clears the cached result and performs one immediate re-check.
 
+The following owner-directed classification and frame rules supersede the obsolete Red default and Cyan frame. See the [Policy Register](POLICY-REGISTER.md) and [alignment checkpoint](SCHEMA-VALIDATION.md#november-30-2026--owner-directed-classification-revision) for the still-open protected source/installed alignment. They do not describe a completed application change.
+
 ## Artist file-list name rules
 
 Artist names aggregate Artist Art, Album art, and every Album and Artist-scoped
-COMP track associated with that real Artist. The default priority is first-match
-wins:
+COMP track associated with that real Artist. The priority is first evidenced match wins:
 
-1. `incomplete_or_error` → red
+1. Red → applicable Albums remaining to process (nonzero, including applicable COMP/Fallback); current source uses `incomplete_or_error`
 2. `missing_artist_art` (Artist or associated Album art is missing) → yellow
 3. `embedding_issues` → purple
 4. `all_albums_complete_or_overridden` → green
-5. `default` → red
+
+No Red default: unknown/unmatched evidence requires resolution, retaining
+current verified status while hydrating. Do not invent a White or other
+name category.
 
 White, dark grey, orange, gold, and blue are forbidden Artist-name colors.
 Opposing overrides remain Album evidence: when every Album is complete or
@@ -74,8 +85,7 @@ purple unless red or yellow evidence has higher priority.
 
 ## Album name and status rules
 
-Album state is independent of the Artist aggregate. The default Album name
-priority is:
+Album state is independent of the Artist aggregate. The Album name priority is:
 
 1. `opposing_override` → dark grey
 2. `incomplete_tracks` → red
@@ -83,7 +93,8 @@ priority is:
 4. `embedding_issues` → purple
 5. `processed` → orange
 6. `tracks_complete` → green
-7. `default` → red
+
+No automatic Red when no condition matches.
 
 Red means independent **Incomplete/Error** evidence (canonical display label:
 `Incomplete / Error`). Missing Artist or Album art is yellow,
@@ -96,10 +107,31 @@ conditions, labels, and colors are in `album.status_dots`. Their default display
 order is dark grey, red, yellow, purple, orange, green, then the auxiliary blue
 animated-cover dot.
 
+## Album Card Frames
+
+| Frame | Meaning |
+| --- | --- |
+| Blue | Pending Artwork (replaces legacy Cyan — Validating embedded thumbnails) |
+| Green | Complete at preferred thumbnail size |
+| Orange/Purple | Processed Album; embedding attention/check |
+| Green/Purple | COMP tracks done; embedding attention/check |
+| Yellow | Bypassed Album with custom art |
+| Dark Grey | Applicable opposing override |
+
+Never use a Red Album Card Frame. An explicit error is a separate Red
+Album name/dot or COMP report diagnostic, not a frame color. The pending
+Blue frame is distinct from the auxiliary animated-WebP Blue dot and never
+assigns Blue to an Artist/Album name. See the [COMP row and frame rules](comp-report-policy.md#comp-track-row-and-album-card-states) for scoped COMP presentation.
+
 ## Opposing-application presentation
 
-`override_presentation` defines the complete Album-card treatment when an
-ordinary Artist Album has current `opposing_override` evidence:
+The inspected source currently has an `override_presentation` block. The
+owner-directed revision removes that standalone block while preserving the
+applicable behavior; its replacement property location and consumer binding
+remain part of protected contract alignment. Do not discard the required
+presentation or create a second competing definition. When an
+ordinary Album (including applicable V/A or OST) has current
+`opposing_override` evidence, apply:
 
 - OVERRIDE banner;
 - grayscale Album-card thumbnail;
@@ -108,15 +140,36 @@ ordinary Artist Album has current `opposing_override` evidence:
 
 This is presentation provenance, not destructive image processing. Opening the
 Album keeps the real full-color artwork in **Selected Artwork**, and the Album
-remains editable. Fallback/Curated Compilation Album cards never receive the
-override grayscale/banner/frame treatment and remain editable and previewable.
+remains editable.
+
+Curated/Fallback COMP is track-scoped: an opposing COMP-track event does not
+establish an ordinary whole-Album write or change the Album's stored category.
+Under the existing [Policy Register](POLICY-REGISTER.md#album-overrides-and-comp-presentation-transfers)
+and `AGENTS.md` section 3d requirements, an applicable remaining opposing override
+retains its Dark Grey presentation; a completed COMP Album may use its
+configured Green frame only when all applicable tracks qualify and no remaining
+opposing override prevents it. SWAP/SAVE transfers presentation for the exact
+verified track event, not original writer, digest or ownership. Preserve all
+independently applicable name/dot/banner evidence and editable full-color
+preview. A COMP card with applicable opposing state has the OVERRIDE banner
+and Dark Grey frame; this remains track-scoped presentation, not a whole-Album
+write or ownership claim.
+
+Observed source distinction: Windows excludes curated fallback from the
+ordinary Album override predicate; WebGUI separately evaluates scoped COMP
+track overrides for card presentation. The blanket exclusion of all COMP
+card override presentation is not an approved exception. Exact scoped frame,
+dot, banner and thumbnail parity remains open in the [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map).
 
 ## Editing safely
 
-Keep `schema_version` at `1`, retain one `default` rule for both Artist and
-Album rankings, and reference only names present in `colors`. Light-theme
-values belong in `light_colors`. `ui_status_colors` maps the shared state keys
-to named colors used by both interfaces.
+The inspected schema is version 1. Its current validators require one Red
+`default` in each ranked name array; the owner has directed removal of this
+fallback. Do not merely delete the entries from a saved policy or change
+schema/version in place. Review the exact protected revision, native parsing,
+condition construction and no-match handling together. Continue to reference
+named palette values; `light_colors` and `ui_status_colors` remain separate
+from evidence-backed name classification.
 
 The Windows and WebGUI policy loaders validate the owner-approved source ordering. The independent pull-request policy-review gate protects the checked-in source contracts; official Workflows 01–03 trust the exact validated promotion instead of repeating source validation. These checks do not automatically change saved PostgreSQL revisions or local credential-directory policies.
 
