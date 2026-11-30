@@ -1951,6 +1951,7 @@ fn refresh_navidrome_thumbnails(
             let saved = saved_artist_package_for_albums(
                 &albums,
                 artist,
+                &indexed_artist_mbid,
                 &configured_shared_artist_art_dir(&config),
             );
             let portrait = saved
@@ -2069,6 +2070,7 @@ fn refresh_navidrome_thumbnails(
                 saved_artist_package_for_albums(
                     &albums,
                     artist,
+                    &indexed_artist_mbid,
                     &configured_shared_artist_art_dir(&config),
                 )
             })
@@ -2287,11 +2289,13 @@ fn refresh_navidrome_thumbnails(
                     let saved_artist_art = local_artist_art_for_albums(
                         &albums,
                         local_artist,
+                        &indexed_artist_mbid,
                         &configured_shared_artist_art_dir(&config),
                     );
                     let saved_artist_banner = local_artist_banner_for_albums(
                         &albums,
                         local_artist,
+                        &indexed_artist_mbid,
                         &configured_shared_artist_art_dir(&config),
                     );
                     let library_artist_art = saved_artist_art
@@ -2375,6 +2379,7 @@ fn refresh_navidrome_thumbnails(
                         let dedicated_banner = local_artist_banner_for_albums(
                             &albums,
                             local_artist,
+                            &indexed_artist_mbid,
                             &configured_shared_artist_art_dir(&config),
                         );
                         let has_saved_banner = dedicated_banner.is_some();
@@ -2514,6 +2519,7 @@ fn refresh_navidrome_thumbnails(
                                     )
                                 }),
                             local_artist,
+                            &indexed_artist_mbid,
                             &configured_shared_artist_art_dir(&config),
                         ));
                         let artist_key = local_artist.trim().to_lowercase();
@@ -3177,12 +3183,13 @@ fn artist_art_targets_for_albums<'a>(
     artist: &str,
     cache_dir: &Path,
 ) -> Vec<ArtistArtTarget> {
-    artist_art_targets_for_albums_with_projection(albums, artist, cache_dir, false)
+    artist_art_targets_for_albums_with_projection(albums, artist, "", cache_dir, false)
 }
 
 fn artist_art_targets_for_albums_with_projection<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
+    indexed_artist_mbid: &str,
     cache_dir: &Path,
     allow_managed_without_owned_album: bool,
 ) -> Vec<ArtistArtTarget> {
@@ -3192,6 +3199,9 @@ fn artist_art_targets_for_albums_with_projection<'a>(
     let mut directories = HashMap::<String, (PathBuf, usize)>::new();
     let mut has_eligible_album = false;
     let mut artist_ids = BTreeSet::new();
+    if is_valid_mbid(indexed_artist_mbid) {
+        artist_ids.insert(indexed_artist_mbid.trim().to_ascii_lowercase());
+    }
     let mut artist_aliases = BTreeSet::new();
     let artist_identity = artist_projection_identity(artist);
     for (album_artist, album_path, album_mbid, artist_mbid) in albums {
@@ -3341,12 +3351,14 @@ fn local_album_art_file(album: &ThumbnailAlbumTarget, configured_stem: &str) -> 
 fn artist_art_read_targets_for_albums<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
+    indexed_artist_mbid: &str,
     cache_dir: &Path,
 ) -> Vec<ArtistArtTarget> {
     let albums = albums.into_iter().collect::<Vec<_>>();
     let mut targets = artist_art_targets_for_albums_with_projection(
         albums.iter().copied(),
         artist,
+        indexed_artist_mbid,
         cache_dir,
         true,
     );
@@ -3396,6 +3408,7 @@ fn artist_art_read_targets_for_albums<'a>(
 fn local_artist_art_for_albums(
     albums: &[ThumbnailAlbumTarget],
     artist: &str,
+    indexed_artist_mbid: &str,
     cache_dir: &Path,
 ) -> Option<PathBuf> {
     artist_art_read_targets_for_albums(
@@ -3408,6 +3421,7 @@ fn local_artist_art_for_albums(
             )
         }),
         artist,
+        indexed_artist_mbid,
         cache_dir,
     )
     .into_iter()
@@ -3417,9 +3431,16 @@ fn local_artist_art_for_albums(
 fn artist_banner_targets_for_albums<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
+    indexed_artist_mbid: &str,
     directory: &Path,
 ) -> Vec<(PathBuf, String)> {
-    artist_art_targets_for_albums_with_projection(albums, artist, directory, true)
+    artist_art_targets_for_albums_with_projection(
+        albums,
+        artist,
+        indexed_artist_mbid,
+        directory,
+        true,
+    )
         .into_iter()
         .map(|target| {
             let stem = if target.managed {
@@ -3435,6 +3456,7 @@ fn artist_banner_targets_for_albums<'a>(
 fn local_artist_banner_for_albums(
     albums: &[ThumbnailAlbumTarget],
     artist: &str,
+    indexed_artist_mbid: &str,
     directory: &Path,
 ) -> Option<PathBuf> {
     artist_art_read_targets_for_albums(
@@ -3447,6 +3469,7 @@ fn local_artist_banner_for_albums(
             )
         }),
         artist,
+        indexed_artist_mbid,
         directory,
     )
     .into_iter()
@@ -3463,11 +3486,12 @@ fn local_artist_banner_for_albums(
 fn saved_artist_package_for_albums(
     albums: &[ThumbnailAlbumTarget],
     artist: &str,
+    indexed_artist_mbid: &str,
     directory: &Path,
 ) -> SavedArtistPackage {
     SavedArtistPackage {
-        portrait: local_artist_art_for_albums(albums, artist, directory),
-        banner: local_artist_banner_for_albums(albums, artist, directory),
+        portrait: local_artist_art_for_albums(albums, artist, indexed_artist_mbid, directory),
+        banner: local_artist_banner_for_albums(albums, artist, indexed_artist_mbid, directory),
     }
 }
 
@@ -3489,10 +3513,13 @@ fn choose_artist_banner(
 fn local_artist_art_candidates<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
+    indexed_artist_mbid: &str,
     cache_dir: &Path,
 ) -> Vec<(String, String)> {
     let mut result = Vec::new();
-    for target in artist_art_read_targets_for_albums(albums, artist, cache_dir) {
+    for target in
+        artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir)
+    {
         let banner_stem = if target.managed {
             format!("banner-{}", target.stem.trim_start_matches("artist-"))
         } else {
@@ -7162,6 +7189,7 @@ fn focused_artist_art_target(
     app: &ApplicationState,
     artist: &str,
 ) -> Result<ArtistArtTarget, String> {
+    let indexed_artist_mbid = indexed_artist_search_mbid(&app.library, artist);
     artist_art_targets_for_albums_with_projection(
         app.library.albums.iter().map(|album| {
             (
@@ -7172,6 +7200,7 @@ fn focused_artist_art_target(
             )
         }),
         artist,
+        &indexed_artist_mbid,
         &configured_shared_artist_art_dir(&app.config),
         true,
     )
@@ -12457,6 +12486,7 @@ fn bind_callbacks(
                             )
                         }),
                     &artist,
+                    &artist_mbid,
                     &configured_shared_artist_art_dir(&config),
                 );
                 let remote = discover_remote_artist_artwork(
@@ -13346,6 +13376,7 @@ fn bind_callbacks(
                     if source.is_empty() || !Path::new(&source).is_file() {
                         return Err("Preview an available banner before approving it.".to_string());
                     }
+                    let indexed_artist_mbid = indexed_artist_search_mbid(&app.library, &artist);
                     let (directory, stem) = artist_banner_targets_for_albums(
                         app.library.albums.iter().map(|album| {
                             (
@@ -13356,6 +13387,7 @@ fn bind_callbacks(
                             )
                         }),
                         &artist,
+                        &indexed_artist_mbid,
                         &configured_shared_artist_art_dir(&app.config),
                     )
                     .into_iter()
@@ -15766,9 +15798,14 @@ fn bind_callbacks(
             ui.set_theme_wheel_marker_y(y);
             let target = ui.get_theme_color_target().to_string();
             if let Ok(mut app) = state.lock() {
-                let (hue, saturation) = wheel_position(x, y, app.wheel_hue_shift_degrees);
-                let light = (0.3 + f32::from(app.wheel_brightness_percent) / 170.0 * 0.7).min(1.0);
-                let selected = hex_from_rgb(hsv_to_rgb(hue, saturation, light));
+                let selected_rgb = theme_wheel_rgb(
+                    x,
+                    y,
+                    app.wheel_hue_shift_degrees,
+                    app.wheel_brightness_percent,
+                );
+                let (hue, _, _) = rgb_to_hsv(selected_rgb);
+                let selected = hex_from_rgb(selected_rgb);
                 apply_theme_selected_color(&mut app, &target, selected, Some(hue));
             }
             refresh_weak(&weak, &state);
@@ -23221,8 +23258,13 @@ fn apply_theme_selected_color(
             return false;
         }
         if random && part == "background" && let Some(hue) = wheel_hue {
-            style.frame = hex_from_rgb(hsv_to_rgb(hue + 145.0, 0.62, 0.86));
-            style.letters = hex_from_rgb(hsv_to_rgb(hue + 42.0, 0.72, 1.0));
+            let frame = hex_from_rgb(hsv_to_rgb(hue + 145.0, 0.62, 0.86));
+            style.frame = frame.clone();
+            style.letters = if synchronize {
+                frame
+            } else {
+                hex_from_rgb(hsv_to_rgb(hue + 42.0, 0.72, 1.0))
+            };
         }
         app.enhancement_settings_dirty = true;
         return true;
@@ -23324,6 +23366,44 @@ fn wheel_position(x: f32, y: f32, hue_shift: u16) -> (f32, f32) {
     ((y.atan2(x).to_degrees() + f32::from(hue_shift)).rem_euclid(360.0), x.hypot(y).min(1.0))
 }
 
+fn theme_wheel_rgb(x: f32, y: f32, hue_shift: u16, brightness: u8) -> [u8; 3] {
+    // This is the wheel's actual rendered palette, including its custom conic
+    // stops, radial white blend, edge shading, hue rotation, and brightness.
+    // Color selection must use these exact pixels instead of approximating the
+    // display with a separate HSV wheel.
+    const STOPS: [[f32; 3]; 8] = [
+        [255.0, 47.0, 85.0],
+        [255.0, 155.0, 50.0],
+        [255.0, 224.0, 67.0],
+        [54.0, 212.0, 107.0],
+        [39.0, 215.0, 220.0],
+        [75.0, 115.0, 255.0],
+        [189.0, 69.0, 237.0],
+        [255.0, 47.0, 85.0],
+    ];
+    let x = x.clamp(0.0, 1.0) * 2.0 - 1.0;
+    let y = y.clamp(0.0, 1.0) * 2.0 - 1.0;
+    let radius = x.hypot(y);
+    let radians = y.atan2(x).to_degrees() + 90.0 - f32::from(hue_shift);
+    let stop = radians.rem_euclid(360.0) * 7.0 / 360.0;
+    let left = (stop as usize).min(6);
+    let t = stop.fract();
+    let center = radius / std::f32::consts::SQRT_2;
+    let white = if center <= 0.34 {
+        1.0 - 0.8 * center / 0.34
+    } else {
+        (0.2 * (0.72 - center) / 0.38).max(0.0)
+    };
+    let edge = 1.0 - 0.23 * radius.powi(8).min(1.0);
+    let light = (f32::from(brightness) / 100.0).max(0.45);
+    std::array::from_fn(|channel| {
+        let base = STOPS[left][channel] * (1.0 - t) + STOPS[left + 1][channel] * t;
+        ((base * (1.0 - white) + 255.0 * white) * edge * light)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    })
+}
+
 thread_local! {
     static THEME_WHEEL_RENDER_CACHE: RefCell<Option<((u16, u8), slint::Image)>> = const { RefCell::new(None) };
 }
@@ -23335,33 +23415,12 @@ fn theme_wheel_image(hue_shift: u16, brightness: u8) -> slint::Image {
         {
             return image.clone();
         }
-        // Match the browser's conic stops, radial white overlay and brightness.
-        const STOPS: [[f32; 3]; 8] = [
-            [255.0, 47.0, 85.0], [255.0, 155.0, 50.0], [255.0, 224.0, 67.0],
-            [54.0, 212.0, 107.0], [39.0, 215.0, 220.0], [75.0, 115.0, 255.0],
-            [189.0, 69.0, 237.0], [255.0, 47.0, 85.0],
-        ];
         let side = 256;
-        let light = (f32::from(brightness) / 100.0).max(0.45);
         let wheel = image::RgbaImage::from_fn(side, side, |x, y| {
-            let x = (x as f32 + 0.5) * 2.0 / side as f32 - 1.0;
-            let y = (y as f32 + 0.5) * 2.0 / side as f32 - 1.0;
-            let radius = x.hypot(y);
-            let radians = y.atan2(x).to_degrees() + 90.0 - f32::from(hue_shift);
-            let stop = radians.rem_euclid(360.0) * 7.0 / 360.0;
-            let left = (stop as usize).min(6);
-            let t = stop.fract();
-            let center = radius / std::f32::consts::SQRT_2;
-            let white = if center <= 0.34 {
-                1.0 - 0.8 * center / 0.34
-            } else {
-                (0.2 * (0.72 - center) / 0.38).max(0.0)
-            };
-            let edge = 1.0 - 0.23 * radius.powi(8).min(1.0);
-            let rgb: [u8; 3] = std::array::from_fn(|channel| {
-                let base = STOPS[left][channel] * (1.0 - t) + STOPS[left + 1][channel] * t;
-                ((base * (1.0 - white) + 255.0 * white) * edge * light).round() as u8
-            });
+            let normalized_x = (x as f32 + 0.5) / side as f32;
+            let normalized_y = (y as f32 + 0.5) / side as f32;
+            let rgb = theme_wheel_rgb(normalized_x, normalized_y, hue_shift, brightness);
+            let radius = (normalized_x * 2.0 - 1.0).hypot(normalized_y * 2.0 - 1.0);
             image::Rgba([rgb[0], rgb[1], rgb[2], ((1.0 - radius) * 128.0 + 0.5).clamp(0.0, 1.0).mul_add(255.0, 0.0) as u8])
         });
         let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
@@ -29519,13 +29578,13 @@ mod tests {
         fs::create_dir_all(&album).unwrap();
         let albums = [("New Artist", album.to_str().unwrap(), "album-id", "")];
         let cache_dir = directory.path().join("db");
-        assert!(local_artist_art_candidates(albums, "New Artist", &cache_dir).is_empty());
+        assert!(local_artist_art_candidates(albums, "New Artist", "", &cache_dir).is_empty());
 
         let image = artist.join("artist.png");
         image::RgbImage::from_pixel(24, 24, image::Rgb([20, 50, 80]))
             .save_with_format(&image, image::ImageFormat::Png)
             .unwrap();
-        let local = local_artist_art_candidates(albums, "New Artist", &cache_dir);
+        let local = local_artist_art_candidates(albums, "New Artist", "", &cache_dir);
         assert_eq!(local.len(), 1);
         assert_eq!(local[0].1, image.to_string_lossy());
 
@@ -29753,19 +29812,29 @@ mod tests {
             )
             .collect::<Vec<_>>();
         assert_eq!(
-            local_artist_art_for_albums(&albums, "Air", &cache_dir.join("artist-art")),
+            local_artist_art_for_albums(&albums, "Air", "", &cache_dir.join("artist-art")),
             Some(air_art.clone())
         );
         assert_eq!(
-            local_artist_art_for_albums(&albums, "Alan Silvestri", &cache_dir.join("artist-art")),
+            local_artist_art_for_albums(
+                &albums,
+                "Alan Silvestri",
+                "",
+                &cache_dir.join("artist-art"),
+            ),
             Some(alan_art)
         );
         assert_eq!(
-            local_artist_art_for_albums(&albums, "Benj Pasek", &cache_dir.join("artist-art")),
+            local_artist_art_for_albums(
+                &albums,
+                "Benj Pasek",
+                "",
+                &cache_dir.join("artist-art"),
+            ),
             None
         );
         let air_candidates =
-            local_artist_art_candidates(paths, "Air", &cache_dir.join("artist-art"));
+            local_artist_art_candidates(paths, "Air", "", &cache_dir.join("artist-art"));
         assert_eq!(air_candidates.len(), 1);
         assert_eq!(air_candidates[0].1, air_art.to_string_lossy());
     }
@@ -29788,7 +29857,7 @@ mod tests {
                 "",
             ),
         ];
-        let targets = super::artist_banner_targets_for_albums(rows, "Beyoncé", &shared);
+        let targets = super::artist_banner_targets_for_albums(rows, "Beyoncé", "", &shared);
         assert_eq!(targets[0], (artist_dir.clone(), "banner".to_string()));
         assert_eq!(targets[1].0, shared);
         assert!(targets[1].1.starts_with("banner-name-"));
@@ -29818,6 +29887,7 @@ mod tests {
             super::local_artist_banner_for_albums(
                 &albums,
                 "Beyoncé",
+                "",
                 &root.path().join("artist-state")
             ),
             Some(local_banner)
@@ -29826,12 +29896,17 @@ mod tests {
             super::local_artist_art_for_albums(
                 &albums,
                 "Beyoncé",
+                "",
                 &root.path().join("artist-state")
             ),
             Some(local_portrait.clone())
         );
-        let local_candidates =
-            super::local_artist_art_candidates(rows, "Beyoncé", &root.path().join("artist-state"));
+        let local_candidates = super::local_artist_art_candidates(
+            rows,
+            "Beyoncé",
+            "",
+            &root.path().join("artist-state"),
+        );
         assert!(local_candidates.iter().any(|(label, path)| {
             label == "Local artist banner"
                 && path == artist_dir.join("banner.jpg").to_string_lossy().as_ref()
@@ -29842,11 +29917,11 @@ mod tests {
     }
 
     #[test]
-    fn saved_artist_package_loads_from_managed_directory_without_navidrome() {
+    fn webgui_mbid_package_loads_from_indexed_artist_identity() {
         let root = tempfile::TempDir::new().unwrap();
         let managed = root.path().join("artist-state");
         fs::create_dir_all(&managed).unwrap();
-        let artist_id = "c2d25856-a09a-4d15-b404-77dd19c19e63";
+        let artist_id = "1138a764-2212-4d0a-b02d-0dc14df91e08";
         let portrait = managed.join(format!("artist-mbid-{artist_id}.png"));
         let banner = managed.join(format!("banner-mbid-{artist_id}.png"));
         image::RgbImage::from_pixel(24, 24, image::Rgb([30, 40, 50]))
@@ -29856,23 +29931,39 @@ mod tests {
             .save(&banner)
             .unwrap();
         let albums = [super::ThumbnailAlbumTarget {
-            album_key: "soundtrack".to_string(),
-            artist: "Air".to_string(),
-            artist_mbid: artist_id.to_string(),
-            title: "The Virgin Suicides".to_string(),
+            album_key: "akon-release".to_string(),
+            artist: "Akon".to_string(),
+            // The presentation catalog retains Akon's unambiguous MBID even
+            // when this older Album snapshot has no Album-Artist MBID. WebGUI
+            // still writes the shared package with its MBID-scoped filename.
+            artist_mbid: String::new(),
+            title: "Trouble".to_string(),
             path: root
                 .path()
-                .join("[Soundtracks]")
-                .join("The Virgin Suicides")
+                .join("Akon")
+                .join("Trouble")
                 .to_string_lossy()
                 .into_owned(),
-            album_mbid: "a release id".to_string(),
+            album_mbid: "a-release-id".to_string(),
             release_year: String::new(),
             cover_path: String::new(),
         }];
-        let package = super::saved_artist_package_for_albums(&albums, "Air", &managed);
+        let package =
+            super::saved_artist_package_for_albums(&albums, "Akon", artist_id, &managed);
         assert_eq!(package.portrait, Some(portrait));
         assert_eq!(package.banner, Some(banner));
+        let candidates = super::local_artist_art_candidates(
+            [(
+                "Akon",
+                albums[0].path.as_str(),
+                albums[0].album_mbid.as_str(),
+                albums[0].artist_mbid.as_str(),
+            )],
+            "Akon",
+            artist_id,
+            &managed,
+        );
+        assert_eq!(candidates.len(), 2);
     }
 
     #[test]
@@ -29927,13 +30018,13 @@ mod tests {
             .save(&folder_portrait)
             .unwrap();
         assert_eq!(
-            super::local_artist_art_for_albums(&albums, "AC/DC", &managed),
+            super::local_artist_art_for_albums(&albums, "AC/DC", "", &managed),
             Some(folder_portrait.clone())
         );
         let mut untagged_albums = albums.clone();
         untagged_albums[0].album_mbid.clear();
         assert_eq!(
-            super::local_artist_art_for_albums(&untagged_albums, "AC/DC", &managed),
+            super::local_artist_art_for_albums(&untagged_albums, "AC/DC", "", &managed),
             Some(folder_portrait.clone())
         );
         let folder_banner = alias_directory.join("banner.png");
@@ -29941,7 +30032,12 @@ mod tests {
             .save(&folder_banner)
             .unwrap();
         assert_eq!(
-            super::local_artist_banner_for_albums(&untagged_albums, "AC/DC", &managed),
+            super::local_artist_banner_for_albums(
+                &untagged_albums,
+                "AC/DC",
+                "",
+                &managed,
+            ),
             Some(folder_banner)
         );
 
@@ -29957,7 +30053,7 @@ mod tests {
             .save(&managed_portrait)
             .unwrap();
         assert_eq!(
-            super::local_artist_art_for_albums(&albums, "AC/DC", &managed),
+            super::local_artist_art_for_albums(&albums, "AC/DC", "", &managed),
             Some(managed_portrait)
         );
     }
@@ -29988,7 +30084,7 @@ mod tests {
                 .is_empty()
         );
         assert!(
-            local_artist_art_candidates(rows, "Track Credit", &cache_dir.join("artist-art"))
+            local_artist_art_candidates(rows, "Track Credit", "", &cache_dir.join("artist-art"))
                 .is_empty()
         );
     }
@@ -32435,6 +32531,18 @@ mod tests {
         assert_eq!(super::wheel_position(1.0, 0.5, 0), (0.0, 1.0));
         assert_eq!(super::wheel_position(1.0, 0.5, 120), (120.0, 1.0));
         assert_eq!(super::wheel_position(0.5, 0.5, 80), (80.0, 0.0));
+        let visible_right_edge = super::theme_wheel_rgb(0.9, 0.5, 0, 100);
+        assert!(
+            visible_right_edge[0] > visible_right_edge[1]
+                && visible_right_edge[1] > visible_right_edge[2],
+            "the default wheel's right edge is visibly gold"
+        );
+        let (old_hue, old_saturation) = super::wheel_position(0.9, 0.5, 0);
+        assert_ne!(
+            visible_right_edge,
+            super::hsv_to_rgb(old_hue, old_saturation, 1.0),
+            "the rendered wheel is not the separate HSV approximation previously used by picking"
+        );
         let pasted = super::parse_theme_color("  #1122a2  ").unwrap();
         assert_eq!(pasted, "#1122A2");
         assert_eq!(super::rgb_from_hex(&pasted), [17, 34, 162]);
@@ -32588,6 +32696,16 @@ mod tests {
         ));
         assert_eq!(state.banner_theme_styles[0].background, "#123ABC");
         assert_eq!(state.banner_theme_styles[0].frame, frame);
+
+        state.banner_sync_frame_letters = true;
+        assert!(super::apply_theme_selected_color(
+            &mut state,
+            "compiled.background",
+            "#C9A832".into(),
+            Some(48.0),
+        ));
+        let synchronized = &state.banner_theme_styles[0];
+        assert_eq!(synchronized.frame, synchronized.letters);
     }
 
     #[test]
