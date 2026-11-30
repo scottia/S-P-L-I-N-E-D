@@ -3056,8 +3056,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         audio["musicbrainz_trackid"] = tagged_recording
         audio["musicbrainz_artistid"] = tagged_artist
         audio.save()
-        self.services.refresh_index(mode="full")
-        track = self.services.hydrate_tracks(row["album_key"])[0]
+        # Preserve the already-published Artist report membership. The worker
+        # reopens the media and must resolve its now-conflicting on-file IDs
+        # against that selected catalog Artist without rewriting the tags.
 
         resolution = replace(
             self.title_suggestion_resolution(),
