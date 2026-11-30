@@ -30916,7 +30916,7 @@ mod tests {
             local_root: String::new(),
             albums: Vec::new(),
         };
-        let path = Path::new(r"N:\Music\Fallback\Billboard 1994\unconfirmed.flac");
+        let path = std::path::Path::new(r"N:\Music\Fallback\Billboard 1994\unconfirmed.flac");
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
         app.config.scan.postgres_coordination = true;
