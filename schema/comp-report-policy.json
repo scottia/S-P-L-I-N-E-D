@@ -64,6 +64,27 @@
     ],
     "official_releases_only": true
   },
+  "classification": {
+    "track_rows": {
+      "blue": {"condition": "pending_artwork", "color": "blue", "label": "Pending artwork"},
+      "green": {"condition": "verified_complete_at_preferred_size", "color": "green", "label": "Artwork complete"},
+      "purple": {"condition": "embedding_issues", "color": "purple", "label": "Embedded thumbnail needs attention"},
+      "dark_grey": {"condition": "opposing_override", "color": "dark_grey", "label": "Overridden in opposing app"}
+    },
+    "report_error_color": "red",
+    "preserve_on_pending": ["green", "purple"],
+    "opposing_transitions": [
+      {"current": "blue", "opposing": "dark_grey", "result": "green", "requires_opposing_change": false},
+      {"current": "green", "opposing": "green", "result": "dark_grey", "requires_opposing_change": true}
+    ],
+    "actions": {
+      "repair_comp": {"from": "purple", "current": "green", "opposing": "dark_grey"},
+      "swap_comp": {"from": "dark_grey", "current": "green", "opposing": "dark_grey", "reversible": true, "commit": "save_comp"},
+      "process_overridden": {"from": "dark_grey", "current": "green", "opposing": "dark_grey"}
+    },
+    "album_card_frames": ["opposing_override", "comp_embedding_issues", "tracks_complete", "pending_artwork"],
+    "embedding_action": "embed_comp"
+  },
   "existing_artwork": {
     "show_before_remote_search": true,
     "reuse_if_identity_pending": true,

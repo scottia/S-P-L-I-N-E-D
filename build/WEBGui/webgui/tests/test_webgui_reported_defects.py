@@ -310,7 +310,6 @@ class ReportedDefectTests(unittest.TestCase):
         styles = (static / "app.css").read_text(encoding="utf-8")
 
         self.assertIn('id="overrideNotice" class="override-notice" hidden', document)
-        self.assertIn('"Overridden by opposing application"', application)
         self.assertIn('"Windows override"', application)
         self.assertIn('"Overridden"', application)
         self.assertIn('albumOverrides: new Map()', application)
@@ -332,26 +331,12 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertNotIn(".opposing-override{filter:grayscale", styles)
-        self.assertIn("const frameOverridden = (overridden && !swappedCompFrame) || reversingCompFrame;", application)
-        self.assertIn(
-            'const frame = frameOverridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey")',
-            application,
-        )
-        self.assertIn(
-            'override: {name: "OVERRIDE", background: "#D3D3D3", frame: "#FFFFFF", letters: "#FF344F"}',
-            application,
-        )
-        self.assertIn(
-            'return opposingAlbumOverride(album) ? "override" : albumBannerKind(album, artist)',
-            application,
-        )
-        self.assertNotIn('["Missing", "Missing or incomplete", "#ff5268"]', application)
-        self.assertIn('detail: "Validating embedded thumbnails"', application)
-        self.assertIn('detail: "Processed album; thumbnail check"', application)
-        self.assertIn('detail: "COMP tracks done; thumbnail check"', application)
+        self.assertIn("activeMediaStatePolicy().album?.card_frames", application)
+        self.assertIn("frameRule?.banner", application)
+        self.assertIn("frameRule?.grayscale_thumbnail", application)
+        self.assertNotIn("Validating embedded thumbnails", application)
         self.assertIn('["COMP track rows", [', application)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
-        self.assertIn(": processed ? frames.in_process.color : mediaStatusColor(status)", application)
         self.assertIn(
             'const stateKey = classifyMediaState("album", conditions).ui_status_key',
             application,
@@ -572,10 +557,10 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertIn('const event = state.albumOverrides.get(albumId);', operations)
         self.assertIn('visible.has(albumId) && (!event || event.writer === "windows")', operations)
         self.assertIn("const groups = state.compReportVisible && state.compGroups.length", operations)
-        self.assertIn("const compTrackOverridden = compTracks.some", application)
-        self.assertIn("card.fullyComplete || card.albumOverridden", application)
+        self.assertIn("const compTrackOverridden = fullyComplete && compTracks.some", application)
+        self.assertIn("card.fullyComplete || card.overridden", application)
         self.assertIn(
-            'button.classList.toggle("opposing-override", cardState.albumOverridden)',
+            'button.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true)',
             application,
         )
 

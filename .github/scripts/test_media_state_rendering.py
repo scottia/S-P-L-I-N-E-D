@@ -17,9 +17,9 @@ class MediaStateRenderingContracts(unittest.TestCase):
 
         policy = json.loads((ROOT / "schema/media-state-classification.json").read_text(encoding="utf-8"))
         self.assertEqual([r["color"] for r in policy["artist"]["ranked_states"]],
-                         ["red", "yellow", "purple", "green", "red"])
+                         ["red", "yellow", "purple", "green"])
         self.assertEqual([r["color"] for r in policy["album"]["ranked_name_states"]],
-                         ["dark_grey", "red", "yellow", "purple", "orange", "green", "red"])
+                         ["dark_grey", "red", "yellow", "purple", "orange", "green"])
         self.assertEqual([r["color"] for r in policy["album"]["status_dots"]],
                          ["dark_grey", "red", "yellow", "purple", "orange", "green", "blue"])
 
@@ -28,11 +28,10 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertEqual(
             [(rule["condition"], rule["color"]) for rule in policy["artist"]["ranked_states"]],
             [
-                ("incomplete_or_error", "red"),
+                ("albums_remaining", "red"),
                 ("missing_artist_art", "yellow"),
                 ("embedding_issues", "purple"),
                 ("all_albums_complete_or_overridden", "green"),
-                ("default", "red"),
             ],
         )
         self.assertEqual(
@@ -44,7 +43,6 @@ class MediaStateRenderingContracts(unittest.TestCase):
                 ("embedding_issues", "purple"),
                 ("processed", "orange"),
                 ("tracks_complete", "green"),
-                ("default", "red"),
             ],
         )
         self.assertTrue(
@@ -57,8 +55,7 @@ class MediaStateRenderingContracts(unittest.TestCase):
         )
         for scope, key in (("artist", "ranked_states"), ("album", "ranked_name_states")):
             self.assertNotIn("white", [rule["color"] for rule in policy[scope][key]])
-            self.assertEqual(policy[scope][key][-1]["condition"], "default")
-            self.assertEqual(policy[scope][key][-1]["color"], "red")
+            self.assertNotIn("default", [rule["condition"] for rule in policy[scope][key]])
             self.assertNotIn("unprocessed", [rule["condition"] for rule in policy[scope][key]])
         self.assertEqual(
             [rule["color"] for rule in policy["album"]["status_dots"]],
@@ -66,7 +63,7 @@ class MediaStateRenderingContracts(unittest.TestCase):
         )
         self.assertEqual(policy["album"]["status_dots"][-1]["condition"], "animated_webp")
         self.assertTrue(policy["album"]["status_dots"][-1]["auxiliary"])
-        self.assertEqual(policy["ui_status_colors"]["unprocessed"], "red")
+        self.assertNotIn("unprocessed", policy["ui_status_colors"])
         # This is a filter/legend palette entry, NOT an Artist/Album name category.
 
     def test_no_theme_override_of_library_names(self):

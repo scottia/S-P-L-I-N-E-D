@@ -197,23 +197,19 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .fallback-toolbar .fallback-preview-radio{width:19px;height:19px;flex:none;border:2px solid var(--pink);border-radius:50%;background:#000;cursor:pointer}
 .fallback-toolbar .fallback-preview-radio.active{background:var(--green)}
 .fallback-report-summary{text-align:right;color:var(--cyan);font-size:10px}
-.comp-report-counts{display:flex;justify-content:flex-start;align-items:center;gap:12px;min-width:0;text-align:left;font-size:11px}.comp-count-albums{color:var(--text);font-weight:800}.comp-count-green{color:var(--green)}.comp-count-purple{color:var(--violet)}.comp-count-blue{color:var(--blue)}.comp-count-override{color:var(--danger)}.comp-count-checking{color:var(--cyan)}.comp-count-error{color:var(--pink)}
+.comp-report-counts{display:flex;justify-content:flex-start;align-items:center;gap:12px;min-width:0;text-align:left;font-size:11px}.comp-count-albums{color:var(--text);font-weight:800}.comp-count-green{color:var(--media-state-green)}.comp-count-purple{color:var(--media-state-purple)}.comp-count-blue{color:var(--media-state-blue)}.comp-count-override{color:var(--media-state-dark-grey)}.comp-count-checking{color:var(--cyan)}.comp-count-error{color:var(--comp-report-error)}
 .fallback-report-columns{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:8px;color:var(--muted);font-size:11px;font-weight:800}.fallback-report-columns span:last-child{text-align:right}
 .fallback-report-album,.fallback-track{position:relative;display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;width:100%;min-height:25px;gap:8px;padding:3px 32px 3px 7px;border:1px solid #398efa;border-radius:4px;background:#182a38;color:var(--text);text-align:left;cursor:pointer}
 .fallback-report-album{grid-template-columns:22px minmax(0,1fr) clamp(170px,38%,310px);padding-right:7px}.fallback-report-toggle{display:grid;place-items:center;width:20px;height:20px;border:1px solid var(--cyan);border-radius:4px;background:#102c3d;color:var(--cyan);font-size:13px;font-weight:900}.fallback-report-album-counts{text-align:right}
 .fallback-report-album strong,.fallback-report-album span,.fallback-track-file{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fallback-report-album span{color:var(--cyan);font-size:10px;text-align:right}
 .fallback-track{min-height:24px;background:#171d24;font-size:11px}
-.fallback-track.complete{border-color:var(--green)}
-.fallback-track.complete .fallback-track-file{color:var(--green)}
+.fallback-track.complete,.fallback-track.purple,.fallback-track.pending{border-color:var(--comp-track-name-color)}
 .fallback-track.checking{border-color:var(--cyan)}
-.fallback-track.checking .fallback-track-file{color:var(--cyan)}
 .fallback-track.checking[title]{border-style:dashed}
-.fallback-track.error{border-color:var(--danger);border-style:dashed}
-.fallback-track.error .fallback-track-file{color:var(--danger)}
-.fallback-track.purple{border-color:#9b63db}
-.fallback-track.purple .fallback-track-file{color:#b999f1}
-.fallback-track.pending .fallback-track-file{color:#6ba9ff}
+.fallback-track.error{border-color:var(--comp-report-error-color);border-style:dashed}
+.fallback-track.error .fallback-track-status{color:var(--comp-report-error-color)}
+.fallback-report .fallback-track .fallback-track-file,.fallback-library-track .fallback-library-file,.fallback-library-track .fallback-library-status{color:var(--comp-track-name-color)}
 .fallback-track:hover,.fallback-track.selected{background:#263b4b}
 .fallback-inline-thumb{position:absolute;right:2px;top:2px;width:20px;height:20px;object-fit:cover;border-radius:2px}
 .fallback-library-track{min-height:25px!important;padding-left:22px!important;gap:5px!important;color:var(--muted)!important}
@@ -221,12 +217,7 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .fallback-library-file{min-width:0;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px}
 .fallback-library-select{color:var(--pink);font-size:13px;flex:none}
 .fallback-library-track.selected .fallback-library-select{color:var(--green)}
-.fallback-library-track.complete{color:var(--green)!important}
-.fallback-library-track.pending{color:var(--blue)!important}
-.fallback-library-track.purple{color:var(--violet)!important}
-.fallback-library-track.checking{color:var(--cyan)!important}
-.fallback-library-track.error{color:var(--danger)!important}
-.fallback-library-track.opposing-track-override{color:var(--media-state-dark-grey,var(--muted))!important;filter:grayscale(1);opacity:.72}
+.fallback-library-track.opposing-track-override{filter:grayscale(1);opacity:.72}
 .fallback-library-track.opposing-track-override.selected{opacity:1}
 .hero.fallback-overview .album-grid{margin-bottom:6px}
 /* The COMP report is a semantic overlay on the Artist banner. Keep the same
@@ -303,7 +294,7 @@ body.authenticated .auth-screen{display:none}body.auth-pending>.app-header,body.
 
 .hero-copy{position:relative;min-width:0;min-height:126px;flex:1;padding-top:6px}.hero-copy .artist-biography-block{position:relative;z-index:1}.artist-info-rows{position:absolute;z-index:4;inset:34px auto auto 0;display:grid;grid-template-columns:minmax(0,1fr);row-gap:0;width:clamp(340px,50%,520px);max-width:100%;margin:0;padding:8px;border:1px solid var(--cyan);border-radius:5px;background:color-mix(in srgb,var(--panel) 88%,transparent)}.artist-info-rows>span{display:grid;grid-template-columns:116px minmax(0,1fr);gap:7px;align-items:start;min-height:18px;padding:1px 0;border:0;background:transparent}.artist-info-rows b{color:var(--cyan);font-size:12px;line-height:1.35;text-transform:none;letter-spacing:0}.artist-info-rows strong,.artist-info-rows a{min-width:0;color:var(--text);font-size:13px;line-height:1.35;overflow-wrap:anywhere;white-space:normal}.artist-info-rows a{color:var(--cyan);text-decoration:underline;text-underline-offset:2px}.similar-card{appearance:none;border:0;background:transparent;padding:0;color:inherit}.similar-card:not(:disabled){cursor:pointer}.similar-card:not(:disabled):hover .similar-avatar{border-color:var(--pink);background:#35405b}.similar-card:disabled{opacity:.72}
 .fallback-track{grid-template-columns:14px minmax(0,1fr) max-content 28px;padding-right:5px}.fallback-track-status{color:var(--muted);font-size:9px;white-space:nowrap}.fallback-inline-thumb{position:static;width:22px;height:22px}.operation-success{color:var(--green);font-size:10px}.queue-card.state-staged{border-color:var(--violet);background:#251d3c}.queue-card.state-paused{border-color:var(--cyan)}
-.fallback-track.opposing-track-override{border-color:var(--media-state-dark-grey,var(--muted));filter:grayscale(1);opacity:.72}.fallback-track.opposing-track-override .fallback-track-file{color:var(--media-state-dark-grey,var(--muted))}.fallback-track.opposing-track-override.selected{opacity:1;box-shadow:inset 0 0 0 1px var(--media-state-dark-grey,var(--muted))}
+.fallback-track.opposing-track-override{border-color:var(--media-state-dark-grey,var(--muted));filter:grayscale(1);opacity:.72}.fallback-track.opposing-track-override.selected{opacity:1;box-shadow:inset 0 0 0 1px var(--media-state-dark-grey,var(--muted))}
 @media(max-width:900px){.artist-info-rows{column-gap:8px}.fallback-track-status{display:none}}
 
 /* Native COMP parity: MusicBrainz authority and release-family review lives in

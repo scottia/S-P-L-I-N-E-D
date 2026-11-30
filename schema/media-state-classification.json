@@ -23,7 +23,6 @@
   },
   "ui_status_colors": {
     "all": "white",
-    "unprocessed": "red",
     "incomplete": "red",
     "processed": "orange",
     "bypassed": "yellow",
@@ -58,22 +57,14 @@
       }
     }
   },
-  "override_presentation": {
-    "condition": "opposing_override",
-    "banner_kind": "override",
-    "grayscale_thumbnail": true,
-    "frame_color": "dark_grey",
-    "status_dot_color": "dark_grey",
-    "preserve_album_classification": true
-  },
   "artist": {
     "description": "Artist file-list names are an aggregate of Artist Art plus independently classified Album and COMP-track evidence.",
     "ranked_states": [
       {
-        "condition": "incomplete_or_error",
+        "condition": "albums_remaining",
         "key": "incomplete",
         "ui_status_key": "incomplete",
-        "label": "Incomplete / Error",
+        "label": "Albums remaining to process",
         "color": "red"
       },
       {
@@ -96,13 +87,6 @@
         "ui_status_key": "albumsComplete",
         "label": "All Artist Albums Complete",
         "color": "green"
-      },
-      {
-        "condition": "default",
-        "key": "incomplete",
-        "ui_status_key": "incomplete",
-        "label": "Incomplete / Error",
-        "color": "red"
       }
     ],
     "forbidden_name_colors": [
@@ -157,13 +141,6 @@
         "ui_status_key": "albumsComplete",
         "label": "Album tracks complete",
         "color": "green"
-      },
-      {
-        "condition": "default",
-        "key": "incomplete",
-        "ui_status_key": "incomplete",
-        "label": "Incomplete / Error",
-        "color": "red"
       }
     ],
     "status_dots": [
@@ -202,6 +179,46 @@
         "label": "cover.webp present",
         "color": "blue",
         "auxiliary": true
+      }
+    ],
+    "card_frames": [
+      {
+        "condition": "opposing_override",
+        "colors": ["dark_grey"],
+        "label": "Dark Grey",
+        "detail": "Overridden by opposing application",
+        "banner": "override",
+        "grayscale_thumbnail": true
+      },
+      {
+        "condition": "processed_embedding_issues",
+        "colors": ["orange", "purple"],
+        "label": "Orange / Purple",
+        "detail": "Processed album; thumbnail check"
+      },
+      {
+        "condition": "comp_embedding_issues",
+        "colors": ["green", "purple"],
+        "label": "Green / Purple",
+        "detail": "COMP embedding needs attention"
+      },
+      {
+        "condition": "tracks_complete",
+        "colors": ["green"],
+        "label": "Green",
+        "detail": "Complete at preferred thumbnail size"
+      },
+      {
+        "condition": "bypassed",
+        "colors": ["yellow"],
+        "label": "Yellow",
+        "detail": "Bypassed album with custom art"
+      },
+      {
+        "condition": "pending_artwork",
+        "colors": ["blue"],
+        "label": "Blue",
+        "detail": "Pending Artwork"
       }
     ],
     "red_definition": "Incomplete / Error",

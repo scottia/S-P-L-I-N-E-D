@@ -4103,6 +4103,32 @@ pub fn record_compilation_artwork_application(
         .map_err(db_error("commit compilation artwork transaction"))
 }
 
+pub fn record_verified_compilation_repair(config: &Config, path: &Path, artwork: &[u8]) -> Result<(), String> {
+    if config.mode == crate::config::Mode::Read {
+        return Err("Enable Live Write before repairing a COMP thumbnail.".into());
+    }
+    let album_path = path.parent().ok_or_else(|| "COMP track has no Album folder".to_string())?;
+    let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
+    let track = mapper.to_canonical(&path.to_string_lossy())?;
+    let album = mapper.to_canonical(&album_path.to_string_lossy())?;
+    let transaction = connection.transaction().map_err(db_error("begin COMP repair transaction"))?;
+    let digest = hex_bytes(&Sha256::digest(artwork));
+    let updated = transaction.execute(
+        "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
+        AND outcome IN ('embedded-replaced','embedded-existing')",
+        params![digest, track],
+    ).map_err(db_error("record verified COMP repair thumbnail"))?;
+    if updated != 1 {
+        return Err("The repaired COMP thumbnail has no authoritative completion record".into());
+    }
+    let now = sqlite_now(&transaction)?;
+    let (album_key, _) = resolve_outcome_identity(&transaction, None, &album)?;
+    queue_windows_comp_track_write(
+        &transaction, &album_key, mapper.canonical_root(), &track, &digest, "repair-comp-track", &now,
+    )?;
+    transaction.commit().map_err(db_error("commit COMP repair transaction"))
+}
+
 /// Persist one verified opposing-client COMP track without publishing a new
 /// local write or changing Album processing/ownership state.
 pub fn persist_opposing_compilation_artwork(

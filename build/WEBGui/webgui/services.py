@@ -490,7 +490,25 @@ class Services:
                 row["readable"] = self._persist_opposing_comp_track(row)
         return rows
 
+    def repair_comp_track(self, album_id: str, track_key: str, artist_id: str = "") -> dict:
+        def publish(path: Path, digest: str) -> dict[str, object]:
+            with closing(self.runtime.database.connect()) as db, db:
+                updated = db.execute(
+                    "UPDATE compilation_track_artwork SET artwork_sha256=? "
+                    "WHERE track_path=? AND outcome IN ('embedded-replaced','embedded-existing')",
+                    (digest, str(path)),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("The repaired COMP thumbnail has no authoritative completion record")
+            return self.record_comp_track_write(
+                {"album_key": album_id}, {"track_key": track_key, "path": str(path)},
+                "repair-comp-track", digest,
+            )
+
+        return self.catalog.repair_comp_track(album_id, track_key, artist_id, on_verified=publish)
+
     def save_comp_report_swaps(self, tracks: list[dict]) -> list[dict[str, object]]:
+        swap = comp_report_policy()["classification"]["actions"]["swap_comp"]
         if not tracks:
             raise ValueError("Choose verified COMP tracks before saving the report")
         changes = []
@@ -514,7 +532,7 @@ class Services:
                     raise ValueError("COMP coordination changed. Reopen the report and try the swap again.")
                 if self.catalog.comp_track_status(
                     album_id, track_key, expected_artwork_sha256=str(match["artwork_sha256"])
-                )["status"] != "green":
+                )["status"] != swap["current"]:
                     raise ValueError("Only verified full-size COMP thumbnails can be swapped.")
                 changes.append({"event_id": event_id, "revision": revision})
         try:

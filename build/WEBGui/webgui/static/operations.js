@@ -889,7 +889,7 @@ async function focusQueuedAlbum(decision) {
       state.compReportSwap = null;
     ++state.compReportRequest; ++state.compStatusRequest; ++state.compTrackRequest;
     state.artist = overview.artist; state.artistMetadata = null; state.album = null;
-    state.compAlbums = overview.comp_albums || []; state.compGroups = compGroups;
+    state.compAlbums = overview.comp_albums || []; state.compGroups = primeArtistCompReport(scopeArtistId, compGroups);
     state.editorMode = "artist"; state.workspace = "find";
     state.fallbackTracks = []; state.fallbackTrack = null; state.upscalePreview = null;
     state.compReportLoading = false; state.compReportVisible = true; state.compPreviewMode = false;
@@ -924,7 +924,7 @@ async function focusQueuedAlbum(decision) {
   if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
   state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
-  state.fallbackTracks = tracks; state.fallbackTrack = null; state.upscalePreview = null;
+  state.fallbackTracks = tracks.map(retainVerifiedCompTrack); state.fallbackTrack = null; state.upscalePreview = null;
   state.compReportSwap = null;
   state.compGroups = []; state.compReportVisible = false; state.compTrack = null;
   decision.previousCandidates = fallback ? [] : album.candidates || [];
@@ -1223,7 +1223,7 @@ function assignVisibleCompTrackStatus(albumId, trackKey, value) {
       : status === "blue"
         ? false
         : Boolean(track.completed);
-    Object.assign(track, value, {
+    applyCompTrackStatus(track, {...value,
       status,
       completed,
     });
@@ -1316,7 +1316,7 @@ async function refreshQueuedAlbumAfterSave(job = null) {
   }
   if (state.editorMode === "fallback") {
     const selectedKey = state.fallbackTrack?.key || "";
-    state.fallbackTracks = await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId));
+    state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
       await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
     } else {
@@ -2728,10 +2728,10 @@ async function repairFallback() {
     if (state.editorMode !== "fallback" || state.album?.id !== albumId) break;
     try {
       const status = await api('/api/fallback/track-status?id=' + encodeURIComponent(albumId) + '&key=' + encodeURIComponent(track.key));
-      Object.assign(track, status);
-      if (status.status === 'purple' && status.repairable) {
+      applyCompTrackStatus(track, status);
+      if (status.status === activeCompClassification().actions?.repair_comp?.from && status.repairable) {
         const result = await post('/api/comp/repair', {album_id: albumId, track_key: track.key});
-        Object.assign(track, result, {status: "green", completed: true, repairable: false});
+        acceptCompTrackRepair(track, result);
         repaired++;
       }
     } catch (error) {
@@ -2742,7 +2742,7 @@ async function repairFallback() {
     renderHero();
   }
   if (state.editorMode !== "fallback" || state.album?.id !== albumId) return;
-  state.fallbackTracks = await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId));
+  state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
   await probeFallbackStatuses();
   setStatus(`COMP repair complete · ${repaired} green${failed ? ` · ${failed} failed · ${failures.join("; ")}` : ""}`, failed ? "error" : "ready");
 }

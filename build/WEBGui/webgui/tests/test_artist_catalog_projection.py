@@ -664,12 +664,12 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             ):
                 listed = {item["name"]: item for item in app.artists("")}
             self.assertEqual(listed["Yellow"]["status"], "bypassed")
-            self.assertFalse(listed["Yellow"]["has_incomplete_error"])
+            self.assertFalse(listed["Yellow"]["has_albums_remaining"])
             self.assertEqual(listed["Featured"]["status"], "bypassed")
             self.assertEqual(listed["Green"]["status"], "complete")
-            self.assertFalse(listed["Green"]["has_incomplete_error"])
+            self.assertFalse(listed["Green"]["has_albums_remaining"])
             self.assertEqual(listed["Red"]["status"], "incomplete")
-            self.assertTrue(listed["Red"]["has_incomplete_error"])
+            self.assertTrue(listed["Red"]["has_albums_remaining"])
 
     def test_lazy_thumbnail_result_reports_missing_artist_art(self):
         with TemporaryDirectory() as directory:
@@ -1618,10 +1618,9 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             target_list_row = next(
                 item for item in app.artists("") if item["name"] == "Target Artist"
             )
-            # Once COMP is complete, these Albums remain unprocessed with
-            # no indexed static covers: Artist Yellow outranks the default Red.
-            self.assertEqual(target_list_row["status"], "bypassed")
-            self.assertFalse(target_list_row["has_incomplete_error"])
+            # Other indexed Albums still need processing after COMP completes.
+            self.assertEqual(target_list_row["status"], "incomplete")
+            self.assertTrue(target_list_row["has_albums_remaining"])
 
 
 if __name__ == "__main__":
