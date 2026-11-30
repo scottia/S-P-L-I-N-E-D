@@ -58,7 +58,7 @@
     }
   },
   "artist": {
-    "description": "Artist file-list names are an aggregate of Artist Art plus independently classified Album and COMP-track evidence.",
+    "description": "Artist file-list names rank confirmed remaining Albums, missing Artist or static Album art, embedding issues, and verified completion or override. Include applicable COMP/Fallback tracks. MEDIA FILTER counts and Album name colors do not classify the Artist by themselves.",
     "ranked_states": [
       {
         "condition": "albums_remaining",
@@ -85,7 +85,7 @@
         "condition": "all_albums_complete_or_overridden",
         "key": "complete",
         "ui_status_key": "albumsComplete",
-        "label": "All Artist Albums Complete",
+        "label": "All applicable Albums complete or overridden",
         "color": "green"
       }
     ],
@@ -98,7 +98,7 @@
     ]
   },
   "album": {
-    "description": "Album names and status dots are independent of the Artist aggregate. Multiple dots may apply; ranked_name_states selects the single Album file-list name color.",
+    "description": "Artist, V/A OST, and COMP/Fallback Album file-list names use ranked_name_states independently of the Artist name. Show all applicable status_dots in order, including verified completion alongside an override. Animated cover.webp only adds the auxiliary Blue dot and cannot satisfy static cover art.",
     "ranked_name_states": [
       {
         "condition": "opposing_override",

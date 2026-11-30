@@ -519,12 +519,17 @@ fn parse_policy(text: &str) -> Result<CompReportPolicy, String> {
     if raw.get("classification").is_none() && raw["policy_id"].as_str() == Some(CURRENT_POLICY_ID) {
         raw["classification"] = seed["classification"].clone();
     }
-    let value: CompReportPolicy = serde_json::from_value(raw)
+    let mut value: CompReportPolicy = serde_json::from_value(raw)
         .map_err(|error| format!("invalid COMP report policy JSON: {error}"))?;
     let expected: CompClassification = serde_json::from_value(seed["classification"].clone())
         .map_err(|error| format!("invalid repository COMP classification: {error}"))?;
     if value.classification != expected {
-        return Err("COMP classification differs from owner policy".to_string());
+        let mut previous = expected.clone();
+        previous.opposing_transitions.retain(|rule| !(rule.current == "blue" && rule.opposing == "green"));
+        if value.classification != previous {
+            return Err("COMP classification differs from owner policy".to_string());
+        }
+        value.classification = expected;
     }
     if value.schema_version != 1 || value.policy_id != CURRENT_POLICY_ID {
         return Err("unsupported COMP report policy schema or policy_id".to_string());

@@ -75,6 +75,7 @@
     "preserve_on_pending": ["green", "purple"],
     "opposing_transitions": [
       {"current": "blue", "opposing": "dark_grey", "result": "green", "requires_opposing_change": false},
+      {"current": "blue", "opposing": "green", "result": "dark_grey", "requires_opposing_change": false},
       {"current": "green", "opposing": "green", "result": "dark_grey", "requires_opposing_change": true}
     ],
     "actions": {

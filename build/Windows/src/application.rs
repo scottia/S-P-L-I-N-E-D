@@ -40,6 +40,13 @@ pub enum LibraryView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostgresCompCompletion {
+    Pending,
+    RecordedLocally,
+    RecordedSharedOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumLibraryGroup {
     Artist,
     VariousArtists,
@@ -3776,7 +3783,7 @@ pub struct ApplicationState {
     pub comp_track_override_events: HashMap<String, String>,
     pub comp_track_report_events: HashMap<String, crate::override_coordination::TrackWriteState>,
     /// Recorded and pending COMP completion from matched PostgreSQL rows in this session.
-    pub comp_track_postgres_completion: HashMap<String, bool>,
+    pub comp_track_postgres_completion: HashMap<String, PostgresCompCompletion>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.

@@ -62,6 +62,8 @@ pub struct PostgresPolicySnapshot {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RankedPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub ranked_states: Vec<StateRule>,
     #[serde(default)]
     pub forbidden_name_colors: Vec<String>,
@@ -69,6 +71,8 @@ pub struct RankedPolicy {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AlbumPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub ranked_name_states: Vec<StateRule>,
     pub status_dots: Vec<StatusDotRule>,
     pub card_frames: Vec<CardFrameRule>,

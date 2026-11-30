@@ -79,7 +79,14 @@ def validate_comp_report_policy(value: object) -> dict:
     if str(value.get("policy_id", "")) != CURRENT_POLICY_ID:
         raise ValueError(f"policy_id must be {CURRENT_POLICY_ID}")
     classification = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))["classification"]
-    if "classification" not in value:
+    previous = {
+        **classification,
+        "opposing_transitions": [
+            rule for rule in classification["opposing_transitions"]
+            if (rule["current"], rule["opposing"]) != ("blue", "green")
+        ],
+    }
+    if "classification" not in value or value["classification"] == previous:
         value = {**value, "classification": classification}
     if value["classification"] != classification:
         raise ValueError("COMP classification differs from owner policy")

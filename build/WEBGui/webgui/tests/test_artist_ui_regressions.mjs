@@ -3451,6 +3451,7 @@ test("canonical COMP transitions preserve the verified row when the report reope
   const context = load("", {state: {}});
   assert.equal(context.resolveCompTrackState("blue", "blue", false), "blue");
   assert.equal(context.resolveCompTrackState("blue", "dark_grey", false), "green");
+  assert.equal(context.resolveCompTrackState("blue", "green", false), "dark_grey");
   assert.equal(context.resolveCompTrackState("green", "green", false), "green");
   assert.equal(context.resolveCompTrackState("green", "green", true), "dark_grey");
   assert.equal(context.resolveCompTrackState("purple", "green", true), "purple");

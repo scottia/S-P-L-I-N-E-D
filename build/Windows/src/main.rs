@@ -10,7 +10,8 @@ use slint::{
 };
 use splined_core::application::{
     AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState, ApplicationState, ArtistOverviewCacheEntry,
-    CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView, MusicBrainzResult, RunPhase,
+    CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView, MusicBrainzResult,
+    PostgresCompCompletion, RunPhase,
     ScanScope, SelectionResult, StatusFilter, musicbrainz_artist_album_preferred,
     musicbrainz_match_section,
 };
@@ -4366,7 +4367,7 @@ fn refresh_comp_report_authority(
             if let std::collections::hash_map::Entry::Vacant(entry) =
                 app.comp_track_postgres_completion.entry(key)
             {
-                entry.insert(false);
+                entry.insert(PostgresCompCompletion::Pending);
                 bump_artist_classification_evidence_revision();
             }
             pending += 1;
@@ -4396,7 +4397,18 @@ fn refresh_comp_report_authority(
                 snapshot.compilation_completed_tracks = snapshot.compilation_tracks.iter()
                     .filter(|track| track.embedded_artwork_recorded).count() as i64;
             }
-            app.comp_track_postgres_completion.insert(key.clone(), true);
+            let completion = if was_recorded {
+                PostgresCompCompletion::RecordedLocally
+            } else {
+                PostgresCompCompletion::RecordedSharedOnly
+            };
+            app.comp_track_postgres_completion.entry(key.clone())
+                .and_modify(|prior| {
+                    if *prior == PostgresCompCompletion::Pending {
+                        *prior = completion;
+                    }
+                })
+                .or_insert(completion);
             if let Some(event) = opposing.filter(|event| app.comp_track_report_events.get(&key)
                 .is_none_or(|prior| prior.revision <= event.revision)) {
                 overrides += usize::from(event.presentation_writer() == "webgui");
@@ -4488,7 +4500,7 @@ fn apply_track_coordination_states(
                     // An incoming event certifies provenance only. Scoped
                     // PostgreSQL catalog reads supply recorded completion in memory.
                     app.compilation_report_preload_ready = false;
-                    if app.comp_track_postgres_completion.get(&path_key) == Some(&false) {
+                    if app.comp_track_postgres_completion.get(&path_key) == Some(&PostgresCompCompletion::Pending) {
                         app.comp_track_postgres_completion.remove(&path_key);
                     }
                     invalidate_embedded_track_metadata(Path::new(path));
@@ -4524,6 +4536,9 @@ fn apply_track_coordination_states(
             }
         } else {
             let state_changed = previous.get(relative) != Some(state);
+            if let Some(completion) = app.comp_track_postgres_completion.get_mut(&path_key) {
+                *completion = PostgresCompCompletion::RecordedLocally;
+            }
             let track =
                 &mut app.library.albums[*album_index].snapshot.compilation_tracks[*track_index];
             let projection_changed = !track.embedded_artwork_recorded;
@@ -6248,8 +6263,15 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
         for album in &mut replacement.library.albums {
             let mut recorded = 0;
             for track in &mut album.snapshot.compilation_tracks {
-                track.embedded_artwork_recorded |= replacement.comp_track_postgres_completion
-                    .get(&track.path.to_ascii_lowercase()) == Some(&true);
+                if let Some(completion) = replacement.comp_track_postgres_completion
+                    .get_mut(&track.path.to_ascii_lowercase())
+                {
+                    if track.embedded_artwork_recorded {
+                        *completion = PostgresCompCompletion::RecordedLocally;
+                    } else {
+                        track.embedded_artwork_recorded = *completion != PostgresCompCompletion::Pending;
+                    }
+                }
                 recorded += i64::from(track.embedded_artwork_recorded);
             }
             if !album.snapshot.compilation_tracks.is_empty() {
@@ -23030,8 +23052,13 @@ fn album_policy_conditions_from_evidence<'a>(
     });
     let fallback_complete =
         fallback_progress.is_some_and(|(done, total)| total > 0 && done == total);
-    let fallback_incomplete =
-        fallback_progress.is_some_and(|(done, total)| total > 0 && done < total);
+    let fallback_incomplete = fallback_progress.is_some_and(|(done, total)| done < total)
+        && (!state.config.scan.postgres_coordination
+            || album.snapshot.compilation_tracks.iter().any(|track| {
+                !track.embedded_artwork_recorded
+                    && comp_track_pending_artwork(state, Path::new(&track.path))
+                    && artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name))
+            }));
     let fully_complete = artist_overview_is_fully_complete(
         fallback,
         fallback_complete,
@@ -24790,7 +24817,13 @@ fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<Applicati
     let completed = state
         .lock()
         .ok()
-        .and_then(|mut app| app.recent_completed_compilation_track.take());
+        .and_then(|mut app| {
+            let completed = app.recent_completed_compilation_track.take()?;
+            if let Some(status) = app.comp_track_postgres_completion.get_mut(&completed.0.to_ascii_lowercase()) {
+                *status = PostgresCompCompletion::RecordedLocally;
+            }
+            Some(completed)
+        });
     let Some((path, width, height)) = completed else {
         return;
     };
@@ -25426,7 +25459,18 @@ fn hydrate_artist_compilation_report(
 }
 
 fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str) -> String {
-    let presentation_writer = app.comp_track_override_writers.get(&path.to_ascii_lowercase());
+    let path = path.to_ascii_lowercase();
+    let presentation_writer = app.comp_track_override_writers.get(&path);
+    if app.config.scan.postgres_coordination
+        && presentation_writer.is_none()
+        && current == "green"
+        && app.comp_track_postgres_completion.get(&path) == Some(&PostgresCompCompletion::RecordedSharedOnly)
+    {
+        // The Windows inventory was pending. Its verified thumbnail and
+        // PostgreSQL completion establish the opposing Green state on load.
+        // There is no writer event to publish or transfer for this transition.
+        return resolve_track_state("blue", "green", false);
+    }
     let opposing = match presentation_writer.map(String::as_str) {
         Some("webgui") => "green",
         Some("windows") => "dark_grey",
@@ -25764,7 +25808,7 @@ fn comp_report_thumbnail_error(path: &Path) -> bool {
 
 fn comp_track_pending_artwork(app: &ApplicationState, path: &Path) -> bool {
     !app.config.scan.postgres_coordination
-        || app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()) == Some(&false)
+        || app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()) == Some(&PostgresCompCompletion::Pending)
 }
 
 fn presented_comp_track_status(
@@ -30921,8 +30965,32 @@ mod tests {
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
         app.config.scan.postgres_coordination = true;
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Checking");
-        app.comp_track_postgres_completion.insert(path.to_string_lossy().to_ascii_lowercase(), false);
+        app.comp_track_postgres_completion.insert(path.to_string_lossy().to_ascii_lowercase(), super::PostgresCompCompletion::Pending);
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
+    }
+
+    #[test]
+    fn coordinated_comp_shared_green_overrides_pending_windows_without_writer_event() {
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        };
+        let path = r"N:\Music\Fallback\Billboard 1994\completed.flac";
+        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
+        app.config.scan.postgres_coordination = true;
+        let key = path.to_ascii_lowercase();
+        app.comp_track_postgres_completion.insert(key.clone(), super::PostgresCompCompletion::RecordedSharedOnly);
+        assert_eq!(super::comp_report_projected_state(&app, path, "green"), "dark_grey");
+        assert_eq!(super::comp_report_projected_state(&app, path, "purple"), "purple");
+        assert!(super::comp_track_is_presented_as_override(&app, path));
+        assert!(app.comp_track_report_events.is_empty());
+        assert!(app.comp_track_override_events.is_empty());
+        app.comp_track_postgres_completion.insert(key, super::PostgresCompCompletion::RecordedLocally);
+        assert_eq!(super::comp_report_projected_state(&app, path, "green"), "green");
     }
 
     #[test]
