@@ -39,9 +39,10 @@ the same revisioned PostgreSQL authority.
 
 Windows never contacts PostgreSQL on its blocking startup path. It:
 
-1. loads its last validated local policy mirror and opens normally;
+1. loads its last validated local COMP mirror and validated local media-state
+   fallback (or the applicable embedded defaults), and opens normally;
 2. checks PostgreSQL for both shared policy revisions on a background thread;
-3. continues using the local mirrors if that bounded check fails;
+3. continues using those validated local policies if that bounded check fails;
 4. waits until no scan, artwork write, or COMP operation is active before
    activating a newer validated revision; and
 5. captures one immutable policy snapshot when a COMP batch starts.
@@ -52,8 +53,11 @@ therefore use the same rules even if an administrator saves a new policy while
 the queue is still running. A direct single-track action pins the active
 revision for that action.
 
-No client reloads policy between tracks in one batch. The next idle operation
-uses the newly activated revision.
+No client should replace a pinned policy between tracks in one batch. A subsequent
+operation uses the applicable activated revision. Media-state activation is
+separate and uses the validated PostgreSQL snapshot in Windows memory, not a
+media-state mirror. Actual saved, active and pinned policy revisions are
+independent evidence; see the [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map).
 
 ## Artist identity and aliases
 
@@ -86,6 +90,13 @@ An exact tagged Recording remains authoritative. Same-Artist title and related
 Work results remain visibly lower-ranked alternatives and do not silently
 replace the tagged Recording identity.
 
+The JSON defines matching thresholds and result-grouping values. It does not
+select a particular common fuzzy similarity algorithm. The inspected clients
+use different similarity and case-folding implementations, and some ranking
+paths retain fixed scores and section/family ordering. These are documented
+consumption findings, not alternate approved rules or permission to revise
+COMP behavior. See the [consumption map](POLICY-INDEX.md#comp-policy-identity-ranking-completion-and-revision-boundaries).
+
 ## Existing artwork, completion, and publication
 
 Existing embedded artwork is displayed before remote candidates and remains a
@@ -99,10 +110,20 @@ Each requested track ends as exactly one batch classification:
   is still incomplete; or
 - `failed` — the requested write or verification did not complete.
 
-After every track, the visible report refreshes from durable state. A verified
-artwork write publishes its coordination event immediately, including an
-unresolved-identity write when the policy permits it. Only authoritative IDs
-publish the completion record that makes a COMP track green.
+After every track, the visible report must refresh from durable state under
+the existing batch contract. A verified artwork write publishes its coordination
+event immediately, including an unresolved-identity write when the policy
+permits it. Only authoritative completion evidence, together with verified
+artwork, qualifies a track for completion; a writer event or artwork digest
+alone is not that evidence.
+
+Observed receiving paths in both clients can record `embedded-existing` after
+matching an opposing artwork digest and locally indexed identifiers. A verified
+but unresolved originating write can therefore be confused with completion.
+This source-level concern remains open for focused cross-client reproduction;
+it does not authorize a change to the event schema, status transport, completion
+ledger, catalog authority or runtime policy. See [catalog authority](catalog-authority.md)
+and the [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment).
 
 ## Editing and backup
 

@@ -281,17 +281,20 @@ summary is:
 - Card frames distinguish validation, completion, and confirmed embedded-art
   problems.
 - A restored processed Album whose embedded-thumbnail state has not been
-  checked in the current session remains orange **Processed**. Unknown saved
+  checked in the current session may remain orange **Processed** when no
+  higher-ranked condition applies. Unknown saved
   state is not an active operation and is never painted cyan. Cyan
   **Validating** is shown only while Windows is actually checking that Album's
-  embedded thumbnails. A verified complete check becomes green; a verified
-  missing or wrong-size thumbnail uses the purple attention state.
-- A dark-grey override frame with a grayscale Album thumbnail means WebGUI performed the last
-  verified artwork write. For an otherwise unprocessed Album, this verified
-  write replaces the stale red Missing dot; all other independent status dots,
-  text and controls keep their normal meanings. The card uses the configurable
-  **OVERRIDE** banner while this state is active. The independent **Overridden**
-  count reports these cards, and Selected Artwork shows **WebGUI override**.
+  embedded thumbnails. A verified complete check supplies Green evidence;
+  a verified missing or wrong-size thumbnail supplies Purple attention
+  evidence. The approved precedence and independent dots still apply.
+- For an ordinary Album, applicable WebGUI opposing-writer evidence selects
+  the Dark Grey Album name, frame and override dot, with the approved grayscale
+  thumbnail and configurable **OVERRIDE** banner. A stale pre-write
+  unprocessed label is not independent Red error evidence. Retain all
+  independently applicable completion/attention dots, text and controls.
+  The independent **Overridden** count reports these cards, and Selected
+  Artwork shows **WebGUI override** without losing its full-color preview.
 - **ARTIST**, **FEATURING**, **SOUNDTRACK**, **VARIOUS**, and **COMPILED**
   banners describe the Album's relationship to the selected Artist; they are
   not completion states.
@@ -309,9 +312,12 @@ summary is:
   every Album. Full embedded-thumbnail validation remains tied to an explicit
   Album or bulk-processing action.
 - Artist Overview projects track-scoped COMP completion over the Album's raw
-  database label. When every displayed COMP track for the selected Artist is
-  complete, its card and presented status are green **Complete** even if the
-  folder-wide Album row remains `unprocessed` for unrelated tracks.
+  database label. A completed COMP Album may use its configured Green frame
+  when all applicable selected-Artist tracks qualify and no remaining opposing
+  override prevents it, even if unrelated folder-wide tracks are pending.
+  Applicable Dark Grey override presentation and independent completion dots
+  must be preserved under the existing Policy Register. The native scoped card
+  projection remains an open conformance finding.
 
 More than one condition can be visible at once. For example, a completed COMP
 Album can retain a missing-Album-ID indicator because that missing ID is what
@@ -510,19 +516,21 @@ the visible report immediately; it does not wait for a complete report reload.
 MusicBrainz alternatives and matching **Existing** artwork remain available
 when one selected release has no usable cover.
 
-Artist COMP behavior is controlled by the shared
+Artist COMP behavior is governed by the shared
 [`comp-report-policy.json`](comp-report-policy.md). Multi-Artist separators,
 selected-Artist precedence, local alias and MusicBrainz thresholds, percentage
 groups, release-family ordering, existing-art reuse, and completion outcomes
-are therefore identical to WebGUI. One revision is pinned for an entire
-**LAUNCH COMP** batch; a newer PostgreSQL revision waits until processing is
-idle.
+are shared requirements. Identical loaded policy does not establish identical
+execution. The [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map)
+records differences in normalization, matching, ranking and completion
+projection. One revision is pinned for an entire **LAUNCH COMP** batch; newer
+validated COMP policy activation waits until processing is idle.
 
-This behavior is the Windows implementation of the approved WebGUI Artist/COMP
-contract from `a922128`:
+The existing approved Windows/WebGUI Artist and COMP outcomes include:
 
-- restored regular Albums remain orange **Processed** until an explicit
-  validation is active; unknown cached state is not painted cyan;
+- restored regular Albums with no higher-ranked applicable evidence may remain
+  orange **Processed** before embedded validation; unknown cached state is not
+  painted cyan;
 - cyan **Validating** is limited to an actual focused-Album or requested bulk
   validation, and a focused Artist Album validates only that Album;
 - selected-Artist COMP cards and rows update from track-scoped completion and

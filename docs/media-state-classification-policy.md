@@ -34,18 +34,25 @@ The same approved classification rules apply in every supported topology. SQLite
 
 The policy synchronizes definitions, priorities, labels, and colors. It does not copy a database or manufacture artwork evidence. Album override provenance identifies the last verified writer. COMP SWAP/SAVE is a distinct presentation transfer tied to a verified track-write event and revision; it does not change the original writer or artwork digest. Artwork-source provenance remains independent of either presentation decision. See [catalog authority](catalog-authority.md) and [COMP report policy](comp-report-policy.md).
 
-Windows-authored COMP coordination also restores Windows' in-memory completed
-track state after an index reload. Re-reading the same unchanged coordination
-revision is a no-op; it does not refresh the file list, move scroll focus, or
-re-open the music file. The COMP report's lazy artwork inspection remains the
-authority for preferred-size green versus attention-required purple/blue.
+Windows currently uses local catalog and validation evidence plus mirrored
+writer coordination. Its COMP coordination projection also restores local
+completion state after index reload; unchanged accepted coordination revisions
+are intended to avoid redundant report publication and audio reads. Verified
+artwork dimensions and authoritative COMP identity/completion are independent
+requirements. The receiving-path completion concern and the difference in
+Album validation evidence sources are recorded in the [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment).
+The shared classifier does not obtain that evidence by reading the policy
+JSON. See [catalog authority](catalog-authority.md) for the observed transport;
+a shared status-only database protocol or mandatory per-Album read trigger is
+not specified by these documents.
 
 ## Database connection badge
 
 `database_monitor` maps backend names and connection states to badge labels and
-semantic colors. It does not decide database health. Windows and WebGUI perform
-one lightweight connection/query validation at launch, after Test or Save, on
-manual retry, and at most once every three minutes.
+semantic colors. It does not decide database health. The default badge-monitor
+interval is 180 seconds, configured by `database_monitor.poll_seconds`; launch,
+Test or Save and manual retry have their own check triggers. This interval
+is not the artwork-writer coordination polling interval.
 
 - Green: the configured connection validated.
 - Yellow: the connection is available to configure but is missing or invalid.
@@ -108,8 +115,25 @@ ordinary Artist Album has current `opposing_override` evidence:
 
 This is presentation provenance, not destructive image processing. Opening the
 Album keeps the real full-color artwork in **Selected Artwork**, and the Album
-remains editable. Fallback/Curated Compilation Album cards never receive the
-override grayscale/banner/frame treatment and remain editable and previewable.
+remains editable.
+
+Curated/Fallback COMP is track-scoped: an opposing COMP-track event does not
+establish an ordinary whole-Album write or change the Album's stored category.
+Under the existing [Policy Register](POLICY-REGISTER.md#album-overrides-and-comp-presentation-transfers)
+and `AGENTS.md` `3d requirements, an applicable remaining opposing override
+retains its Dark Grey presentation; a completed COMP Album may use its
+configured Green frame only when all applicable tracks qualify and no remaining
+opposing override prevents it. SWAP/SAVE transfers presentation for the exact
+verified track event, not original writer, digest or ownership. Preserve all
+independently applicable name/dot/banner evidence and editable full-color
+preview. Do not infer a new whole-Album OVERRIDE banner or grayscale rule from
+a track event alone.
+
+Observed source distinction: Windows excludes curated fallback from the
+ordinary Album override predicate; WebGUI separately evaluates scoped COMP
+track overrides for card presentation. The blanket exclusion of all COMP
+card override presentation is not an approved exception. Exact scoped frame,
+dot, banner and thumbnail parity remains open in the [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map).
 
 ## Editing safely
 

@@ -163,3 +163,55 @@ The owner requested a new, fully validated PR sequence for the earlier #393 cano
 ### Fresh canonical alignment replay — PR #399
 
 PR #397 passed both exact-head canonical-policy review workflows after the repository owner's authenticated, digest-bound approval. Its ordinary validation [run 46315035095](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095) and independent [trusted review run 46315032971](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971) completed successfully on attempt 2. The intermediate revert entered dev and was also promoted to main. PR #399 restores the original six non-ledger files from #393 byte-for-byte and retains this accumulated ledger. Its own exact-head approval and successful required checks remain mandatory. The historic #393 workflow failure is not retroactively rewritten. This review concerns source policy labels and lifecycle activation metadata, not application classification logic, live data or installed-client parity.
+
+## November 30, 2026 — independent canonical policy consumption assessment
+
+**Baseline:** [dev source](https://github.com/scottia/S-P-L-I-N-E-D/tree/b33f6235af1aa5a61c5e3be1d969d5fe98ee84b5) and [main source](https://github.com/scottia/S-P-L-I-N-E-D/tree/9bede9a4a32e13aa12877485a0268cae8e6c0044) had the identical product tree `6e95f8e3bf0cc47613d6abd802b2f62ef3d02d18` at review. This independent source assessment is not a certification of an unmerged worktree or installed build. The three canonical behavioral JSONs and normative register remain unchanged. Documentation alignment does not correct the recorded application findings.
+
+| Evidence layer | Assessment |
+| --- | --- |
+| Owner authority / normative policy | Established in AGENTS and Policy Register; no alternate authority in observed code or persisted policies |
+| Canonical source protection | Review workflows and source validators exist; actual GitHub branch-protection settings not independently verified in this assessment |
+| Structural native loading | Mapped, including local lifecycle validation and distinct PostgreSQL media-state / COMP revision delivery |
+| Runtime property consumption | Divergent in identified paths; complete call-site and acceptance coverage not established |
+| Installed active policy and evidence equality | Unverified; supplied media-state JSON differs descriptively from canonical source, not in ranked color ordering |
+| Installed Windows/WebGUI parity | Unverified; source inspection and existing test names do not establish it |
+
+The [Policy Index consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map) records property groups, native consumers, evidence and existing tests. Findings below are source review dispositions, not new approved policy IDs or automatic release/merge stop rules.
+
+| Finding / priority | Observed evidence and disposition |
+| --- | --- |
+| GOV-001 / Critical review priority | COMP receiving completion: W `media_database.rs::persist_opposing_compilation_artwork` and G `services.py::_persist_opposing_comp_track` verify a digest and can record `embedded-existing` from indexed IDs. Sending COMP paths allow unresolved verified-write events. The receiving event does not explicitly establish originating authoritative completion. Source-level risk established; live false completion not reproduced. Application conformance review, no transport/ledger change authorized. |
+| GOV-002 / High | Ordinary and COMP Album evidence: W `media_database.rs::load_snapshot` / `main.rs::album_policy_conditions` use local state/cache; W `override_coordination.rs::synchronize` reads writer coordination, not PostgreSQL embedded validation fields. G `catalog.py::_album_list_status_key` and browser card paths use PostgreSQL validation evidence. Equivalent evidence construction not established. Valid ordinary opposing provenance should already select Dark Grey; missing remote validation alone is not proof of any particular absent override. Common acquisition timing and transport remain owner review boundaries. |
+| GOV-003 / High | W `main.rs::album_has_opposing_override` excludes curated whole-Album provenance; G `static/app.js::albumCardState` separately consumes applicable COMP-track overrides. W scoped card projection differs. Preserve the whole-Album vs track-scoped distinction; no broadened ownership or blanket frame exception. |
+| GOV-004 / High | Documentation inconsistency: obsolete blanket COMP card override exclusions, red opposing Album frame/count wording in browser guide, unsupported identical COMP execution claim in Windows guide and outdated lifecycle evidence descriptions. Aligned descriptive text to existing normative requirements; no source fix or new acceptance result. |
+| GOV-005 / High | COMP name normalization and similarity: W `comp_report_policy.rs` lowercases and uses Levenshtein; G `comp_report_policy.py` casefolds and G `backend/splined_compilation_authority_policy.py::_artist_similarity` uses SequenceMatcher. Shared threshold does not imply equivalent result. Common fuzzy algorithm not specified; owner decision required for any new semantics. |
+| GOV-006 / High | COMP score/grouping: W `compilation.rs` literals 100/95, fixed release-class rank and fixed presentation thresholds; G backend exact score literal 100, Work score/family order read from policy; browser fixed section threshold. Property-level behavioral binding remains open. |
+| GOV-007 / Medium | Override rendering: W `ui/app.slint` uses classified status color for overridden border; G `static/app.js::albumCardState` reads `override_presentation.frame_color`. Default values may coincide. Complete banner/thumbnail/dot/preservation field binding not established. |
+| GOV-008 / Medium | Owner-supplied runtime media-state JSON retains older Artist Yellow and Album Red labels; Windows typed serialization omits section descriptions and emits false auxiliary defaults. These differences do not establish a color-ranking defect or permission to replace a saved runtime revision. Read-only comparison of actual active source/revisions remains open. |
+| GOV-009 / Medium | Validator differences: Rust COMP positive local/Recording limits lack Python's upper bound of 100; Python explicitly checks the final auxiliary Blue flag while the Rust parser defaults that field and checks dot order. Accepted-input equivalence remains open. |
+| GOV-010 / High | Property-to-production traceability: general source mapping extended by the consumption map. It is still an initial source map, not exhaustive call-site or tested conformance certification. |
+| GOV-011 / High | Existing source-contract tests and protected JSON review prove narrower conditions than production behavior; normal Windows advisory is not native Rust/Slint behavioral acceptance. Actual installed conformance remains open. |
+| GOV-012 / Medium | W `main.rs::coordination_retry_delay` returns one second on success, separate from the default 180-second database badge interval. Repeated coordination reads/persistence and associated work are a source-level workload concern; actual performance impact not measured. |
+
+W = `build/Windows/src/` (or Windows UI when specified); G = `build/WEBGui/webgui/`. These findings distinguish approved behavior, source observations, runtime differences and genuinely unspecified evidence/algorithm decisions. No local or live database reads, writes, migrations, policy save, compile, or installed tests were performed for this assessment.
+
+### Installed acceptance evidence still open
+
+Reuse applicable accepted evidence on the exact reviewed build; do not count prior green CI or an unchanged JSON as installed acceptance. The existing LIFE-009 outcomes and Policy Register govern the following candidate verification matrix. This is an evidence checklist, not new policy or a request to run unrelated writer suites.
+
+| Scenario | Evidence to retain / compare | Windows | WebGUI |
+| --- | --- | --- | --- |
+| Ordinary Artist Album, verified local completion | Current validation evidence, name, independent dots/frame/count | Unverified | Unverified |
+| Ordinary Album, applicable opposing override | Current identity/revision/provenance, Dark Grey name/frame/dot and retained underlying completion | Unverified | Unverified |
+| V/A Album and OST Album | Applicable category/Album identity, independent status, no unrelated Artist/COMP authority | Unverified | Unverified |
+| Curated COMP, selected Artist vs full Fallback report | Scoped inventory, authoritative completion and preferred embedded dimensions | Unverified | Unverified |
+| Curated COMP, applicable opposing track | Scoped override and retained completion; frame, dots, banner, preview and counts independently observed | Unverified | Unverified |
+| Verified artwork with unresolved COMP identity | Publication permitted without manufacturing authoritative completion in either receiving client | Unverified | Unverified |
+| SWAP/SAVE COMP, both directions, reversal, stale revision and later write | Exact verified track event/revision, retained original writer/digest and committed presentation | Unverified | Unverified |
+| Navigation, report reopen, refresh and restart | Current evidence retained, stale response rejected; no unapproved ownership transfer | Unverified | Unverified |
+| PostgreSQL unavailable and recovered | Validated local fallback, bounded nonblocking reconciliation, no manufactured completion | Unverified | Unverified |
+| Policy activation and pinned operation | Actual active source/revision, semantic properties, operation snapshot and accepted changes | Unverified | Unverified |
+| COMP matching, nondefault score/group settings | Equivalent admissible identity and result ranking on approved fixtures; no audio tag changes | Unverified | Unverified |
+
+Capture exact source/build identity, active policy source and revision, deployment mode, relevant read-only evidence and observed result. No particular PostgreSQL read trigger, status-only synchronization mechanism, matching algorithm, schema revision, runtime change or release decision is authorized by this checklist. The owner-approved normative requirements remain in the [Policy Register](POLICY-REGISTER.md).
