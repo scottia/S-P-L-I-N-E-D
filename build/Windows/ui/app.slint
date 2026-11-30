@@ -535,6 +535,54 @@ component ArtistBannerLegendRow inherits HorizontalLayout {
     Text { text: root.label; color: root.ink; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-stretch: 1; overflow: elide; }
     Text { text: root.count; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; width: (32px * AppTheme.ui-scale); horizontal-alignment: right; }
 }
+component FilterSelectionTile inherits Rectangle {
+    in property <string> label;
+    in property <int> count;
+    in property <color> label-color: AppTheme.foreground;
+    in property <color> count-color: AppTheme.secondary-foreground;
+    in property <bool> selected;
+    in property <bool> interactive: true;
+    in property <bool> wrap-label: false;
+    callback activated();
+
+    height: (34px * AppTheme.ui-scale);
+    background: AppTheme.card;
+    border-radius: (4px * AppTheme.ui-scale);
+    border-width: AppTheme.hairline;
+    border-color: AppTheme.border;
+
+    HorizontalLayout {
+        padding-left: (4px * AppTheme.ui-scale);
+        padding-right: (4px * AppTheme.ui-scale);
+        spacing: (4px * AppTheme.ui-scale);
+        Text {
+            text: root.selected ? "●" : "○";
+            color: root.selected ? AppTheme.green : AppTheme.danger;
+            width: (root.wrap-label ? 22px : 29px) * AppTheme.ui-scale;
+            font-size: (25px * AppTheme.ui-scale) * AppTheme.font-scale;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.label;
+            color: root.label-color;
+            font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale;
+            font-weight: 600;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            wrap: root.wrap-label ? TextWrap.word-wrap : TextWrap.no-wrap;
+            overflow: elide;
+        }
+        Text {
+            text: root.count;
+            color: root.count-color;
+            font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale;
+            vertical-alignment: center;
+        }
+    }
+    TouchArea { enabled: root.interactive; mouse-cursor: pointer; clicked => root.activated(); }
+}
+
 component CandidateFilterBody inherits Rectangle {
     in property <[UiCandidateFilterRow]> type-rows;
     in property <[UiCandidateFilterRow]> policy-rows;
@@ -554,38 +602,35 @@ component CandidateFilterBody inherits Rectangle {
             VerticalLayout { spacing: (7px * AppTheme.ui-scale); min-height: (350px * AppTheme.ui-scale);
                 Text { text: "Candidate State / Image Type"; color: AppTheme.green; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
                 GridLayout { spacing: (4px * AppTheme.ui-scale);
-                    for filter[i] in root.type-rows: Rectangle {
-                        row: i / 2; col: mod(i, 2); height: (34px * AppTheme.ui-scale); background: AppTheme.card; border-radius: (4px * AppTheme.ui-scale); border-width: AppTheme.hairline; border-color: AppTheme.border;
-                        HorizontalLayout { padding-left: (4px * AppTheme.ui-scale); padding-right: (4px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                            Text { text: filter.state == "Included" ? "●" : "○"; color: filter.state == "Included" ? AppTheme.green : AppTheme.danger; width: (29px * AppTheme.ui-scale); vertical-alignment: center; horizontal-alignment: center; font-size: (25px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                            Text { text: filter.label; color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Rejected" ? AppTheme.danger : (filter.label == "Back Cover" || filter.label == "Upscalable" ? #ff9738 : AppTheme.green)); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: filter.count; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
-                        }
-                        TouchArea { enabled: !root.locked; mouse-cursor: pointer; clicked => root.cycle(filter.dimension, filter.key); }
+                    for filter[i] in root.type-rows: FilterSelectionTile {
+                        row: i / 2; col: mod(i, 2);
+                        label: filter.label; count: filter.count;
+                        label-color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Rejected" ? AppTheme.danger : (filter.label == "Back Cover" || filter.label == "Upscalable" ? #ff9738 : AppTheme.green));
+                        selected: filter.state == "Included";
+                        interactive: !root.locked;
+                        activated => root.cycle(filter.dimension, filter.key);
                     }
                 }
                 Text { text: "Image Policy"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
                 GridLayout { spacing: (4px * AppTheme.ui-scale);
-                    for filter[i] in root.policy-rows: Rectangle {
-                        row: 0; col: i; height: (34px * AppTheme.ui-scale); background: AppTheme.card; border-radius: (4px * AppTheme.ui-scale); border-width: AppTheme.hairline; border-color: AppTheme.border;
-                        HorizontalLayout { padding-left: (4px * AppTheme.ui-scale); padding-right: (4px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                            Text { text: filter.state == "Included" ? "●" : "○"; color: filter.state == "Included" ? AppTheme.green : AppTheme.danger; width: (29px * AppTheme.ui-scale); vertical-alignment: center; horizontal-alignment: center; font-size: (25px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                            Text { text: filter.label; color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Rejected" ? AppTheme.danger : (filter.label == "Recommended" ? AppTheme.green : AppTheme.yellow)); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: filter.count; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
-                        }
-                        TouchArea { enabled: !root.locked; mouse-cursor: pointer; clicked => root.cycle(filter.dimension, filter.key); }
+                    for filter[i] in root.policy-rows: FilterSelectionTile {
+                        row: 0; col: i;
+                        label: filter.label; count: filter.count;
+                        label-color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Rejected" ? AppTheme.danger : (filter.label == "Recommended" ? AppTheme.green : AppTheme.yellow));
+                        selected: filter.state == "Included";
+                        interactive: !root.locked;
+                        activated => root.cycle(filter.dimension, filter.key);
                     }
                 }
                 Text { text: "Resolution Range"; color: #ff9738; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
                 GridLayout { spacing: (4px * AppTheme.ui-scale);
-                    for filter[i] in root.range-rows: Rectangle {
-                        row: i / 2; col: mod(i, 2); height: (34px * AppTheme.ui-scale); background: AppTheme.card; border-radius: (4px * AppTheme.ui-scale); border-width: AppTheme.hairline; border-color: AppTheme.border;
-                        HorizontalLayout { padding-left: (4px * AppTheme.ui-scale); padding-right: (4px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                            Text { text: filter.state == "Included" ? "●" : "○"; color: filter.state == "Included" ? AppTheme.green : AppTheme.danger; width: (29px * AppTheme.ui-scale); vertical-alignment: center; horizontal-alignment: center; font-size: (25px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                            Text { text: filter.label; color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Below Minimum" || filter.label == "Above Ladder" ? AppTheme.danger : (filter.label == "Lower Range" || filter.label == "Upper Range" ? #ff9738 : AppTheme.green)); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                            Text { text: filter.count; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
-                        }
-                        TouchArea { enabled: !root.locked; mouse-cursor: pointer; clicked => root.cycle(filter.dimension, filter.key); }
+                    for filter[i] in root.range-rows: FilterSelectionTile {
+                        row: i / 2; col: mod(i, 2);
+                        label: filter.label; count: filter.count;
+                        label-color: filter.state == "Disregarded" ? #b47a88 : (filter.label == "Below Minimum" || filter.label == "Above Ladder" ? AppTheme.danger : (filter.label == "Lower Range" || filter.label == "Upper Range" ? #ff9738 : AppTheme.green));
+                        selected: filter.state == "Included";
+                        interactive: !root.locked;
+                        activated => root.cycle(filter.dimension, filter.key);
                     }
                 }
             }
@@ -608,6 +653,7 @@ component MediaLibraryPane inherits NeonPanel {
     in-out property <length> list-scroll-y: (0px * AppTheme.ui-scale);
     in property <[UiCompilationTrackRow]> compilation-track-rows;
     in property <[UiStatusFilterRow]> status-filter-rows;
+    private property <int> status-filter-columns: self.width >= (280px * AppTheme.ui-scale) * AppTheme.font-scale ? 2 : 1;
     in property <int> artist-state-unprocessed-count: 0;
     in property <int> artist-state-album-count: 0;
     in property <[UiCandidateFilterRow]> candidate-type-filter-rows;
@@ -750,14 +796,16 @@ component MediaLibraryPane inherits NeonPanel {
                             Rectangle { horizontal-stretch: 1; background: transparent; }
                         }
                         GridLayout { spacing: (4px * AppTheme.ui-scale);
-                            for status[i] in root.status-filter-rows: Rectangle {
-                                row: i / 2; col: mod(i, 2); height: (36px * AppTheme.ui-scale); background: transparent;
-                                HorizontalLayout { spacing: (6px * AppTheme.ui-scale);
-                                    Text { text: status.enabled ? "●" : "○"; color: status.enabled ? AppTheme.green : AppTheme.danger; width: (29px * AppTheme.ui-scale); font-size: (25px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center; }
-                                    Text { text: status.label; color: status.semantic-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
-                                    Text { text: status.count; color: status.semantic-color; width: (42px * AppTheme.ui-scale); font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-alignment: right; vertical-alignment: center; }
-                                }
-                                TouchArea { enabled: !root.media-filter-locked; mouse-cursor: pointer; clicked => root.status-filter-toggled(status.key); }
+                            for status[i] in root.status-filter-rows: FilterSelectionTile {
+                                row: i / root.status-filter-columns; col: mod(i, root.status-filter-columns);
+                                height: max(36px, 36px * AppTheme.font-scale) * AppTheme.ui-scale;
+                                label: status.label; count: status.count;
+                                label-color: status.semantic-color;
+                                count-color: status.semantic-color;
+                                selected: status.enabled;
+                                interactive: !root.media-filter-locked;
+                                wrap-label: true;
+                                activated => root.status-filter-toggled(status.key);
                             }
                         }
                         Rectangle { height: (34px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: AppTheme.hairline; border-color: AppTheme.border; background: transparent;
