@@ -3062,10 +3062,25 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         report = self.services.catalog.artist_comp_report(
             self.row["artist_key"], [row["album_key"]]
         )
+        with closing(self.services.catalog.connect()) as db:
+            selected, aliases = self.services.catalog._artist_identity_rows(
+                db, self.row["artist_key"]
+            )
+            indexed = db.execute(
+                "SELECT tracks.track_key,tracks.artist_name,tracks.title,tracks.path "
+                "FROM tracks WHERE tracks.album_key=?",
+                (row["album_key"],),
+            ).fetchall()
+        report_diagnostics = {
+            "selected_name": selected["artist_name"],
+            "alias_names": [item["artist_name"] for item in aliases],
+            "indexed_tracks": [dict(item) for item in indexed],
+            "path_exists": target.is_file(),
+        }
         self.assertEqual(
             [item["key"] for group in report for item in group["tracks"]],
             [track["track_key"]],
-            report,
+            {"report": report, "diagnostics": report_diagnostics},
         )
         payload = self.services.validate_comp_payload(
             {
