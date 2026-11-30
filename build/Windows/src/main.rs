@@ -4377,8 +4377,9 @@ fn refresh_comp_report_authority(
         // Catalog completion and current thumbnail dimensions are the same
         // evidence WebGUI uses. The digest separately certifies who wrote it.
         let _ = cached_embedded_front_metadata(&track.path);
-        let opposing = normalized_track_coordination_path(&root, &path)
-            .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)))
+        let event = normalized_track_coordination_path(&root, &path)
+            .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)));
+        let opposing = event
             .filter(|event| !digest.is_empty() && event.artwork_sha256.eq_ignore_ascii_case(digest))
             .filter(|_| embedded_front_sha256s(&track.path)
                 .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest))));
@@ -4397,14 +4398,14 @@ fn refresh_comp_report_authority(
                 snapshot.compilation_completed_tracks = snapshot.compilation_tracks.iter()
                     .filter(|track| track.embedded_artwork_recorded).count() as i64;
             }
-            let completion = if was_recorded {
-                PostgresCompCompletion::RecordedLocally
+            let completion = if was_recorded || event.is_some() {
+                PostgresCompCompletion::Recorded
             } else {
                 PostgresCompCompletion::RecordedSharedOnly
             };
             app.comp_track_postgres_completion.entry(key.clone())
                 .and_modify(|prior| {
-                    if *prior == PostgresCompCompletion::Pending {
+                    if *prior == PostgresCompCompletion::Pending || event.is_some() {
                         *prior = completion;
                     }
                 })
@@ -4537,7 +4538,7 @@ fn apply_track_coordination_states(
         } else {
             let state_changed = previous.get(relative) != Some(state);
             if let Some(completion) = app.comp_track_postgres_completion.get_mut(&path_key) {
-                *completion = PostgresCompCompletion::RecordedLocally;
+                *completion = PostgresCompCompletion::Recorded;
             }
             let track =
                 &mut app.library.albums[*album_index].snapshot.compilation_tracks[*track_index];
@@ -6267,7 +6268,7 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
                     .get_mut(&track.path.to_ascii_lowercase())
                 {
                     if track.embedded_artwork_recorded {
-                        *completion = PostgresCompCompletion::RecordedLocally;
+                        *completion = PostgresCompCompletion::Recorded;
                     } else {
                         track.embedded_artwork_recorded = *completion != PostgresCompCompletion::Pending;
                     }
@@ -24820,7 +24821,7 @@ fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<Applicati
         .and_then(|mut app| {
             let completed = app.recent_completed_compilation_track.take()?;
             if let Some(status) = app.comp_track_postgres_completion.get_mut(&completed.0.to_ascii_lowercase()) {
-                *status = PostgresCompCompletion::RecordedLocally;
+                *status = PostgresCompCompletion::Recorded;
             }
             Some(completed)
         });
@@ -30989,7 +30990,7 @@ mod tests {
         assert!(super::comp_track_is_presented_as_override(&app, path));
         assert!(app.comp_track_report_events.is_empty());
         assert!(app.comp_track_override_events.is_empty());
-        app.comp_track_postgres_completion.insert(key, super::PostgresCompCompletion::RecordedLocally);
+        app.comp_track_postgres_completion.insert(key, super::PostgresCompCompletion::Recorded);
         assert_eq!(super::comp_report_projected_state(&app, path, "green"), "green");
     }
 
