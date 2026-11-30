@@ -3059,6 +3059,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         # Preserve the already-published Artist report membership. The worker
         # reopens the media and must resolve its now-conflicting on-file IDs
         # against that selected catalog Artist without rewriting the tags.
+        report = self.services.catalog.artist_comp_report(
+            self.row["artist_key"], [row["album_key"]]
+        )
+        self.assertEqual(
+            [item["key"] for group in report for item in group["tracks"]],
+            [track["track_key"]],
+            report,
+        )
+        payload = self.services.validate_comp_payload(
+            {
+                "artist_id": self.row["artist_key"],
+                "album_id": row["album_key"],
+                "track_keys": [track["track_key"]],
+            }
+        )
 
         resolution = replace(
             self.title_suggestion_resolution(),
@@ -3096,11 +3111,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         ):
             job = self.queue.enqueue(
                 "comp",
-                {
-                    "artist_id": self.row["artist_key"],
-                    "album_id": row["album_key"],
-                    "track_keys": [track["track_key"]],
-                },
+                payload,
             )
             item = self.wait_for_job(
                 job["id"],
