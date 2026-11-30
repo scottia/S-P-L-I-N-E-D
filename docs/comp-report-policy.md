@@ -97,6 +97,29 @@ paths retain fixed scores and section/family ordering. These are documented
 consumption findings, not alternate approved rules or permission to revise
 COMP behavior. See the [consumption map](POLICY-INDEX.md#comp-policy-identity-ranking-completion-and-revision-boundaries).
 
+## Selected Artist authority and retained artwork
+
+Under the approved Artist presentation and artwork-only requirements, locally
+evidenced leading-article presentation aliases can share a visible Artist
+without merging durable identities, conflicting MBIDs, Album ownership or
+track credits. The catalog and COMP matching namespaces remain distinct.
+For an explicit selected Artist COMP scope, retain the validated compatible
+catalog Artist identity through the selected Official MusicBrainz result.
+An already validated matching Artist/Recording/Release tuple is session or
+operation evidence; do not require a redundant identical lookup to establish
+that same selected result. If focused identity or selected-result authority
+is absent, keep the existing resolver/fallback and unresolved completion
+boundary. Generic provider/fuzzy artwork alone is not authoritative. No
+MusicBrainz or other non-artwork tag may be changed.
+
+The selected Album-local retained WebP is immutable, including case-variant
+filenames; explicit cover/embedding operations derive an independent JPEG
+still rather than re-encoding or replacing its source bytes. This is an
+artwork-only acceptance boundary, not a new COMP coordination state.
+The [consumption map](POLICY-INDEX.md#selected-artist-authority-and-retained-webp-acceptance-paths)
+records inspected candidate sources and relevant tests; installed and accepted
+source parity are separate.
+
 ## Existing artwork, completion, and publication
 
 Existing embedded artwork is displayed before remote candidates and remains a
@@ -124,6 +147,37 @@ This source-level concern remains open for focused cross-client reproduction;
 it does not authorize a change to the event schema, status transport, completion
 ledger, catalog authority or runtime policy. See [catalog authority](catalog-authority.md)
 and the [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment).
+
+## COMP Track ROW and Album Card states
+
+The owner-directed [independent COMP rules](POLICY-REGISTER.md#comp-report-track-and-album-card-states)
+apply to both Artist COMP Report and full Curated/Fallback Track Report:
+Blue pending, Green authoritative complete at preferred size, Purple embedding
+issues (missing/below/above preference), Dark Grey opposing override. Track
+names never use Red, Yellow or Orange, and are never ranked. Use the selected
+COMP action and evidenced opposing-state transitions; do not add COMP tracks
+to Album Track Embedding. Green/Purple do not fall back to Blue on report load
+or opposing-state projection. Purple stays Purple in both clients until repair;
+verified REPAIR COMP produces Green locally and applicable Dark Grey opposite.
+SWAP COMP/SAVE COMP transfers verified scoped presentation, not writer/digest
+or catalog ownership. The full transition table is in the Policy Register.
+
+Album Card Frames are independent: Blue Pending Artwork replaces Cyan;
+Green for verified applicable completion, Green/Purple for applicable COMP
+embedding attention without opposing override, Dark Grey with OVERRIDE banner
+for applicable opposing state. **Never use a Red Album Card Frame.** Actual
+Album/COMP report error evidence remains separate. Preserve all independent
+dots and underlying completion. The specific missing-thumbnail/mixed-frame
+and explicit-error treatment boundaries are recorded for acceptance in the
+Policy Register; no substitute default is invented here.
+
+The inspected COMP JSON contains matching, search, batch and coordination
+rules, not the complete row/color-transition and COMP frame definition. The
+media-state JSON presently contains the old name defaults and standalone
+override presentation block. The owner-directed corrections require exact
+protected source, consumer and validator alignment. Preserve a single
+applicable frame authority; do not define a new status transport, infer an
+artwork operation or change field ownership through this documentation.
 
 ## Editing and backup
 

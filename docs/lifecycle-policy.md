@@ -86,7 +86,8 @@ The shared lifecycle contract **supplements**, and never replaces:
 
 - [Artist/Album state classification](media-state-classification-policy.md),
   including independently ranked Artist names, Album names, simultaneous
-  status dots and the legitimate unmatched Red default;
+  status dots, no automatic Red fallback and the separate Blue Pending Artwork
+  Album Card Frame;
 - [COMP report policy](comp-report-policy.md), its pinned results, percentage
   bands, authoritative completion and selected-Track rules;
 - `AUDIO-INTEGRITY-001..006`, requiring fail-closed front-artwork-only
@@ -116,6 +117,10 @@ There is still no SQLite table, PostgreSQL table, synchronized revision, live
 policy mirror, database migration or automatic cross-client exchange. Loader
 success proves contract identity and availability, not every behavioral
 outcome or installed-client parity; the evidence table above identifies the acceptance boundary.
+The inspected `LIFE-006` acceptance text still contains the retired Red
+no-match default. The owner-directed revision removes it while retaining
+verified evidence and independent visual precedence. Protected JSON and native
+consumer/validator alignment remains open; no replacement transport is implied.
 
 ## Activation implementation and remaining acceptance
 

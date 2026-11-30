@@ -280,16 +280,18 @@ summary is:
   opposing override, incomplete/error, missing Artist/Album art, embedding
   issues, processed, complete and auxiliary animated-WebP evidence. Identity
   or category notices are not independent name/dot categories.
-- Card frames distinguish validation, completion, and confirmed embedded-art
-  problems.
+- Album Card Frames distinguish pending artwork, completion, embedding
+  attention, bypass and opposing override. Blue **Pending Artwork** replaces
+  the old Cyan **Validating embedded thumbnails** frame; Album Card Frames
+  are never Red. A genuine Album error is a separate Red name/dot or report
+  diagnostic. Unknown or transient status never establishes Red.
 - A restored processed Album whose embedded-thumbnail state has not been
   checked in the current session may remain orange **Processed** when no
-  higher-ranked condition applies. Unknown saved
-  state is not an active operation and is never painted cyan. Cyan
-  **Validating** is shown only while Windows is actually checking that Album's
-  embedded thumbnails. A verified complete check supplies Green evidence;
-  a verified missing or wrong-size thumbnail supplies Purple attention
-  evidence. The approved precedence and independent dots still apply.
+  higher-ranked condition applies. A verified complete check supplies Green
+  evidence; a verified missing or wrong-size thumbnail supplies Purple
+  attention evidence. Preserve independent status dots. See the [media-state
+  policy](media-state-classification-policy.md#album-card-frames) for the
+  owner-directed frame legend and pending protected/runtime alignment.
 - For an ordinary Album, applicable WebGUI opposing-writer evidence selects
   the Dark Grey Album name, frame and override dot, with the approved grayscale
   thumbnail and configurable **OVERRIDE** banner. A stale pre-write
@@ -307,8 +309,10 @@ summary is:
 - Album cards are grouped **ARTIST**, **FEATURING**, **SOUNDTRACK**,
   **VARIOUS**, then **COMPILED**. Each group is newest-to-oldest; processing and
   override state do not change this order.
-- COMP track rows use blue for artwork still needed, purple for thumbnail
-  repair/validation trouble, and green for complete.
+- COMP Track ROW names use Blue Pending Artwork, Green Complete, Purple
+  embedding issues and Dark Grey opposing override. No Red/Yellow/Orange row
+  colors, no row ranking and no Album Track Embedding for COMP. See the
+  [independent COMP states](comp-report-policy.md#comp-track-row-and-album-card-states).
 - Selecting an Artist paints ordinary Album state from the SQLite catalog and
   current cover evidence; it does not reopen a representative audio file from
   every Album. Full embedded-thumbnail validation remains tied to an explicit
@@ -317,13 +321,13 @@ summary is:
   database label. A completed COMP Album may use its configured Green frame
   when all applicable selected-Artist tracks qualify and no remaining opposing
   override prevents it, even if unrelated folder-wide tracks are pending.
-  Applicable Dark Grey override presentation and independent completion dots
-  must be preserved under the existing Policy Register. The native scoped card
+  Applicable Dark Grey override frame, OVERRIDE banner and independent
+  completion dots must be preserved under the Policy Register. The native scoped card
   projection remains an open conformance finding.
 
-More than one condition can be visible at once. For example, a completed COMP
-Album can retain a missing-Album-ID indicator because that missing ID is what
-makes it fallback work.
+More than one applicable condition can be visible at once. Category follows
+the configured roots/explicit override, not a missing Album ID alone.
+Completion and opposing presentation are independent.
 
 Cross-client override presentation is a last-successful-writer notice, not a
 lock or error. Browsing, search, preview, enhancement and upscaling do not clear
@@ -532,9 +536,10 @@ The existing approved Windows/WebGUI Artist and COMP outcomes include:
 
 - restored regular Albums with no higher-ranked applicable evidence may remain
   orange **Processed** before embedded validation; unknown cached state is not
-  painted cyan;
-- cyan **Validating** is limited to an actual focused-Album or requested bulk
-  validation, and a focused Artist Album validates only that Album;
+  an automatic Red or new color category;
+- Blue **Pending Artwork** is the owner-directed replacement for the legacy
+  Cyan Album frame, not a claim that thumbnail validation is running. A
+  focused Artist Album validates only the applicable Album;
 - selected-Artist COMP cards and rows update from track-scoped completion and
   verified dimensions immediately after each successful write;
 - Artist selection prepares the indexed COMP scope without opening the report
