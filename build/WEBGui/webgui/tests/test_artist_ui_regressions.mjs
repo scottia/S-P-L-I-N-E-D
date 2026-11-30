@@ -969,6 +969,7 @@ test("Artist Overview primes COMP Report without a second library request", asyn
   let apiCalls = 0;
   const state = {
     selectionRequest: 7,
+    compStatusRequest: 0,
     artist: {id: "artist-1"},
     compAlbums: [{id: "comp-1", name: "Compilation", tracks: [{key: "track-1", status: "blue"}]}],
     compGroups: [],
@@ -977,6 +978,7 @@ test("Artist Overview primes COMP Report without a second library request", asyn
     state,
     api: async () => { apiCalls += 1; throw new Error("duplicate library request"); },
     syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {}, renderCompReportButtonState() {},
+    async probeArtistCompStatuses() {},
   });
 
   await context.precompileArtistCompReport("artist-1", 7);
@@ -986,6 +988,39 @@ test("Artist Overview primes COMP Report without a second library request", asyn
   assert.equal(state.compGroups[0].id, "comp-1");
   assert.deepEqual(JSON.parse(JSON.stringify(groups)), JSON.parse(JSON.stringify(state.compGroups)));
   assert.notEqual(state.compGroups[0].tracks[0], state.compAlbums[0].tracks[0]);
+});
+
+test("Artist selection verifies recorded COMP frames with the report closed", async () => {
+  let release;
+  const reply = new Promise(resolve => { release = resolve; });
+  const requested = [], rendered = [], statuses = [];
+  const state = {
+    selectionRequest: 7, compStatusRequest: 0, compReportRequest: 0,
+    artist: {id: "artist-1"}, compReportVisible: false, compGroups: [],
+    compAlbums: [{id: "comp-1", name: "Compilation", tracks: [
+      {key: "recorded", status: "checking", completed: true},
+      {key: "pending", status: "blue", completed: false},
+    ]}],
+  };
+  const context = load(artistCompReportFunction + between(
+    appSource, "async function probeArtistCompStatuses", "async function selectArtistCompTrack",
+  ), {
+    state, api: async url => { requested.push(url); return reply; },
+    applyCompTrackStatus: Object.assign,
+    syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {}, renderCompReportButtonState() {},
+    renderHero() { rendered.push(state.compGroups[0].tracks.map(track => track.status)); },
+    setStatus(value) { statuses.push(value); },
+  });
+
+  const preload = context.precompileArtistCompReport("artist-1", 7);
+  const reportProbe = context.probeArtistCompStatuses();
+  assert.deepEqual(requested, ["/api/fallback/track-status?id=comp-1&key=recorded"]);
+  release({status: "green"});
+  await Promise.all([preload, reportProbe]);
+
+  assert.deepEqual(rendered.at(-1), ["green", "blue"]);
+  assert.equal(state.compReportVisible, false);
+  assert.deepEqual(statuses, []);
 });
 
 test("completed projected Album refreshes the visible Artist state", async () => {

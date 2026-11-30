@@ -880,7 +880,7 @@ component MediaLibraryPane inherits NeonPanel {
                                 border-width: (0px * AppTheme.ui-scale);
                                 HorizontalLayout { padding-left: (26px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     Text { text: "●"; color: track.status-color; width: (20px * AppTheme.ui-scale); font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center; }
-                                    Text { text: track.file-name; color: track.status-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: track.file-name; color: track.status-color == transparent ? AppTheme.foreground : track.status-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                                 }
                                 // Keep the active track in the native model for processing,
                                 // but do not expose selection paint in the Fallback file list.

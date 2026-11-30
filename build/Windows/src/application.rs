@@ -3775,6 +3775,8 @@ pub struct ApplicationState {
     pub comp_track_override_writers: HashMap<String, String>,
     pub comp_track_override_events: HashMap<String, String>,
     pub comp_track_report_events: HashMap<String, crate::override_coordination::TrackWriteState>,
+    /// Recorded and pending COMP completion from matched PostgreSQL rows in this session.
+    pub comp_track_postgres_completion: HashMap<String, bool>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.
@@ -4110,6 +4112,7 @@ impl ApplicationState {
             comp_track_override_writers: HashMap::new(),
             comp_track_override_events: HashMap::new(),
             comp_track_report_events: HashMap::new(),
+            comp_track_postgres_completion: HashMap::new(),
             current_compilation_track_path: String::new(),
             recent_completed_compilation_track: None,
             pending_compilation_track_path: String::new(),

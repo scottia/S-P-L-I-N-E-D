@@ -2096,7 +2096,7 @@ function renderArtistCompReport() {
 
 function closeArtistCompReport() {
   if (state.compBusy) return;
-  ++state.compReportRequest; ++state.compStatusRequest; ++state.compTrackRequest;
+  ++state.compReportRequest; ++state.compTrackRequest;
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
   state.compReportLoading = false; state.compReportVisible = false; state.compTrack = null;
@@ -2140,14 +2140,13 @@ function requestArtistCompReport(artistId) {
 }
 async function precompileArtistCompReport(artistId, selectionRequest) {
   if (selectionRequest !== state.selectionRequest || artistId !== state.artist?.id) return;
-  // Artist Overview already carries the indexed, track-scoped COMP projection.
-  // Prime the closed report from that response instead of querying the same
-  // library again during selection. Recorded thumbnails remain independently
-  // validated in bounded batches when the operator opens the report.
+  // Selection already loaded the indexed inventory. Check recorded thumbnails
+  // in the background so the cards and report can use the same evidence.
   state.compGroups = primeArtistCompReport(artistId, state.compAlbums);
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   refreshLibraryArtistRow(artistId);
   renderCompReportButtonState();
+  await probeArtistCompStatuses({overview: true});
 }
 
 async function openArtistCompReport(albumId = "") {
@@ -2155,7 +2154,7 @@ async function openArtistCompReport(albumId = "") {
   if (state.compReportLoading) return;
   const request = ++state.compReportRequest, artistId = state.artist.id;
   if (!state.compReportVisible) state.compReportSwap = null;
-  ++state.compStatusRequest; ++state.compTrackRequest;
+  ++state.compTrackRequest;
   state.compReportLoading = true; state.compTrack = null;
   $("compReportButton").disabled = true;
   renderHero();
@@ -2193,31 +2192,48 @@ async function openArtistCompReport(albumId = "") {
   }
 }
 
-async function probeArtistCompStatuses() {
-  const request = ++state.compStatusRequest, artistId = state.artist?.id;
-  const targets = state.compGroups.flatMap(group => group.tracks.map(track => ({group, track})));
-  if (!targets.length) {
-    setStatus(`COMP report ready · ${state.compGroups.length} albums · 0 recorded thumbnails validated`);
-    return;
+async function probeArtistCompStatuses({overview = false} = {}) {
+  const groups = state.compGroups, artistId = state.artist?.id;
+  const selection = state.selectionRequest, report = state.compReportRequest;
+  const entry = artistCompReportCache;
+  const prior = entry.statusProbe;
+  if (!prior || prior.groups !== groups || prior.request !== state.compStatusRequest) {
+    const request = ++state.compStatusRequest;
+    const targets = groups.flatMap(group => group.tracks
+      .filter(track => !overview || track.completed === true)
+      .map(track => ({group, track})));
+    const isCurrent = () => request === state.compStatusRequest
+      && selection === state.selectionRequest && artistId === state.artist?.id
+      && groups === state.compGroups;
+    const promise = (async () => {
+      for (let offset = 0; offset < targets.length && isCurrent(); offset += 3) {
+        const batch = targets.slice(offset, offset + 3);
+        const results = await Promise.allSettled(batch.map(({group, track}) =>
+          api("/api/fallback/track-status?id=" + encodeURIComponent(group.id) + "&key=" + encodeURIComponent(track.key))));
+        if (!isCurrent()) return false;
+        results.forEach((result, index) => {
+          if (result.status === "fulfilled") applyCompTrackStatus(batch[index].track, result.value);
+          else applyCompTrackStatus(batch[index].track, {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
+        });
+        if (state.compReportVisible) renderArtistCompReport();
+      }
+      return isCurrent();
+    })();
+    entry.statusProbe = {groups, request, promise};
   }
-  for (let offset = 0; offset < targets.length; offset += 3) {
-    const batch = targets.slice(offset, offset + 3);
-    const results = await Promise.allSettled(batch.map(({group, track}) =>
-      api("/api/fallback/track-status?id=" + encodeURIComponent(group.id) + "&key=" + encodeURIComponent(track.key))));
-    if (request !== state.compStatusRequest || artistId !== state.artist?.id || !state.compReportVisible) return;
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled") applyCompTrackStatus(batch[index].track, result.value);
-      else applyCompTrackStatus(batch[index].track, {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
-    });
-    renderArtistCompReport();
-  }
-  if (request !== state.compStatusRequest || artistId !== state.artist?.id || !state.compReportVisible) return;
+  const probe = entry.statusProbe;
+  const current = await probe.promise;
+  if (entry.statusProbe === probe) delete entry.statusProbe;
+  if (!current || probe.request !== state.compStatusRequest || groups !== state.compGroups) return;
+  if (overview && state.compReportVisible) return;
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   refreshLibraryArtistRow(artistId);
   renderHero();
-  const failures = targets.filter(({track}) => track.checkError).length;
-  const validated = targets.filter(({track}) => track.completed && !track.checkError).length;
-  setStatus(`COMP report ready · ${state.compGroups.length} albums · ${validated} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
+  if (overview || !state.compReportVisible || report !== state.compReportRequest) return;
+  const tracks = groups.flatMap(group => group.tracks);
+  const failures = tracks.filter(track => track.checkError).length;
+  const validated = tracks.filter(track => track.completed && !track.checkError).length;
+  setStatus(`COMP report ready · ${groups.length} albums · ${validated} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
 }
 
 async function selectArtistCompTrack(albumId, key, autoLaunch = true) {
