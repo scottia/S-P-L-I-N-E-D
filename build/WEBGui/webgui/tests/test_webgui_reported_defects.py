@@ -597,7 +597,7 @@ class ReportedDefectTests(unittest.TestCase):
                 "musicbrainz_albumid": "11111111-1111-4111-8111-111111111111",
                 "path": str(folder),
             }
-            services.preview = lambda _payload: {
+            services.preview = lambda _payload, **_kwargs: {
                 "image": "/prepared",
                 "format": "png",
                 "width": 30,

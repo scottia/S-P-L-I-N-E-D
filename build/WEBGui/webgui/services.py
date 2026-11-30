@@ -2762,7 +2762,7 @@ class Services:
             media.update_artist_aggregate(db, row["artist_key"])
         self.catalog.invalidate_artist_projection()
 
-    def preview(self, payload, *, publish=True):
+    def preview(self, payload, *, publish=True, retained_webp: Path | None = None):
         source = self.catalog.image_source(str(payload.get("image", "")))
         kind = str(payload.get("kind", "cover"))
         output = self.runtime.cfg.get("output", {})
@@ -2786,7 +2786,20 @@ class Services:
         edited = any(float(value or 0) for value in adjustments.values() if isinstance(value, (int, float))) \
             or any(float(value or 0) for value in package_adjustments.values() if isinstance(value, (int, float))) \
             or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0)))
-        if kind == "cover" and animated_webp and not edited and not upscale_requested:
+        # Bind the write to the selected file before rendering can change its
+        # bytes. The retained source is only used to render a separate still.
+        derive_still = (
+            kind == "cover"
+            and source_format == "webp"
+            and retained_webp is not None
+            and isinstance(source, Path)
+            and source.name.casefold() == retained_webp.name.casefold()
+            and source.parent.resolve() == retained_webp.parent.resolve()
+        )
+        if (
+            kind == "cover" and animated_webp and not derive_still
+            and not edited and not upscale_requested
+        ):
             body = source.read_bytes() if isinstance(source, Path) else source
             return {
                 "image": self.catalog.image(body), "width": source_width,
@@ -2810,8 +2823,11 @@ class Services:
         target = "png"
         body = imaging.encode(image)
         if kind == "cover":
-            configured = core.formats(self.runtime.cfg)
-            target = source_format if source_format in configured else configured[0]
+            if derive_still:
+                target = "jpeg"
+            else:
+                configured = core.formats(self.runtime.cfg)
+                target = source_format if source_format in configured else configured[0]
             with _temporary_workspace(self.runtime, "prepared-previews") as directory:
                 path = directory / (uuid4().hex + ".png")
                 path.write_bytes(body)
@@ -2917,14 +2933,17 @@ class Services:
         row = self.album_row(str(payload.get("album_id", "")))
         if not str(row["musicbrainz_albumid"] or "").strip():
             raise ValueError("COMP artwork must be written to individual tracks")
-        rendered = self.preview(dict(payload, kind="cover"))
-        source = self.catalog.image_bytes(rendered["image"])
-        fmt = rendered["format"]
-        body = source
         stem = str(self.runtime.cfg.get("output", {}).get("file_name", "cover"))
         core.validate_filename(stem)
+        album_path = Path(row["path"])
+        rendered = self.preview(
+            dict(payload, kind="cover"),
+            retained_webp=album_path / f"{stem}.webp",
+        )
+        body = self.catalog.image_bytes(rendered["image"])
+        fmt = rendered["format"]
         extension = {"jpeg": ".jpg", "png": ".png", "webp": ".webp"}[fmt]
-        destination = Path(row["path"]) / (stem + extension)
+        destination = album_path / (stem + extension)
         outputs = core.canonical_cover_outputs(destination, body, stem)
         output_bodies = {
             path.resolve(strict=False): output_body for path, output_body in outputs

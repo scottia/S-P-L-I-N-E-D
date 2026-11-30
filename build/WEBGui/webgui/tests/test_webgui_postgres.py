@@ -833,6 +833,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 hashlib.sha256(prepared).digest(),
             )
 
+    def test_album_embed_stages_still_from_selected_retained_webp(self):
+        self.cover.unlink()
+        webp = self.cover.with_name("Cover.webp")
+        Image.new("RGB", (930, 930), "teal").save(webp, lossless=True)
+        original = webp.read_bytes()
+        self.runtime.cfg["output"]["file_formats"] = ["webp", "jpeg"]
+
+        staged = self.services.stage_album({
+            "album_id": self.row["album_key"],
+            "image": self.services.catalog.image(webp),
+            "adjustments": {"Brightness": 12},
+        })
+
+        directory = self.runtime.cache / "staged-artwork"
+        staged_cover = directory / staged["cover_file"]
+        staged_thumb = directory / staged["prepared_file"]
+        self.assertEqual(webp.read_bytes(), original)
+        self.assertEqual(staged_cover.read_bytes(), self.cover.read_bytes())
+        with Image.open(staged_cover) as still, Image.open(staged_thumb) as thumb:
+            self.assertEqual(still.format, "JPEG")
+            self.assertEqual((thumb.format, thumb.size), ("JPEG", (300, 300)))
+        self.assertTrue(self.services.embed_album(staged)["verified"])
+        self.assertEqual(webp.read_bytes(), original)
+
     def drive_comp_candidate(self, row, track):
         result = self.queue.enqueue(
             "comp",
