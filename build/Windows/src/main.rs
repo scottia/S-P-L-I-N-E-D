@@ -23502,6 +23502,7 @@ fn sample_theme_screen_color() -> Option<String> {
     None
 }
 
+#[cfg(test)]
 fn wheel_position(x: f32, y: f32, hue_shift: u16) -> (f32, f32) {
     let x = x * 2.0 - 1.0;
     let y = y * 2.0 - 1.0;
@@ -24099,46 +24100,77 @@ fn legend_color_label(color: &str) -> String {
     }).collect::<Vec<_>>().join(" ")
 }
 
-fn set_artist_state_legend(ui: &AppWindow, counts: &UiArtistOverviewLegendCounts) {
+fn album_state_legend_rows(
+    counts: &UiArtistOverviewLegendCounts,
+) -> (Vec<UiStateLegendRule>, Vec<UiStateLegendRule>) {
+    const FRAME_DISPLAY_ORDER: [&str; 6] = [
+        "pending_artwork",
+        "tracks_complete",
+        "processed_embedding_issues",
+        "comp_embedding_issues",
+        "bypassed",
+        "opposing_override",
+    ];
     let policy = media_state_policy();
-    let dots = policy.album.status_dots.into_iter().filter(|rule| !rule.auxiliary).map(|rule| {
-        let count = match rule.condition.as_str() {
-            "opposing_override" => counts.grey_dots,
-            "incomplete_tracks" => counts.red_dots,
-            "missing_art" => counts.yellow_dots,
-            "embedding_issues" => counts.purple_dots,
-            "processed" => counts.orange_dots,
-            "tracks_complete" => counts.green_dots,
-            _ => 0,
-        };
-        UiStateLegendRule {
-            label: format!("●  {}", legend_color_label(&rule.color)).into(),
-            detail: rule.label.into(),
-            primary: media_policy_color(&rule.color),
-            count,
-            ..Default::default()
-        }
-    }).collect::<Vec<_>>();
-    let frames = policy.album.card_frames.into_iter().map(|rule| {
-        let count = match rule.condition.as_str() {
-            "opposing_override" => counts.grey_frames,
-            "processed_embedding_issues" => counts.orange_purple_frames,
-            "comp_embedding_issues" => counts.green_purple_frames,
-            "tracks_complete" => counts.green_frames,
-            "bypassed" => counts.yellow_frames,
-            "pending_artwork" => counts.blue_frames,
-            _ => 0,
-        };
-        let (primary, secondary) = rule.label.split_once(" / ").unwrap_or((&rule.label, ""));
-        UiStateLegendRule {
-            label: primary.into(),
-            detail: rule.detail.into(),
-            primary: media_policy_color(&rule.colors[0]),
-            secondary_label: secondary.into(),
-            secondary: rule.colors.get(1).map(|color| media_policy_color(color)).unwrap_or_default(),
-            count,
-        }
-    }).collect::<Vec<_>>();
+    let mut dot_rules: Vec<_> = policy
+        .album
+        .status_dots
+        .into_iter()
+        .filter(|rule| !rule.auxiliary)
+        .collect();
+    dot_rules.sort_by_key(|rule| rule.condition != "opposing_override");
+    let dots = dot_rules
+        .into_iter()
+        .map(|rule| {
+            let count = match rule.condition.as_str() {
+                "opposing_override" => counts.grey_dots,
+                "incomplete_tracks" => counts.red_dots,
+                "missing_art" => counts.yellow_dots,
+                "embedding_issues" => counts.purple_dots,
+                "processed" => counts.orange_dots,
+                "tracks_complete" => counts.green_dots,
+                _ => 0,
+            };
+            UiStateLegendRule {
+                label: format!("●  {}", legend_color_label(&rule.color)).into(),
+                detail: rule.label.into(),
+                primary: media_policy_color(&rule.color),
+                count,
+                ..Default::default()
+            }
+        })
+        .collect();
+    let frames = FRAME_DISPLAY_ORDER
+        .into_iter()
+        .filter_map(|condition| {
+            policy.album.card_frames.iter().find(|rule| rule.condition == condition)
+        })
+        .map(|rule| {
+            let count = match rule.condition.as_str() {
+                "opposing_override" => counts.grey_frames,
+                "processed_embedding_issues" => counts.orange_purple_frames,
+                "comp_embedding_issues" => counts.green_purple_frames,
+                "tracks_complete" => counts.green_frames,
+                "bypassed" => counts.yellow_frames,
+                "pending_artwork" => counts.blue_frames,
+                _ => 0,
+            };
+            let (primary, secondary) = rule.label.split_once(" / ").unwrap_or((&rule.label, ""));
+            UiStateLegendRule {
+                label: primary.into(),
+                detail: rule.detail.as_str().into(),
+                primary: media_policy_color(&rule.colors[0]),
+                secondary_label: secondary.into(),
+                secondary: rule.colors.get(1).map(|color| media_policy_color(color)).unwrap_or_default(),
+                count,
+            }
+        })
+        .collect();
+    (dots, frames)
+}
+
+fn set_artist_state_legend(ui: &AppWindow, counts: &UiArtistOverviewLegendCounts) {
+    let (dots, frames) = album_state_legend_rows(counts);
     let track_rules = comp_report_policy().classification.track_rows;
     let tracks = [("blue", counts.track_blue), ("green", counts.track_green),
         ("purple", counts.track_purple), ("dark_grey", counts.track_grey)]
@@ -24311,15 +24343,6 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
             }
         })
         .collect()
-}
-
-fn completed_compilation_track_needs_attention(
-    metadata: Option<Option<(u32, u32, u64)>>,
-    side: u32,
-) -> bool {
-    metadata.is_some_and(|dimensions| {
-        dimensions.is_none_or(|(width, height, _)| width != side || height != side)
-    })
 }
 
 fn artist_state_overview_model(state: &ApplicationState) -> Option<ModelRc<UiArtistAlbumRow>> {
@@ -28107,20 +28130,26 @@ mod tests {
     }
 
     #[test]
-    fn completed_comp_track_turns_purple_only_for_known_embedded_art_issues() {
-        assert!(!completed_compilation_track_needs_attention(None, 1200));
-        assert!(!completed_compilation_track_needs_attention(
-            Some(Some((1200, 1200, 90_000))),
-            1200
-        ));
-        assert!(completed_compilation_track_needs_attention(
-            Some(None),
-            1200
-        ));
-        assert!(completed_compilation_track_needs_attention(
-            Some(Some((900, 900, 90_000))),
-            1200
-        ));
+    fn album_status_key_leads_with_override_dots_and_pending_artwork_frames() {
+        let counts = super::UiArtistOverviewLegendCounts {
+            grey_dots: 3,
+            blue_dots: 9,
+            blue_frames: 2,
+            ..Default::default()
+        };
+        let (dots, frames) = super::album_state_legend_rows(&counts);
+        assert_eq!(
+            dots.iter().map(|rule| rule.label.as_str()).collect::<Vec<_>>(),
+            ["●  Dark Grey", "●  Red", "●  Yellow", "●  Purple", "●  Orange", "●  Green"]
+        );
+        assert_eq!(dots[0].count, 3);
+        assert_eq!(
+            frames.iter().map(|rule| rule.label.as_str()).collect::<Vec<_>>(),
+            ["Blue", "Green", "Orange", "Green", "Yellow", "Dark Grey"]
+        );
+        assert_eq!(frames[0].detail, "Pending Artwork");
+        assert_eq!(frames[0].primary, super::media_policy_color("blue"));
+        assert_eq!(frames[0].count, 2);
     }
 
     #[test]

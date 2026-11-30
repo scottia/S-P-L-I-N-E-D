@@ -634,14 +634,32 @@ test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", (
   );
 });
 
-test("Album Status Key separates animated WebP from Album frames and report rows", () => {
+test("Album Status Key puts Dark Grey and Blue first in their own columns", () => {
   const keySource = between(appSource, "function renderAlbumStatusKey", "function updateBiographyToggle");
-  assert.match(keySource, /\["Status dots", \(activeMediaStatePolicy\(\)\.album\?\.status_dots/);
-  assert.doesNotMatch(keySource, /\[\["●", "#3478ff"\], \["Blue", "#3478ff"\]\]/);
-  assert.match(keySource, /\{heading: "MISC STATUS"\}/);
-  assert.match(keySource, /\[\["● Animated", mediaPolicyColor\("blue"\)\]\], detail: "cover\.webp present: review the still cover"/);
-  assert.match(keySource, /activeMediaStatePolicy\(\)\.album\?\.card_frames/);
-  assert.doesNotMatch(keySource, /Yellow · BYPASSED/);
+  const node = (tag, className, text) => ({
+    tag, className, text, style: {}, children: [],
+    append(...children) { this.children.push(...children); },
+  });
+  const host = node("div");
+  const context = load(keySource, {
+    state: {compGroups: [], graphicalEnhancement: {banner_styles: {}}},
+    $: () => host, node, clear: item => { item.children = []; },
+    albumCardState: () => ({
+      dots: [[mediaPolicy.colors.dark_grey], [mediaPolicy.colors.blue]],
+      frameRule: {condition: "pending_artwork"},
+    }),
+  });
+  context.renderAlbumStatusKey([{}], {});
+  const [dots, frames, , tracks] = host.children[1].children;
+  const labels = column => column.children.slice(1)
+    .filter(entry => entry.className === "album-key-entry")
+    .map(entry => entry.children[0].children[0].children.map(part => part.text).join(" "));
+  assert.deepEqual(labels(dots), ["● Dark Grey", "● Red", "● Yellow", "● Purple", "● Orange", "● Green"]);
+  assert.deepEqual(labels(frames), ["Blue", "Green", "Orange / Purple", "Green / Purple", "Yellow", "Dark Grey"]);
+  assert.equal(frames.children[1].children[1].text, "Pending Artwork");
+  assert.equal(frames.children[1].children[0].children[1].text, "1");
+  assert.equal(dots.children[1].children[0].children[1].text, "1");
+  assert.equal(labels(tracks).at(-1), "● Animated");
 });
 const albumBannerFunctions = between(
   appSource,

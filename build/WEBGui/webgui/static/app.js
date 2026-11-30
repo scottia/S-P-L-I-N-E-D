@@ -1515,13 +1515,26 @@ function renderAlbumStatusKey(albums, artist) {
   const countBanner = kind => albums.filter(album => albumDisplayBannerKind(album, artist) === kind).length;
   const compTracks = state.editorMode === "fallback" ? state.fallbackTracks
     : state.compGroups.flatMap(group => group.tracks || []);
+  const albumPolicy = activeMediaStatePolicy().album;
+  const dotRules = (albumPolicy?.status_dots || []).filter(rule => !rule.auxiliary)
+    .sort((left, right) => Number(right.condition === "opposing_override")
+      - Number(left.condition === "opposing_override"));
+  const frames = new Map((albumPolicy?.card_frames || []).map(rule => [rule.condition, rule]));
+  const frameRules = [
+    "pending_artwork",
+    "tracks_complete",
+    "processed_embedding_issues",
+    "comp_embedding_issues",
+    "bypassed",
+    "opposing_override",
+  ].map(condition => frames.get(condition)).filter(Boolean);
   const sections = [
-    ["Status dots", (activeMediaStatePolicy().album?.status_dots || []).filter(rule => !rule.auxiliary).map(rule => {
+    ["Status dots", dotRules.map(rule => {
       const color = mediaPolicyColor(rule.color);
       const label = rule.color.replaceAll("_", " ").replace(/\b\w/g, letter => letter.toUpperCase());
       return {parts: [["●", color], [label, color]], detail: rule.label, count: countDot(color)};
     })],
-    ["Album card frames", (activeMediaStatePolicy().album?.card_frames || []).map(rule => ({
+    ["Album card frames", frameRules.map(rule => ({
       parts: rule.label.split(" / ").flatMap((label, index) => index === 0
         ? [[label, mediaPolicyColor(rule.colors[index])]]
         : [["/", mediaPolicyColor("white")], [label, mediaPolicyColor(rule.colors[index])]]),
