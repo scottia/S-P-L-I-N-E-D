@@ -3046,6 +3046,137 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 ).fetchone()
             )
 
+    def test_selected_matching_release_records_authority_without_changing_tags(self):
+        row, track, target = self.make_comp_track(
+            "Selected Matching Release Compilation", recording_id=True
+        )
+        tagged_recording = "99999999-9999-4999-8999-999999999999"
+        tagged_artist = "88888888-8888-4888-8888-888888888888"
+        audio = FLAC(target)
+        audio["musicbrainz_trackid"] = tagged_recording
+        audio["musicbrainz_artistid"] = tagged_artist
+        audio.save()
+        self.services.refresh_index(mode="full")
+        track = self.services.hydrate_tracks(row["album_key"])[0]
+
+        resolution = replace(
+            self.title_suggestion_resolution(),
+            identity_status="invalid",
+            identity_message=(
+                "Tagged authority mismatched; matching Artist/title releases "
+                "are available"
+            ),
+            recording_status="invalid",
+        )
+        selected = compilation.release_candidate_from_discovery(
+            resolution.candidates[0]
+        )
+        validated = compilation.ReleaseResolution(
+            (selected,), "musicbrainz"
+        )
+        candidate = self.runtime.temporary_cache / "selected-release.png"
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (640, 640), "orange").save(candidate)
+
+        self.queue = JobQueue(self.services)
+        with (
+            patch.object(
+                core,
+                "compilation_credential_options",
+                return_value=compilation.MusicBrainzOptions(1, 0.0, 1.0),
+            ),
+            patch.object(
+                core,
+                "compilation_resolve_interactive_identity",
+                return_value=resolution,
+            ),
+            patch.object(
+                core,
+                "compilation_resolve_release_id",
+                return_value=validated,
+            ) as validate_release,
+            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
+        ):
+            job = self.queue.enqueue(
+                "comp",
+                {
+                    "album_id": row["album_key"],
+                    "track_keys": [track["track_key"]],
+                },
+            )
+            item = self.wait_for_job(
+                job["id"],
+                lambda value: value["state"] == "waiting"
+                and value["progress"]["prompt"]["context"].get("kind")
+                == "musicbrainz-results",
+            )
+            prompt = item["progress"]["prompt"]
+            self.queue.action(
+                "decision",
+                job["id"],
+                json.dumps({
+                    "action": "webgui-embed-release",
+                    "number": 1,
+                    "artwork": {
+                        "image": self.services.catalog.image(candidate),
+                        "adjustments": {},
+                        "upscale": False,
+                    },
+                }),
+                prompt["nonce"],
+            )
+            item = self.wait_for_job(
+                job["id"],
+                lambda value: value["state"] in {"done", "failed"},
+            )
+
+        self.assertEqual(item["state"], "done", item.get("error"))
+        self.assertEqual(item["result"]["installed"], 1)
+        self.assertEqual(item["result"]["resolved"], 1)
+        self.assertEqual(item["result"]["unresolved"], 0)
+        validate_release.assert_called_once()
+        validated_track = validate_release.call_args.args[3]
+        self.assertEqual(
+            validated_track.recording_mbid,
+            resolution.candidates[0].recording_mbid,
+        )
+        self.assertEqual(
+            validated_track.artist_mbid,
+            resolution.candidates[0].artist_mbids_key,
+        )
+        self.assertEqual(
+            validate_release.call_args.args[4],
+            resolution.candidates[0].release_mbid,
+        )
+        with closing(self.db.connect()) as db:
+            recorded = db.execute(
+                "SELECT recording_mbid,artist_mbid,release_mbid,outcome "
+                "FROM compilation_track_artwork WHERE track_path=?",
+                (str(target),),
+            ).fetchone()
+        self.assertEqual(
+            recorded["recording_mbid"],
+            resolution.candidates[0].recording_mbid,
+        )
+        self.assertEqual(
+            recorded["artist_mbid"],
+            resolution.candidates[0].artist_mbids_key,
+        )
+        self.assertEqual(
+            recorded["release_mbid"],
+            resolution.candidates[0].release_mbid,
+        )
+        self.assertEqual(recorded["outcome"], "embedded-replaced")
+        self.assertEqual(
+            self.services.catalog.comp_track_status(
+                row["album_key"], track["track_key"]
+            )["status"],
+            "green",
+        )
+        written = FLAC(target)
+        self.assertEqual(written["musicbrainz_trackid"], [tagged_recording])
+        self.assertEqual(written["musicbrainz_artistid"], [tagged_artist])
+
     def test_fastapi_mp3_comp_embed_preserves_id3_and_records_verified_completion(self):
         folder = self.root / "music" / "Various Artists" / "MP3 COMP Fixture"
         folder.mkdir(parents=True)

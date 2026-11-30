@@ -2033,6 +2033,57 @@ def run_manual_compilation_album(
                 # supplied its Cover Art Archive image. Do not run the normal
                 # provider candidate search (or wait for a second picker) just
                 # to obtain metadata for the same write.
+                #
+                # When discovery recovered a stale/missing Recording or Artist
+                # ID, however, the selected result is still pending authority.
+                # Revalidate that exact Recording/Artist/Release tuple before
+                # completing the write. The callback validates only this
+                # operation's authority; it never saves audio tags.
+                if (
+                    authority_edit_pending
+                    and not authority_completion_validated
+                    and persist_track_authority is not None
+                ):
+                    options = _manual_musicbrainz_options(
+                        config_file, cfg, state
+                    )
+                    validation = (
+                        core.compilation_resolve_release_id(
+                            http,
+                            config_file,
+                            cfg,
+                            authority_track,
+                            authority["release_id"],
+                            options,
+                        )
+                        if options is not None
+                        else None
+                    )
+                    if validation is not None and validation.candidates:
+                        persist_track_authority(
+                            track,
+                            authority["recording_id"],
+                            authority["artist_id"],
+                        )
+                        track.recording_mbid = authority["recording_id"]
+                        track.artist_mbid = authority["artist_id"]
+                        authority_edit_pending = False
+                        authority_completion_validated = True
+                        core.emit_ui(
+                            "authority_saved",
+                            recording_mbid=authority["recording_id"],
+                            artist_mbids=authority["artist_id"],
+                            message=(
+                                "Validated the selected MusicBrainz release "
+                                "for this Recording and Artist; audio tags "
+                                "were not changed."
+                            ),
+                        )
+                    elif validation is not None and validation.error:
+                        core.emit_ui(
+                            "diagnostics",
+                            items=[("musicbrainz", validation.error)],
+                        )
                 artwork_url = str(
                     (selected_artwork_request or {}).get("image") or ""
                 )
