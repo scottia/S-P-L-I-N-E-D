@@ -69,7 +69,12 @@ class MediaStateRenderingContracts(unittest.TestCase):
     def test_no_theme_override_of_library_names(self):
         slint = (ROOT / "build/Windows/ui/app.slint").read_text(encoding="utf-8")
         css = (ROOT / "build/WEBGui/webgui/static/app.css").read_text(encoding="utf-8")
-        self.assertIn('Text { text: root.item.primary; color: root.item.status-color;', slint)
+        self.assertRegex(
+            slint,
+            r'text: root\.item\.primary;\s*color: root\.item\.kind == "artist"'
+            r' && root\.item\.status-color == transparent\s*'
+            r'\? AppTheme\.secondary-foreground : root\.item\.status-color;',
+        )
         self.assertNotIn('root.item.status == "Unprocessed" || root.item.status == "All"', slint)
         self.assertNotIn("data-media-status=unprocessed] .row-copy strong", css)
         self.assertIn("color:var(--status-color)", css)

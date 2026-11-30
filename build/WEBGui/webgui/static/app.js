@@ -1522,9 +1522,9 @@ function renderAlbumStatusKey(albums, artist) {
   const frames = new Map((albumPolicy?.card_frames || []).map(rule => [rule.condition, rule]));
   const frameRules = [
     "pending_artwork",
-    "tracks_complete",
     "processed_embedding_issues",
     "comp_embedding_issues",
+    "tracks_complete",
     "bypassed",
     "opposing_override",
   ].map(condition => frames.get(condition)).filter(Boolean);

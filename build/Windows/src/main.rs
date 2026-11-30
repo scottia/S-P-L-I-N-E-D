@@ -23086,10 +23086,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) {
         .enumerate()
         .map(|(index, album)| {
             if fallback_flags[index] {
-                fallback_album_embedded_check_from_cache(
-                    &album.snapshot,
-                    state.config.output.embedded_thumbnail_size,
-                )
+                None
             } else {
                 cached_album_checks
                     .get(&album_embedded_check_key(
@@ -23098,6 +23095,19 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) {
                     ))
                     .copied()
                     .flatten()
+            }
+        })
+        .collect::<Vec<_>>();
+    let comp_checks = state
+        .library
+        .albums
+        .iter()
+        .enumerate()
+        .map(|(index, album)| {
+            if fallback_flags[index] {
+                fallback_embedded_checks_by_artist(album, state.config.output.embedded_thumbnail_size)
+            } else {
+                HashMap::new()
             }
         })
         .collect::<Vec<_>>();
@@ -23124,21 +23134,35 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) {
                 .get(&artist.trim().to_ascii_lowercase())
                 .map(String::as_str)
                 .unwrap_or_default();
-            (
-                identity.clone(),
+            let classification =
                 artist_file_list_policy_state_from_conditions(artwork_path, indices, |index| {
+                    let progress = fallback_progress[index].get(&identity).copied();
+                    let embedded_check = if fallback_flags[index] {
+                        comp_checks[index].get(&identity).copied().filter(|check| {
+                            check.needs_attention()
+                                || progress.is_some_and(|(_, total)| check.tracks == total)
+                        })
+                    } else {
+                        embedded_checks[index]
+                    };
                     album_policy_conditions_from_evidence(
                         state,
                         &state.library.albums[index],
                         Some(artist),
                         fallback_flags[index],
                         overridden_flags[index],
-                        fallback_progress[index].get(&identity).copied(),
-                        embedded_checks[index],
+                        progress,
+                        embedded_check,
                     )
                 })
-                .ui_status_key,
-            )
+                .ui_status_key;
+            let classification = if classification.is_empty() {
+                state.library.artist_classification_statuses
+                    .get(&identity).cloned().unwrap_or_default()
+            } else {
+                classification
+            };
+            (identity, classification)
         })
         .collect();
     state.library.artist_classification_statuses = statuses;
@@ -24105,9 +24129,9 @@ fn album_state_legend_rows(
 ) -> (Vec<UiStateLegendRule>, Vec<UiStateLegendRule>) {
     const FRAME_DISPLAY_ORDER: [&str; 6] = [
         "pending_artwork",
-        "tracks_complete",
         "processed_embedding_issues",
         "comp_embedding_issues",
+        "tracks_complete",
         "bypassed",
         "opposing_override",
     ];
@@ -25909,42 +25933,36 @@ fn album_embedded_check(path: &Path, side: u32) -> AlbumEmbeddedCheck {
     result
 }
 
-fn fallback_album_embedded_check_from_cache(
-    snapshot: &MediaAlbumSnapshot,
+fn fallback_embedded_checks_by_artist(
+    album: &AlbumEntry,
     side: u32,
-) -> Option<AlbumEmbeddedCheck> {
-    if snapshot.compilation_tracks.is_empty() {
-        return None;
-    }
-    let key = album_embedded_check_key(&snapshot.path, side);
-    if let Some(check) = album_embedded_check_cache()
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&key).copied().flatten())
-    {
-        return Some(check);
-    }
-    let cache = EMBEDDED_METADATA_CACHE
+) -> HashMap<String, AlbumEmbeddedCheck> {
+    let Ok(cache) = EMBEDDED_METADATA_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .ok()?;
-    let mut result = AlbumEmbeddedCheck::default();
-    for track in &snapshot.compilation_tracks {
-        let (_, _, dimensions) = cache.get(&track.path)?;
-        result.tracks += 1;
-        match dimensions {
-            None => result.missing += 1,
-            Some((width, height, _)) if *width != side || *height != side => {
-                result.wrong_size += 1;
+        .lock() else {
+            return HashMap::new();
+        };
+    let checked_tracks: Vec<_> = album.snapshot.compilation_tracks.iter()
+        .filter(|track| track.embedded_artwork_recorded)
+        .filter_map(|track| {
+            let (size, modified, dimensions) = cache.get(&track.path)?;
+            (*size != 0 || *modified != 0 || dimensions.is_some()).then_some((track, *dimensions))
+        })
+        .collect();
+    drop(cache);
+    let mut results: HashMap<String, AlbumEmbeddedCheck> = HashMap::new();
+    for (track, dimensions) in checked_tracks {
+        for identity in splined_core::application::LibraryState::fallback_track_artist_identities(album, track) {
+            let result = results.entry(identity).or_default();
+            result.tracks += 1;
+            match dimensions {
+                None => result.missing += 1,
+                Some((width, height, _)) if width != side || height != side => result.wrong_size += 1,
+                _ => {}
             }
-            _ => {}
         }
     }
-    drop(cache);
-    if let Ok(mut cache) = album_embedded_check_cache().lock() {
-        cache.insert(key, Some(result));
-    }
-    Some(result)
+    results
 }
 
 fn scoped_comp_embedded_check_from_cache(
@@ -27133,7 +27151,7 @@ mod tests {
         choose_musicbrainz_artist_match, circular_artist_art_png,
         clear_rendered_preview_for_adjustment, compilation_artwork_context,
         compilation_report_track_status, compilation_thumb_repair_plan,
-        completed_compilation_track_needs_attention, current_embedded_thumbnail_infos,
+        current_embedded_thumbnail_infos,
         current_local_album_artwork_file, decode_webp_animation,
         defer_thumbnail_requests_while_indexing, disable_embedded_thumbnail_preview,
         edit_existing_cover, embedded_artwork_footer, embedded_artwork_size_comparison,
@@ -28145,7 +28163,7 @@ mod tests {
         assert_eq!(dots[0].count, 3);
         assert_eq!(
             frames.iter().map(|rule| rule.label.as_str()).collect::<Vec<_>>(),
-            ["Blue", "Green", "Orange", "Green", "Yellow", "Dark Grey"]
+            ["Blue", "Orange", "Green", "Green", "Yellow", "Dark Grey"]
         );
         assert_eq!(frames[0].detail, "Pending Artwork");
         assert_eq!(frames[0].primary, super::media_policy_color("blue"));
@@ -29716,6 +29734,16 @@ mod tests {
         app.library
             .set_artist_artwork_path("Alpha", &directory.path().join("artist.jpg"));
         app.library.focused_artist = Some("Alpha".into());
+        app.library.albums[0].state = super::AlbumState::Processed;
+        super::refresh_artist_classification_statuses(&mut app);
+        let mut unresolved_rows = app.library.rows();
+        super::apply_library_row_statuses(&app, &mut unresolved_rows);
+        let unresolved_model = super::library_ui_model_from_rows(&app, unresolved_rows);
+        let unresolved_artist = unresolved_model.row_data(0).unwrap();
+        assert_eq!(unresolved_artist.primary, "Alpha");
+        assert!(unresolved_artist.status.is_empty());
+        assert_eq!(unresolved_artist.status_color, Color::default());
+
         app.library.albums[0].state = super::AlbumState::Incomplete;
         super::refresh_artist_classification_statuses(&mut app);
         let mut before = app.library.rows();
@@ -29752,6 +29780,16 @@ mod tests {
         super::apply_library_row_statuses(&app, &mut complete_rows);
         let complete_model = super::library_ui_model_from_rows(&app, complete_rows);
         assert_eq!(complete_model.row_data(0).unwrap().status, "albumsComplete");
+
+        app.library.albums[0].state = super::AlbumState::Processed;
+        album_embedded_check_cache().lock().unwrap().insert(key.clone(), None);
+        super::bump_artist_classification_evidence_revision();
+        super::refresh_artist_classification_statuses(&mut app);
+        let mut hydrating_rows = app.library.rows();
+        super::apply_library_row_statuses(&app, &mut hydrating_rows);
+        assert!(hydrating_rows.iter().any(|row| {
+            row.primary == "Alpha" && row.status == "albumsComplete"
+        }));
 
         album_embedded_check_cache().lock().unwrap().insert(
             key.clone(),
@@ -30847,6 +30885,14 @@ mod tests {
             "comp".to_string(),
             vec!["wallstreet.mp3".to_string(), "donna.mp3".to_string()],
         );
+        let side = app.config.output.embedded_thumbnail_size;
+        EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap()
+            .insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
+        let scoped = super::fallback_embedded_checks_by_artist(&app.library.albums[0], side);
+        let artist = &scoped[&super::artist_projection_identity("10cc")];
+        assert_eq!(artist.tracks, 1);
+        assert!(!artist.needs_attention());
+
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
         assert!(card.fallback);
         assert!(!card.fallback_complete);
@@ -30883,7 +30929,6 @@ mod tests {
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
         assert!(card.fallback_complete);
         assert!(!card.fully_complete);
-        let side = app.config.output.embedded_thumbnail_size;
         {
             let mut cache = EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
             for path in ["wallstreet.mp3", "donna.mp3"] {
@@ -30902,6 +30947,10 @@ mod tests {
                 .row_data(index)
                 .is_some_and(|bullet| bullet.tip == "Selected Artist's COMP tracks complete")
         }));
+        let mut cache = EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap();
+        for path in ["wallstreet.mp3", "donna.mp3"] {
+            cache.remove(path);
+        }
     }
 
     #[test]

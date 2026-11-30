@@ -655,7 +655,7 @@ test("Album Status Key puts Dark Grey and Blue first in their own columns", () =
     .filter(entry => entry.className === "album-key-entry")
     .map(entry => entry.children[0].children[0].children.map(part => part.text).join(" "));
   assert.deepEqual(labels(dots), ["● Dark Grey", "● Red", "● Yellow", "● Purple", "● Orange", "● Green"]);
-  assert.deepEqual(labels(frames), ["Blue", "Green", "Orange / Purple", "Green / Purple", "Yellow", "Dark Grey"]);
+  assert.deepEqual(labels(frames), ["Blue", "Orange / Purple", "Green / Purple", "Green", "Yellow", "Dark Grey"]);
   assert.equal(frames.children[1].children[1].text, "Pending Artwork");
   assert.equal(frames.children[1].children[0].children[1].text, "1");
   assert.equal(dots.children[1].children[0].children[1].text, "1");
