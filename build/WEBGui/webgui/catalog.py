@@ -38,7 +38,11 @@ from splined_media_tags import first_artist_value
 from interaction.artist_search import discover_artist_images, discover_artist_profile
 from webgui.database import Database
 from webgui import imaging
-from webgui.comp_report_policy import artist_names_compatible, normalize_artist_name
+from webgui.comp_report_policy import (
+    artist_names_compatible,
+    comp_report_policy,
+    normalize_artist_name,
+)
 from webgui.media_state_policy import classify_media_state
 from webgui.coordination import (
     catalog_relative_album_path,
@@ -1459,13 +1463,33 @@ class Catalog:
                 parents[right_root] = left_root
 
         by_name: dict[str, int] = {}
+        by_selected_artist_name: dict[str, int] = {}
         ids_by_name: dict[str, set[str]] = {}
+        selected_artist_precedence = comp_report_policy()["artist_identity"][
+            "selected_artist_precedence"
+        ]
         for index, row in enumerate(rows):
             identity = normalized_artist_identity(row["artist_name"])
             if identity in by_name:
                 union(index, by_name[identity])
             else:
                 by_name[identity] = index
+            # A local owner and its COMP-compatible spelling are one visible
+            # selected-Artist presentation.  This is only an alias edge: the
+            # underlying Artist keys, MBIDs, Album ownership, and track credit
+            # remain independent.  In particular, ``Alan Parsons Project``
+            # must not become a second row beside ``The Alan Parsons Project``
+            # merely because a local tag carries a conflicting Artist MBID.
+            selected_identity = normalize_artist_name(row["artist_name"])
+            if (
+                selected_artist_precedence
+                and selected_identity
+                and not synthetic_album_artist(identity)
+            ):
+                if selected_identity in by_selected_artist_name:
+                    union(index, by_selected_artist_name[selected_identity])
+                else:
+                    by_selected_artist_name[selected_identity] = index
             keys = set(row.keys()) if hasattr(row, "keys") else set(row)
             mbid_field = (
                 "alias_musicbrainz_artistid"

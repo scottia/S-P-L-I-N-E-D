@@ -3068,12 +3068,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             ),
             recording_status="invalid",
         )
-        selected = compilation.release_candidate_from_discovery(
-            resolution.candidates[0]
-        )
-        validated = compilation.ReleaseResolution(
-            (selected,), "musicbrainz"
-        )
         candidate = self.runtime.temporary_cache / "selected-release.png"
         candidate.parent.mkdir(parents=True, exist_ok=True)
         Image.new("RGB", (640, 640), "orange").save(candidate)
@@ -3093,13 +3087,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             patch.object(
                 core,
                 "compilation_resolve_release_id",
-                return_value=validated,
+                side_effect=AssertionError(
+                    "selected MusicBrainz result must not require a second lookup"
+                ),
             ) as validate_release,
             patch("splined_scan._manual_remote_candidates", return_value=([], [])),
         ):
             job = self.queue.enqueue(
                 "comp",
                 {
+                    "artist_id": self.row["artist_key"],
                     "album_id": row["album_key"],
                     "track_keys": [track["track_key"]],
                 },
@@ -3134,20 +3131,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(item["result"]["installed"], 1)
         self.assertEqual(item["result"]["resolved"], 1)
         self.assertEqual(item["result"]["unresolved"], 0)
-        validate_release.assert_called_once()
-        validated_track = validate_release.call_args.args[3]
-        self.assertEqual(
-            validated_track.recording_mbid,
-            resolution.candidates[0].recording_mbid,
-        )
-        self.assertEqual(
-            validated_track.artist_mbid,
-            resolution.candidates[0].artist_mbids_key,
-        )
-        self.assertEqual(
-            validate_release.call_args.args[4],
-            resolution.candidates[0].release_mbid,
-        )
+        validate_release.assert_not_called()
         with closing(self.db.connect()) as db:
             recorded = db.execute(
                 "SELECT recording_mbid,artist_mbid,release_mbid,outcome "

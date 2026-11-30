@@ -1239,6 +1239,36 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             "mbid:correct",
         )
 
+    def test_selected_artist_alias_groups_leading_article_with_conflicting_mbids(self):
+        rows = [
+            {
+                "artist_key": "mbid:wrong-local-tag",
+                "artist_name": "Alan Parsons Project",
+                "musicbrainz_artistid": "a6b68de3-ba6d-4280-b08f-52fb4fa002af",
+                "primary_path": "/music/Alan Parsons Project",
+                "album_count": 1,
+            },
+            {
+                "artist_key": "mbid:canonical",
+                "artist_name": "The Alan Parsons Project",
+                "musicbrainz_artistid": "f98711e5-06f7-43ed-8239-da0f61a9c460",
+                "primary_path": "/music/The Alan Parsons Project",
+                "album_count": 2,
+            },
+        ]
+
+        groups = PreviewApp._artist_groups(rows)
+
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(
+            {row["artist_key"] for row in groups[0]},
+            {"mbid:wrong-local-tag", "mbid:canonical"},
+        )
+        self.assertEqual(
+            PreviewApp._canonical_artist_row(groups[0])["artist_key"],
+            "mbid:canonical",
+        )
+
     def test_same_name_artist_rows_with_distinct_mbids_and_paths_share_one_presentation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

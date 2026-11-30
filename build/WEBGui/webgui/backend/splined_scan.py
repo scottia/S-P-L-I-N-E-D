@@ -21,7 +21,11 @@ from PIL import Image
 import splined as core
 import splined_strict_source_policy as strict_policy
 from interaction.aispline import validated_enhanced_results
-from webgui.comp_report_policy import comp_report_policy, pinned_comp_report_batch
+from webgui.comp_report_policy import (
+    artist_names_compatible,
+    comp_report_policy,
+    pinned_comp_report_batch,
+)
 
 
 APP_NAME = core.APP_NAME
@@ -1483,6 +1487,7 @@ def run_manual_compilation_album(
     publish_verified_write: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
+    selected_artist_id: str = "",
 ) -> bool:
     """Resolve and approve embedded artwork independently for every track."""
     if not core.compilation_manual_album_eligible(tracks):
@@ -1567,11 +1572,25 @@ def run_manual_compilation_album(
         artist_ids = sorted(
             core.compilation_mbids(getattr(track, "artist_mbid", None))
         )
+        selected_artist_ids = sorted(core.compilation_mbids(selected_artist_id))
+        selected_artist_authority = (
+            selected_artist_ids[0]
+            if (
+                len(selected_artist_ids) == 1
+                and selected_artist_name
+                and comp_report_policy()["artist_identity"][
+                    "selected_artist_precedence"
+                ]
+                and artist_names_compatible(track.artist, selected_artist_name)
+            )
+            else ""
+        )
         recording_ids = sorted(
             core.compilation_mbids(getattr(track, "recording_mbid", None))
         )
         authority = {
-            "artist_id": artist_ids[0] if artist_ids else "",
+            "artist_id": selected_artist_authority
+            or (artist_ids[0] if artist_ids else ""),
             "release_id": "",
             "recording_id": recording_ids[0] if recording_ids else "",
         }
@@ -1889,6 +1908,46 @@ def run_manual_compilation_album(
                         release_id=discovered_item.release_mbid,
                     )
                     authority_edit_pending = True
+                    candidate_recording_ids = core.compilation_mbids(
+                        discovered_item.recording_mbid
+                    )
+                    candidate_release_ids = core.compilation_mbids(
+                        discovered_item.release_mbid
+                    )
+                    if (
+                        selected_artist_authority
+                        and selected_artist_authority in artist_ids
+                        and len(candidate_recording_ids) == 1
+                        and len(candidate_release_ids) == 1
+                        and persist_track_authority is not None
+                    ):
+                        # The operator selected an Official MusicBrainz result
+                        # already returned for the focused local Artist.  That
+                        # result supplies the validated Recording/Artist tuple;
+                        # requiring a second network lookup for the identical
+                        # release can leave a verified artwork write Blue when
+                        # MusicBrainz is transiently busy.  Retain these IDs in
+                        # this operation only and never save them to audio tags.
+                        persist_track_authority(
+                            track,
+                            authority["recording_id"],
+                            selected_artist_authority,
+                        )
+                        track.recording_mbid = authority["recording_id"]
+                        track.artist_mbid = selected_artist_authority
+                        authority["artist_id"] = selected_artist_authority
+                        authority_edit_pending = False
+                        authority_completion_validated = True
+                        core.emit_ui(
+                            "authority_saved",
+                            recording_mbid=authority["recording_id"],
+                            artist_mbids=selected_artist_authority,
+                            message=(
+                                "Validated the selected MusicBrainz result "
+                                "against the focused Artist; audio tags were "
+                                "not changed."
+                            ),
+                        )
                     friendly.update(
                         artist=discovered_item.recording_artist,
                         track=discovered_item.recording_title,

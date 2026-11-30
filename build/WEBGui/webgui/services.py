@@ -3853,11 +3853,19 @@ class Services:
             scoped = {track["key"] for track in group["tracks"]} if group else set()
             if any(key not in scoped for key in requested):
                 raise ValueError("Track is not in this Artist's COMP report")
+            selected_artist = self.catalog.artist(artist_id)
             normalized["artist_id"] = artist_id
-            normalized["artist_name"] = self.catalog.artist(artist_id)["name"]
+            normalized["artist_name"] = selected_artist["name"]
+            # Keep the focused catalog Artist's MBID in the session payload.
+            # The COMP runner may use it as selected-Artist authority, but no
+            # audio metadata is ever changed.
+            normalized["selected_artist_mbid"] = str(
+                selected_artist.get("mbid") or ""
+            ).strip()
         else:
             normalized.pop("artist_id", None)
             normalized.pop("artist_name", None)
+            normalized.pop("selected_artist_mbid", None)
         return normalized
 
     @serialized
@@ -3884,6 +3892,7 @@ class Services:
             "artist": row["artist_name"],
             "scope_artist_id": scope_artist_id,
             "scope_artist": payload.get("artist_name", ""),
+            "scope_artist_mbid": payload.get("selected_artist_mbid", ""),
         }
         requested = payload["track_keys"]
         records = self.indexed_tracks(row["album_key"], requested)
@@ -4024,6 +4033,7 @@ class Services:
                 publish_verified_write=publish_verified_track_write,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
+                selected_artist_id=str(payload.get("selected_artist_mbid", "")),
             )
         self.refresh_comp_track_baseline(row)
         result = asdict(summary)
