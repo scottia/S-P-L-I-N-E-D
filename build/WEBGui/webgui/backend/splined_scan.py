@@ -1889,6 +1889,28 @@ def run_manual_compilation_album(
                         release_id=discovered_item.release_mbid,
                     )
                     authority_edit_pending = True
+                    # An explicitly selected discovery row is the validated
+                    # Recording/Artist authority for this operation. Persist
+                    # that session/catalog decision before the selected-release
+                    # branch prepares artwork; that branch intentionally skips
+                    # the resolver block below, so deferring this step leaves a
+                    # verified artwork write pending instead of complete.
+                    if persist_track_authority is not None:
+                        persist_track_authority(
+                            track,
+                            authority["recording_id"],
+                            authority["artist_id"],
+                        )
+                        track.recording_mbid = authority["recording_id"]
+                        track.artist_mbid = authority["artist_id"]
+                        authority_edit_pending = False
+                        authority_completion_validated = True
+                        core.emit_ui(
+                            "authority_saved",
+                            recording_mbid=authority["recording_id"],
+                            artist_mbids=authority["artist_id"],
+                            message="Validated MusicBrainz identity for this selection; audio tags were not changed.",
+                        )
                     friendly.update(
                         artist=discovered_item.recording_artist,
                         track=discovered_item.recording_title,

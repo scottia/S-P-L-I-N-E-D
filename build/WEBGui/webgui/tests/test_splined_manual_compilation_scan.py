@@ -273,6 +273,149 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertEqual(prompts[2]["authority"]["recording_mbid"], corrected_recording)
         self.assertEqual(persisted, [(corrected_recording, corrected_artist)])
 
+    def test_selected_discovery_release_persists_authority_before_completion(self) -> None:
+        selected_artist = "33333333-3333-4333-8333-333333333333"
+        selected_recording = "44444444-4444-4444-8444-444444444444"
+        selected_release = "55555555-5555-4555-8555-555555555555"
+        track = SimpleNamespace(
+            path=Path("Don't Answer Me.mp3"),
+            artist="The Alan Parsons Project",
+            title="Don't Answer Me",
+            album="Jaar Radio Top 2000",
+            album_artist="Various Artists",
+            album_mbid=None,
+            compilation="1",
+            artist_mbid="",
+            recording_mbid="",
+        )
+        discovered = SimpleNamespace(
+            release_mbid=selected_release,
+            recording_mbid=selected_recording,
+            recording_artist=track.artist,
+            release_artist=track.artist,
+            recording_title=track.title,
+            release_title="Ammonia Avenue",
+            release_date="1984",
+            country="GB",
+            release_class="album",
+            release_group_mbid="66666666-6666-4666-8666-666666666666",
+            release_group_title="Ammonia Avenue",
+            artist_mbids_key=selected_artist,
+            class_rank=0,
+            score=94,
+            match_basis="same-artist-title",
+        )
+        identity = SimpleNamespace(
+            candidates=(discovered,),
+            error="The track has no MusicBrainz Recording ID.",
+            warnings=(),
+            identity_status="missing",
+            identity_message="Choose an Artist-restricted title result.",
+            recording_status="missing",
+            artist_status="valid",
+            friendly_artist=track.artist,
+            friendly_title=track.title,
+            focused_artist_mbid=selected_artist,
+            used_fuzzy_search=True,
+        )
+        artwork = b"verified-comp-artwork"
+        persisted = []
+        completion = []
+        verified = []
+        summary = SimpleNamespace(
+            unresolved=0,
+            installed=0,
+            read_only=0,
+            failed=0,
+            selected=0,
+            resolved=0,
+        )
+
+        def record_application(_config, _cfg, applied_track, **kwargs):
+            completion.append((applied_track, kwargs))
+            return bool(
+                kwargs["authority_validated"]
+                and applied_track.recording_mbid == selected_recording
+                and applied_track.artist_mbid == selected_artist
+            )
+
+        with (
+            mock.patch.object(scan.core, "compilation_manual_album_eligible", return_value=True, create=True),
+            mock.patch.object(scan.core, "compilation_manual_track_eligible", return_value=(True, ""), create=True),
+            mock.patch.object(scan.core, "compilation_mbids", side_effect=lambda value: {str(value).casefold()} if value else set(), create=True),
+            mock.patch.object(scan.core, "compilation_completed_track_paths", return_value=set(), create=True),
+            mock.patch.object(scan.core, "compilation_record_progress", create=True),
+            mock.patch.object(scan.core, "ui_cancelled", return_value=False),
+            mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
+            mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True),
+            mock.patch.object(scan.core, "compilation_local_artwork_rows", return_value=[], create=True),
+            mock.patch.object(
+                scan,
+                "_manual_choose_release",
+                return_value=(
+                    "selected-embed",
+                    discovered,
+                    {"webgui_artwork": {"image": "/api/image/selected"}},
+                ),
+            ),
+            mock.patch.object(scan.core, "compilation_release_candidate_from_discovery", return_value=discovered, create=True),
+            mock.patch.object(
+                scan.core,
+                "compilation_release_from_candidate",
+                return_value=scan.core.Release(
+                    selected_release,
+                    discovered.release_title,
+                    discovered.release_artist,
+                    discovered.release_group_mbid,
+                    discovered.release_group_title,
+                ),
+                create=True,
+            ),
+            mock.patch.object(scan.core, "compilation_replace_embedded", create=True) as replace_embedded,
+            mock.patch.object(scan.core, "compilation_record_application", side_effect=record_application, create=True),
+            mock.patch.object(scan.core, "emit_ui"),
+            mock.patch.object(scan.core, "debug_log"),
+        ):
+            continued = scan.run_manual_compilation_album(
+                SimpleNamespace(path=Path("Jaar Radio Top 2000")),
+                [track],
+                http=object(),
+                config_file=Path("config.toml"),
+                cfg={"mode": "write"},
+                sources=[],
+                cache=Path("cache"),
+                format_order=["jpeg"],
+                summary=summary,
+                api_queried=set(),
+                unresolved_items=[],
+                state={},
+                target_track_paths={str(track.path)},
+                prepare_selected_artwork=lambda _request: (
+                    artwork,
+                    {"width": 1200, "height": 1200},
+                    "jpeg",
+                ),
+                persist_track_authority=lambda selected_track, recording, artist: persisted.append(
+                    (selected_track, recording, artist)
+                ),
+                verify_embedded_artwork=lambda selected_track, body, info: verified.append(
+                    (selected_track, body, info)
+                ),
+                musicbrainz_results_first=True,
+                selected_artist_name=track.artist,
+            )
+
+        self.assertTrue(continued)
+        self.assertEqual(persisted, [(track, selected_recording, selected_artist)])
+        self.assertEqual(track.recording_mbid, selected_recording)
+        self.assertEqual(track.artist_mbid, selected_artist)
+        replace_embedded.assert_called_once_with(track.path, artwork, "jpeg", {"width": 1200, "height": 1200})
+        self.assertEqual(verified, [(track, artwork, {"width": 1200, "height": 1200})])
+        self.assertEqual(len(completion), 1)
+        self.assertTrue(completion[0][1]["authority_validated"])
+        self.assertEqual(summary.resolved, 1)
+        self.assertEqual(summary.unresolved, 0)
+
     def test_webgui_candidate_choice_retains_prepared_track_artwork_request(self) -> None:
         candidate = mock.Mock()
         payload = {
