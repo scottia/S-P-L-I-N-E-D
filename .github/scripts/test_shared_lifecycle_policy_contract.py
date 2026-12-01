@@ -94,7 +94,7 @@ class SharedLifecyclePolicyContractTests(unittest.TestCase):
     def test_enforcement_state_must_be_explicit_but_may_advance_with_evidence(self):
         # No false positive at this checkpoint. The acceptance validator must
         # NOT pin the runtime status to "not implemented" forever: a future
-        # reviewed loader/gate PR must be able to record verified activation.
+        # validated loader/gate PR must be able to record verified activation.
         enforcement = self.policy["enforcement_state"]
         for key in ("windows_runtime_loader", "webgui_runtime_loader",
                     "independent_json_protection_gate"):
@@ -104,7 +104,7 @@ class SharedLifecyclePolicyContractTests(unittest.TestCase):
         self.assertEqual(enforcement["automatic_sqlite_postgresql_sync"],
                          "not provided by JSON")
 
-    def test_native_consumers_and_independent_protection_are_source_bound(self):
+    def test_native_consumers_and_automated_protection_are_source_bound(self):
         windows = WINDOWS_LOADER.read_text(encoding="utf-8")
         windows_main = WINDOWS_MAIN.read_text(encoding="utf-8")
         webgui = WEBGUI_LOADER.read_text(encoding="utf-8")
