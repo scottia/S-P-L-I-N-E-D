@@ -3462,6 +3462,28 @@ test("canonical COMP transitions preserve the verified row when the report reope
   assert.equal(reopened.completed, true);
 });
 
+test("current COMP evidence invalidates a stale completed row only after a verified unresolved write", () => {
+  const state = {compTrackOverrides: new Map()};
+  const context = load(compSwapFunctions, {state});
+  const path = "comp/track.flac";
+  const track = {key: "track", coordination_path: path};
+  const event = {writer: "webgui", relative_track_path: path, event_id: "new-write", revision: 4, readable: true};
+  context.applyCompTrackStatus(track, {status: "green", width: 1200, height: 1200, side: 1200});
+  context.applyCompTrackStatus(track, {status: "blue"});
+  assert.equal(track.status, "green");
+
+  context.applyCompTrackStatus(track, {status: "blue", unresolved_write: true, coordination: event});
+  assert.equal(track.status, "blue");
+  assert.equal(track.completed, false);
+  assert.equal(context.retainVerifiedCompTrack({...track}).status, "blue");
+  assert.equal(context.verifiedCompReportOverride(track), null);
+
+  context.applyCompTrackStatus(track, {status: "green", coordination: {...event, event_id: "old-write", revision: 3}});
+  assert.equal(track.status, "blue");
+  context.applyCompTrackStatus(track, {status: "green", coordination: {...event, event_id: "completed-write", revision: 5}});
+  assert.equal(track.status, "green");
+});
+
 test("Artist Albums row reports shown, Completed, and in Process with status colors", () => {
   const children = [];
   const styles = {};

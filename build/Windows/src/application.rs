@@ -42,6 +42,7 @@ pub enum LibraryView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PostgresCompCompletion {
     Pending,
+    UnresolvedWrite,
     Recorded,
     RecordedSharedOnly,
 }

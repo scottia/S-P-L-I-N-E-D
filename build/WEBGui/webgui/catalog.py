@@ -45,6 +45,7 @@ from webgui.comp_report_policy import (
 )
 from webgui.media_state_policy import classify_media_state
 from webgui.coordination import (
+    canonical_track_identity,
     catalog_relative_album_path,
     normalized_coordination_relative,
     relative_album_path,
@@ -3904,14 +3905,16 @@ class Catalog:
         return list(groups.values())
 
     def comp_track_status(
-        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = ""
+        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
+        include_coordination: bool = False,
     ) -> dict[str, object]:
+        """Check one COMP thumbnail and its current presentation evidence."""
         states = {
             rule["condition"]: key
             for key, rule in comp_report_policy()["classification"]["track_rows"].items()
         }
-        """Check one COMP thumbnail lazily so a large Artist report opens quickly."""
-        with closing(self.connect()) as db:
+        read_coordination = include_coordination and isinstance(self.database, Database)
+        with closing(self._connect_artist_catalog() if read_coordination else self.connect()) as db:
             row = db.execute(
                 "SELECT albums.album_key,albums.path AS album_path,albums.path,"
                 "albums.musicbrainz_albumid,tracks.path AS track_path "
@@ -3930,10 +3933,28 @@ class Catalog:
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
                 "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
             ).fetchone() is not None
+            event = None
+            if read_coordination:
+                relative = relative_coordination_path(path, self.music)
+                event = db.execute(
+                    "SELECT writer,relative_track_path,event_id,revision,artwork_sha256,report_swap_event_id "
+                    "FROM comp_track_write_coordination WHERE track_identity=?",
+                    (canonical_track_identity(album_id, relative),),
+                ).fetchone()
+        artwork = embedded_track_artwork_bytes(path, strict=True) if recorded or event else None
+        verified_event = {}
+        if event and artwork and hashlib.sha256(artwork).hexdigest() == event["artwork_sha256"]:
+            verified_event["coordination"] = {
+                key: event[key] for key in (
+                    "writer", "relative_track_path", "event_id", "revision", "report_swap_event_id",
+                )
+            }
+            verified_event["coordination"]["readable"] = True
         if not recorded:
+            if verified_event.get("coordination", {}).get("writer") == "webgui":
+                verified_event["unresolved_write"] = True
             return {"status": states["pending_artwork"], "repairable": False, "width": 0, "height": 0,
-                    "side": self.comp_thumbnail_side}
-        artwork = embedded_track_artwork_bytes(path, strict=True)
+                    "side": self.comp_thumbnail_side, **verified_event}
         if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
             return {"status": "checking", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
@@ -3950,7 +3971,7 @@ class Catalog:
         return {"status": states[condition],
                 "repairable": width != self.comp_thumbnail_side or height != self.comp_thumbnail_side,
                 "width": width, "height": height, "side": self.comp_thumbnail_side,
-                "thumbnail": self.fallback_thumbnail_url(album_id, track_key)}
+                "thumbnail": self.fallback_thumbnail_url(album_id, track_key), **verified_event}
 
     def repair_comp_track(
         self,

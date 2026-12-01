@@ -1209,7 +1209,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.get("/api/fallback/track-status")
     def track_status(id: str, key: str):
-        return context.require().catalog.comp_track_status(id, key)
+        return context.require().catalog.comp_track_status(id, key, include_coordination=True)
 
     @app.get("/api/fallback/thumbnail")
     def fallback_thumbnail(id: str, key: str):

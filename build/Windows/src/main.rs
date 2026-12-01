@@ -4314,19 +4314,23 @@ fn refresh_comp_report_authority(
         let pool = connect_pool(&url).await?;
         let albums = read_coordinated_catalog_albums(&pool, &album_keys, &paths).await?;
         let remote_keys = albums.iter().map(|album| album.key.clone()).collect::<Vec<_>>();
+        let mut snapshot = pool.begin().await.map_err(|error| error.to_string())?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *snapshot).await.map_err(|error| error.to_string())?;
         let ledger = sqlx::query_as::<_, (String, String, String, Option<String>)>(
             "SELECT albums.album_key, albums.path, tracks.path, art.artwork_sha256 \
              FROM albums JOIN tracks ON tracks.album_key=albums.album_key \
              LEFT JOIN compilation_track_artwork art ON tracks.path=art.track_path \
                  AND art.outcome IN ('embedded-existing','embedded-replaced') \
              WHERE albums.album_key=ANY($1)",
-        ).bind(&remote_keys).fetch_all(&pool).await.map_err(|error| error.to_string())?;
+        ).bind(&remote_keys).fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
         let events = sqlx::query_as::<_, (String, String, String, String, String, i64, bool)>(
             "SELECT lower(album_key), relative_track_path, writer, event_id, artwork_sha256, revision, \
                     coalesce(to_jsonb(coord)->>'report_swap_event_id'=event_id,false) \
-             FROM comp_track_write_coordination coord WHERE lower(album_key)=ANY($1)",
+             FROM comp_track_write_coordination coord WHERE lower(album_key)=ANY($1) \
+             ORDER BY revision",
         ).bind(remote_keys.iter().map(|key| key.to_lowercase()).collect::<Vec<_>>())
-            .fetch_all(&pool).await.unwrap_or_default();
+            .fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
         Ok::<_, String>((albums, ledger, events))
     }).await });
     let Ok(Ok((albums, ledger, events))) = authority else {
@@ -4361,10 +4365,21 @@ fn refresh_comp_report_authority(
         let Some(in_album) = normalized_track_coordination_path(&album_path, &path) else { continue; };
         let Some([digest]) = digests.get(&(album.key.clone(), in_album)).map(Vec::as_slice) else { continue; };
         let key = path.to_ascii_lowercase();
+        let event = normalized_track_coordination_path(&root, &path)
+            .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)));
         let Some(digest) = digest else {
+            // Missing ledger evidence can be transient. Only an exact verified
+            // WebGUI write can supersede an earlier displayed completion.
+            let unresolved = event.filter(|event| event.writer == "webgui" && !event.artwork_sha256.is_empty())
+                .filter(|event| embedded_front_sha256s(&track.path).is_ok_and(|hashes| {
+                    hashes.iter().any(|hash| hash.eq_ignore_ascii_case(&event.artwork_sha256))
+                }));
             let Ok(mut app) = state.lock() else { return; };
             if app.library.selection_epoch != selection_epoch { return; }
-            if let std::collections::hash_map::Entry::Vacant(entry) =
+            if let Some(event) = unresolved.filter(|event| app.comp_track_report_events.get(&key)
+                .is_none_or(|prior| prior.revision <= event.revision)) {
+                apply_unresolved_shared_comp_write(&mut app, &track.album_key, &key, event);
+            } else if let std::collections::hash_map::Entry::Vacant(entry) =
                 app.comp_track_postgres_completion.entry(key)
             {
                 entry.insert(PostgresCompCompletion::Pending);
@@ -4377,14 +4392,16 @@ fn refresh_comp_report_authority(
         // Catalog completion and current thumbnail dimensions are the same
         // evidence WebGUI uses. The digest separately certifies who wrote it.
         let _ = cached_embedded_front_metadata(&track.path);
-        let event = normalized_track_coordination_path(&root, &path)
-            .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)));
         let opposing = event
             .filter(|event| !digest.is_empty() && event.artwork_sha256.eq_ignore_ascii_case(digest))
             .filter(|_| embedded_front_sha256s(&track.path)
                 .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest))));
         let Ok(mut app) = state.lock() else { return; };
         if app.library.selection_epoch != selection_epoch { return; }
+        if event.is_some_and(|event| app.comp_track_report_events.get(&key)
+            .is_some_and(|prior| prior.revision > event.revision)) {
+            continue;
+        }
         if let Some(snapshot) = app.library.albums.iter_mut()
             .map(|album| &mut album.snapshot)
             .find(|album| album.album_key.eq_ignore_ascii_case(&track.album_key))
@@ -4398,14 +4415,14 @@ fn refresh_comp_report_authority(
                 snapshot.compilation_completed_tracks = snapshot.compilation_tracks.iter()
                     .filter(|track| track.embedded_artwork_recorded).count() as i64;
             }
-            let completion = if was_recorded || event.is_some() {
+            let completion = if was_recorded || opposing.is_some() {
                 PostgresCompCompletion::Recorded
             } else {
                 PostgresCompCompletion::RecordedSharedOnly
             };
             app.comp_track_postgres_completion.entry(key.clone())
                 .and_modify(|prior| {
-                    if *prior == PostgresCompCompletion::Pending || event.is_some() {
+                    if matches!(prior, PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite) || opposing.is_some() {
                         *prior = completion;
                     }
                 })
@@ -4429,6 +4446,23 @@ fn refresh_comp_report_authority(
             "comp-postgres-status tracks={} matched_albums_by_track={matched} recorded={recorded} pending={pending} overrides={overrides}",
             tracks.len()
         ));
+    }
+}
+
+fn apply_unresolved_shared_comp_write(app: &mut ApplicationState, album_key: &str, path: &str, event: &TrackWriteState) {
+    let previous = app.comp_track_postgres_completion.insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
+    app.comp_track_report_events.insert(path.into(), event.clone());
+    app.comp_track_override_events.remove(path);
+    app.comp_track_override_writers.remove(path);
+    if let Some(album) = app.library.albums.iter_mut().find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
+        && let Some(track) = album.snapshot.compilation_tracks.iter_mut().find(|track| track.path.eq_ignore_ascii_case(path))
+    {
+        track.embedded_artwork_recorded = false;
+        album.snapshot.compilation_completed_tracks = album.snapshot.compilation_tracks.iter()
+            .filter(|track| track.embedded_artwork_recorded).count() as i64;
+    }
+    if previous != Some(PostgresCompCompletion::UnresolvedWrite) {
+        bump_artist_classification_evidence_revision();
     }
 }
 
@@ -4483,7 +4517,9 @@ fn apply_track_coordination_states(
                 .comp_track_override_writers
                 .get(&path_key)
                 .is_some_and(|writer| writer.eq_ignore_ascii_case(state.presentation_writer()));
-        if previous.get(relative) == Some(state) && projection_is_current {
+        let unresolved = app.comp_track_postgres_completion.get(&path_key)
+            == Some(&PostgresCompCompletion::UnresolvedWrite);
+        if previous.get(relative) == Some(state) && (projection_is_current || unresolved) {
             continue;
         }
         if previous.get(relative).is_some_and(|prior| prior.event_id == state.event_id)
@@ -4565,9 +4601,11 @@ fn apply_track_coordination_states(
     for (relative, track) in &accepted {
         if let Some([(_, _, path)]) = resolved.get(relative).map(Vec::as_slice) {
             let path = path.to_ascii_lowercase();
-            writers.insert(path.clone(), track.presentation_writer().into());
-            if track.presentation_writer() == "webgui" {
-                events.insert(path.clone(), track.event_id.clone());
+            if app.comp_track_postgres_completion.get(&path) != Some(&PostgresCompCompletion::UnresolvedWrite) {
+                writers.insert(path.clone(), track.presentation_writer().into());
+                if track.presentation_writer() == "webgui" {
+                    events.insert(path.clone(), track.event_id.clone());
+                }
             }
             report_events.insert(path, track.clone());
         }
@@ -6267,7 +6305,9 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
                 if let Some(completion) = replacement.comp_track_postgres_completion
                     .get_mut(&track.path.to_ascii_lowercase())
                 {
-                    if track.embedded_artwork_recorded {
+                    if *completion == PostgresCompCompletion::UnresolvedWrite {
+                        track.embedded_artwork_recorded = false;
+                    } else if track.embedded_artwork_recorded && *completion == PostgresCompCompletion::Pending {
                         *completion = PostgresCompCompletion::Recorded;
                     } else {
                         track.embedded_artwork_recorded = *completion != PostgresCompCompletion::Pending;
@@ -25488,6 +25528,9 @@ fn comp_track_name_color(classification: &str) -> Color {
 }
 
 fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bool {
+    if app.comp_track_postgres_completion.get(&path.to_ascii_lowercase()) == Some(&PostgresCompCompletion::UnresolvedWrite) {
+        return false;
+    }
     let row = UiCompilationReportRow {
         path: path.into(),
         status: "Green".into(),
@@ -25809,12 +25852,16 @@ fn comp_report_thumbnail_error(path: &Path) -> bool {
 
 fn comp_track_pending_artwork(app: &ApplicationState, path: &Path) -> bool {
     !app.config.scan.postgres_coordination
-        || app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()) == Some(&PostgresCompCompletion::Pending)
+        || matches!(app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()),
+            Some(PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite))
 }
 
 fn presented_comp_track_status(
     app: &ApplicationState, path: &Path, completed: bool, checking: bool, side: u32,
 ) -> &'static str {
+    if app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()) == Some(&PostgresCompCompletion::UnresolvedWrite) {
+        return "Blue";
+    }
     let status = compilation_report_track_status(path, completed, checking, side);
     if status == "Blue" && !comp_track_pending_artwork(app, path) {
         return "Checking";
@@ -30968,6 +31015,24 @@ mod tests {
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Checking");
         app.comp_track_postgres_completion.insert(path.to_string_lossy().to_ascii_lowercase(), super::PostgresCompCompletion::Pending);
         assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
+    }
+
+    #[test]
+    fn unresolved_shared_comp_write_cannot_reuse_prior_green_or_swap() {
+        let mut app = ApplicationState::new(Config::default(), super::empty_snapshot(&Config::default())).unwrap();
+        app.config.scan.postgres_coordination = true;
+        let path = r"n:\music\fallback\recently changed.flac";
+        let event = TrackWriteState {
+            album_key: "fallback".into(), relative_track_path: "fallback/recently changed.flac".into(),
+            writer: "webgui".into(), event_id: "verified-new-write".into(),
+            artwork_sha256: "digest".into(), revision: 2, report_swapped: true,
+        };
+        app.comp_track_postgres_completion.insert(path.into(), super::PostgresCompCompletion::Recorded);
+        app.comp_track_override_writers.insert(path.into(), "webgui".into());
+        super::apply_unresolved_shared_comp_write(&mut app, "fallback", path, &event);
+        assert_eq!(super::presented_comp_track_status(&app, std::path::Path::new(path), true, false, 1200), "Blue");
+        assert!(!super::comp_track_is_presented_as_override(&app, path));
+        assert_eq!(app.comp_track_report_events[path], event);
     }
 
     #[test]

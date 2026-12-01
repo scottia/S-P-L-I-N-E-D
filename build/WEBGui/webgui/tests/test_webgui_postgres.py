@@ -2978,12 +2978,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (str(target),),
                 ).fetchone()
             )
-        self.assertEqual(
-            self.services.catalog.comp_track_status(
-                row["album_key"], track["track_key"]
-            )["status"],
-            "blue",
+        status = self.services.catalog.comp_track_status(
+            row["album_key"], track["track_key"], include_coordination=True,
         )
+        self.assertEqual(status["status"], "blue")
+        self.assertTrue(status["unresolved_write"])
+        event = status["coordination"]
+        self.assertEqual(event["writer"], "webgui")
+        self.assertTrue(event["readable"])
+        with self.assertRaisesRegex(ValueError, "Only verified full-size COMP thumbnails"):
+            self.services.save_comp_report_swaps([{
+                "album_id": row["album_key"], "track_key": track["track_key"],
+                "event_id": event["event_id"], "revision": event["revision"],
+            }])
         self.assertNotIn("musicbrainz_trackid", FLAC(target))
         self.assertEqual(
             FLAC(target)["musicbrainz_artistid"],

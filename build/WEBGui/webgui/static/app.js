@@ -706,16 +706,31 @@ function applyCompTrackStatus(track, result) {
   const current = normalizedCompTrackStatus(track);
   const revised = normalizedCompTrackStatus(result);
   const stable = activeCompClassification().preserve_on_pending || [];
+  const path = normalizedCoordinationPath(track.coordination_path);
+  const key = `${track.key}\u0000${path}`;
+  const {coordination, unresolved_write: unresolved, ...classification} = result;
+  const verified = path && coordination?.event_id && coordination.readable === true
+    && normalizedCoordinationPath(coordination.relative_track_path) === path;
+  if (verified) {
+    const prior = state.compTrackOverrides.get(path);
+    if (Number(prior?.revision || 0) > Number(coordination.revision || 0)) return;
+    state.compTrackOverrides.set(path, {...prior, ...coordination});
+  }
+  if (verified && unresolved && revised === "blue") {
+    state.verifiedCompTracks.delete(key);
+    Object.assign(track, classification, {completed: false, thumbnail: null});
+    delete track.checkError;
+    return;
+  }
   if (stable.includes(current) && !stable.includes(revised)) {
     if (result.checkError) track.checkError = result.checkError;
     return;
   }
-  Object.assign(track, result);
+  Object.assign(track, classification);
   if (stable.includes(revised)) {
     track.completed = true;
     delete track.checkError;
-    const key = normalizedCoordinationPath(track.coordination_path);
-    if (key) state.verifiedCompTracks.set(`${track.key}\u0000${key}`, {...result, completed: true});
+    if (path) state.verifiedCompTracks.set(key, {...classification, completed: true});
   }
 }
 function retainVerifiedCompTrack(track) {
@@ -1332,6 +1347,13 @@ function saveCompReportSwap() {
       swap.changes = null;
       try { localStorage.setItem(swap.storageKey, JSON.stringify([...swap.saved])); }
       catch { /* The shared transfer is already committed. */ }
+    }).catch(async error => {
+      if (error.httpStatus === 400) {
+        swap.pending = null;
+        swap.changes = null;
+        await refreshVisibleCompTrackStatuses(tracks.map(track => ({albumId: track.album_id, trackKey: track.track_key})));
+      }
+      throw error;
     });
   }
   localStorage.setItem(swap.storageKey, JSON.stringify([...swap.pending]));
