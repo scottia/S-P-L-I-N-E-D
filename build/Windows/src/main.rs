@@ -1166,7 +1166,11 @@ impl Model for LibraryUiModel {
         // decoding here multiply across every delegate and can block input on
         // a network library. `library-thumbnail-needed` owns bounded hydration
         // and republishes the row after `preload_scaled_image` fills the cache.
-        let artwork = cached_library_thumbnail(&row.artwork_path, self.preview_size);
+        let artwork = cached_library_thumbnail(
+            &row.artwork_path,
+            self.preview_size,
+            row.kind != "artist",
+        );
         let icon = match row.kind.as_str() {
             "artist" => "◉",
             "folder" => "▰",
@@ -27014,14 +27018,16 @@ fn grayscale_rgba(pixels: &mut [u8]) {
 }
 
 fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) -> slint::Image {
-    if !grayscale {
-        return load_scaled_image(path, maximum_dimension);
-    }
     if path.trim().is_empty() {
         return slint::Image::default();
     }
     let maximum_dimension = maximum_dimension.max(1);
-    let cache_key = format!("{path}\u{1f}{maximum_dimension}\u{1f}grayscale");
+    let source_key = format!("{path}\u{1f}{maximum_dimension}");
+    let cache_key = if grayscale {
+        format!("{source_key}\u{1f}round-grayscale")
+    } else {
+        format!("{source_key}\u{1f}round")
+    };
     let Ok(metadata) = std::fs::metadata(path) else {
         IMAGE_CACHE.with(|cache| cache.borrow_mut().remove(&cache_key));
         return slint::Image::default();
@@ -27036,17 +27042,15 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
     }) {
         return image;
     }
-    let Some(decoded) = decode_scaled_pixels(path, Some(maximum_dimension)) else {
+    let decoded = raw_image_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&source_key).filter(|entry| entry.identity == identity).cloned())
+        .or_else(|| decode_scaled_pixels(path, Some(maximum_dimension)));
+    let Some(decoded) = decoded else {
         return slint::Image::default();
     };
-    let mut pixels = decoded.pixels.as_ref().to_vec();
-    grayscale_rgba(&mut pixels);
-    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        &pixels,
-        decoded.width,
-        decoded.height,
-    );
-    let image = slint::Image::from_rgba8(buffer);
+    let image = circular_album_thumbnail(&decoded, grayscale);
     cache_slint_image(
         cache_key,
         maximum_dimension,
@@ -27056,6 +27060,31 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
         },
     );
     image
+}
+
+// The Windows software renderer clips child images to a rectangular region
+// even when the Slint container has a border radius. Mask only presentation
+// pixels, after the same centered cover crop the thumbnail frame uses.
+fn circular_album_thumbnail(source: &CachedPixels, grayscale: bool) -> slint::Image {
+    let side = source.width.min(source.height);
+    let left = (source.width - side) / 2;
+    let top = (source.height - side) / 2;
+    let center = (side as f32 - 1.0) / 2.0;
+    let edge = side as f32 / 2.0 + 0.5;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let offset = (((top + y) * source.width + left + x) * 4) as usize;
+            let [r, g, b, alpha] = source.pixels[offset..offset + 4].try_into().unwrap();
+            let distance = (x as f32 - center).hypot(y as f32 - center);
+            let coverage = (edge - distance).clamp(0.0, 1.0);
+            pixels.extend_from_slice(&[r, g, b, (f32::from(alpha) * coverage).round() as u8]);
+        }
+    }
+    if grayscale {
+        grayscale_rgba(&mut pixels);
+    }
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&pixels, side, side))
 }
 
 fn load_cached_preview_image(path: &str, fallback_path: &str) -> slint::Image {
@@ -27148,12 +27177,17 @@ fn cached_scaled_image(path: &str, maximum_dimension: u32) -> Option<slint::Imag
 /// Return a library-row thumbnail from process memory without touching its
 /// backing file. File identity is established by the explicit thumbnail
 /// hydration/invalidation path before publication, never by Slint row access.
-fn cached_library_thumbnail(path: &str, maximum_dimension: u32) -> slint::Image {
+fn cached_library_thumbnail(path: &str, maximum_dimension: u32, round_album: bool) -> slint::Image {
     if path.trim().is_empty() {
         return slint::Image::default();
     }
     let maximum_dimension = maximum_dimension.max(1);
-    let cache_key = format!("{path}\u{1f}{maximum_dimension}");
+    let source_key = format!("{path}\u{1f}{maximum_dimension}");
+    let cache_key = if round_album {
+        format!("{source_key}\u{1f}round")
+    } else {
+        source_key.clone()
+    };
     if let Some(image) = IMAGE_CACHE.with(|cache| {
         cache
             .borrow()
@@ -27166,16 +27200,19 @@ fn cached_library_thumbnail(path: &str, maximum_dimension: u32) -> slint::Image 
     let Some(cached_pixels) = raw_image_cache()
         .lock()
         .ok()
-        .and_then(|cache| cache.get(&cache_key).cloned())
+        .and_then(|cache| cache.get(&source_key).cloned())
     else {
         return slint::Image::default();
     };
-    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        cached_pixels.pixels.as_ref(),
-        cached_pixels.width,
-        cached_pixels.height,
-    );
-    let image = slint::Image::from_rgba8(buffer);
+    let image = if round_album {
+        circular_album_thumbnail(&cached_pixels, false)
+    } else {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            cached_pixels.pixels.as_ref(),
+            cached_pixels.width,
+            cached_pixels.height,
+        ))
+    };
     cache_slint_image(
         cache_key,
         maximum_dimension,
@@ -28346,6 +28383,37 @@ mod tests {
         let mut artist_album = json!({"action": "use"});
         add_embedded_thumbnail_decision(&app, &mut artist_album);
         assert!(artist_album.get("use_upscaled_preview").is_none());
+    }
+
+    #[test]
+    fn album_thumbnail_cards_and_library_rows_use_round_presentation_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cover.png");
+        let mut source = image::RgbaImage::from_pixel(32, 24, image::Rgba([210, 30, 80, 255]));
+        source.put_pixel(16, 12, image::Rgba([80, 150, 220, 255]));
+        source.save(&path).unwrap();
+        let path_str = path.to_str().unwrap();
+        let card = super::load_album_card_image(path_str, 24, false);
+        let overridden = super::load_album_card_image(path_str, 24, true);
+        super::preload_scaled_image(path_str, 64);
+        std::fs::remove_file(&path).unwrap();
+        let row = super::cached_library_thumbnail(path_str, 64, true);
+        let square = super::cached_library_thumbnail(path_str, 64, false);
+        for image in [card, overridden.clone(), row] {
+            let pixels = image.to_rgba8().unwrap();
+            assert_eq!(pixels.width(), pixels.height());
+            assert_eq!(pixels.as_slice().first().unwrap().a, 0);
+            assert_eq!(pixels.as_slice().last().unwrap().a, 0);
+            let center = (pixels.width() / 2 * (pixels.height() + 1)) as usize;
+            assert_eq!(pixels.as_slice()[center].a, 255);
+        }
+        let gray = overridden.to_rgba8().unwrap();
+        let gray_pixel = gray.as_slice()[(gray.width() / 2 * (gray.height() + 1)) as usize];
+        assert_eq!(gray_pixel.r, gray_pixel.g);
+        assert_eq!(gray_pixel.g, gray_pixel.b);
+        let square = square.to_rgba8().unwrap();
+        assert_eq!((square.width(), square.height()), (32, 24));
+        assert_eq!(square.as_slice().first().unwrap().a, 255);
     }
 
     #[test]
