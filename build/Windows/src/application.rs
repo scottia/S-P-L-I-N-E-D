@@ -368,7 +368,6 @@ pub struct LibraryState {
     /// Artist Complete filtering consumes this evidence instead of deriving a
     /// second aggregate from raw Album states.
     pub artist_classification_statuses: HashMap<String, String>,
-    pub album_classification_statuses: RefCell<HashMap<(String, String), String>>,
     pub artist_classification_index: ArtistClassificationIndex,
     pub artist_art_presence: HashMap<String, bool>,
     /// Read-only Artist appearances derived from complete per-track credits on
@@ -494,7 +493,6 @@ impl LibraryState {
             album_artwork_paths,
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
-            album_classification_statuses: RefCell::new(HashMap::new()),
             artist_classification_index: ArtistClassificationIndex::default(),
             artist_art_presence: HashMap::new(),
             artist_appearance_album_keys: BTreeMap::new(),
@@ -591,7 +589,6 @@ impl LibraryState {
             album_artwork_paths: HashMap::new(),
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
-            album_classification_statuses: RefCell::new(HashMap::new()),
             artist_classification_index: ArtistClassificationIndex::default(),
             artist_art_presence: HashMap::new(),
             artist_appearance_album_keys: BTreeMap::new(),
@@ -3540,8 +3537,6 @@ impl LibraryState {
             refreshed.artist_classification_index = index;
             refreshed.artist_classification_statuses =
                 std::mem::take(&mut self.artist_classification_statuses);
-            refreshed.album_classification_statuses =
-                std::mem::take(&mut self.album_classification_statuses);
         }
         *self = refreshed;
         Ok(())

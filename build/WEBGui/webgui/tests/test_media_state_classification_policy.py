@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 
 from webgui.media_state_policy import (
-    DEFAULT_RED_STATUS,
     POLICY_FILENAME,
     classify_media_state,
     database_monitor_presentation,
@@ -94,14 +93,13 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
 
 
     def test_policy_supports_standalone_and_optional_cross_client_evidence(self) -> None:
-        default = DEFAULT_RED_STATUS if "unprocessed" in media_state_policy()["ui_status_colors"] else ""
-        self.assertEqual(classify_media_state("artist", set())["ui_status_key"], default)
+        self.assertEqual(classify_media_state("artist", set())["ui_status_key"], "")
         self.assertEqual(
             classify_media_state("album", {"processed"})["ui_status_key"], "processed"
         )
         self.assertEqual(
             classify_media_state("artist", {"opposing_override"})["ui_status_key"],
-            default,
+            "",
         )
         self.assertEqual(
             classify_media_state("album", {"opposing_override"})["ui_status_key"],
@@ -111,41 +109,11 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
     def test_names_never_fall_back_to_white(self) -> None:
         policy = media_state_policy()
         self.assertEqual(policy["policy_id"], "splined-media-state-v2")
-        color = policy["ui_status_colors"].get("unprocessed", "")
-        self.assertIn(color, ("", "red"))
-        self.assertEqual(classify_media_state("artist", set())["color_name"], color)
-        self.assertEqual(classify_media_state("album", set())["color_name"], color)
+        self.assertNotIn("unprocessed", policy["ui_status_colors"])
+        self.assertEqual(classify_media_state("artist", set())["color_name"], "")
+        self.assertEqual(classify_media_state("album", set())["color_name"], "")
         self.assertIn("white", policy["artist"]["forbidden_name_colors"])
         self.assertIn("white", policy["album"]["forbidden_name_colors"])
-
-    def test_staged_default_red_policy_executes_each_rank_without_default_dots(self) -> None:
-        fixture = json.loads(json.dumps(media_state_policy()))
-        if DEFAULT_RED_STATUS not in fixture["ui_status_colors"]:
-            fixture["ui_status_colors"].update(unprocessed="red", defaultRed="red")
-            for scope, key in (("artist", "ranked_states"), ("album", "ranked_name_states")):
-                fixture[scope][key].append({
-                    "condition": "default", "key": "default", "ui_status_key": DEFAULT_RED_STATUS,
-                    "color": "red", "label": "Default Red",
-                })
-        validated = validate_media_state_policy(fixture)
-        with patch("webgui.media_state_policy.media_state_policy", return_value=validated):
-            for scope, ranks in (
-                ("artist", ("albums_remaining", "missing_artist_art", "embedding_issues",
-                            "all_albums_complete_or_overridden")),
-                ("album", ("opposing_override", "incomplete_tracks", "missing_art",
-                           "embedding_issues", "processed", "tracks_complete")),
-            ):
-                for i, condition in enumerate(ranks):
-                    result = classify_media_state(scope, ranks[i:])
-                    self.assertEqual(result, classify_media_state(scope, [condition]))
-                    self.assertNotEqual(result["key"], "default")
-                default = classify_media_state(scope, ["unprocessed", "animated_webp"])
-                self.assertEqual(default["ui_status_key"], DEFAULT_RED_STATUS)
-                self.assertEqual(default["color_name"], "red")
-        self.assertNotIn("default", [dot["condition"] for dot in validated["album"]["status_dots"]])
-        del fixture["album"]["ranked_name_states"][-1]
-        with self.assertRaisesRegex(ValueError, "ranking"):
-            validate_media_state_policy(fixture)
 
     def test_saved_policy_rank_and_dot_order_cannot_silently_drift(self) -> None:
         canonical = media_state_policy()

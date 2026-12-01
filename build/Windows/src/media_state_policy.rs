@@ -18,7 +18,6 @@ pub const POLICY_ENV: &str = "SPLINED_MEDIA_STATE_POLICY";
 pub const POLICY_FILENAME: &str = "media-state-classification.json";
 const CURRENT_POLICY_ID: &str = "splined-media-state-v2";
 const LEGACY_POLICY_ID: &str = "splined-media-state-v1";
-pub const DEFAULT_RED_STATUS: &str = "defaultRed";
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct MediaStatePolicy {
@@ -398,7 +397,7 @@ fn classify(
     let evidence = conditions.iter().copied().collect::<HashSet<_>>();
     let Some(rule) = rules
         .iter()
-        .find(|rule| rule.condition == "default" || evidence.contains(rule.condition.as_str()))
+        .find(|rule| evidence.contains(rule.condition.as_str()))
     else {
         return MediaStateClassification::default();
     };
@@ -469,34 +468,10 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         raw.as_object_mut().unwrap().remove("override_presentation");
         if let Some(statuses) = raw["ui_status_colors"].as_object_mut() {
             statuses.remove("unprocessed");
-            statuses.remove(DEFAULT_RED_STATUS);
-            if let Some(defaults) = seed["ui_status_colors"].as_object() {
-                for key in ["unprocessed", DEFAULT_RED_STATUS] {
-                    if let Some(color) = defaults.get(key) {
-                        statuses.insert(key.to_string(), color.clone());
-                    }
-                }
-            }
         }
     }
     if raw.get("override_presentation").is_some() {
         return Err("Album frame policy belongs in album.card_frames".to_string());
-    }
-    let name_defaults = has_name_default_fields(&raw);
-    if !name_defaults && has_name_default_fields(&seed) {
-        for (scope, key) in [("artist", "ranked_states"), ("album", "ranked_name_states")] {
-            if let (Some(rules), Some(default)) = (
-                raw[scope][key].as_array_mut(),
-                seed[scope][key].as_array().and_then(|rules| rules.last()),
-            ) {
-                rules.push(default.clone());
-            }
-        }
-        if let Some(statuses) = raw["ui_status_colors"].as_object_mut() {
-            for key in ["unprocessed", DEFAULT_RED_STATUS] {
-                statuses.insert(key.to_string(), seed["ui_status_colors"][key].clone());
-            }
-        }
     }
     let value: MediaStatePolicy = serde_json::from_value(raw)
         .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
@@ -510,10 +485,9 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         return Err("media-state policy requires Artist and Album rules".to_string());
     }
     validate_colors(&value.colors)?;
-    if value.policy_id != CURRENT_POLICY_ID {
-        return Err("media-state policy identity is invalid".to_string());
+    if value.policy_id != CURRENT_POLICY_ID || value.ui_status_colors.contains_key("unprocessed") {
+        return Err("media-state policy identity or inventory-only status is invalid".to_string());
     }
-    let name_defaults = name_defaults || has_name_default_fields(&seed);
     for required in ["white", "dark_grey", "orange", "gold", "blue"] {
         if !value
             .artist
@@ -632,7 +606,7 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         ("embedding_issues", "purple"),
         ("all_albums_complete_or_overridden", "green"),
     ];
-    if value.artist.ranked_states.len() != artist_order.len() + usize::from(name_defaults)
+    if value.artist.ranked_states.len() != artist_order.len()
         || value
             .artist
             .ranked_states
@@ -650,7 +624,7 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         ("processed", "orange"),
         ("tracks_complete", "green"),
     ];
-    if value.album.ranked_name_states.len() != album_order.len() + usize::from(name_defaults)
+    if value.album.ranked_name_states.len() != album_order.len()
         || value
             .album
             .ranked_name_states
@@ -659,33 +633,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             .any(|(rule, (condition, color))| rule.condition != condition || rule.color != color)
     {
         return Err("Album name-color ranking differs from owner policy".to_string());
-    }
-    if name_defaults {
-        for rules in [&value.artist.ranked_states, &value.album.ranked_name_states] {
-            let rule = rules.last().expect("validated NAME rule count");
-            if rule.condition != "default" || rule.key != "default"
-                || rule.ui_status_key != DEFAULT_RED_STATUS || rule.color != "red"
-            {
-                return Err("NAME rankings require a final Default Red rule".to_string());
-            }
-        }
-        for (scope, path, rules) in [
-            ("artist", "ranked_states", &value.artist.ranked_states),
-            ("album", "ranked_name_states", &value.album.ranked_name_states),
-        ] {
-            let packaged = seed[scope][path].as_array().ok_or("invalid packaged NAME rankings")?;
-            if rules.iter().zip(packaged).any(|(rule, expected)| {
-                expected["ui_status_key"].as_str() != Some(rule.ui_status_key.as_str())
-                    || value.ui_status_colors.get(&rule.ui_status_key) != Some(&rule.color)
-            }) {
-                return Err("NAME status keys must use the canonical palette mappings".to_string());
-            }
-        }
-        if ["unprocessed", DEFAULT_RED_STATUS].into_iter()
-            .any(|key| value.ui_status_colors.get(key).map(String::as_str) != Some("red"))
-        {
-            return Err("Default Red and Unprocessed palette entries must be red".to_string());
-        }
     }
     let dot_order = [
         ("opposing_override", "dark_grey"),
@@ -714,16 +661,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         return Err("Album card frames differ from owner policy".to_string());
     }
     Ok(value)
-}
-
-fn has_name_default_fields(value: &serde_json::Value) -> bool {
-    value["ui_status_colors"].get("unprocessed").is_some()
-        || value["ui_status_colors"].get(DEFAULT_RED_STATUS).is_some()
-        || [("artist", "ranked_states"), ("album", "ranked_name_states")]
-            .into_iter()
-            .any(|(scope, key)| value[scope][key].as_array().is_some_and(|rules| {
-                rules.iter().any(|rule| rule["condition"] == "default")
-            }))
 }
 
 fn validate_colors(colors: &BTreeMap<String, String>) -> Result<(), String> {
@@ -775,44 +712,6 @@ mod tests {
     }
 
     #[test]
-    fn staged_default_red_ranks_last_and_never_creates_dot_evidence() {
-        let mut fixture: serde_json::Value = serde_json::from_str(DEFAULT_POLICY).unwrap();
-        if !has_name_default_fields(&fixture) {
-            fixture["ui_status_colors"]["unprocessed"] = serde_json::json!("red");
-            fixture["ui_status_colors"][DEFAULT_RED_STATUS] = serde_json::json!("red");
-            for (scope, key) in [("artist", "ranked_states"), ("album", "ranked_name_states")] {
-                fixture[scope][key].as_array_mut().unwrap().push(serde_json::json!({
-                    "condition": "default", "key": "default", "ui_status_key": DEFAULT_RED_STATUS,
-                    "label": "Default Red", "color": "red",
-                }));
-            }
-        }
-        let policy = parse_policy(&fixture.to_string()).unwrap();
-        for (rules, forbidden, expected) in [
-            (&policy.artist.ranked_states, &policy.artist.forbidden_name_colors,
-                vec!["red", "yellow", "purple", "green", "red"]),
-            (&policy.album.ranked_name_states, &policy.album.forbidden_name_colors,
-                vec!["dark_grey", "red", "yellow", "purple", "orange", "green", "red"]),
-        ] {
-            let conditions = rules.iter().filter(|rule| rule.condition != "default")
-                .map(|rule| rule.condition.as_str()).collect::<Vec<_>>();
-            for (offset, color) in expected.iter().enumerate() {
-                assert_eq!(classify(&policy, rules, forbidden, &conditions[offset..]).color_name, *color);
-                if let Some(condition) = conditions.get(offset) {
-                    assert_eq!(classify(&policy, rules, forbidden, &[condition]).color_name, *color);
-                }
-            }
-            let fallback = classify(&policy, rules, forbidden, &["animated_webp", "unprocessed"]);
-            assert_eq!(fallback.ui_status_key, DEFAULT_RED_STATUS);
-            assert_eq!(fallback.key, "default");
-        }
-        assert!(policy.album.status_dots.iter().all(|rule| rule.condition != "default"));
-
-        fixture["artist"]["ranked_states"].as_array_mut().unwrap().pop();
-        assert!(parse_policy(&fixture.to_string()).is_err());
-    }
-
-    #[test]
     fn auxiliary_blue_dot_metadata_survives_policy_serialization() {
         let policy = parse_policy(DEFAULT_POLICY).expect("canonical seed policy");
         assert!(policy.album.status_dots.last().expect("animated blue dot").auxiliary);
@@ -859,13 +758,8 @@ mod tests {
         assert_eq!(artist.color_name, "yellow");
         let album = classify_album(&["embedding_issues", "incomplete_tracks", "processed"]);
         assert_eq!(album.color_name, "red");
-        let expected = if policy().ui_status_colors.contains_key(DEFAULT_RED_STATUS) {
-            "red"
-        } else {
-            ""
-        };
-        assert_eq!(classify_artist(&[]).color_name, expected);
-        assert_eq!(classify_album(&[]).color_name, expected);
+        assert!(classify_artist(&[]).color_name.is_empty());
+        assert!(classify_album(&[]).color_name.is_empty());
     }
 
     #[test]

@@ -67,7 +67,7 @@ use splined_core::media_database::{
     upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
-    DEFAULT_RED_STATUS, PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
+    PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
     activate_policy_revision as activate_media_state_policy_revision,
     active_revision as active_media_state_policy_revision, album_card_frame, classify_album, classify_artist,
     database_monitor_poll_seconds, database_monitor_presentation, fetch_postgres_policy,
@@ -23083,7 +23083,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
 }
 
 fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow]) {
-    if !rows.iter().any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder" | "fallback-album")) {
+    if !rows.iter().any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder")) {
         return;
     }
     let albums = state
@@ -23093,41 +23093,16 @@ fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow])
         .map(|album| (album.snapshot.album_key.as_str(), album))
         .collect::<HashMap<_, _>>();
     for row in rows {
-        if matches!(row.kind.as_str(), "album" | "album-child" | "folder" | "fallback-album")
+        if matches!(row.kind.as_str(), "album" | "album-child" | "folder")
             && let Some(album) = albums.get(row.key.as_str())
         {
             let artist = (row.kind == "album-child")
                 .then(|| state.library.focused_artist.as_deref())
                 .flatten();
-            row.status = album_name_status(state, album, artist,
-                &album_policy_conditions(state, album, artist));
+            row.status =
+                classify_album(&album_policy_conditions(state, album, artist)).ui_status_key;
         }
     }
-}
-
-fn album_name_status(
-    state: &ApplicationState,
-    album: &AlbumEntry,
-    artist: Option<&str>,
-    conditions: &[&str],
-) -> String {
-    let status = classify_album(conditions).ui_status_key;
-    let identity = (
-        album.snapshot.album_key.clone(),
-        artist.map(artist_projection_identity).unwrap_or_default(),
-    );
-    let mut verified = state.library.album_classification_statuses.borrow_mut();
-    if status == DEFAULT_RED_STATUS {
-        if let Some(previous) = verified.get(&identity).filter(|key| key.as_str() != "overridden") {
-            return previous.clone();
-        }
-        // The supplied conditions establish whether an opposing override
-        // still applies. Retire the old assignment once it disappears.
-        verified.remove(&identity);
-    } else if !status.is_empty() {
-        verified.insert(identity, status.clone());
-    }
-    status
 }
 
 fn library_ui_model_from_rows(
@@ -23193,7 +23168,7 @@ fn album_policy_conditions<'a>(
         && fallback_progress.is_some_and(|(done, total)| done > 0 && done == total)
         && embedded_check.is_some_and(|check| !check.needs_attention())
         && scoped_paths.iter().any(|path| comp_track_is_presented_as_override(state, &path.to_string_lossy()));
-    let mut conditions = album_policy_conditions_from_evidence(
+    album_policy_conditions_from_evidence(
         state,
         album,
         artist,
@@ -23201,17 +23176,7 @@ fn album_policy_conditions<'a>(
         album_has_opposing_override(state, album) || comp_override,
         fallback_progress,
         embedded_check,
-    );
-    if artist_art_is_missing(&state.library, artist.unwrap_or(&album.snapshot.artist))
-        && !conditions.contains(&"missing_art")
-    {
-        conditions.push("missing_art");
-    }
-    conditions
-}
-
-fn artist_art_is_missing(library: &LibraryState, artist: &str) -> bool {
-    library.artist_art_presence.get(&artist_projection_identity(artist)) == Some(&false)
+    )
 }
 
 fn album_policy_conditions_from_evidence(
@@ -23449,11 +23414,9 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                 )
             },
         ).ui_status_key;
-        // The fallback can publish a cold NAME without replacing verified
-        // evidence while the Artist's Albums are still hydrating.
-        if status == DEFAULT_RED_STATUS {
-            state.library.artist_classification_statuses.entry(identity).or_insert(status);
-        } else if !status.is_empty() {
+        // No verified match during hydration leaves the last verified
+        // classification in place. A cold Artist stays neutral.
+        if !status.is_empty() {
             state.library.artist_classification_statuses.insert(identity, status);
         }
         classified += 1;
@@ -23479,7 +23442,6 @@ fn artist_album_card_display_title(title: &str) -> String {
 
 fn media_ui_status_label(key: &str) -> &'static str {
     match key {
-        DEFAULT_RED_STATUS => "Default Red",
         "incomplete" => "Incomplete",
         "processed" => "Processed",
         "bypassed" => "Bypassed",
@@ -23629,7 +23591,6 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
         year: "2026".into(),
         artwork: slint::Image::default(),
         has_artwork: false,
-        unprocessed_inventory: false,
         status_color: frame_color(selected_frame, "#32DDA0"),
         state_key: if selected_frame == "complete" {
             "Albums Complete"
@@ -23988,6 +23949,15 @@ fn artist_overview_ui_model_with_show_all(
                 .map(|album| album.snapshot.artist.as_str())
         })
     });
+    let has_artist_art = !artist_mode
+        || overview_artist
+            .and_then(|artist| {
+                state
+                    .library
+                    .artist_artwork_paths
+                    .get(&artist.trim().to_ascii_lowercase())
+            })
+            .is_some_and(|path| !path.trim().is_empty());
     let mut indices = if single_album_mode && !artist_mode {
         state
             .library
@@ -24068,15 +24038,7 @@ fn artist_overview_ui_model_with_show_all(
             // A fallback album intentionally has no Release ID and does not
             // use its folder cover. Neither is an actionable red status for
             // the selected artist's track-scoped COMP workflow.
-            let (has_webp, needs_still) = canonical_webp_status(snapshot);
-            let static_cover = snapshot.has_local_artwork && !needs_still;
-            let credited_artist = if artist_mode {
-                overview_artist.unwrap_or(&snapshot.artist)
-            } else {
-                &snapshot.artist
-            };
-            let missing_artist_art = artist_art_is_missing(&state.library, credited_artist);
-            let missing_album_art = !fallback && !ordinary_override && !static_cover;
+            let missing_album_art = !fallback && !ordinary_override && !snapshot.has_local_artwork;
             let processed = album.state == splined_core::application::AlbumState::Processed;
             let (soundtrack, various_artists) = artist_overview_release_banners(snapshot);
             let side = state.config.output.embedded_thumbnail_size;
@@ -24099,7 +24061,7 @@ fn artist_overview_ui_model_with_show_all(
             let fully_complete = artist_overview_is_fully_complete(
                 fallback, fallback_complete,
                 !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive),
-                static_cover, embedded_check,
+                snapshot.has_local_artwork, embedded_check,
             );
             let comp_override = fallback && fully_complete && !scoped_paths.is_empty()
                 && scoped_paths.iter().any(|path| {
@@ -24178,6 +24140,7 @@ fn artist_overview_ui_model_with_show_all(
                 && !overridden
                 && !fully_complete
                 && matches!(album.state, AlbumState::Incomplete | AlbumState::TimeoutActive);
+            let (has_webp, needs_still) = canonical_webp_status(snapshot);
             let embedding_detail = embedded_check
                 .filter(|check| check.needs_attention())
                 .map(|check| {
@@ -24205,8 +24168,8 @@ fn artist_overview_ui_model_with_show_all(
                 (
                     "missing_art",
                     (
-                        missing_artist_art || missing_album_art || bypassed,
-                        if missing_artist_art {
+                        !has_artist_art || missing_album_art || bypassed,
+                        if !has_artist_art {
                             "Missing Artist Art"
                         } else if missing_album_art {
                             "Missing Album Art"
@@ -24267,7 +24230,7 @@ fn artist_overview_ui_model_with_show_all(
                 }
             }
             let mut classification_conditions = Vec::new();
-            if missing_artist_art || missing_album_art || bypassed {
+            if !has_artist_art || missing_album_art || bypassed {
                 classification_conditions.push("missing_art");
             }
             if check_embedded {
@@ -24285,10 +24248,7 @@ fn artist_overview_ui_model_with_show_all(
             if (processed || validating) && !fully_complete {
                 classification_conditions.push("processed");
             }
-            let name_status = album_name_status(
-                state, album, if artist_mode { overview_artist } else { None },
-                &classification_conditions,
-            );
+            let classification = classify_album(&classification_conditions);
             let queue_state = state
                 .embed_album_states
                 .get(&snapshot.path.to_lowercase())
@@ -24315,9 +24275,8 @@ fn artist_overview_ui_model_with_show_all(
                 year: SharedString::from(snapshot.release_year.clone()),
                 has_artwork: artwork.size().width > 0,
                 artwork,
-                status_color: library_status_color(&name_status),
-                state_key: media_ui_status_label(&name_status).into(),
-                unprocessed_inventory: album.state == AlbumState::New && !overridden,
+                status_color: media_policy_color(&classification.color_name),
+                state_key: media_ui_status_label(&classification.ui_status_key).into(),
                 selected: album.selected
                     && !state
                         .embed_locked_album_paths
@@ -24601,7 +24560,6 @@ fn artist_overview_is_fully_complete(
 
 fn library_status_color(status: &str) -> Color {
     let status_key = match status.trim().to_ascii_lowercase().as_str() {
-        "defaultred" => DEFAULT_RED_STATUS,
         "overridden" | "override" => "overridden",
         "processed" => "processed",
         "bypassed"
@@ -24695,7 +24653,7 @@ fn artist_state_summary(state: &ApplicationState) -> (Vec<UiStatusFilterRow>, i3
         .filter(|index| {
             cards
                 .row_data(*index)
-                .is_some_and(|row| row.unprocessed_inventory)
+                .is_some_and(|row| row.state_key == "Unprocessed")
         })
         .count() as i32;
     (
@@ -29348,9 +29306,7 @@ mod tests {
 
         let normal = artist_overview_ui_model(&app).row_data(0).unwrap();
         assert!(!normal.overridden);
-        let default_label = super::media_ui_status_label(&super::classify_album(&[]).ui_status_key);
-        assert_eq!(normal.state_key.as_str(), default_label);
-        assert!(normal.unprocessed_inventory);
+        assert!(normal.state_key.is_empty());
         assert_eq!(normal.frame_condition, "pending_artwork");
         assert_eq!(normal.bullets.row_count(), 0);
 
@@ -30325,9 +30281,8 @@ mod tests {
         let unresolved_model = super::library_ui_model_from_rows(&app, unresolved_rows);
         let unresolved_artist = unresolved_model.row_data(0).unwrap();
         assert_eq!(unresolved_artist.primary, "Alpha");
-        let default_name = super::classify_artist(&[]);
-        assert_eq!(unresolved_artist.status.as_str(), default_name.ui_status_key.as_str());
-        assert_eq!(unresolved_artist.status_color, super::library_status_color(&default_name.ui_status_key));
+        assert!(unresolved_artist.status.is_empty());
+        assert_eq!(unresolved_artist.status_color, Color::default());
 
         app.library.albums[0].state = super::AlbumState::Incomplete;
         app.library.mark_album_classification_evidence(0);

@@ -1257,9 +1257,8 @@ class Catalog:
         evidence: set[str] = set()
         album_states = []
         for row in rows:
-            indexed = row.get("conditions") if hasattr(row, "get") else None
-            conditions = set(indexed or ())
-            if indexed is None:
+            conditions = set(row.get("conditions", ())) if hasattr(row, "get") else set()
+            if not conditions:
                 status = str(row["status"] or "unprocessed").casefold()
                 if status == "partial":
                     conditions.add("embedding_issues")
@@ -1267,7 +1266,7 @@ class Catalog:
                     conditions.add("albums_remaining")
                 if status == "overridden":
                     conditions.add("opposing_override")
-                if status in {"complete", "overridden"}:
+                if status in {"complete", "processed", "overridden"}:
                     conditions.add("complete_or_overridden")
             evidence.update(conditions)
             album_states.append(conditions)
@@ -1298,7 +1297,6 @@ class Catalog:
             # Opposing ownership is authoritative presentation evidence. Do
             # not also inherit a stale pre-write incomplete label.
             return {"opposing_override", "complete_or_overridden"}
-        static_cover = False
         if "cover_path" in keys:
             # Read only indexed catalog evidence: a WebP may be previewable,
             # but only a qualifying static cover.* satisfies Artist Yellow.
@@ -1322,9 +1320,11 @@ class Catalog:
             if validation == "verified" and track_count > 0 and embedded < track_count:
                 conditions.add("embedding_issues")
             complete = validation == "verified" and track_count > 0 and embedded >= track_count
-            if complete and static_cover and status not in {"bypassed", "timeout", "partial", "error"}:
+            if complete and status not in {"bypassed", "timeout", "partial", "error"}:
                 conditions.add("complete_or_overridden")
         if status in {"timeout", "error"} or (status == "incomplete" and not complete):
+            conditions.add("albums_remaining")
+        if status == "unprocessed" and "track_count" in keys and int(row["track_count"] or 0) > 0 and not complete:
             conditions.add("albums_remaining")
         return conditions
 
@@ -1381,9 +1381,8 @@ class Catalog:
         static_cover = bool(cover_path and Path(cover_path).suffix.casefold() != ".webp")
         if "cover_found" in keys:
             static_cover = static_cover and bool(row["cover_found"])
-        cover_known = bool({"cover_path", "cover_found"} & keys)
         if not overridden and (
-            (cover_known and not static_cover) or missing_artist_art or raw_status == "bypassed"
+            not static_cover or missing_artist_art or raw_status == "bypassed"
         ):
             conditions.add("missing_art")
 
@@ -3526,7 +3525,6 @@ class Catalog:
             "roles": list(appearance.get("roles", [])),
             "portrait": self.image(portrait),
             "banner": self.image(package.banner),
-            "missing_artist_art": portrait is None and package.banner is None,
             "portrait_meta": image_metadata(portrait) if portrait and portrait.is_file() else None,
             "banner_meta": image_metadata(package.banner) if package.banner and package.banner.is_file() else None,
             "local_candidates": candidates,
