@@ -105,9 +105,9 @@ The shared contract now has native, bounded, local fail-closed consumers:
   scope, ordered IDs, refinement mapping or acceptance shape is invalid.
 - WebGUI reads the checked-in/container copy once and validates the same fields
   before `Context`, PostgreSQL, workers or providers are initialized.
-- The independent canonical-policy gate protects lifecycle policy addition,
-  modification, deletion and rename without weakening the existing
-  media-state or COMP protections.
+- The automated canonical-policy gate validates ordinary lifecycle-policy
+  modifications and rejects addition, deletion, rename, file-type or mode
+  changes without weakening the existing media-state or COMP protections.
 
 There is still no SQLite table, PostgreSQL table, synchronized revision, live
 policy mirror, database migration or automatic cross-client exchange. Loader
@@ -116,15 +116,16 @@ outcome or installed-client parity; the evidence table above remains binding.
 
 ## Activation implementation and remaining acceptance
 
-The accepted JSON was introduced first by PR #318. The independently reviewed
-activation stage implements the two source-enforcement prerequisites without
+The accepted JSON was introduced first by PR #318. The accepted activation
+stage implements the two source-enforcement prerequisites without
 claiming completion of the open behavior work:
 
 1. **Native policy consumers — implemented and focused-test validated.** Both
    clients validate schema version, policy ID, nine stable IDs, both-client
    applicability and WebGUI refinement mapping before database/catalog work.
-2. **Independent JSON protection — implemented and focused-test validated.**
-   Add/change/delete/rename operations fail closed; existing protections remain.
+2. **Automated JSON protection — implemented and focused-test validated.**
+   Ordinary modifications require the real canonical validators to pass;
+   add/delete/rename/type or mode changes fail closed.
 3. **Measured behavior acceptance — partially evidenced, still open where
    recorded above.** Defects remain in their independently scoped Draft PRs.
 4. **Zero coupling — source verified.** Consumer code has no DB, network,
@@ -134,7 +135,7 @@ claiming completion of the open behavior work:
    into their current base; they retain independent review and merge gates.
 
 Do not describe the remaining behavior or installed-client gaps as complete.
-Source activation and independent protection are narrower than observed parity.
+Source activation and automated protection are narrower than observed parity.
 
 ## Future implementation and review
 

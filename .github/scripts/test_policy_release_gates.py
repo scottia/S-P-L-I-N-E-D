@@ -1,10 +1,8 @@
-"""Nonmutating tests of independent PR and pre-release policy gates."""
+"""Nonmutating tests of automated PR and pre-release policy gates."""
 from __future__ import annotations
 
 import copy
-import json
 from pathlib import Path
-import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -45,37 +43,55 @@ class CanonicalReleaseContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 release_gate.check_settings_ui_contract()
 
-    def test_pr_gate_rejects_any_protected_diff(self) -> None:
+    def test_valid_policy_revision_needs_no_owner_comment(self) -> None:
+        media = release_gate._read_json("media-state-classification.json")
+        media["database_monitor"]["poll_seconds"] += 1
+        release_gate.validate_media_state_policy(media)
         sha = "a" * 40
-        with patch.object(pr_gate.subprocess, "run") as run:
-            run.return_value.stdout = "M\tschema/comp-report-policy.json\n"
-            with self.assertRaisesRegex(RuntimeError, "independent owner-policy"):
-                pr_gate.check_diff(sha, sha)
-            self.assertIn("--no-renames", run.call_args.args[0])
-            self.assertIn("schema/media-state-classification.json", run.call_args.args[0])
-            self.assertIn("schema/comp-report-policy.json", run.call_args.args[0])
-            self.assertIn("schema/lifecycle-policy.json", run.call_args.args[0])
+        entry = "100644 blob " + "b" * 40 + "\tschema/media-state-classification.json\n"
+        with patch.object(pr_gate, "git_text", side_effect=[
+            "M\tschema/media-state-classification.json\n", entry, entry, ""
+        ]) as git:
+            pr_gate.check_diff(sha, sha)
+        self.assertEqual(git.call_count, 4)
 
-    def test_lifecycle_policy_add_change_delete_and_rename_fail_closed(self) -> None:
+    def test_policy_add_delete_rename_and_type_change_fail_closed(self) -> None:
         sha = "a" * 40
         cases = {
             "add": "A\tschema/lifecycle-policy.json\n",
-            "change": "M\tschema/lifecycle-policy.json\n",
             "delete": "D\tschema/lifecycle-policy.json\n",
             # --no-renames reports both sides of a rename independently.
             "rename": (
                 "D\tschema/lifecycle-policy.json\n"
                 "A\tschema/lifecycle-policy-renamed.json\n"
             ),
+            "type": "T\tschema/lifecycle-policy.json\n",
         }
         for operation, output in cases.items():
             with self.subTest(operation=operation), patch.object(
-                pr_gate.subprocess, "run"
-            ) as run:
-                run.return_value.stdout = output
-                with self.assertRaisesRegex(RuntimeError, "independent owner-policy"):
+                pr_gate, "git_text", return_value=output
+            ) as git:
+                with self.assertRaisesRegex(RuntimeError, "ordinary file"):
                     pr_gate.check_diff(sha, sha)
-                self.assertIn("--no-renames", run.call_args.args[0])
+                self.assertIn("--no-renames", git.call_args.args)
+
+    def test_policy_and_validation_boundary_changes_require_separate_prs(self) -> None:
+        sha = "a" * 40
+        entry = "100644 blob " + "b" * 40 + "\tschema/comp-report-policy.json\n"
+        with patch.object(pr_gate, "git_text", side_effect=[
+            "M\tschema/comp-report-policy.json\n", entry, entry,
+            ".github/scripts/validate_release_policy_contracts.py\n"
+        ]), self.assertRaisesRegex(RuntimeError, "separate PRs"):
+            pr_gate.check_diff(sha, sha)
+
+    def test_policy_mode_change_fails_closed(self) -> None:
+        sha = "a" * 40
+        with patch.object(pr_gate, "git_text", side_effect=[
+            "M\tschema/comp-report-policy.json\n",
+            "100644 blob " + "b" * 40 + "\tschema/comp-report-policy.json\n",
+            "100755 blob " + "c" * 40 + "\tschema/comp-report-policy.json\n",
+        ]), self.assertRaisesRegex(RuntimeError, "ordinary JSON file"):
+            pr_gate.check_diff(sha, sha)
 
     def test_pr_gate_accepts_unchanged_policies_and_rejects_invalid_sha(self) -> None:
         with patch.object(pr_gate.subprocess, "run") as run:
@@ -85,12 +101,20 @@ class CanonicalReleaseContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid base"):
             pr_gate.check_diff("bad", "b" * 40)
 
-    def test_pr_policy_check_is_independent_of_windows_advisory(self) -> None:
+    def test_pr_policy_check_is_required_without_manual_authorization(self) -> None:
         content = (ROOT / ".github/workflows/validate.yml").read_text(encoding="utf-8")
+        gate = (ROOT / ".github/scripts/check_protected_policies.py").read_text(encoding="utf-8")
         self.assertIn("Canonical policy JSON — review gate", content)
         self.assertIn('git show "$BASE_SHA:.github/scripts/check_protected_policies.py"', content)
         self.assertIn('python3 "$TRUSTED_GATE"', content)
         self.assertIn("python3 .github/scripts/validate_release_policy_contracts.py", content)
+        self.assertNotIn("SPLINED_POLICY_REVIEW_TOKEN", content)
+        for retired in (
+            "SPLINED-POLICY-APPROVE", "SPLINED-POLICY-REVOKE",
+            "pull_request_target", "api.github.com",
+        ):
+            self.assertNotIn(retired, content + gate)
+        self.assertFalse((ROOT / ".github/workflows/canonical-policy-owner-review.yml").exists())
         self.assertNotIn("continue-on-error: true\n    steps:\n      - uses: actions/checkout@", content.split("  policy-review:", 1)[1].split("  webgui:", 1)[0])
 
 
