@@ -29,7 +29,6 @@ pub struct MediaStatePolicy {
     pub database_monitor: DatabaseMonitorPolicy,
     pub artist: RankedPolicy,
     pub album: AlbumPolicy,
-    pub override_presentation: OverridePresentation,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -63,6 +62,8 @@ pub struct PostgresPolicySnapshot {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RankedPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub ranked_states: Vec<StateRule>,
     #[serde(default)]
     pub forbidden_name_colors: Vec<String>,
@@ -70,8 +71,11 @@ pub struct RankedPolicy {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AlbumPolicy {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
     pub ranked_name_states: Vec<StateRule>,
     pub status_dots: Vec<StatusDotRule>,
+    pub card_frames: Vec<CardFrameRule>,
     #[serde(default)]
     pub forbidden_name_colors: Vec<String>,
     pub red_definition: String,
@@ -86,14 +90,16 @@ pub struct StatusDotRule {
     pub auxiliary: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct OverridePresentation {
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardFrameRule {
     pub condition: String,
-    pub banner_kind: String,
+    pub colors: Vec<String>,
+    pub label: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grayscale_thumbnail: bool,
-    pub frame_color: String,
-    pub status_dot_color: String,
-    pub preserve_album_classification: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -105,7 +111,7 @@ pub struct StateRule {
     pub color: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MediaStateClassification {
     pub key: String,
     pub ui_status_key: String,
@@ -147,12 +153,12 @@ pub fn status_color(status_key: &str) -> String {
         .ui_status_colors
         .get(status_key)
         .map(String::as_str)
-        .unwrap_or("red");
+        .unwrap_or("");
     policy
         .colors
         .get(color_name)
         .cloned()
-        .unwrap_or_else(|| policy.colors["red"].clone())
+        .unwrap_or_default()
 }
 
 pub fn named_color(color_name: &str) -> String {
@@ -161,7 +167,15 @@ pub fn named_color(color_name: &str) -> String {
         .colors
         .get(color_name)
         .cloned()
-        .unwrap_or_else(|| policy.colors["red"].clone())
+        .unwrap_or_default()
+}
+
+pub fn album_card_frame(conditions: &[&str], fallback: bool) -> Option<CardFrameRule> {
+    let allowed = fallback.then(crate::comp_report_policy::album_card_frame_conditions);
+    policy().album.card_frames.into_iter().find(|rule| {
+        conditions.contains(&rule.condition.as_str())
+            && allowed.as_ref().is_none_or(|frames| frames.contains(&rule.condition))
+    })
 }
 
 pub fn database_monitor_presentation(backend: &str, health: &str) -> DatabaseMonitorPresentation {
@@ -360,10 +374,12 @@ fn classify(
     conditions: &[&str],
 ) -> MediaStateClassification {
     let evidence = conditions.iter().copied().collect::<HashSet<_>>();
-    let rule = rules
+    let Some(rule) = rules
         .iter()
-        .find(|rule| rule.condition == "default" || evidence.contains(rule.condition.as_str()))
-        .expect("media-state policy requires a default rule");
+        .find(|rule| evidence.contains(rule.condition.as_str()))
+    else {
+        return MediaStateClassification::default();
+    };
     assert!(
         !forbidden.iter().any(|value| value == &rule.color),
         "media-state policy selected forbidden name color {}",
@@ -416,20 +432,28 @@ fn policy_candidates() -> Vec<PathBuf> {
 }
 
 fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
-    let mut value = serde_json::from_str::<MediaStatePolicy>(text)
+    let mut raw = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
-    if value.policy_id == LEGACY_POLICY_ID {
-        let current = serde_json::from_str::<MediaStatePolicy>(DEFAULT_POLICY)
-            .map_err(|error| format!("invalid repository media-state policy: {error}"))?;
-        value.policy_id = CURRENT_POLICY_ID.to_string();
-        value.artist = current.artist;
-        value.album = current.album;
-        if let Some(unprocessed) = current.ui_status_colors.get("unprocessed") {
-            value
-                .ui_status_colors
-                .insert("unprocessed".to_string(), unprocessed.clone());
+    let seed: serde_json::Value = serde_json::from_str(DEFAULT_POLICY)
+        .map_err(|error| format!("invalid repository media-state policy: {error}"))?;
+    let id = raw["policy_id"].as_str();
+    if id == Some(LEGACY_POLICY_ID)
+        || (id == Some(CURRENT_POLICY_ID) && raw.get("override_presentation").is_some()
+            && raw["album"].get("card_frames").is_none())
+    {
+        raw["policy_id"] = seed["policy_id"].clone();
+        raw["artist"] = seed["artist"].clone();
+        raw["album"] = seed["album"].clone();
+        raw.as_object_mut().unwrap().remove("override_presentation");
+        if let Some(statuses) = raw["ui_status_colors"].as_object_mut() {
+            statuses.remove("unprocessed");
         }
     }
+    if raw.get("override_presentation").is_some() {
+        return Err("Album frame policy belongs in album.card_frames".to_string());
+    }
+    let value: MediaStatePolicy = serde_json::from_value(raw)
+        .map_err(|error| format!("invalid media-state policy JSON: {error}"))?;
     if value.schema_version != 1 {
         return Err(format!(
             "unsupported media-state policy schema {}",
@@ -440,18 +464,8 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         return Err("media-state policy requires Artist and Album rules".to_string());
     }
     validate_colors(&value.colors)?;
-    if !value
-        .artist
-        .ranked_states
-        .iter()
-        .any(|rule| rule.condition == "default")
-        || !value
-            .album
-            .ranked_name_states
-            .iter()
-            .any(|rule| rule.condition == "default")
-    {
-        return Err("media-state policy requires default Artist and Album rules".to_string());
+    if value.policy_id != CURRENT_POLICY_ID || value.ui_status_colors.contains_key("unprocessed") {
+        return Err("media-state policy identity or inventory-only status is invalid".to_string());
     }
     for required in ["white", "dark_grey", "orange", "gold", "blue"] {
         if !value
@@ -566,11 +580,10 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
     // A configured runtime policy may retain old labels, but cannot reorder
     // Artist names, Album names, or their independent Album status dots.
     let artist_order = [
-        ("incomplete_or_error", "red"),
+        ("albums_remaining", "red"),
         ("missing_artist_art", "yellow"),
         ("embedding_issues", "purple"),
         ("all_albums_complete_or_overridden", "green"),
-        ("default", "red"),
     ];
     if value.artist.ranked_states.len() != artist_order.len()
         || value
@@ -589,7 +602,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         ("embedding_issues", "purple"),
         ("processed", "orange"),
         ("tracks_complete", "green"),
-        ("default", "red"),
     ];
     if value.album.ranked_name_states.len() != album_order.len()
         || value
@@ -620,15 +632,12 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
     {
         return Err("Album status-dot order differs from owner policy".to_string());
     }
-    if value.override_presentation.condition != "opposing_override"
-        || !value
-            .colors
-            .contains_key(&value.override_presentation.frame_color)
-        || !value
-            .colors
-            .contains_key(&value.override_presentation.status_dot_color)
+    let expected: Vec<CardFrameRule> = serde_json::from_value(seed["album"]["card_frames"].clone())
+        .map_err(|error| format!("invalid repository Album frame policy: {error}"))?;
+    if value.album.card_frames != expected
+        || expected.iter().flat_map(|frame| &frame.colors).any(|color| !value.colors.contains_key(color))
     {
-        return Err("media-state policy has an invalid override presentation".to_string());
+        return Err("Album card frames differ from owner policy".to_string());
     }
     Ok(value)
 }
@@ -694,7 +703,7 @@ mod tests {
         for conditions in [
             vec!["missing_artist_art"],
             vec!["embedding_issues"],
-            vec!["incomplete_or_error"],
+            vec!["albums_remaining"],
             vec!["opposing_override"],
             vec!["all_albums_complete_or_overridden"],
             vec![],
@@ -713,8 +722,8 @@ mod tests {
         assert_eq!(artist.color_name, "yellow");
         let album = classify_album(&["embedding_issues", "incomplete_tracks", "processed"]);
         assert_eq!(album.color_name, "red");
-        assert_eq!(classify_artist(&[]).color_name, "red");
-        assert_eq!(classify_album(&[]).color_name, "red");
+        assert!(classify_artist(&[]).color_name.is_empty());
+        assert!(classify_album(&[]).color_name.is_empty());
     }
 
     #[test]

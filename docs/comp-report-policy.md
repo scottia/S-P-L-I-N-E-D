@@ -12,10 +12,31 @@ completion, and cross-client publication. WebGUI stores the authoritative
 revision in PostgreSQL. Coordinated Windows starts from a validated local
 mirror so an unavailable PostgreSQL server cannot delay application startup.
 
-The policy contains workflow rules only. Track identity, artwork digests,
+The policy contains workflow and presentation rules. Track identity, artwork digests,
 completion evidence, and opposing-writer state remain database records.
 Passwords and database URLs belong in `album-coordination.json`, never this
 policy.
+
+## Track and Album presentation
+
+`VISUAL-003` and `LIFE-006` use the unranked `classification.track_rows`
+rules in `schema/comp-report-policy.json`. Blue marks pending work. Green
+requires recorded completion and verification at the configured preferred size.
+Purple marks missing or wrong-size embedded artwork. Dark Grey identifies the
+applicable opposing override. A report can show a separate Red error indication.
+
+Windows evaluates track status in `compilation_report_track_status` and
+`comp_report_policy::resolve_track_state`. WebGUI uses `Catalog.comp_track_status`
+and `displayedCompTrackStatus`. Temporary pending data retains verified Green
+or Purple. Purple remains independent of opposing overrides. Successful
+REPAIR COMP uses the verified repair result and the existing coordination
+record. SWAP COMP previews transfer and SAVE COMP commits it against the
+verified event revision.
+
+COMP Album Cards consume applicable frame rules from
+`schema/media-state-classification.json`. Pending Artwork uses Blue and an
+applicable opposing override uses Dark Grey with the OVERRIDE banner.
+COMP track embedding remains in the individual EMBED Comp workflow.
 
 ## Supported installations
 

@@ -110,8 +110,8 @@
       "title": "Evidence-preserving visual classification",
       "rule": "Preserve the owner-approved independent Artist NAME, Album NAME, Album CARD dot and COMP-track contracts while switching views or incrementally hydrating details.",
       "acceptance": [
-        "Selection, focus or transient hydration cannot discard verified indexed evidence and manufacture an unmatched RED.",
-        "Genuine incomplete/error evidence and the Red no-match default remain valid; higher-priority Yellow/Purple evidence remains authoritative.",
+        "Selection, focus or transient hydration preserves verified classifications until current evidence establishes another applicable classification.",
+        "Artist Red requires applicable Albums remaining to process. Album Red requires an actual Incomplete/Error condition. No match assigns no classification, and Red is never an Album Card Frame or COMP Track ROW name.",
         "All independently applicable Album status dots and approved frame/banner semantics are retained."
       ]
     },

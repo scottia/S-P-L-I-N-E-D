@@ -83,7 +83,7 @@ The shared lifecycle contract **supplements**, and never replaces:
 
 - [Artist/Album state classification](media-state-classification-policy.md),
   including independently ranked Artist names, Album names, simultaneous
-  status dots and the legitimate unmatched Red default;
+  status dots and Blue Pending Artwork frames while preserving verified evidence during loading. Unmatched evidence assigns no default color;
 - [COMP report policy](comp-report-policy.md), its pinned results, percentage
   bands, authoritative completion and selected-Track rules;
 - `AUDIO-INTEGRITY-001..006`, requiring fail-closed front-artwork-only

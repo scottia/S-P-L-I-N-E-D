@@ -24,10 +24,48 @@ pub struct CompReportPolicy {
     pub artist_identity: ArtistIdentityPolicy,
     pub recording_search: RecordingSearchPolicy,
     pub result_grouping: ResultGroupingPolicy,
+    pub classification: CompClassification,
     pub existing_artwork: ExistingArtworkPolicy,
     pub batch: BatchPolicy,
     pub coordination: CoordinationPolicy,
     pub synchronization: SynchronizationPolicy,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CompClassification {
+    pub track_rows: BTreeMap<String, CompTrackRule>,
+    pub report_error_color: String,
+    pub preserve_on_pending: Vec<String>,
+    pub opposing_transitions: Vec<CompTransition>,
+    pub actions: BTreeMap<String, CompAction>,
+    pub album_card_frames: Vec<String>,
+    pub embedding_action: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CompTrackRule {
+    pub condition: String,
+    pub color: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CompTransition {
+    pub current: String,
+    pub opposing: String,
+    pub result: String,
+    pub requires_opposing_change: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CompAction {
+    pub from: String,
+    pub current: String,
+    pub opposing: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reversible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -133,6 +171,23 @@ pub fn policy() -> CompReportPolicy {
         .expect("COMP report policy lock")
         .policy
         .clone()
+}
+
+pub fn album_card_frame_conditions() -> Vec<String> {
+    policy().classification.album_card_frames
+}
+
+pub fn resolve_track_state(current: &str, opposing: &str, opposing_changed: bool) -> String {
+    policy().classification.opposing_transitions.into_iter()
+        .find(|rule| rule.current == current && rule.opposing == opposing
+            && (!rule.requires_opposing_change || opposing_changed))
+        .map_or_else(|| current.to_owned(), |rule| rule.result)
+}
+
+pub fn track_state_for_condition(condition: &str) -> String {
+    policy().classification.track_rows.into_iter()
+        .find(|(_, rule)| rule.condition == condition)
+        .map_or_else(String::new, |(state, _)| state)
 }
 
 pub fn policy_snapshot() -> PolicySnapshot {
@@ -457,8 +512,25 @@ fn policy_candidates() -> Vec<PathBuf> {
 }
 
 fn parse_policy(text: &str) -> Result<CompReportPolicy, String> {
-    let value = serde_json::from_str::<CompReportPolicy>(text)
+    let mut raw = serde_json::from_str::<serde_json::Value>(text)
         .map_err(|error| format!("invalid COMP report policy JSON: {error}"))?;
+    let seed: serde_json::Value = serde_json::from_str(DEFAULT_POLICY)
+        .map_err(|error| format!("invalid repository COMP report policy: {error}"))?;
+    if raw.get("classification").is_none() && raw["policy_id"].as_str() == Some(CURRENT_POLICY_ID) {
+        raw["classification"] = seed["classification"].clone();
+    }
+    let mut value: CompReportPolicy = serde_json::from_value(raw)
+        .map_err(|error| format!("invalid COMP report policy JSON: {error}"))?;
+    let expected: CompClassification = serde_json::from_value(seed["classification"].clone())
+        .map_err(|error| format!("invalid repository COMP classification: {error}"))?;
+    if value.classification != expected {
+        let mut previous = expected.clone();
+        previous.opposing_transitions.retain(|rule| !(rule.current == "blue" && rule.opposing == "green"));
+        if value.classification != previous {
+            return Err("COMP classification differs from owner policy".to_string());
+        }
+        value.classification = expected;
+    }
     if value.schema_version != 1 || value.policy_id != CURRENT_POLICY_ID {
         return Err("unsupported COMP report policy schema or policy_id".to_string());
     }

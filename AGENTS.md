@@ -71,16 +71,20 @@ PostgreSQL coordination. No mode-specific color policy is permitted.
 
 | Display surface | Highest → lowest priority | No matching category |
 | --- | --- | --- |
-| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | **Red** |
-| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | **Red** |
+| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | No default classification |
+| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | No default classification |
 | Album CARD status dots | **Dark Grey > Red > Yellow > Purple > Orange > Green > Blue** | Show every applicable dot, in order |
 
-- **NEVER render an Artist or Album NAME White**, blank/neutral, or copied
-  from the theme. Both names must receive their **independent** policy
-  classification; an unmatched name is Red, not an invented category.
-- Artist NAME may **never** be White, Dark Grey, Orange, Gold or Blue;
-  Album NAME may **never** be White or Blue. Processed/Bypassed/Override
-  filters and COMP track colors do **not** confer those name colors.
+- Keep Artist and Album names visible during hydration and retain any
+  verified classification. Unknown, undefined or unmatched evidence
+  assigns no status color. Red and substitute colors are prohibited as defaults.
+- **Red:** verified applicable Albums remaining to process for an Artist,
+  including COMP/Fallback. An Album name or dot requires actual
+  Incomplete/Error evidence.
+- Artist NAME classification excludes White, Dark Grey, Orange, Gold and
+  Blue. Album NAME classification excludes White and Blue.
+  Processed/Bypassed/Override filters and COMP Track colors do not confer
+  those name colors.
 - **Yellow:** missing applicable `artist.*` or `banner.*` Artist Art,
   or ordinary static Album `cover.*`, **excluding `cover.webp`**.
 - **Purple:** Album/track/COMP track embedding issues. For Album names,
@@ -199,8 +203,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   configured COMP embedded-size authority, and cross-client DB ownership.
 - Selection, focus or transient hydration must not invent a new Artist/Album
   name classification: preserve existing verified state until current evidence
-  establishes a different result. Canonical ranking and unmatched defaults
-  retain their approved meanings.
+  establishes a different result. Apply the canonical ranking only when a
+  defined condition has evidence.
 - Preserve Windows-owned synchronized field authority. Unresolved cross-client
   data semantics require separate owner review, never unilateral policy edits.
 - Do not amend `AGENTS.md`, normative policy documents or protected policy

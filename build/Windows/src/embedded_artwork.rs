@@ -4,7 +4,7 @@
 //! complete audio-file copy beside the source, changes only the front picture,
 //! verifies the staged tag, and then uses SPLINED's recoverable replacement.
 
-use crate::safe_write::transform_existing_file_with_trace;
+use crate::safe_write::transform_existing_file_with_finalizer;
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -85,6 +85,15 @@ pub fn replace_embedded_front_with_trace(
     artwork: &[u8],
     trace: &mut dyn FnMut(&'static str, Duration),
 ) -> Result<(), String> {
+    replace_embedded_front_with_finalizer(track_path, artwork, trace, || Ok(()))
+}
+
+pub(crate) fn replace_embedded_front_with_finalizer(
+    track_path: &Path,
+    artwork: &[u8],
+    trace: &mut dyn FnMut(&'static str, Duration),
+    finalize: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let mut reader = Cursor::new(artwork);
     let mut picture = Picture::from_reader(&mut reader)
         .map_err(|error| format!("Embedded artwork is not a supported image: {error}"))?;
@@ -95,7 +104,7 @@ pub fn replace_embedded_front_with_trace(
     picture.set_pic_type(PictureType::CoverFront);
     let expected_hash = Sha256::digest(artwork).to_vec();
 
-    transform_existing_file_with_trace(
+    transform_existing_file_with_finalizer(
         track_path,
         "compilation embedded artwork",
         move |staged| {
@@ -151,6 +160,7 @@ pub fn replace_embedded_front_with_trace(
             }
         },
         trace,
+        finalize,
     )
 }
 

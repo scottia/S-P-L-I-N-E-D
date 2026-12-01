@@ -22,7 +22,7 @@ Windows SQLite storage mode and optional PostgreSQL artwork coordination are ind
 
 Setup must not silently overwrite an unrelated local policy or credential. Never put credentials, media paths, or database URLs in the policy. The optional `album-coordination.json` contains connection credentials, not classification rules.
 
-The v2 classification removes white Artist/Album names. Recognized v1 policies are normalized to v2 while retaining their applicable custom palette, database-monitor and override-presentation settings. WebGUI persists its validated migration as a PostgreSQL revision; Windows validates PostgreSQL snapshots before activation without mirroring the media-state JSON locally.
+The v2 classification removes white Artist/Album names. Recognized older media-state policies are normalized to the current name ranks and card-frame rules while retaining their palette and database-monitor settings. WebGUI persists its validated migration as a PostgreSQL revision; Windows validates PostgreSQL snapshots before activation without mirroring the media-state JSON locally.
 
 PostgreSQL coordination checks run in the background; unvalidated or unauthorized snapshots never supersede the validated local fallback. Media-state classification does not require a network request during rendering. COMP decisions retain their own revision-pinning requirements.
 
@@ -58,24 +58,23 @@ red. Clicking it clears the cached result and performs one immediate re-check.
 ## Artist file-list name rules
 
 Artist names aggregate Artist Art, Album art, and every Album and Artist-scoped
-COMP track associated with that real Artist. The default priority is first-match
-wins:
+COMP track associated with that real Artist. The first applicable condition wins.
 
-1. `incomplete_or_error` → red
+1. `albums_remaining` → red, including applicable COMP albums
 2. `missing_artist_art` (Artist or associated Album art is missing) → yellow
 3. `embedding_issues` → purple
 4. `all_albums_complete_or_overridden` → green
-5. `default` → red
 
 White, dark grey, orange, gold, and blue are forbidden Artist-name colors.
+Unknown or unmatched evidence assigns no status color. Keep the name visible
+and retain its verified classification during hydration.
 Opposing overrides remain Album evidence: when every Album is complete or
 overridden, the Artist is green. A purple Album or COMP track makes the Artist
 purple unless red or yellow evidence has higher priority.
 
 ## Album name and status rules
 
-Album state is independent of the Artist aggregate. The default Album name
-priority is:
+Album state is independent of the Artist aggregate. The first applicable condition wins.
 
 1. `opposing_override` → dark grey
 2. `incomplete_tracks` → red
@@ -83,8 +82,8 @@ priority is:
 4. `embedding_issues` → purple
 5. `processed` → orange
 6. `tracks_complete` → green
-7. `default` → red
 
+An unmatched Album name has no default classification.
 Red means independent **Incomplete/Error** evidence (canonical display label:
 `Incomplete / Error`). Missing Artist or Album art is yellow,
 not red unless independent incomplete/error evidence is also present. Blue is
@@ -98,23 +97,19 @@ animated-cover dot.
 
 ## Opposing-application presentation
 
-`override_presentation` defines the complete Album-card treatment when an
-ordinary Artist Album has current `opposing_override` evidence:
+`album.card_frames` defines frame colors, labels and descriptions. Blue
+means Pending Artwork. Applicable ordinary and COMP cards use the shared
+`opposing_override` frame with a Dark Grey border, grayscale thumbnail and
+OVERRIDE banner. Each applicable status dot remains independent.
 
-- OVERRIDE banner;
-- grayscale Album-card thumbnail;
-- dark-grey status dot;
-- dark-grey frame and Album file-list name.
-
-This is presentation provenance, not destructive image processing. Opening the
-Album keeps the real full-color artwork in **Selected Artwork**, and the Album
-remains editable. Fallback/Curated Compilation Album cards never receive the
-override grayscale/banner/frame treatment and remain editable and previewable.
+Windows selects the rule in `media_state_policy::album_card_frame` and WebGUI
+selects it in `albumCardState`. The COMP contract identifies the shared frame
+conditions applicable to Curated Compilations. Selected Artwork continues to
+show the original artwork.
 
 ## Editing safely
 
-Keep `schema_version` at `1`, retain one `default` rule for both Artist and
-Album rankings, and reference only names present in `colors`. Light-theme
+Keep `schema_version` at `1`. Use defined evidence for each Artist or Album name rule and reference named colors from `colors`. Preserve verified evidence during hydration. An unmatched rule assigns no color. Light-theme
 values belong in `light_colors`. `ui_status_colors` maps the shared state keys
 to named colors used by both interfaces.
 

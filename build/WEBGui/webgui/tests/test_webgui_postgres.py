@@ -597,6 +597,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         shutil.copyfile(self.files[0], target)
         audio = FLAC(target)
         del audio["musicbrainz_albumid"]
+        del audio["musicbrainz_albumartistid"]
         if not recording_id:
             del audio["musicbrainz_trackid"]
         audio["albumartist"] = "Various Artists"
@@ -831,6 +832,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 hashlib.sha256(embedded_track_artwork_bytes(path)).digest(),
                 hashlib.sha256(prepared).digest(),
             )
+
+    def test_album_embed_stages_still_from_selected_retained_webp(self):
+        self.cover.unlink()
+        webp = self.cover.with_name("Cover.webp")
+        Image.new("RGB", (930, 930), "teal").save(webp, lossless=True)
+        original = webp.read_bytes()
+        self.runtime.cfg["output"]["file_formats"] = ["webp", "jpeg"]
+
+        staged = self.services.stage_album({
+            "album_id": self.row["album_key"],
+            "image": self.services.catalog.image(webp),
+            "adjustments": {"Brightness": 12},
+        })
+
+        directory = self.runtime.cache / "staged-artwork"
+        staged_cover = directory / staged["cover_file"]
+        staged_thumb = directory / staged["prepared_file"]
+        self.assertEqual(webp.read_bytes(), original)
+        self.assertEqual(staged_cover.read_bytes(), self.cover.read_bytes())
+        with Image.open(staged_cover) as still, Image.open(staged_thumb) as thumb:
+            self.assertEqual(still.format, "JPEG")
+            self.assertEqual((thumb.format, thumb.size), ("JPEG", (300, 300)))
+        self.assertTrue(self.services.embed_album(staged)["verified"])
+        self.assertEqual(webp.read_bytes(), original)
 
     def drive_comp_candidate(self, row, track):
         result = self.queue.enqueue(
@@ -1257,6 +1282,40 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 (str(self.files[0]),),
             ).fetchone()[0]
         self.assertEqual(source, "itunes")
+
+    def test_windows_comp_repair_preserves_postgres_owned_completion(self):
+        self.set_flac_embedded_cover(self.files[0], 280)
+        original_digest = hashlib.sha256(embedded_track_artwork_bytes(self.files[0])).hexdigest()
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO compilation_track_artwork"
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
+                "release_mbid,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?,'verified-recording','verified-artist','itunes','provider-result',"
+                "'verified-release',?,'embedded-replaced','2026-11-30','original-version')",
+                (str(self.files[0]), original_digest),
+            )
+
+        self.set_flac_embedded_cover(self.files[0], 300)
+        digest = hashlib.sha256(embedded_track_artwork_bytes(self.files[0])).hexdigest()
+        self.assertNotEqual(original_digest, digest)
+        event = record_track_event(self.db, new_track_event(
+            self.row, {"path": self.files[0]}, self.services.runtime.music,
+            "windows", "repair-comp-track", digest,
+        ))
+        [projected] = self.services.comp_track_write_coordination()
+        self.assertTrue(projected["readable"])
+        self.assertEqual(projected["event_id"], event["event_id"])
+        with closing(self.db.connect()) as db:
+            completion = db.execute(
+                "SELECT recording_mbid,artist_mbid,source_kind,source_locator,release_mbid,"
+                "artwork_sha256,outcome,applied_at,splined_version FROM compilation_track_artwork WHERE track_path=?",
+                (str(self.files[0]),),
+            ).fetchone()
+        self.assertEqual(tuple(completion.values()), (
+            "verified-recording", "verified-artist", "itunes", "provider-result", "verified-release",
+            digest, "embedded-replaced", "2026-11-30", "original-version",
+        ))
 
     def test_failed_album_write_does_not_claim_coordination(self):
         with patch(
@@ -2953,12 +3012,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (str(target),),
                 ).fetchone()
             )
-        self.assertEqual(
-            self.services.catalog.comp_track_status(
-                row["album_key"], track["track_key"]
-            )["status"],
-            "blue",
+        status = self.services.catalog.comp_track_status(
+            row["album_key"], track["track_key"], include_coordination=True,
         )
+        self.assertEqual(status["status"], "blue")
+        self.assertTrue(status["unresolved_write"])
+        event = status["coordination"]
+        self.assertEqual(event["writer"], "webgui")
+        self.assertTrue(event["readable"])
+        with self.assertRaisesRegex(ValueError, "Only verified full-size COMP thumbnails"):
+            self.services.save_comp_report_swaps([{
+                "album_id": row["album_key"], "track_key": track["track_key"],
+                "event_id": event["event_id"], "revision": event["revision"],
+            }])
         self.assertNotIn("musicbrainz_trackid", FLAC(target))
         self.assertEqual(
             FLAC(target)["musicbrainz_artistid"],
@@ -3045,6 +3111,133 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (str(target),),
                 ).fetchone()
             )
+
+    def test_selected_matching_release_records_authority_without_changing_tags(self):
+        row, track, target = self.make_comp_track(
+            "Selected Matching Release Compilation", recording_id=True
+        )
+        tagged_recording = "99999999-9999-4999-8999-999999999999"
+        tagged_artist = "88888888-8888-4888-8888-888888888888"
+        audio = FLAC(target)
+        audio["musicbrainz_trackid"] = tagged_recording
+        audio["musicbrainz_artistid"] = tagged_artist
+        audio.save()
+        # Preserve the already-published Artist report membership. The worker
+        # reopens the media and must resolve its now-conflicting on-file IDs
+        # against that selected catalog Artist without rewriting the tags.
+        report = self.services.catalog.artist_comp_report(
+            self.row["artist_key"], [row["album_key"]]
+        )
+        self.assertEqual(
+            [item["key"] for group in report for item in group["tracks"]],
+            [track["track_key"]],
+            report,
+        )
+        payload = self.services.validate_comp_payload(
+            {
+                "artist_id": self.row["artist_key"],
+                "album_id": row["album_key"],
+                "track_keys": [track["track_key"]],
+            }
+        )
+
+        resolution = replace(
+            self.title_suggestion_resolution(),
+            identity_status="invalid",
+            identity_message=(
+                "Tagged authority mismatched; matching Artist/title releases "
+                "are available"
+            ),
+            recording_status="invalid",
+        )
+        candidate = self.runtime.temporary_cache / "selected-release.png"
+        candidate.parent.mkdir(parents=True, exist_ok=True)
+        Image.new("RGB", (640, 640), "orange").save(candidate)
+
+        self.queue = JobQueue(self.services)
+        with (
+            patch.object(
+                core,
+                "compilation_credential_options",
+                return_value=compilation.MusicBrainzOptions(1, 0.0, 1.0),
+            ),
+            patch.object(
+                core,
+                "compilation_resolve_interactive_identity",
+                return_value=resolution,
+            ),
+            patch.object(
+                core,
+                "compilation_resolve_release_id",
+                side_effect=AssertionError(
+                    "selected MusicBrainz result must not require a second lookup"
+                ),
+            ) as validate_release,
+            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
+        ):
+            job = self.queue.enqueue(
+                "comp",
+                payload,
+            )
+            item = self.wait_for_job(
+                job["id"],
+                lambda value: value["state"] == "waiting"
+                and value["progress"]["prompt"]["context"].get("kind")
+                == "musicbrainz-results",
+            )
+            prompt = item["progress"]["prompt"]
+            self.queue.action(
+                "decision",
+                job["id"],
+                json.dumps({
+                    "action": "webgui-embed-release",
+                    "number": 1,
+                    "artwork": {
+                        "image": self.services.catalog.image(candidate),
+                        "adjustments": {},
+                        "upscale": False,
+                    },
+                }),
+                prompt["nonce"],
+            )
+            item = self.wait_for_job(
+                job["id"],
+                lambda value: value["state"] in {"done", "failed"},
+            )
+
+        self.assertEqual(item["state"], "done", item.get("error"))
+        self.assertEqual(item["result"]["installed"], 1)
+        self.assertEqual(item["result"]["resolved"], 1)
+        self.assertEqual(item["result"]["unresolved"], 0)
+        validate_release.assert_not_called()
+        with closing(self.db.connect()) as db:
+            recorded = db.execute(
+                "SELECT recording_mbid,artist_mbid,release_mbid,outcome "
+                "FROM compilation_track_artwork WHERE track_path=?",
+                (str(target),),
+            ).fetchone()
+        self.assertEqual(
+            recorded["recording_mbid"],
+            resolution.candidates[0].recording_mbid,
+        )
+        self.assertEqual(
+            recorded["artist_mbid"],
+            resolution.candidates[0].artist_mbids_key,
+        )
+        self.assertEqual(
+            recorded["release_mbid"],
+            resolution.candidates[0].release_mbid,
+        )
+        self.assertEqual(recorded["outcome"], "embedded-replaced")
+        self.assertEqual(
+            self.services.catalog.comp_track_status(
+                row["album_key"], track["track_key"]
+            )["status"],
+            "green",
+        )
+        written = FLAC(target)
+        self.assertEqual(written["musicbrainz_trackid"], [tagged_recording])
+        self.assertEqual(written["musicbrainz_artistid"], [tagged_artist])
 
     def test_fastapi_mp3_comp_embed_preserves_id3_and_records_verified_completion(self):
         folder = self.root / "music" / "Various Artists" / "MP3 COMP Fixture"

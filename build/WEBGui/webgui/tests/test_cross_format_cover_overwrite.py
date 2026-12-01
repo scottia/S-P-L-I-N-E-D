@@ -266,7 +266,7 @@ class CanonicalCoverOverwriteTests(unittest.TestCase):
             "musicbrainz_albumid": "11111111-1111-4111-8111-111111111111",
             "path": str(album),
         }
-        services.preview = lambda _payload: {"image": "/prepared", "format": "png"}
+        services.preview = lambda _payload, **_kwargs: {"image": "/prepared", "format": "png"}
         services.catalog = SimpleNamespace(image_bytes=lambda _image: body)
         services.refresh_album = lambda *_args, **_kwargs: None
         services.audit = lambda *_args, **_kwargs: None
@@ -328,7 +328,7 @@ class CanonicalCoverOverwriteTests(unittest.TestCase):
             (album / "cover.png").write_bytes(image_bytes("PNG", "red"))
             source = image_bytes("WEBP", "blue")
             services = self._services(album, source)
-            services.preview = lambda _payload: {"image": "/prepared", "format": "webp"}
+            services.preview = lambda _payload, **_kwargs: {"image": "/prepared", "format": "webp"}
 
             result = Services.write_cover.__wrapped__(services, {"album_id": "album-1"})
 
@@ -343,22 +343,31 @@ class CanonicalCoverOverwriteTests(unittest.TestCase):
 
     def test_existing_webp_is_read_only_source_for_jpeg_still(self) -> None:
         with TemporaryDirectory(dir=ISOLATED_FIXTURE_ROOT) as directory:
-            album = Path(directory)
-            source = image_bytes("WEBP", "green")
-            webp = album / "cover.webp"
-            webp.write_bytes(source)
+            root = Path(directory)
+            album = root / "album"
+            album.mkdir()
+            webp = album / "Cover.webp"
+            Image.new("RGB", (48, 32), "green").save(webp, lossless=True)
+            original = webp.read_bytes()
             (album / "cover.jpg").write_bytes(image_bytes("JPEG", "red"))
-            services = self._services(album, source)
-            services.preview = lambda _payload: {"image": "/prepared", "format": "webp"}
+            services = self._services(album, original)
+            del services.preview
+            services.runtime.cfg["output"].update(file_formats=["webp", "jpeg"])
+            services.runtime.temporary_cache = root / "temporary"
+            services.catalog = Catalog(album, root / "unused.db", album, root)
 
-            result = Services.write_cover.__wrapped__(services, {"album_id": "album-1"})
-            self.assertEqual(webp.read_bytes(), source)
+            result = Services.write_cover.__wrapped__(services, {
+                "album_id": "album-1", "image": services.catalog.image(webp),
+            })
+            self.assertEqual(webp.read_bytes(), original)
+            self.assertEqual(result["format"], "jpeg")
             self.assertEqual(result["written"], ["cover.jpg"])
             with Image.open(album / "cover.jpg") as still:
                 self.assertEqual(still.format, "JPEG")
+                self.assertGreater(still.getpixel((0, 0))[1], 100)
             self.assertEqual(
                 [p.name for p in core.canonical_cover_files(album, "cover")],
-                ["cover.jpg", "cover.webp"],
+                ["cover.jpg", "Cover.webp"],
             )
 
     def test_different_webp_output_cannot_replace_existing_source(self) -> None:
@@ -366,13 +375,13 @@ class CanonicalCoverOverwriteTests(unittest.TestCase):
             album = Path(directory)
             original = image_bytes("WEBP", "green")
             incoming = image_bytes("WEBP", "blue")
-            webp = album / "cover.webp"
+            webp = album / "Cover.webp"
             webp.write_bytes(original)
             still = album / "cover.jpg"
             still.write_bytes(image_bytes("JPEG", "red"))
             still_original = still.read_bytes()
             with self.assertRaisesRegex(core.SplinedError, "immutable"):
-                core.install_canonical_cover(webp, incoming, "cover")
+                core.install_canonical_cover(album / "cover.webp", incoming, "cover")
             self.assertEqual(webp.read_bytes(), original)
             self.assertEqual(still.read_bytes(), still_original)
 

@@ -40,6 +40,14 @@ pub enum LibraryView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostgresCompCompletion {
+    Pending,
+    UnresolvedWrite,
+    Recorded,
+    RecordedSharedOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlbumLibraryGroup {
     Artist,
     VariousArtists,
@@ -894,8 +902,33 @@ impl LibraryState {
     /// only the visible Artist presentation consumes this connected mapping.
     fn build_artist_presentation_aliases(&self) -> HashMap<String, String> {
         let mut ids_by_name = HashMap::<String, HashSet<String>>::new();
+        let comp_policy = crate::comp_report_policy::policy();
+        let mut identities_by_selected_name = HashMap::<String, HashSet<String>>::new();
+        let mut record_selected_name = |label: &str, identity: &str| {
+            if !comp_policy.artist_identity.selected_artist_precedence
+                || label.is_empty()
+                || Self::is_synthetic_album_artist(label)
+            {
+                return;
+            }
+            let selected = crate::comp_report_policy::normalize_artist_name(
+                label,
+                &comp_policy,
+            );
+            if !selected.is_empty() {
+                identities_by_selected_name
+                    .entry(selected)
+                    .or_default()
+                    .insert(identity.to_string());
+            }
+        };
         for (identity, ids) in &self.artist_credit_ids {
             ids_by_name.entry(identity.clone()).or_default().extend(ids.iter().cloned());
+        }
+        for (identity, labels) in &self.artist_credit_labels {
+            for label in labels {
+                record_selected_name(label, identity);
+            }
         }
         for album in &self.albums {
             let (label, mbids) = self.artist_owner_label(album);
@@ -903,6 +936,7 @@ impl LibraryState {
             if !label.is_empty() && !Self::is_synthetic_album_artist(label) {
                 ids_by_name.entry(identity).or_default()
                     .extend(catalog_ordered_mbids(mbids));
+                record_selected_name(label, &artist_projection_identity(label));
             }
         }
         for artist in self.artist_appearance_album_keys.keys() {
@@ -915,6 +949,7 @@ impl LibraryState {
             if !artist.is_empty() && !mbid.is_empty() {
                 ids_by_name.entry(identity).or_default().extend(catalog_ordered_mbids(&mbid));
             }
+            record_selected_name(artist, &artist_projection_identity(artist));
         }
 
         let mut by_mbid = HashMap::<String, Vec<String>>::new();
@@ -925,6 +960,31 @@ impl LibraryState {
         }
 
         let mut adjacent = HashMap::<String, HashSet<String>>::new();
+        // The COMP policy's selected-Artist normalization adds presentation
+        // aliases only. Durable SQLite Artist keys, MBIDs, Album owners, and
+        // track credits remain untouched. This keeps leading-article variants
+        // such as `Alan Parsons Project` / `The Alan Parsons Project` in one
+        // visible row even when their local MBIDs conflict.
+        for identities in identities_by_selected_name.values() {
+            let mut identities = identities.iter().cloned().collect::<Vec<_>>();
+            identities.sort();
+            identities.dedup();
+            for identity in &identities {
+                adjacent.entry(identity.clone()).or_default();
+            }
+            if let Some(first) = identities.first() {
+                for identity in identities.iter().skip(1) {
+                    adjacent
+                        .entry(first.clone())
+                        .or_default()
+                        .insert(identity.clone());
+                    adjacent
+                        .entry(identity.clone())
+                        .or_default()
+                        .insert(first.clone());
+                }
+            }
+        }
         for identities in by_mbid.values_mut() {
             identities.sort();
             identities.dedup();
@@ -3723,6 +3783,8 @@ pub struct ApplicationState {
     pub comp_track_override_writers: HashMap<String, String>,
     pub comp_track_override_events: HashMap<String, String>,
     pub comp_track_report_events: HashMap<String, crate::override_coordination::TrackWriteState>,
+    /// Recorded and pending COMP completion from matched PostgreSQL rows in this session.
+    pub comp_track_postgres_completion: HashMap<String, PostgresCompCompletion>,
     /// Track currently owned by the running fallback review. Unlike the
     /// library selection set, this authority must survive harmless browsing
     /// while the controller is waiting for a decision.
@@ -4058,6 +4120,7 @@ impl ApplicationState {
             comp_track_override_writers: HashMap::new(),
             comp_track_override_events: HashMap::new(),
             comp_track_report_events: HashMap::new(),
+            comp_track_postgres_completion: HashMap::new(),
             current_compilation_track_path: String::new(),
             recent_completed_compilation_track: None,
             pending_compilation_track_path: String::new(),
@@ -6684,6 +6747,43 @@ mod tests {
         .unwrap();
 
         assert_eq!(state.artists().len(), 2);
+    }
+
+    #[test]
+    fn selected_artist_policy_groups_leading_article_without_rewriting_albums() {
+        let wrong_artist = "a6b68de3-ba6d-4280-b08f-52fb4fa002af";
+        let canonical_artist = "f98711e5-06f7-43ed-8239-da0f61a9c460";
+        let mut local_tag = album(
+            "local-tag",
+            "Alan Parsons Project",
+            "Local Tag Album",
+            "processed",
+        );
+        local_tag.album_mbid = "release-local-tag".to_string();
+        local_tag.artist_mbid = wrong_artist.to_string();
+        let mut canonical = album(
+            "canonical",
+            "The Alan Parsons Project",
+            "Canonical Album",
+            "processed",
+        );
+        canonical.album_mbid = "release-canonical".to_string();
+        canonical.artist_mbid = canonical_artist.to_string();
+        let state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: None,
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: "splined.db".to_string(),
+            canonical_root: "/music".to_string(),
+            local_root: r"C:\Music".to_string(),
+            albums: vec![local_tag, canonical],
+        })
+        .unwrap();
+
+        let artists = state.artists();
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists.values().next().unwrap().len(), 2);
+        assert_eq!(state.albums[0].snapshot.artist_mbid, wrong_artist);
+        assert_eq!(state.albums[1].snapshot.artist_mbid, canonical_artist);
     }
 
     #[test]

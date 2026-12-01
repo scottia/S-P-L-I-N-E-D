@@ -38,9 +38,14 @@ from splined_media_tags import first_artist_value
 from interaction.artist_search import discover_artist_images, discover_artist_profile
 from webgui.database import Database
 from webgui import imaging
-from webgui.comp_report_policy import artist_names_compatible, normalize_artist_name
+from webgui.comp_report_policy import (
+    artist_names_compatible,
+    comp_report_policy,
+    normalize_artist_name,
+)
 from webgui.media_state_policy import classify_media_state
 from webgui.coordination import (
+    canonical_track_identity,
     catalog_relative_album_path,
     normalized_coordination_relative,
     relative_album_path,
@@ -1258,7 +1263,7 @@ class Catalog:
                 if status == "partial":
                     conditions.add("embedding_issues")
                 if status in {"incomplete", "timeout", "error"}:
-                    conditions.add("incomplete_or_error")
+                    conditions.add("albums_remaining")
                 if status == "overridden":
                     conditions.add("opposing_override")
                 if status in {"complete", "processed", "overridden"}:
@@ -1312,15 +1317,15 @@ class Catalog:
             track_count = int(row["track_count"] or 0)
             validation = str(row["embedded_validation_status"] or "").casefold()
             embedded = int(row["embedded_tracks"] or 0)
-            if validation in {"retry", "error"} or (
-                validation == "verified" and track_count > 0 and embedded < track_count
-            ):
+            if validation == "verified" and track_count > 0 and embedded < track_count:
                 conditions.add("embedding_issues")
             complete = validation == "verified" and track_count > 0 and embedded >= track_count
             if complete and status not in {"bypassed", "timeout", "partial", "error"}:
                 conditions.add("complete_or_overridden")
         if status in {"timeout", "error"} or (status == "incomplete" and not complete):
-            conditions.add("incomplete_or_error")
+            conditions.add("albums_remaining")
+        if status == "unprocessed" and "track_count" in keys and int(row["track_count"] or 0) > 0 and not complete:
+            conditions.add("albums_remaining")
         return conditions
 
     @staticmethod
@@ -1392,7 +1397,7 @@ class Catalog:
         if not overridden and (raw_status in {"timeout", "error"}
                                or (raw_status == "incomplete" and not complete)):
             conditions.add("incomplete_tracks")
-        attention = raw_status == "partial" or validation in {"retry", "error"} or (
+        attention = raw_status == "partial" or (
             validation == "verified" and track_count > 0 and embedded < track_count
         )
         if attention:
@@ -1459,13 +1464,33 @@ class Catalog:
                 parents[right_root] = left_root
 
         by_name: dict[str, int] = {}
+        by_selected_artist_name: dict[str, int] = {}
         ids_by_name: dict[str, set[str]] = {}
+        selected_artist_precedence = comp_report_policy()["artist_identity"][
+            "selected_artist_precedence"
+        ]
         for index, row in enumerate(rows):
             identity = normalized_artist_identity(row["artist_name"])
             if identity in by_name:
                 union(index, by_name[identity])
             else:
                 by_name[identity] = index
+            # A local owner and its COMP-compatible spelling are one visible
+            # selected-Artist presentation.  This is only an alias edge: the
+            # underlying Artist keys, MBIDs, Album ownership, and track credit
+            # remain independent.  In particular, ``Alan Parsons Project``
+            # must not become a second row beside ``The Alan Parsons Project``
+            # merely because a local tag carries a conflicting Artist MBID.
+            selected_identity = normalize_artist_name(row["artist_name"])
+            if (
+                selected_artist_precedence
+                and selected_identity
+                and not synthetic_album_artist(identity)
+            ):
+                if selected_identity in by_selected_artist_name:
+                    union(index, by_selected_artist_name[selected_identity])
+                else:
+                    by_selected_artist_name[selected_identity] = index
             keys = set(row.keys()) if hasattr(row, "keys") else set(row)
             mbid_field = (
                 "alias_musicbrainz_artistid"
@@ -2768,19 +2793,17 @@ class Catalog:
                         "conditions": (
                             {"complete_or_overridden"}
                             if status == "complete"
-                            else {"incomplete_or_error"}
+                            else {"albums_remaining"}
                         ),
                     }
                     for status in appearance.get("comp_statuses", {}).values()
                 )
-            # Keep explicit Red/error evidence distinct from a default-Red
-            # name, so lazy missing Artist Art cannot hide a genuine error.
-            has_incomplete_error = any(
-                "incomplete_or_error" in item.get("conditions", ())
+            has_albums_remaining = any(
+                "albums_remaining" in item.get("conditions", ())
                 for item in status_group
             )
             if not projected_statuses:
-                has_incomplete_error = any(
+                has_albums_remaining = any(
                     str(row["status"] or "").casefold() in {"incomplete", "timeout", "error"}
                     for row in group
                 )
@@ -2801,7 +2824,7 @@ class Catalog:
                     else self._aggregate_stored_artist_status(group)
                 ),
                 "portrait": portrait_url,
-                "has_incomplete_error": has_incomplete_error,
+                "has_albums_remaining": has_albums_remaining,
                 "projection_pending": False,
             })
         result.sort(
@@ -3882,10 +3905,16 @@ class Catalog:
         return list(groups.values())
 
     def comp_track_status(
-        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = ""
+        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
+        include_coordination: bool = False,
     ) -> dict[str, object]:
-        """Check one COMP thumbnail lazily so a large Artist report opens quickly."""
-        with closing(self.connect()) as db:
+        """Check one COMP thumbnail and its current presentation evidence."""
+        states = {
+            rule["condition"]: key
+            for key, rule in comp_report_policy()["classification"]["track_rows"].items()
+        }
+        read_coordination = include_coordination and isinstance(self.database, Database)
+        with closing(self._connect_artist_catalog() if read_coordination else self.connect()) as db:
             row = db.execute(
                 "SELECT albums.album_key,albums.path AS album_path,albums.path,"
                 "albums.musicbrainz_albumid,tracks.path AS track_path "
@@ -3904,29 +3933,53 @@ class Catalog:
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
                 "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
             ).fetchone() is not None
+            event = None
+            if read_coordination:
+                relative = relative_coordination_path(path, self.music)
+                event = db.execute(
+                    "SELECT writer,relative_track_path,event_id,revision,artwork_sha256,report_swap_event_id "
+                    "FROM comp_track_write_coordination WHERE track_identity=?",
+                    (canonical_track_identity(album_id, relative),),
+                ).fetchone()
+        artwork = embedded_track_artwork_bytes(path, strict=True) if recorded or event else None
+        verified_event = {}
+        if event and artwork and hashlib.sha256(artwork).hexdigest() == event["artwork_sha256"]:
+            verified_event["coordination"] = {
+                key: event[key] for key in (
+                    "writer", "relative_track_path", "event_id", "revision", "report_swap_event_id",
+                )
+            }
+            verified_event["coordination"]["readable"] = True
         if not recorded:
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+            if verified_event.get("coordination", {}).get("writer") == "webgui":
+                verified_event["unresolved_write"] = True
+            return {"status": states["pending_artwork"], "repairable": False, "width": 0, "height": 0,
+                    "side": self.comp_thumbnail_side, **verified_event}
+        if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
+            return {"status": "checking", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
-        artwork = embedded_track_artwork_bytes(path)
-        if not artwork or (expected_artwork_sha256 and hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+        if not artwork:
+            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
         try:
             with Image.open(BytesIO(artwork)) as opened:
                 width, height = opened.size
         except (OSError, ValueError):
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
-        return {"status": "green" if width == height == self.comp_thumbnail_side else "purple",
+        condition = "verified_complete_at_preferred_size" if width == height == self.comp_thumbnail_side else "embedding_issues"
+        return {"status": states[condition],
                 "repairable": width != self.comp_thumbnail_side or height != self.comp_thumbnail_side,
                 "width": width, "height": height, "side": self.comp_thumbnail_side,
-                "thumbnail": self.fallback_thumbnail_url(album_id, track_key)}
+                "thumbnail": self.fallback_thumbnail_url(album_id, track_key), **verified_event}
 
     def repair_comp_track(
         self,
         album_id: str,
         track_key: str,
         artist_id: str = "",
+        *,
+        on_verified=None,
     ) -> dict[str, object]:
         """Repair one recorded, readable purple thumbnail in the isolated music copy."""
         if not self.allow_comp_repairs:
@@ -3947,8 +4000,9 @@ class Catalog:
                 if artist_id
                 else "Track is not in this full Fallback COMP report"
             )
+        repair_rule = comp_report_policy()["classification"]["actions"]["repair_comp"]
         current = self.comp_track_status(album_id, track_key)
-        if current["status"] != "purple" or not current["repairable"]:
+        if current["status"] != repair_rule["from"] or not current["repairable"]:
             raise ValueError("Only readable purple COMP thumbnails can be repaired")
         with closing(self.connect()) as db:
             row = db.execute("SELECT path FROM tracks WHERE album_key=? AND track_key=?",
@@ -3975,11 +4029,14 @@ class Catalog:
         backup = backup_dir / f"{backup_id}.original-image"
         if not backup.exists():
             backup.write_bytes(artwork)
-        replace_embedded_artwork(path, output.getvalue(), image_format,
+        body = output.getvalue()
+        digest = sha256(body).hexdigest()
+        replace_embedded_artwork(path, body, image_format,
                                  {"width": self.comp_thumbnail_side, "height": self.comp_thumbnail_side})
-        verified = self.comp_track_status(album_id, track_key)
-        if verified["status"] != "green":
+        verified = self.comp_track_status(album_id, track_key, expected_artwork_sha256=digest)
+        if verified["status"] != repair_rule["current"]:
             raise ValueError("Repaired COMP thumbnail did not verify at the requested size")
+        coordination = on_verified(path, digest) if on_verified else None
         log = state_directory / "comp-repair.log"
         with log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"artist_id": artist_id, "album_id": album_id,
@@ -3988,8 +4045,7 @@ class Catalog:
                                      "original_height": current["height"],
                                      "repaired_side": self.comp_thumbnail_side,
                                      "original_image_backup": str(backup)}) + "\n")
-        return {"status": "green", "width": self.comp_thumbnail_side,
-                "height": self.comp_thumbnail_side, "backup": str(backup)}
+        return {**verified, "backup": str(backup), "coordination": coordination}
 
     def repair_artist_comp_track(
         self,
