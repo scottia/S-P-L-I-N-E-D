@@ -1,6 +1,6 @@
 # S:P:L:I:N:E:D — policy and indexer source map
 
-**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23 and the owner-directed Config v5 coordination, completion and COMP presentation changes through November 29. This index maps approved requirements and accepted shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register. [AGENTS.md](../AGENTS.md) governs repository work; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records the validation evidence and limitations.
+**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23, the owner-directed Config v5 coordination, completion and COMP presentation changes through November 29, and the owner-authorized retirement of manual canonical approval on December 1. This index maps approved requirements and accepted shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register. [AGENTS.md](../AGENTS.md) governs repository work; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records the validation evidence and limitations.
 
 ## Two application roots and indexers
 
@@ -23,11 +23,11 @@
 | --- | --- | --- |
 | [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults; validated local credential-directory policy remains the fallback. After successful PostgreSQL authorization and policy validation, Windows activates the PostgreSQL snapshot in memory without a local media-state mirror. WebGUI loads/revisions the policy in PostgreSQL. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
 | [`comp-report-policy.json`](../schema/comp-report-policy.json) | Shared Artist/Recording identity, MusicBrainz ranking, source/COMP options and batch revision pinning. | Protected accepted working contract; test runtime parity independently. |
-| [`lifecycle-policy.json`](../schema/lifecycle-policy.json) | Owner-directed common lifecycle behavioral acceptance for equivalent Windows/SQLite and WebGUI/PostgreSQL workflows, with WebGUI-specific `WEB-LIFE` refinements. | Native Rust and Python consumers validate the checked-in contract before catalog/database startup; the independent review gate protects add/change/delete/rename. Behavioral and installed parity remain separately measured. |
+| [`lifecycle-policy.json`](../schema/lifecycle-policy.json) | Owner-directed common lifecycle behavioral acceptance for equivalent Windows/SQLite and WebGUI/PostgreSQL workflows, with WebGUI-specific `WEB-LIFE` refinements. | Native Rust and Python consumers validate the checked-in contract before catalog/database startup; the automated review gate validates ordinary modifications and rejects add/delete/rename/type or mode changes. Behavioral and installed parity remain separately measured. |
 | [`media.sql`](../schema/media.sql) | Windows/compatible SQLite catalog DDL; not an Artist/Album color policy. | Validate schema and migrations with disposable databases before any change. |
 | [`settings-ui.json`](../schema/settings-ui.json) | Config v5 settings/UI field descriptions; no independent database or artwork authority. | Check defaults/ranges against both active implementations. |
 
-The three independently protected behavioral JSONs are media-state, COMP and shared lifecycle. Native Rust and Python lifecycle consumers validate the exact checked-in contract locally and fail closed before catalog/database startup. Its `LIFE-001..009` requirements concern equivalent behavior and do not alter the canonical Artist ranking **Red > Yellow > Purple > Green**, Album NAME ranking **Dark Grey > Red > Yellow > Purple > Orange > Green**, or the independent Album-dot ordering **Dark Grey > Red > Yellow > Purple > Orange > Green > auxiliary Blue**. Loader/gate activation is not installed parity or database transport. See [POLICY-REGISTER.md](POLICY-REGISTER.md) and [lifecycle-policy.md](lifecycle-policy.md) for exact acceptance, evidence and open gaps.
+The three automatically protected behavioral JSONs are media-state, COMP and shared lifecycle. Native Rust and Python lifecycle consumers validate the exact checked-in contract locally and fail closed before catalog/database startup. Its `LIFE-001..009` requirements concern equivalent behavior and do not alter the canonical Artist ranking **Red > Yellow > Purple > Green**, Album NAME ranking **Dark Grey > Red > Yellow > Purple > Orange > Green**, or the independent Album-dot ordering **Dark Grey > Red > Yellow > Purple > Orange > Green > auxiliary Blue**. Loader/gate activation is not installed parity or database transport. See [POLICY-REGISTER.md](POLICY-REGISTER.md) and [lifecycle-policy.md](lifecycle-policy.md) for exact acceptance, evidence and open gaps.
 
 ## Requirements mapped to live code and regression tests
 
@@ -40,7 +40,7 @@ The three independently protected behavioral JSONs are media-state, COMP and sha
 | `WEB-LIFE-001..009` — WebGUI refinements | Existing approved WebGUI lifecycle refinements in the [Policy Register](POLICY-REGISTER.md) for its browser/Python/PostgreSQL queue and interaction mechanisms. The common `LIFE` contract applies to equivalent operations in both runtimes, while WebGUI-only browser/nonce details remain here. No permission to rewrite Windows-owned synchronized fields. |
 | `VISUAL-001..004` | Existing status dots, card frames/banners, Album override provenance and COMP-track presentation; do not infer those from NAME classification. Windows `src/main.rs`, `src/application.rs`, `src/override_coordination.rs`, `ui/app.slint`; WebGUI `catalog.py`, `static/app.js`, `static/operations.js`, `static/app.css`, `tests/test_artist_ui_regressions.mjs`. See PRs #381/#383 for completion and transfer evidence. |
 | `STATE-POLICY-001..004` | Same canonical ordering in both runtimes. Windows `src/media_state_policy.rs`, `src/config.rs`, `src/settings.rs`, `src/main.rs`; local validated fallback vs authorized PostgreSQL in-memory media-state activation, separate COMP delivery. WebGUI `media_state_policy.py`, PostgreSQL revision and inventory-derived Unprocessed count; `tests/test_media_state_classification_policy.py`, `tests/test_settings_contract.py`; PRs #377/#378. |
-| `GUARD-001..004` | Owner-approved review contract in `AGENTS.md` and the register; `.github/workflows/validate.yml` retains `policy-review` and executes the gate script from the base SHA; `.github/workflows/canonical-policy-owner-review.yml` independently checks trusted base code on `pull_request_target` without checking out or executing the PR. `.github/scripts/check_protected_policies.py` rejects unapproved changes and verifies exact owner authorization directly from GitHub. `.github/scripts/test_policy_owner_review.py` and `test_policy_release_gates.py` cover owner identity, digest, stale/revoked authorization, protected add/delete/rename/type changes, and mixed gate/policy changes. Official Workflows 01–03 confirm the exact promoted `main` identity and rely on that prior review instead of rerunning it. Required GitHub ruleset enforcement remains a separate repository-setting check. |
+| `GUARD-001..004` | Automated validation contract in `AGENTS.md` and the register; `.github/workflows/validate.yml` retains the required `policy-review`, executes `.github/scripts/check_protected_policies.py` from the trusted base SHA, and validates the proposed head with `.github/scripts/validate_release_policy_contracts.py`. The diff gate permits existing `100644` protected-file modifications, rejects add/delete/rename/type or mode changes, and requires gate/workflow/canonical-validator/test changes to remain in a separate PR. `.github/scripts/test_policy_release_gates.py` covers valid comment-free revisions, invalid operations, trust-boundary separation and canonical validation. The former `pull_request_target` workflow, trusted-owner status check and comment parser are retired. Official Workflows 01–03 retain exact dev-to-main promotion provenance. Required GitHub ruleset enforcement remains a separate repository-setting check. |
 
 | `AUDIO-INTEGRITY-001..006` | **Only embedded front art may change in audio files.** Both runtimes' writer paths above retain fail-closed guards and focused negative fixtures. Dedicated real-writer CI routines are retired; official Workflows 01–03 trust the exact validated `dev` promotion and package the selected `main` commit without treating Workflow 20 evaluation artifacts as release inputs. Separate COMP candidate/results and media-state JSON policies remain unchanged. |
 
@@ -93,7 +93,7 @@ are never edited to legitimize a writer.
 ## CI and deployment distinctions
 
 `.github/workflows/validate.yml` performs scope-appropriate required PR checks,
-the independent **Canonical policy JSON — review gate**, and relevant Python,
+the automated **Canonical policy JSON — review gate**, and relevant Python,
 browser, and structural checks. Dedicated Windows and WebGUI real-writer jobs
 are retired. The Windows PR advisory
 is not proof of native Windows compilation. The release-policy contract
@@ -105,7 +105,7 @@ Workflows 01–03 run from `main`, retain candidate and final Build Reports, and
 publish only their exact selected targets. Workflow 20 remains evaluation-only
 and cannot serve as an official release input. Workflows 01–03 do not rerun
 source tests already completed before the dev-to-main promotion; protected JSON
-review and production audio-write safety remain independent fail-closed rules.
+validation and production audio-write safety remain independent fail-closed rules.
 
 **Shared lifecycle acceptance:** `LIFE-001..009` in the
 [shared JSON](../schema/lifecycle-policy.json) define common behavioral
@@ -119,29 +119,28 @@ The numbered release workflows live under `.github/workflows/`; source builds an
 
 **Still to establish independently:** native Windows Rust/Slint validation against a real build, installed Artist/Album UI appearance, saved Windows credential-directory policy revision, full deployed PostgreSQL policy/palette comparison, and end-to-end migration/indexer persistence. The owner provided read-only PostgreSQL singleton evidence for media-state revision 3 and COMP revision 1 with matching listed condition/color order; this does not verify all saved fields or Windows mirrors. Prior CI passes do not prove those deployed properties. [Validation ledger](SCHEMA-VALIDATION.md).
 
-## Permanent canonical revision review
+## Permanent canonical revision validation
 
-For intentional protected JSON modifications, the [AGENTS.md procedure](../AGENTS.md#permanent-canonical-policy-revision-review)
-and `GUARD-001..004` govern owner authorization. The ordinary validation job
-runs the trusted-base diff verifier then validates the canonical schema/settings
-contracts. The separate [trusted workflow](../.github/workflows/canonical-policy-owner-review.yml)
-uses read-only contents/issues/PR permissions, base checkout and fetched
-proposal objects; it never runs proposed code. The [gate script](../.github/scripts/check_protected_policies.py)
-hashes the exact changed protected content, verifies the live PR and actual
-personal repository owner identity from the GitHub API, and accepts only the
-owner's exact unedited approval command. [Focused tests](../.github/scripts/test_policy_owner_review.py)
-exercise the approval decision and failure boundaries.
+For intentional protected JSON modifications, the
+[AGENTS.md procedure](../AGENTS.md#permanent-canonical-policy-revision-validation)
+and `GUARD-001..004` govern automated validation. The required ordinary
+validation job runs the [trusted-base diff verifier](../.github/scripts/check_protected_policies.py),
+confirms every modified protected path remains an existing `100644` JSON blob,
+then runs the real media-state, COMP and lifecycle validators plus SQLite DDL
+and Config v5 structural checks on the proposed head. Add/delete/rename/type or
+mode changes fail closed, as do mixed protected-policy and gate/workflow/canonical-validator/test
+changes. [Focused tests](../.github/scripts/test_policy_release_gates.py)
+exercise a valid policy revision without any owner comment, invalid operations,
+trust-boundary separation and the canonical validators.
 
-The status-check names are `Canonical policy JSON — review gate` and
-`Canonical policy JSON — trusted owner review`. Verify authentic workflow
-origin and check association with the current PR, and require both checks in
-repository settings. A status name is not a guarantee against a spoofed
-workflow, and the connector cannot distinguish a human from software using the
-same owner's account identity. The owner must personally review and post
-authorization, never delegate the approval command to Codex. The owner must
-re-run the failed jobs after approval or revocation; no automatic comment-based
-check invalidation is claimed. Exact same-repository dev-to-main promotion
-retains its prior accepted-dev provenance checks.
+The sole canonical status-check name is `Canonical policy JSON — review gate`.
+On December 1, 2026 the `/dev /main protections` ruleset stopped requiring
+`Canonical policy JSON — trusted owner review` before its workflow was removed,
+preventing a permanently pending check. `SPLINED-POLICY-APPROVE` and
+`SPLINED-POLICY-REVOKE`, GitHub comment/identity lookup and
+`pull_request_target` are not part of the active mechanism. No replacement
+manual approval or privileged trigger is permitted. Exact same-repository
+dev-to-main promotion retains its prior accepted-dev provenance checks.
 
 ## Documentation traceability and approval boundary
 

@@ -58,7 +58,7 @@ presentation and validation acceptance. See [Policy Index](POLICY-INDEX.md)
 for source mapping and [AGENTS.md](../AGENTS.md) for the agent compliance boundary.
 
 **Current process:** required PR checks in `.github/workflows/validate.yml`
-perform the ordinary source and protected-policy review. Dedicated real-writer
+perform the ordinary source and automated protected-policy validation. Dedicated real-writer
 CI routines are retired. Official Workflows 01–03 trust the exact dev-to-main
 promotion, confirm the `main` identity, and retain asset Build Reports before
 tagging or publication. Workflow 20 remains evaluation-only.
@@ -114,13 +114,13 @@ extends protection after PR #318 established the canonical base:
 - WebGUI reads and validates the checked-in/container JSON once before Context,
   PostgreSQL, workers or providers. Focused Python tests prove fail-closed
   ordering and the same identity/scope/rule/refinement requirements.
-- The independent canonical-policy diff gate now covers lifecycle policy as
+- The automated canonical-policy diff gate now covers lifecycle policy as
   well as media-state and COMP. Focused negatives reject add, change, delete
   and rename while retaining `--no-renames` fail-closed behavior.
 - Release-contract validation invokes the real Python lifecycle validator.
   Docker packaging includes the same checked-in JSON.
 
-PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. PR #397 temporarily restored the former descriptive metadata without disabling enforcement; PR #399 replays the original metadata alignment under the permanent review mechanism. The actual native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
+PR #393 updated the protected JSON description and enforcement-state metadata to reflect this source activation. PR #397 temporarily restored the former descriptive metadata without disabling enforcement; PR #399 replays the original metadata alignment under the permanent review mechanism. The actual native loaders and automated review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
 
 This is source activation, not a database revision or installed parity claim.
 No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
@@ -129,7 +129,11 @@ are listed in [lifecycle-policy.md](lifecycle-policy.md); PR #307 retains the
 Windows loading/revalidation authority review, and PR #314 retains WebGUI-only
 lifecycle defects and corrections.
 
-## November 29, 2026 — permanent protected-policy revision governance
+## November 29, 2026 — historical protected-policy revision governance
+
+This section records the exact-head comment mechanism as it operated at that
+checkpoint. The owner-authorized December 1 retirement below supersedes it; the
+approval/revocation commands and trusted-owner workflow are no longer active.
 
 PR #393's canonical label and lifecycle metadata changes entered dev despite the
 old gate failing on its rerun. The owner review comment is recorded on that PR;
@@ -138,12 +142,11 @@ merged at its bootstrap-only checkpoint. PR #395 completes the separately
 owner-authorized governance mechanism and removes the stray intent marker,
 without changing the accepted dev protected JSON content.
 
-The permanent process is specified in
-[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review) and
-mapped in the [Policy Index](POLICY-INDEX.md). Unapproved revisions fail closed;
-the owner personally posts the gate-generated exact command after reviewing
-the diff. Both canonical checks and ordinary required validation must pass on
-the current PR. Prior free-form comments remain historical authorization
+The retired process was recorded by PR #395 and mapped in the then-current
+[Policy Index](POLICY-INDEX.md). Unapproved revisions failed closed;
+the owner personally posted the gate-generated exact command after reviewing
+the diff. Both canonical checks and ordinary required validation had to pass on
+those PRs. Prior free-form comments remain historical authorization
 evidence and do not substitute for the exact machine-readable command.
 
 Activation is not certified until the governance change is merged and promoted
@@ -164,3 +167,30 @@ The owner requested a new, fully validated PR sequence for the earlier #393 cano
 ### Fresh canonical alignment replay — PR #399
 
 PR #397 passed both exact-head canonical-policy review workflows after the repository owner's authenticated, digest-bound approval. Its ordinary validation [run 46315035095](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095) and independent [trusted review run 46315032971](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971) completed successfully on attempt 2. The intermediate revert entered dev and was also promoted to main. PR #399 restores the original six non-ledger files from #393 byte-for-byte and retains this accumulated ledger. Its own exact-head approval and successful required checks remain mandatory. The historic #393 workflow failure is not retroactively rewritten. This review concerns source policy labels and lifecycle activation metadata, not application classification logic, live data or installed-client parity.
+
+## December 1, 2026 — permanent retirement of manual policy approval
+
+By explicit owner direction, PR #411 retires the independent exact-head owner
+approval and PR-comment authorization mechanism ahead of GitHub's December 2
+`pull_request_target` restriction. The `/dev /main protections` ruleset removed
+`Canonical policy JSON — trusted owner review` before deletion of
+`.github/workflows/canonical-policy-owner-review.yml`, preventing a required
+check from remaining permanently pending.
+
+The retained `Canonical policy JSON — review gate` now provides the complete
+technical boundary. It executes `.github/scripts/check_protected_policies.py`
+from the trusted base, permits only modifications of existing `100644`
+protected JSON blobs, rejects add/delete/rename/type or mode changes and mixed
+gate/policy changes, then runs the actual media-state, COMP, lifecycle, SQLite
+DDL and Config v5 validators against the proposed head. A focused regression
+validates a conforming in-memory canonical revision and the diff gate without
+any GitHub owner comment, approval token, identity lookup or privileged event.
+
+This governance correction changes no canonical behavioral JSON, runtime
+loader, AUDIO-INTEGRITY requirement, SQLite/PostgreSQL authority, migration,
+catalog data, saved policy revision or dev-to-main promotion provenance. It
+introduces no replacement manual approval mechanism. General PR review and the
+owner's explicit merge direction remain separate from automated contract
+validity; PR #411 must not be merged without that direction. The unchanged
+lifecycle JSON's legacy `independent_json_protection_gate` descriptor remains
+historical activation metadata and does not restore the retired mechanism.

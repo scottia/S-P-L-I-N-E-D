@@ -194,7 +194,7 @@ folder-artwork tests that reject an attempted WebP replacement.
 - The JSON remains a **declarative behavioral contract**. Native Rust and
   Python consumers now load and fail-closed validate its identity, client
   scope, nine stable requirements and WebGUI refinement mapping before client
-  database/catalog startup. The independent canonical-policy gate protects
+  database/catalog startup. The automated canonical-policy gate protects
   the accepted file. This source integration does not copy data between SQLite
   and PostgreSQL, establish automatic revision mirroring, or by itself prove
   every behavior or installed-client parity; see `docs/lifecycle-policy.md`.
@@ -259,19 +259,19 @@ folder-artwork tests that reject an attempted WebP replacement.
 ## 4. Protected contracts and source ownership
 
 - The media-state, COMP and lifecycle JSONs are protected behavioral contracts.
-  An unchanged contract passes the diff check. An intentional modification
-  requires the permanent, independent owner-review procedure below; unapproved
-  changes and additions/deletions/renames/type changes fail closed. On failure
-  STOP before merge. Never change the review gate or its workflow/tests in the
-  same PR as a protected JSON change, forge a pass, or bypass required checks.
+  An unchanged contract passes the diff check. An intentional ordinary-file
+  modification proceeds through the permanent automated validation procedure
+  below; additions/deletions/renames/type changes fail closed. On failure STOP
+  before merge. Never change the review gate or its workflow/tests in the same
+  PR as a protected JSON change, forge a pass, or bypass required checks.
 - `schema/lifecycle-policy.json` is the shared behavioral lifecycle
   specification. It supplements the two existing canonical JSONs without
   replacing their authority. Native Windows and WebGUI consumers validate the
-  checked-in file locally before catalog/database initialization, and the
-  independent JSON review gate rejects unauthorized modifications and
-  add/delete/rename/type changes. Intentional modifications require exact
-  owner authorization; validation is not permission to synchronize
-  SQLite/PostgreSQL or claim unmeasured installed parity.
+  checked-in file locally before catalog/database initialization. The automated
+  JSON review gate accepts ordinary-file revisions only when the canonical
+  validators pass and rejects add/delete/rename/type changes. Validation is not
+  permission to synchronize SQLite/PostgreSQL or claim unmeasured installed
+  parity.
 - `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
   Config v5 UI contract, not another behavior authority. Runtime JSON
   policies and persisted PostgreSQL policy revisions are delivery mechanisms.
@@ -290,43 +290,28 @@ folder-artwork tests that reject an attempted WebP replacement.
   `release/cliff.toml`. Do not restore retired root-native Linux CLI,
   root Config, root fixtures, root cliff or obsolete source paths.
 
-### Permanent canonical policy revision review
+### Permanent canonical policy revision validation
 
 1. Create a separate Draft PR for the proposed protected-policy revision.
    Record before/after semantics, stable policy IDs, precise affected paths,
-   exact head, applicable regression evidence and owner decision. No gate,
-   workflow or review-gate test changes in the same PR.
-2. Review the exact protected files and all supporting changes. The owner
-   personally posts the single-line approval command emitted by the gate:
-   `SPLINED-POLICY-APPROVE #<PR> <head-SHA> <revision-SHA256>`.
-   The digest binds the repository, PR, target branch, exact head and before/
-   after SHA-256 content hashes of every changed protected file. Codex must
-   not post or edit approval on the owner's behalf, even if its connector
-   uses owner credentials. PR descriptions, labels, bot comments, workflow
-   inputs and statements in chat are not machine-readable approval evidence.
-3. The gate reads the open PR and its comments from the GitHub API using a
-   read-only token, checks the actual personal repository owner's account ID,
-   login and OWNER association, rejects edited or revoked decisions and
-   checks live base/head identity. Execute the verifier from the trusted base;
-   the separate `pull_request_target` workflow checks out only trusted base
-   code and fetches proposed Git objects without executing them. A topic branch
-   cannot supply its own approval or edit the verifier to accept its revision.
-4. Re-run the failed jobs after posting the exact command. A new head or
-   different protected before/after content requires a new exact approval;
-   an unchanged approved revision needs no new governance PR. To revoke,
-   personally post the same command with APPROVE replaced by REVOKE and
-   re-run verification before any merge. Existing check results do not
-   automatically invalidate when a comment changes. Preserve approval evidence
-   in the PR history; do not reuse it for another PR or action.
-5. Require both canonical checks in repository protection after verifying the
-   new trusted check is reported for the intended PR/head. The owner must
-   independently verify the authentic base-workflow run and status; a job
-   name alone is not proof of trusted workflow origin. Repository settings
-   must be verified separately; written instructions do not configure them.
-   Keep ordinary canonical contract validation and all applicable required
-   checks mandatory. Exact same-repository dev-to-main promotion still uses
-   prior accepted dev validation and the independent promotion provenance;
-   do not use this route to originate unreviewed protected changes.
+   exact head and applicable regression evidence. No gate, workflow,
+   canonical-validator or review-gate test changes in the same PR.
+2. The required `Canonical policy JSON — review gate` executes the diff
+   verifier from the trusted base, accepts modifications only when every
+   protected path remains an existing `100644` JSON blob, and rejects
+   additions, deletions, renames and file-type or mode changes.
+3. The same required job runs the canonical media-state, COMP, lifecycle,
+   SQLite DDL and Config v5 validators against the proposed head. Invalid
+   contracts fail without any manual override. Changes to the gate, its
+   workflow, canonical validators or gate tests require a separate PR from a
+   protected JSON revision.
+4. No owner approval/revocation comment, exact-head digest, GitHub identity
+   lookup, token, workflow input or privileged trigger is accepted or required.
+   Do not recreate one as a merge prerequisite or substitute check.
+5. Repository protection requires the single automated canonical review gate
+   plus all other applicable checks. Exact same-repository dev-to-main promotion
+   continues to use prior accepted dev validation and independent promotion
+   provenance; do not use promotion to originate unvalidated protected changes.
 
 ### Non-negotiable audio write authorization
 
@@ -355,7 +340,8 @@ production rule that an unprovable audio write must leave the original intact.
    head/merge result has **completed successfully** (not queued, running,
    failing, cancelled, timed out or stale). Skipped jobs count only when
    explicitly non-applicable; never misrepresent a skip as a pass.
-3. The protected JSON gate passed through its proper independent process;
+3. The protected JSON gate and canonical validators passed through the required
+   automated process;
    no failure was hidden by an exception or changed workflow.
 4. Required application tests and evidence match the change scope.
    The Windows PR advisory is **NOT** a native Rust/Slint compile.
@@ -392,7 +378,7 @@ claiming mechanical enforcement.
 
 ## 7. Final evidence and security
 
-Record the PR URL/head SHA, approved policy IDs, before/after behavior,
+Record the PR URL/head SHA, affected policy IDs, before/after behavior,
 files, tests actually run and skipped, unresolved issues and owner
 decision. Source-level, documentation and CI checks are not proof of
 real installed-client parity. Preserve secrets and unpublished local

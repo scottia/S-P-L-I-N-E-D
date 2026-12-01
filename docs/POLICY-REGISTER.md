@@ -2,7 +2,8 @@
 
 **Authority:** The repository owner's instructions, reconfirmed November 20,
 2026, with owner-directed lifecycle, Config v5 coordination and COMP
-presentation clarifications through November 29, 2026. The rules below have **already been given and approved**. No repeat
+presentation clarifications through November 29, 2026, and the owner-authorized
+retirement of independent manual policy approval on December 1, 2026. The rules below have **already been given and approved**. No repeat
 owner approval is required to state or document them. The register is
 normative; current code, test assertions, saved database copies and old
 PR documents are not alternate policy authorities.
@@ -249,7 +250,7 @@ its own jobs, audit, revalidation evidence and coordination roles.
 
 **Activation status:** The accepted shared JSON is locally loaded and
 fail-closed validated by native Rust and Python consumers before client
-database/catalog initialization. The independent canonical-policy review gate
+database/catalog initialization. The automated canonical-policy review gate
 protects it in addition to the existing media-state/COMP files. Focused tests
 verify identity, client scope, ordered rule IDs, WebGUI refinement mapping and
 add/change/delete/rename rejection. This activates the source contract; it is
@@ -278,44 +279,50 @@ These rules **supplement**, but do not alter, `ART-*`, `ART-COLOR-*`, `ALB-COLOR
 
 ## Protected behavioral policy JSON
 
-**Independent gate:** All three protected behavioral JSONs remain subject to
-fail-closed review. Unchanged files pass. Intentional modifications require
-authenticated, revision-specific owner approval through the permanent review
-procedure; additions, deletions, renames and file-type changes remain rejected.
-Protection is a review boundary, never a SQLite/PostgreSQL replication mechanism
-or blanket authorization to revise policy.
+**Automated gate:** All three protected behavioral JSONs remain subject to
+fail-closed validation. Unchanged files pass. Intentional ordinary-file
+modifications proceed without a manual owner-approval comment only when the
+trusted-base diff check and canonical contract/schema validators pass;
+additions, deletions, renames and file-type or mode changes remain rejected.
+Protection is a validation boundary, never a SQLite/PostgreSQL replication
+mechanism or blanket authorization to revise policy.
 
 | ID | Approved safeguard |
 | --- | --- |
-| `GUARD-001` | Protect **both** `schema/media-state-classification.json` and `schema/comp-report-policy.json` in the independent canonical-policy PR gate. An unapproved diff, deletion, rename or file-type change must trigger a **failure and owner-policy review**. An ordinary-file modification may pass only after the independent gate verifies exact owner authorization. |
-| `GUARD-002` | A failed check directs Codex to `AGENTS.md`, this register and [POLICY-INDEX.md](POLICY-INDEX.md). It **does not automatically revert** files or allow a test pass to stand in for approval. |
-| `GUARD-003` | Owner authorization must be explicit, narrow and auditable through a permanent authenticated GitHub procedure. Bind each approval to one PR, target branch, exact head and SHA-256 before/after protected-file digest. The owner personally records the exact command; no topic-branch authorization or agent-issued approval. GitHub required checks and rulesets remain independent; owner consent does **not** forge a green status or implicitly bypass a technical restriction. |
-| `GUARD-004` | Protect `schema/lifecycle-policy.json` independently after its accepted seed. Add, delete, rename, file-type changes and unapproved modifications fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
+| `GUARD-001` | Protect **both** `schema/media-state-classification.json` and `schema/comp-report-policy.json` in the automated canonical-policy PR gate. Existing ordinary-file modifications are eligible for the current canonical validators; additions, deletions, renames and file-type or mode changes fail closed. |
+| `GUARD-002` | A failed check directs Codex to `AGENTS.md`, this register and [POLICY-INDEX.md](POLICY-INDEX.md). It **does not automatically revert** files, permit an invalid contract, or allow a skipped/failing validator to stand in for a pass. |
+| `GUARD-003` | Canonical revision validation is automated and auditable through the required `Canonical policy JSON — review gate`, which executes the trusted-base diff verifier and current contract/schema validators. No exact-head owner comment, approval/revocation command, identity lookup, token, workflow input, privileged event or replacement manual approval mechanism is accepted or required. Repository rulesets and general merge authorization remain independent of technical validation. |
+| `GUARD-004` | Protect `schema/lifecycle-policy.json` through the same automated gate after its accepted seed. Add, delete, rename, file-type or mode changes fail closed, while native Rust and Python readers validate the exact checked-in identity, runtime scope, stable `LIFE-001..009` order and WebGUI refinement mapping without creating database synchronization. |
 
-### Permanent owner-policy revision authorization
+### Permanent canonical policy revision validation
 
-The repository owner may deliberately revise an existing protected ordinary
-JSON file through a separately scoped Draft PR and the independently enforced
-procedure described in [AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review).
-This authorizes only the exact revision and does not authorize merge,
-promotion, saved runtime policy replacement, catalog repair or deployment.
+An existing protected ordinary JSON file may be deliberately revised through a
+separately scoped Draft PR and the automated procedure described in
+[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-validation). The
+required job executes the verifier from the trusted base, confirms protected
+paths remain existing `100644` JSON blobs, and then validates the proposed
+media-state, COMP, lifecycle, SQLite DDL and Config v5 contracts. Never change
+the gate, its workflow, canonical validators or gate tests in the same PR as a protected JSON
+revision. A successful validation does not authorize merge, promotion, saved
+runtime policy replacement, catalog repair or deployment.
 
-The trusted verifier reads GitHub owner comments and live PR identity using
-read-only access. It binds the exact authorization command to repository,
-PR number, target branch, head and before/after protected-file content hashes.
-The owner must personally post the exact generated command; neither the PR
-author identity nor an agent's use of the owner's credentials constitutes
-independent human review. Modified or revoked decisions, missing evidence,
-wrong identity, stale head and digest mismatches fail closed on verification.
-Never change the gate or its workflow/tests in a protected-policy PR.
-The separate trusted-base workflow executes no proposed PR code. Required
-checks, authentic workflow provenance and repository protection remain
-independent; see the [Policy Index](POLICY-INDEX.md) and
+On December 1, 2026 the owner permanently retired the separate
+`pull_request_target` workflow, the `Canonical policy JSON — trusted owner
+review` required check, and all `SPLINED-POLICY-APPROVE` /
+`SPLINED-POLICY-REVOKE` comment handling. The ruleset check was removed before
+the workflow deletion so no required status can remain permanently pending.
+No replacement manual approval mechanism or privileged trigger is permitted.
+The single automated canonical review gate and all other applicable required
+checks remain mandatory; see the [Policy Index](POLICY-INDEX.md) and
 [validation ledger](SCHEMA-VALIDATION.md) for implementation and limits.
-Keep the approval comment as an audit record, without treating it as reusable
-authorization for a different revision. If the owner revokes or deletes it,
-verification must run again before merge; a prior green check is not a current
-approval.
+
+The canonical behavioral JSON bytes are intentionally unchanged by this
+governance PR. The lifecycle JSON's legacy
+`enforcement_state.independent_json_protection_gate` value records its earlier
+source-activation checkpoint; it does not reinstate the retired authorization
+mechanism. These `GUARD-*` requirements and `AGENTS.md` define the active
+repository process. Any later metadata alignment is an ordinary protected-file
+revision under the automated validation procedure.
 
 ## Codex governance — active in AGENTS.md
 
@@ -333,7 +340,7 @@ index and validation ledger, plus relevant stable policy IDs and contracts.
 Omit self-links. Preserve the distinction between normative requirements,
 descriptive guidance and historical evidence; report conflicting statements.
 A separate, explicitly owner-authorized governance/documentation PR is required
-for substantive policy changes, and protected JSON remains independently gated.
+for substantive policy changes, and protected JSON remains automatically gated.
 PR [#389](https://github.com/scottia/S-P-L-I-N-E-D/pull/389) aligned the active
 `docs/` references; a documentation alignment is not product acceptance.
 
