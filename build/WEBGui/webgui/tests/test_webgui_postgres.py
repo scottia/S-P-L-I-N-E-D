@@ -52,6 +52,7 @@ from webgui.coordination import (
     save_comp_report_track_swaps,
 )
 from webgui.credentials import Credentials
+from webgui import comp_report_policy, media_state_policy as media_policy
 
 
 @unittest.skipUnless(
@@ -134,6 +135,166 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(self.schema))
             )
         self.temp.cleanup()
+
+    def _isolate_shared_policies(self):
+        self.enterContext(patch.object(media_policy, "_DATABASE_POLICY", None))
+        self.enterContext(patch.object(comp_report_policy, "_DATABASE_POLICY", None))
+        self.enterContext(patch.object(comp_report_policy, "_DATABASE_POLICY_REVISION", 0))
+        self.addCleanup(media_policy.media_state_policy.cache_clear)
+        self.addCleanup(comp_report_policy._active_or_file_policy.cache_clear)
+        media_policy.media_state_policy.cache_clear()
+        comp_report_policy._active_or_file_policy.cache_clear()
+
+    def _stored_shared_policies(self):
+        with closing(self.db.connect()) as db, db:
+            return (
+                db.raw.execute(
+                    "SELECT policy,revision,updated_at,updated_by "
+                    "FROM media_state_classification_policy WHERE singleton"
+                ).fetchone(),
+                db.raw.execute(
+                    "SELECT policy,revision,updated_at,updated_by "
+                    "FROM comp_report_policy WHERE singleton"
+                ).fetchone(),
+            )
+
+    def test_startup_reconciles_persisted_media_state_once_and_preserves_comp(self):
+        self._isolate_shared_policies()
+        canonical = json.loads(media_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))
+        outdated = json.loads(media_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))
+        # Metadata from the deployed v2 predecessor. Leave its rule ordering,
+        # references, and card frames compatible with the current reader.
+        outdated["artist"]["description"] = (
+            "Artist file-list names are an aggregate of Artist Art plus independently "
+            "classified Album and COMP-track evidence."
+        )
+        outdated["album"]["description"] = (
+            "Album names and status dots are independent of the Artist aggregate. "
+            "Multiple dots may apply; ranked_name_states selects the single Album file-list name color."
+        )
+        outdated["artist"]["ranked_states"][-1]["label"] = "All Artist Albums Complete"
+        outdated["artist"]["ranked_states"][1]["label"] = "Custom missing art label"
+        outdated["colors"]["red"] = "#ab1234"
+        outdated["light_colors"]["red"] = "#812345"
+        outdated["database_monitor"]["poll_seconds"] = 240
+        outdated["database_monitor"]["states"]["good"]["label"] = "Custom status"
+        for dot in outdated["album"]["status_dots"][:-1]:
+            dot["auxiliary"] = False
+        comp = json.loads(comp_report_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_state_classification_policy (policy,revision,updated_by) "
+                "VALUES (%s,6,'windows-settings')",
+                (Jsonb(outdated),),
+            )
+            db.raw.execute(
+                "INSERT INTO comp_report_policy (policy,revision,updated_by) "
+                "VALUES (%s,3,'windows-settings')",
+                (Jsonb(comp),),
+            )
+        before, comp_before = self._stored_shared_policies()
+        expected = json.loads(json.dumps(outdated))
+        for scope in ("artist", "album"):
+            expected[scope]["description"] = canonical[scope]["description"]
+        expected["artist"]["ranked_states"][-1]["label"] = (
+            canonical["artist"]["ranked_states"][-1]["label"]
+        )
+        self.assertEqual(before["policy"], outdated)
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            # Read the database before visiting Settings. This proves startup
+            # performed the write independently of the GET or a Settings Save.
+            persisted, comp_persisted = self._stored_shared_policies()
+            self.assertEqual(app.state.context.media_state_policy_revision, 7)
+            self.assertEqual(persisted["revision"], before["revision"] + 1)
+            self.assertEqual(persisted["policy"], expected)
+            self.assertEqual(comp_persisted, comp_before)
+            self.assertEqual(client.get("/api/status").json()["media_state_policy"], expected)
+            for endpoint, expected_policy in (
+                ("media-state-policy", expected),
+                ("comp-report-policy", comp),
+            ):
+                response = client.get("/api/settings/" + endpoint)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), expected_policy)
+            editor = client.get("/api/settings/media-state-policy?editor=1").json()
+            self.assertEqual(editor["policy"], expected)
+            self.assertEqual(json.loads(editor["editor_json"]), expected)
+            self.assertEqual(self._stored_shared_policies(), (persisted, comp_before))
+
+        restarted = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(restarted) as client:
+            self.assertEqual(restarted.state.context.media_state_policy_revision, 7)
+            self.assertEqual(client.get("/api/settings/media-state-policy").json(), expected)
+            self.assertEqual(self._stored_shared_policies(), (persisted, comp_before))
+
+    def test_default_policy_editor_preserves_packaged_json_text(self):
+        self._isolate_shared_policies()
+        source = media_policy.DEFAULT_POLICY.read_text(encoding="utf-8")
+        policy = json.loads(source)
+        for dot in policy["album"]["status_dots"][:-1]:
+            dot["auxiliary"] = False
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_state_classification_policy (policy,revision) VALUES (%s,4)",
+                (Jsonb(policy),),
+            )
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            before = self._stored_shared_policies()
+            editor = client.get("/api/settings/media-state-policy?editor=1").json()
+            self.assertEqual(editor, {"policy": policy, "editor_json": source})
+            self.assertEqual(self._stored_shared_policies(), before)
+            policy["colors"]["red"] = "#ab1234"
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            response = client.post("/api/settings/media-state-policy?editor=1", json={"policy": policy})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads(response.json()["editor_json"]), policy)
+            persisted, _ = self._stored_shared_policies()
+            self.assertEqual(persisted["revision"], 5)
+            self.assertEqual(persisted["policy"], policy)
+
+    def test_media_state_loader_preserves_current_or_unrecognized_valid_metadata(self):
+        self._isolate_shared_policies()
+        current = json.loads(media_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_state_classification_policy (policy,revision) VALUES (%s,4)",
+                (Jsonb(current),),
+            )
+        for kind, error in (
+            ("current", None),
+            ("unrecognized compatible", None),
+            ("incompatible schema", "unsupported schema_version"),
+            ("incompatible identity", "unsupported media-state policy_id"),
+            ("invalid ranking", "name-color ranking"),
+        ):
+            with self.subTest(kind=kind):
+                if kind != "current":
+                    edited = json.loads(json.dumps(current))
+                    edited["artist"]["description"] = "Unrecognized policy metadata"
+                    if kind == "incompatible schema":
+                        edited["schema_version"] = 2
+                    elif kind == "incompatible identity":
+                        edited["policy_id"] = "splined-media-state-v3"
+                    elif kind == "invalid ranking":
+                        edited["artist"]["ranked_states"].reverse()
+                    with closing(self.db.connect()) as db, db:
+                        db.raw.execute(
+                            "UPDATE media_state_classification_policy SET policy=%s WHERE singleton",
+                            (Jsonb(edited),),
+                        )
+                before = self._stored_shared_policies()
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        media_policy.database_media_state_policy(self.db)
+                else:
+                    result = media_policy.database_media_state_policy(self.db)
+                    self.assertEqual(result["policy"], before[0]["policy"])
+                    self.assertEqual(result["revision"], 4)
+                self.assertEqual(self._stored_shared_policies(), before)
 
     def payload(self):
         return {

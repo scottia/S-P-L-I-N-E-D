@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `STATE-POLICY-001..004`, `VISUAL-001..004`, `LIFE-006`, `GUARD-001..004`; [canonical media-state contract](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
+> **Applicable references:** `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `STATE-POLICY-001..004`, `VISUAL-001..004`, `LIFE-002..003`, `LIFE-006`, `LIFE-008..009`, `GUARD-001..004`; [canonical media-state contract](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
 
 The owner-approved Artist/Album name colors and dot priorities are governed by
 [POLICY-REGISTER.md](POLICY-REGISTER.md). This page describes runtime policy
@@ -12,7 +12,14 @@ SPLINED uses one JSON policy schema for Artist and Album file-list name colors, 
 
 ## Where the policy is loaded
 
-The checked-in [canonical media-state JSON](../schema/media-state-classification.json) is the built-in default. Windows portable and Store packages do not install a separate policy file beside the executable. WebGUI seeds the singleton `media_state_classification_policy` PostgreSQL row during database migration.
+The [canonical media-state JSON](../schema/media-state-classification.json)
+is compiled into the Windows executable, including the portable and Store
+builds. The [WebGUI image](../build/WEBGui/Dockerfile) copies that same source
+file into `/app/schema/`. After database migrations, WebGUI loads the
+`media_state_classification_policy` singleton or seeds revision 1 if absent.
+Seeding uses a validated configured policy when available and otherwise the
+packaged default. Once a row exists, its validated content supplies WebGUI's
+runtime policy.
 
 Windows SQLite storage mode and optional PostgreSQL artwork coordination are independent:
 
@@ -22,7 +29,33 @@ Windows SQLite storage mode and optional PostgreSQL artwork coordination are ind
 
 Setup must not silently overwrite an unrelated local policy or credential. Never put credentials, media paths, or database URLs in the policy. The optional `album-coordination.json` contains connection credentials, not classification rules.
 
-The v2 classification removes white Artist/Album names. Recognized older media-state policies are normalized to the current name ranks and card-frame rules while retaining their palette and database-monitor settings. WebGUI persists its validated migration as a PostgreSQL revision; Windows validates PostgreSQL snapshots before activation without mirroring the media-state JSON locally.
+## Canonical reconciliation and revision behavior
+
+The existing older-shape upgrade takes its current name ranks and card frames
+from the packaged JSON and preserves the persisted palette and monitor
+settings. The existing PostgreSQL loader commits a changed normalized
+definition as one new revision before using it. WebGUI Settings Reload
+calls that loader. An ordinary Settings Save writes the supplied validated
+policy and advances the counter even if its content matches the prior row.
+
+The compatible v2 shapes on both sides of the reported text discrepancy
+passed the existing validation. [Draft PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413)
+adds recognition of the known predecessor's two descriptions and Green
+Artist label. The WebGUI candidate takes replacements from the packaged JSON
+and validates the resulting definition before the existing PostgreSQL update
+and activation. An already-current row causes no update. Other settings and
+unrecognized compatible text remain intact. Unsupported identity/schema and
+invalid rules fail validation. Later compatible text changes can extend the
+reviewed predecessor set. Git revision and app version do not establish a
+general ordering for all saved policies.
+
+The ordinary Settings GET returns effective policy content without the
+PostgreSQL revision envelope. The editor requests a text representation of the
+same definition. When it matches the packaged default, both clients show the
+canonical source text, including property order and omission of optional
+defaults. A customized policy shows its active values. Compare either display
+separately from the raw stored definition and revision. See the [validation ledger](SCHEMA-VALIDATION.md) for identifiers,
+the disposable database result and outstanding installed-client acceptance.
 
 PostgreSQL coordination checks run in the background; unvalidated or unauthorized snapshots never supersede the validated local fallback. Media-state classification does not require a network request during rendering. COMP decisions retain their own revision-pinning requirements.
 
@@ -32,13 +65,31 @@ Use **Settings → Advanced ON → Connections → Artist & Album State Policy �
 
 The same approved classification rules apply in every supported topology. SQLite storage and journal mode remain controlled by `scan.sqlite_shared`; optional cross-client coordination is controlled independently by `scan.postgres_coordination`. PostgreSQL may supply the authorized active media-state revision and opposing artwork provenance, but never supersedes Windows SQLite ownership of designated synchronized catalog fields.
 
-The policy synchronizes definitions, priorities, labels, and colors. It does not copy a database or manufacture artwork evidence. Album override provenance identifies the last verified writer. COMP SWAP/SAVE is a distinct presentation transfer tied to a verified track-write event and revision; it does not change the original writer or artwork digest. Artwork-source provenance remains independent of either presentation decision. See [catalog authority](catalog-authority.md) and [COMP report policy](comp-report-policy.md).
+An authorized shared policy snapshot supplies definitions, priorities, labels,
+and colors to its consumers. Catalog and artwork evidence retain their own
+authorities. Album override provenance identifies the last verified writer.
+COMP SWAP/SAVE is a distinct presentation transfer tied to a verified
+track-write event and revision. It preserves the original writer and artwork
+digest. Artwork-source provenance remains independent of either presentation
+decision. See [catalog authority](catalog-authority.md) and
+[COMP report policy](comp-report-policy.md).
 
 Windows-authored COMP coordination also restores Windows' in-memory completed
 track state after an index reload. Re-reading the same unchanged coordination
 revision is a no-op; it does not refresh the file list, move scroll focus, or
 re-open the music file. The COMP report's lazy artwork inspection remains the
 authority for preferred-size green versus attention-required purple/blue.
+
+## Windows Artist list evidence
+
+Draft #413 applies the canonical ranking to resident SQLite catalog, local
+verification and authorized coordination evidence. Rows and the Artist
+Complete filter share one result per Artist. Selection changes presentation
+scope. Bounded hydration publishes evidence for the Artists it actually
+affects. Raw Unprocessed remains a MEDIA FILTER count. A cold Artist with
+unmatched evidence has no status color, while verified incomplete evidence
+still qualifies as Red. The [loading review](windows-webgui-loading-parity.md)
+and [ledger](SCHEMA-VALIDATION.md) describe the validation boundary.
 
 ## Database connection badge
 
@@ -113,7 +164,10 @@ Keep `schema_version` at `1`. Use defined evidence for each Artist or Album name
 values belong in `light_colors`. `ui_status_colors` maps the shared state keys
 to named colors used by both interfaces.
 
-The Windows and WebGUI policy loaders validate the owner-approved source ordering. The independent pull-request policy-review gate protects the checked-in source contracts; official Workflows 01–03 trust the exact validated promotion instead of repeating source validation. These checks do not automatically change saved PostgreSQL revisions or local credential-directory policies.
+The Windows and WebGUI policy loaders validate the owner-approved source
+ordering. The automated **Canonical policy JSON — review gate** protects the
+checked-in contracts. Official Workflows 01–03 use the validated promotion.
+Runtime reconciliation is handled separately by the PostgreSQL policy loader.
 
 The order of each `ranked_*` array is behavior: the first matching condition
 wins. Album `status_dots` are not mutually exclusive and their array order is

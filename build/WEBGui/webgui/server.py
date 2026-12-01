@@ -39,6 +39,7 @@ from webgui.media_state_policy import (
     database_media_state_policy,
     database_monitor_presentation,
     media_state_policy,
+    media_state_policy_editor_text,
     save_database_media_state_policy,
 )
 from webgui.comp_report_policy import (
@@ -809,14 +810,17 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return context.configure((payload).get("config"))
 
     @app.get("/api/settings/media-state-policy")
-    def get_media_state_policy():
+    def get_media_state_policy(editor: bool = False):
         context.require()
         record = database_media_state_policy(context.runtime.database, seed_if_missing=False)
         context.media_state_policy_revision = int(record["revision"])
-        return record["policy"]
+        policy = record["policy"]
+        if editor:
+            return {"policy": policy, "editor_json": media_state_policy_editor_text(policy)}
+        return policy
 
     @app.post("/api/settings/media-state-policy")
-    def update_media_state_policy(payload: dict):
+    def update_media_state_policy(payload: dict, editor: bool = False):
         try:
             context.require()
             record = save_database_media_state_policy(
@@ -830,7 +834,10 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         context.services and context.services.audit(
             "save-media-state-policy", "postgresql-policy"
         )
-        return record["policy"]
+        policy = record["policy"]
+        if editor:
+            return {"policy": policy, "editor_json": media_state_policy_editor_text(policy)}
+        return policy
 
     @app.get("/api/settings/comp-report-policy")
     def get_comp_report_policy():

@@ -315,6 +315,18 @@ pub struct ScanTarget {
     pub bypass_override: bool,
 }
 
+/// Dependency index for the canonical Artist statuses. Runtime evidence marks
+/// one Album path or Artist identity dirty without rebuilding membership.
+#[derive(Debug, Clone, Default)]
+pub struct ArtistClassificationIndex {
+    pub inventory_revision: Option<u64>,
+    pub context: Option<(u64, u32, bool)>,
+    pub albums_by_artist: HashMap<String, (String, Vec<usize>)>,
+    pub artists_by_album_path: HashMap<String, Vec<String>>,
+    pub dirty_artists: HashSet<String>,
+    pub dirty_album_paths: HashSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct LibraryState {
     pub schema_version: i64,
@@ -356,7 +368,8 @@ pub struct LibraryState {
     /// Artist Complete filtering consumes this evidence instead of deriving a
     /// second aggregate from raw Album states.
     pub artist_classification_statuses: HashMap<String, String>,
-    pub artist_classification_signature: u64,
+    pub artist_classification_index: ArtistClassificationIndex,
+    pub artist_art_presence: HashMap<String, bool>,
     /// Read-only Artist appearances derived from complete per-track credits on
     /// MBID-backed Albums. Keys are real display Artists; values are Album
     /// keys. Album ownership and the Albums/Fallback lists remain unchanged.
@@ -480,7 +493,8 @@ impl LibraryState {
             album_artwork_paths,
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
-            artist_classification_signature: 0,
+            artist_classification_index: ArtistClassificationIndex::default(),
+            artist_art_presence: HashMap::new(),
             artist_appearance_album_keys: BTreeMap::new(),
             artist_appearance_musicbrainz_ids: HashMap::new(),
             artist_credit_ids: BTreeMap::new(),
@@ -575,7 +589,8 @@ impl LibraryState {
             album_artwork_paths: HashMap::new(),
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
-            artist_classification_signature: 0,
+            artist_classification_index: ArtistClassificationIndex::default(),
+            artist_art_presence: HashMap::new(),
             artist_appearance_album_keys: BTreeMap::new(),
             artist_appearance_musicbrainz_ids: HashMap::new(),
             artist_credit_ids: BTreeMap::new(),
@@ -615,7 +630,6 @@ impl LibraryState {
         self.category_paths_configured = true;
         self.classify_artist_catalog_albums();
         self.artist_inventory_revision = self.artist_inventory_revision.wrapping_add(1);
-        self.artist_classification_signature = 0;
     }
 
     fn portable_library_path_parts(value: &str) -> Vec<String> {
@@ -743,7 +757,6 @@ impl LibraryState {
                 .remove(&album_key.to_ascii_lowercase());
             self.classify_artist_catalog_albums();
             self.artist_inventory_revision = self.artist_inventory_revision.wrapping_add(1);
-            self.artist_classification_signature = 0;
             return Ok("Automatic (use configured roots)".to_string());
         }
         let group = AlbumLibraryGroup::from_category_key(&category)
@@ -754,7 +767,6 @@ impl LibraryState {
         );
         self.classify_artist_catalog_albums();
         self.artist_inventory_revision = self.artist_inventory_revision.wrapping_add(1);
-        self.artist_classification_signature = 0;
         Ok(group.category_label().to_string())
     }
 
@@ -1393,7 +1405,6 @@ impl LibraryState {
     }
 
     fn artist_matches_filter(&self, artist: &str, indices: &[usize], filter: StatusFilter) -> bool {
-        let state = Self::artist_state(indices.iter().map(|index| &self.albums[*index]));
         match filter {
             StatusFilter::All => true,
             StatusFilter::Unprocessed => indices.iter().any(|index| {
@@ -1413,7 +1424,7 @@ impl LibraryState {
                     && self.albums[*index].state == AlbumState::Bypassed
             }),
             StatusFilter::PartialTimeout => {
-                state == ArtistState::Partial
+                self.artist_inventory_is_partial(indices)
                     || indices.iter().any(|index| {
                         !self.albums[*index].opposing_override
                             && self.albums[*index].state == AlbumState::TimeoutActive
@@ -1422,11 +1433,14 @@ impl LibraryState {
             StatusFilter::Overridden => indices
                 .iter()
                 .any(|index| self.albums[*index].opposing_override),
-            StatusFilter::ArtistComplete => self
-                .artist_classification_statuses
-                .get(&artist_projection_identity(artist))
-                .is_some_and(|status| status == "albumsComplete"),
+            StatusFilter::ArtistComplete => self.artist_is_classified_complete(artist),
         }
+    }
+
+    fn artist_is_classified_complete(&self, artist: &str) -> bool {
+        self.artist_classification_statuses
+            .get(&artist_projection_identity(artist))
+            .is_some_and(|status| status == "albumsComplete")
     }
 
     fn artist_matches_active_status(&self, artist: &str, indices: &[usize]) -> bool {
@@ -1436,23 +1450,15 @@ impl LibraryState {
             .any(|filter| self.artist_matches_filter(artist, indices, filter))
     }
 
-    fn album_matches_artist_active_status(
-        &self,
-        album: &AlbumEntry,
-        artist: &str,
-        artist_indices: &[usize],
-    ) -> bool {
-        self.status_filters.iter().copied().any(|filter| {
-            if filter == StatusFilter::ArtistComplete {
-                self.artist_matches_filter(artist, artist_indices, filter)
-            } else if filter == StatusFilter::PartialTimeout
-                && Self::artist_state(artist_indices.iter().map(|index| &self.albums[*index]))
-                    == ArtistState::Partial
-            {
-                album.state != AlbumState::Processed
-            } else {
-                Self::album_matches_filter(album, filter)
-            }
+    fn artist_inventory_is_partial(&self, indices: &[usize]) -> bool {
+        Self::artist_state(indices.iter().map(|index| &self.albums[*index])) == ArtistState::Partial
+    }
+
+    fn album_matches_artist_filters(&self, album: &AlbumEntry, artist: &str, partial_timeout: bool) -> bool {
+        self.status_filters.iter().copied().any(|filter| match filter {
+            StatusFilter::ArtistComplete => self.artist_is_classified_complete(artist),
+            StatusFilter::PartialTimeout if partial_timeout => album.state != AlbumState::Processed,
+            _ => Self::album_matches_filter(album, filter),
         })
     }
 
@@ -1933,25 +1939,22 @@ impl LibraryState {
                     // COMP fallback folders are reviewed by track in the
                     // overview/report, not as Artist albums in the sidebar.
                     let artist_album_indices = self.artist_album_indices(indices);
+                    let partial_timeout = self.status_filters.contains(&StatusFilter::PartialTimeout)
+                        && self.artist_inventory_is_partial(&artist_album_indices);
                     let visible = artist_album_indices
                         .iter()
                         .copied()
                         .filter(|index| {
-                            Self::album_matches_text_filters(&self.albums[*index], artist, &text, &album_title) && self.album_matches_artist_active_status(
+                            Self::album_matches_text_filters(&self.albums[*index], artist, &text, &album_title) && self.album_matches_artist_filters(
                                 &self.albums[*index],
                                 artist,
-                                &artist_album_indices,
+                                partial_timeout,
                             )
                         })
                         .collect::<Vec<_>>();
                     if visible.is_empty() {
                         continue;
                     }
-                    let state = Self::artist_state(
-                        artist_album_indices
-                            .iter()
-                            .map(|index| &self.albums[*index]),
-                    );
                     let expanded = self
                         .focused_artist
                         .as_ref()
@@ -1960,7 +1963,10 @@ impl LibraryState {
                         key: artist.clone(),
                         primary: artist.clone(),
                         secondary: format!("( {} Albums )", artist_album_indices.len()),
-                        status: state.label().to_string(),
+                        status: self.artist_classification_statuses
+                            .get(&artist_projection_identity(artist))
+                            .cloned()
+                            .unwrap_or_default(),
                         artwork_path: self
                             .artist_artwork_paths
                             .get(&artist.to_ascii_lowercase())
@@ -2602,6 +2608,20 @@ impl LibraryState {
         }
     }
 
+    pub fn set_artist_art_presence(&mut self, artist: &str, present: bool) -> bool {
+        let identity = artist_projection_identity(artist);
+        let changed = self.artist_art_presence.insert(identity.clone(), present) != Some(present);
+        if changed {
+            self.artist_classification_index.dirty_artists.insert(identity);
+        }
+        changed
+    }
+
+    pub fn mark_album_classification_evidence(&mut self, album_index: usize) {
+        self.artist_classification_index.dirty_album_paths
+            .insert(self.albums[album_index].snapshot.path.to_lowercase());
+    }
+
     pub fn set_album_artwork_path(&mut self, album_key: &str, path: &Path) {
         if !album_key.trim().is_empty() && !path.as_os_str().is_empty() {
             self.album_artwork_paths.insert(
@@ -2768,7 +2788,7 @@ impl LibraryState {
             .iter()
             .filter(|track| track.embedded_artwork_recorded)
             .count() as i64;
-        self.artist_classification_signature = 0;
+        self.mark_album_classification_evidence(index);
         self.fallback_track_identity_cache
             .borrow_mut()
             .remove(&key.to_ascii_lowercase());
@@ -3451,6 +3471,7 @@ impl LibraryState {
         refreshed.selection_epoch = selection_epoch;
         refreshed.artist_inventory_revision = artist_inventory_revision.wrapping_add(1);
         refreshed.artist_artwork_paths = artist_artwork_paths;
+        refreshed.artist_art_presence = self.artist_art_presence.clone();
         refreshed.album_artwork_paths = album_artwork_paths;
         refreshed.artist_navidrome_ids = artist_navidrome_ids;
         refreshed.expanded_library_category = expanded_library_category;
@@ -3491,6 +3512,31 @@ impl LibraryState {
                 album.selected = true;
                 album.bypass_override = *override_value;
             }
+        }
+        // Regular processing republishes the resident SQLite snapshot. Keep
+        // the projection when membership and Album positions are unchanged.
+        if self.artist_classification_index.inventory_revision == Some(artist_inventory_revision)
+            && self.albums.len() == refreshed.albums.len()
+            && self.albums.iter().zip(&refreshed.albums).all(|(old, new)| {
+                old.snapshot.album_key == new.snapshot.album_key
+                    && old.snapshot.path == new.snapshot.path
+                    && self.catalog_album_category(old) == refreshed.catalog_album_category(new)
+            })
+            && self.artists() == refreshed.artists()
+        {
+            let mut index = std::mem::take(&mut self.artist_classification_index);
+            index.inventory_revision = Some(refreshed.artist_inventory_revision);
+            for (old, new) in self.albums.iter().zip(&refreshed.albums) {
+                if old.state != new.state
+                    || old.opposing_override != new.opposing_override
+                    || old.snapshot != new.snapshot
+                {
+                    index.dirty_album_paths.insert(new.snapshot.path.to_lowercase());
+                }
+            }
+            refreshed.artist_classification_index = index;
+            refreshed.artist_classification_statuses =
+                std::mem::take(&mut self.artist_classification_statuses);
         }
         *self = refreshed;
         Ok(())
@@ -5767,6 +5813,8 @@ impl ApplicationState {
                         for track in &mut album.snapshot.compilation_tracks {
                             if track.path.eq_ignore_ascii_case(&track_path) {
                                 track.embedded_artwork_recorded = true;
+                                self.library.artist_classification_index.dirty_album_paths
+                                    .insert(album.snapshot.path.to_lowercase());
                             }
                         }
                     }

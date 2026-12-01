@@ -18,6 +18,7 @@ pub type ProcessingDebugSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControllerNotice {
     StateChanged,
+    AlbumEvidenceChanged(String),
     RunFinished,
 }
 
@@ -847,7 +848,16 @@ fn run_target(
                 }
                 _ => {}
             }
-            let _ = relay_notices.send(ControllerNotice::StateChanged);
+            let album_completed_in_write_mode = event.get("event").and_then(Value::as_str)
+                == Some("album_completed")
+                && event.get("mode").and_then(Value::as_str) == Some("write")
+                && event.get("action").and_then(Value::as_str) != Some("Bypassed");
+            let path = album_completed_in_write_mode
+                .then(|| event.get("album_path").and_then(Value::as_str)).flatten();
+            let notice = path.map_or(ControllerNotice::StateChanged, |path| {
+                ControllerNotice::AlbumEvidenceChanged(path.to_owned())
+            });
+            let _ = relay_notices.send(notice);
         }
     });
 

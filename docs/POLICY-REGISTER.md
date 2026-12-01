@@ -162,6 +162,14 @@ to alter frames, dots, banners, COMP rows, or their counted states.
 | `STATE-POLICY-003` | Existing credential-directory files, PostgreSQL persisted revisions and applicable COMP mirrors are delivery/persistence mechanisms; they must not silently substitute different name rankings, forbidden colors or dot ordering. Windows media-state policy uses validated local JSON (or the embedded default if absent) until PostgreSQL authorization and policy validation succeed. The validated PostgreSQL media-state snapshot activates directly in memory without local media-state JSON mirroring. A PostgreSQL policy save activates only after a successful write returns a validated revision. Keep COMP policy delivery separate. Flag revision or behavior drift for deliberate reconciliation. |
 | `STATE-POLICY-004` | `Unprocessed` is a MEDIA FILTER count, **not** a name-color or dot category. Unmatched Artist and Album names have no default classification. |
 
+For descriptive delivery, compare the
+[Media State](media-state-classification-policy.md),
+[COMP](comp-report-policy.md), and [Lifecycle](lifecycle-policy.md) guides
+with their canonical files. The [validation ledger](SCHEMA-VALIDATION.md)
+records Draft #413's proposed reconciliation of the known PostgreSQL text
+discrepancy under `STATE-POLICY-001..003`. It leaves these approved rules
+and catalog authority intact.
+
 ## Config v5, source policies and cross-client authority
 
 The following clarifications apply the existing policy IDs; they do not amend
@@ -240,8 +248,8 @@ native differences, acceptance and deployment limitations.
 | `LIFE-008` | **Database ownership and validation provenance.** Maintain Windows SQLite authority for designated synchronized Artist/Album/Track fields and PostgreSQL ownership of WebGUI-only jobs, validation, audit and coordination; lifecycle progress or a refresh is not a transfer of authority. | No client silently rewrites the other client's protected catalog ownership fields to clear a notice or appear complete. Revalidation/completion notices derive only from the actual successfully validated work; cancelled, failed and unseen records are not claimed as verified. This JSON is a behavioral contract only: it is not database synchronization transport, schema migration or a new data owner. |
 | `LIFE-009` | **Shared acceptance without identical implementations.** Equivalent supported Windows and WebGUI workflows must meet the same outcome and failure-boundary acceptance criteria while retaining native UI, job/queue, database and cancellation implementations. | Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases. Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity. Reuse accepted evidence; do not rerun unrelated real-writer suites for a documentation-only change. |
 
-The existing `WEB-LIFE-001..009` clauses below remain **owner-approved
-WebGUI-specific refinements**. The new `LIFE-001..009` clauses apply to
+The `WEB-LIFE-001..009` clauses below remain **owner-approved
+WebGUI-specific refinements**. The shared `LIFE-001..009` clauses apply to
 both clients where an equivalent operation exists, rather than copying
 WebGUI's browser/nonce implementation into Windows. Shared lifecycle behavior
 does **not** move synchronized catalog ownership: Windows SQLite remains
@@ -306,23 +314,13 @@ the gate, its workflow, canonical validators or gate tests in the same PR as a p
 revision. A successful validation does not authorize merge, promotion, saved
 runtime policy replacement, catalog repair or deployment.
 
-On December 1, 2026 the owner permanently retired the separate
-`pull_request_target` workflow, the `Canonical policy JSON — trusted owner
-review` required check, and all `SPLINED-POLICY-APPROVE` /
-`SPLINED-POLICY-REVOKE` comment handling. The ruleset check was removed before
-the workflow deletion so no required status can remain permanently pending.
-No replacement manual approval mechanism or privileged trigger is permitted.
-The single automated canonical review gate and all other applicable required
-checks remain mandatory; see the [Policy Index](POLICY-INDEX.md) and
-[validation ledger](SCHEMA-VALIDATION.md) for implementation and limits.
-
-The canonical behavioral JSON bytes are intentionally unchanged by this
-governance PR. The lifecycle JSON's legacy
-`enforcement_state.independent_json_protection_gate` value records its earlier
-source-activation checkpoint; it does not reinstate the retired authorization
-mechanism. These `GUARD-*` requirements and `AGENTS.md` define the active
-repository process. Any later metadata alignment is an ordinary protected-file
-revision under the automated validation procedure.
+The automated gate and ordinary owner merge authority are the current
+process. The [historical ledger](SCHEMA-VALIDATION.md#current-review-gate-and-historical-evidence)
+records [#411](https://github.com/scottia/S-P-L-I-N-E-D/pull/411) and its
+promotion to `main`. The [protected metadata inventory](SCHEMA-VALIDATION.md#protected-lifecycle-metadata-tracked-separately)
+identifies remaining historical descriptors in the Lifecycle JSON. Any edits
+to those fields require a separate protected-file PR through the automated
+validation procedure.
 
 ## Codex governance — active in AGENTS.md
 
@@ -359,7 +357,7 @@ validated and indexed; database migration execution and end-to-end UI
 parity remain unverified. These are **validation tasks, not requests to
 approve the color rules again**.
 
-**Implementation outstanding:** The approved rules still require
+**Installed acceptance outstanding:** The approved rules still require
 verification of actual on-screen name classification, Album/Artist
 evidence, preferred embedded size, and effective PostgreSQL/Windows
 policy revisions, including validated local media-state fallback, authorized

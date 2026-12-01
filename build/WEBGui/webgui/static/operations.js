@@ -2085,7 +2085,7 @@ async function renderMediaStatePolicyEditor(host) {
   const panel = node("section", "media-state-policy-editor");
   panel.append(
     node("h4", "settings-group-heading", "Artist & Album State Policy · JSON"),
-    node("p", "settings-subcopy", "PostgreSQL runtime authority for Artist-name rankings, independent Album-name/status rules, database-monitor presentation, colors, and opposing-app override presentation. Coordinated Windows uses a validated local mirror of this revision."),
+    node("p", "settings-subcopy", "PostgreSQL runtime authority for Artist-name rankings, independent Album-name/status rules, database-monitor presentation, colors, and opposing-app override presentation. Coordinated Windows activates the validated PostgreSQL revision in memory."),
   );
   const link = node("a", "guide-link", "State policy reference");
   link.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/media-state-classification-policy.md";
@@ -2097,17 +2097,17 @@ async function renderMediaStatePolicyEditor(host) {
   const actions = node("div", "connection-actions"), reload = node("button", "operation-button", "Reload"), save = node("button", "operation-button", "Validate & Save Policy");
   reload.type = save.type = "button"; actions.append(reload, save); panel.append(actions, status); host.append(panel);
   const loadPolicy = async () => {
-    const value = await api("/api/settings/media-state-policy");
-    editor.value = JSON.stringify(value, null, 2) + "\n";
+    const {policy: value, editor_json: text} = await api("/api/settings/media-state-policy?editor=1");
+    editor.value = text;
     status.textContent = `${value.policy_id || "SPLINED policy"} · schema ${value.schema_version}`;
   };
   reload.addEventListener("click", () => runAction(loadPolicy));
   save.addEventListener("click", () => runAction(async () => {
     const value = JSON.parse(editor.value);
-    const saved = await post("/api/settings/media-state-policy", {policy: value});
+    const {policy: saved, editor_json: text} = await post("/api/settings/media-state-policy?editor=1", {policy: value});
     state.mediaStatePolicy = saved;
     applyMediaStatePolicyPalette();
-    editor.value = JSON.stringify(saved, null, 2) + "\n";
+    editor.value = text;
     status.textContent = `${saved.policy_id} validated and active`;
     renderAll(); setStatus("Artist & Album state policy validated and saved");
   }));
