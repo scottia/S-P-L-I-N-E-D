@@ -3615,7 +3615,7 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     static_cover_found: true, cover: "cover.jpg",
     tracks: 2, embedded: 0, embedded_validation: "unknown",
   }, artist);
-  assert.equal(unprocessedWithStaticCover.stateKey, "",
+  assert.equal(unprocessedWithStaticCover.stateKey, mediaPolicy.ui_status_colors.defaultRed ? "defaultRed" : "",
     "an existing static cover does not manufacture Processed status");
   assert.equal(unprocessedWithStaticCover.dots.some(([color]) => color === "#efa54e"), false);
 
