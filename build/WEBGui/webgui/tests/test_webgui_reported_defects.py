@@ -338,7 +338,7 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertIn('["COMP track rows", [', application)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
         self.assertIn(
-            'const stateKey = classifyMediaState("album", conditions).ui_status_key',
+            'const classifiedKey = classifyMediaState("album", conditions).ui_status_key',
             application,
         )
         self.assertIn('embeddedValidation === "checking"', application)

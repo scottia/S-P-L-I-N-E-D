@@ -256,6 +256,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(persisted["revision"], 5)
             self.assertEqual(persisted["policy"], policy)
 
+    def test_packaged_default_red_updates_old_postgres_policy_once(self):
+        self._isolate_shared_policies()
+        active = json.loads(media_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))
+        old = json.loads(json.dumps(active))
+        scopes = (("artist", "ranked_states"), ("album", "ranked_name_states"))
+        for scope, key in scopes:
+            old[scope][key] = [rule for rule in old[scope][key] if rule["condition"] != "default"]
+        for key in ("unprocessed", "defaultRed"):
+            old["ui_status_colors"].pop(key, None)
+        if "defaultRed" not in active["ui_status_colors"]:
+            active["ui_status_colors"].update(unprocessed="red", defaultRed="red")
+            for scope, key in scopes:
+                active[scope][key].append({
+                    "condition": "default", "key": "default", "ui_status_key": "defaultRed",
+                    "label": "Default Red", "color": "red",
+                })
+        old["colors"]["red"] = "#ab1234"
+        old["artist"]["ranked_states"][1]["label"] = "Saved artwork label"
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_state_classification_policy (policy,revision) VALUES (%s,4)",
+                (Jsonb(old),),
+            )
+        with tempfile.TemporaryDirectory() as root:
+            packaged = Path(root) / media_policy.POLICY_FILENAME
+            packaged.write_text(json.dumps(active), encoding="utf-8")
+            with patch.object(media_policy, "DEFAULT_POLICY", packaged):
+                app = create_app(self.config, self.url, token="", start_worker=False)
+                with TestClient(app) as client:
+                    stored, _ = self._stored_shared_policies()
+                    self.assertEqual(stored["revision"], 5)
+                    self.assertEqual(stored["policy"]["colors"]["red"], "#ab1234")
+                    self.assertEqual(stored["policy"]["artist"]["ranked_states"][1]["label"], "Saved artwork label")
+                    for scope, key in scopes:
+                        self.assertEqual(stored["policy"][scope][key][-1], active[scope][key][-1])
+                    self.assertEqual(client.get("/api/settings/media-state-policy").json(), stored["policy"])
+                    self.assertEqual(self._stored_shared_policies()[0], stored)
+                restarted = create_app(self.config, self.url, token="", start_worker=False)
+                with TestClient(restarted):
+                    self.assertEqual(self._stored_shared_policies()[0], stored)
+
     def test_media_state_loader_preserves_current_or_unrecognized_valid_metadata(self):
         self._isolate_shared_policies()
         current = json.loads(media_policy.DEFAULT_POLICY.read_text(encoding="utf-8"))

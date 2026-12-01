@@ -247,7 +247,8 @@ test("Artist search renders an existing list and accepts a server-resolved alias
     $: getElement, node: () => element(),
     clear: target => { target.children.length = 0; },
     resetLibraryThumbnailLoading() {}, renderMediaStatusChips() {},
-    mediaMatches: item => item.status !== "hidden", mediaStatusKey: () => "", selectedMedia: () => false,
+    mediaMatches: item => item.status !== "hidden", mediaStatusKey: () => "", artistNameStatusKey: () => "",
+    selectedMedia: () => false,
     artistFileListAlbum: () => true, compareAlbumTitles: () => 0,
     applyStatusPalette() {},
     renderLibrary() { context.renderLibraryContents(); },
@@ -591,14 +592,15 @@ test("Artist State exposes six filters plus an Unprocessed heading and Album tot
   assert.equal(context.rawMediaStatusKey({status: "complete"}), "albumsComplete");
   assert.doesNotMatch(appSource, /\["all", "All"\], \.\.\.MEDIA_STATUSES/);
   assert.doesNotMatch(appSource, /\["artistBypass", "Artist Bypass"\]/);
-  assert.equal(context.mediaStatusColor("unprocessed"), "");
+  assert.equal(context.mediaStatusColor("unprocessed"), mediaPolicy.ui_status_colors.unprocessed ? "#ff5268" : "");
   assert.equal(context.mediaStatusColor("incomplete"), "#ff5268");
   assert.equal(context.classifyMediaState("artist", ["missing_artist_art", "embedding_issues"]).ui_status_key, "bypassed");
   assert.equal(context.classifyMediaState("artist", ["embedding_issues", "albums_remaining"]).ui_status_key, "incomplete");
   assert.equal(context.classifyMediaState("artist", ["albums_remaining", "opposing_override"]).ui_status_key, "incomplete");
   assert.deepEqual(mediaPolicy.artist.forbidden_name_colors, ["white", "dark_grey", "orange", "gold", "blue"]);
-  assert.equal(context.classifyMediaState("artist", []).ui_status_key, "");
-  assert.equal(context.classifyMediaState("album", []).ui_status_key, "");
+  const fallback = mediaPolicy.ui_status_colors.defaultRed ? "defaultRed" : "";
+  assert.equal(context.classifyMediaState("artist", []).ui_status_key, fallback);
+  assert.equal(context.classifyMediaState("album", []).ui_status_key, fallback);
 });
 
 test("Artist Red requires remaining Albums and outranks lazy missing Art Yellow", () => {
@@ -3767,6 +3769,47 @@ test("selected Artist status includes its track-scoped COMP report", () => {
   assert.equal(state.artist.has_albums_remaining, false);
 });
 
+test("Default Red paints unmatched names without incomplete dots or filter evidence", () => {
+  const policy = structuredClone(mediaPolicy);
+  if (!policy.ui_status_colors.defaultRed) {
+    Object.assign(policy.ui_status_colors, {unprocessed: "red", defaultRed: "red"});
+    for (const rules of [policy.artist.ranked_states, policy.album.ranked_name_states]) {
+      rules.push({condition: "default", key: "default", ui_status_key: "defaultRed",
+        label: "Default Red", color: "red"});
+    }
+  }
+  const album = {id: "album", album_mbid: "release", cover_found: true,
+    static_cover_found: true, status: "unprocessed", list_status_key: "defaultRed",
+    tracks: 2, embedded_validation: "checking"};
+  const artist = {id: "artist", status: "defaultRed", albums: [album]};
+  const state = {artist, artists: [artist], compAlbums: [], compGroups: [], mediaStatePolicy: policy,
+    mediaStatuses: new Set(["incomplete"])};
+  const context = load(artistAggregateFunctions, {
+    state, albumOverride: () => null, singleAlbumOverviewActive: () => false,
+    albumPresentationGroup: () => 0, compareAlbumTitles: () => 0,
+  });
+  const cold = context.albumCardState(album, artist);
+  assert.equal(cold.stateKey, "defaultRed");
+  assert.equal(cold.incomplete, false);
+  assert.equal(cold.dots.length, 0);
+  assert.notEqual(cold.frame, policy.colors.red);
+  assert.equal(context.artistNameStatusKey(artist), "defaultRed");
+  assert.equal(context.syncSelectedArtistStatus(), "defaultRed");
+  assert.equal(artist.has_albums_remaining, false);
+  assert.equal(context.mediaMatches(album), false);
+  assert.equal(context.unprocessedInventoryCount([album]), 1);
+
+  const retained = context.albumCardState({...album, list_status_key: "albumsComplete"}, artist);
+  assert.equal(retained.stateKey, "albumsComplete");
+  assert.equal(retained.dots.length, 0);
+  const green = context.albumCardState({...album, webp_found: true, embedded: 2, embedded_validation: "verified"}, artist);
+  assert.equal(green.stateKey, "albumsComplete");
+  assert.deepEqual(Array.from(green.dots, dot => dot[0]), [policy.colors.green, policy.colors.blue]);
+  const webpOnly = context.albumCardState({...album, static_cover_found: false, webp_found: true}, artist);
+  assert.equal(webpOnly.stateKey, "bypassed");
+  assert.deepEqual(Array.from(webpOnly.dots, dot => dot[0]), [policy.colors.yellow, policy.colors.blue]);
+});
+
 test("selected Artist preserves indexed Green across load, select, and reselect", () => {
   const completeAlbum = {
     id: "album-1", album_mbid: "release-1", cover_found: true,
@@ -3811,6 +3854,7 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
     "current embedding evidence still outranks indexed Green");
   state.artist.albums[0].status = "processed";
   state.artist.portrait = "";
+  state.artist.missing_artist_art = true;
   assert.equal(context.syncSelectedArtistStatus(), "bypassed",
     "current missing-art evidence still outranks indexed Green");
 });

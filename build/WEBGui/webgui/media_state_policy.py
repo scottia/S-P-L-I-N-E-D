@@ -24,6 +24,8 @@ from typing import Iterable
 POLICY_ENV = "SPLINED_MEDIA_STATE_POLICY"
 DEFAULT_POLICY = source_root() / "schema" / "media-state-classification.json"
 POLICY_FILENAME = "media-state-classification.json"
+DEFAULT_RED_STATUS = "defaultRed"
+_DEFAULT_RANKINGS = (("artist", "ranked_states"), ("album", "ranked_name_states"))
 CURRENT_POLICY_ID = "splined-media-state-v2"
 LEGACY_POLICY_IDS = {"splined-media-state-v1"}
 
@@ -68,7 +70,7 @@ def _candidate_paths() -> tuple[Path, ...]:
     return tuple(dict.fromkeys(values))
 
 
-def _upgrade_media_state_policy(value: dict) -> dict:
+def _upgrade_media_state_policy(value: dict, current: dict) -> dict:
     """Read the previous presentation format without changing saved palettes or settings."""
     legacy_id = str(value.get("policy_id", "")) in LEGACY_POLICY_IDS
     album = value.get("album")
@@ -78,7 +80,6 @@ def _upgrade_media_state_policy(value: dict) -> dict:
     )
     if not legacy_id and not old_presentation:
         return value
-    current = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
     upgraded = json.loads(json.dumps(value))
     upgraded["policy_id"] = CURRENT_POLICY_ID
     upgraded["artist"] = current["artist"]
@@ -86,14 +87,51 @@ def _upgrade_media_state_policy(value: dict) -> dict:
     upgraded.pop("override_presentation", None)
     statuses = upgraded.get("ui_status_colors")
     if isinstance(statuses, dict):
-        statuses.pop("unprocessed", None)
+        for key in ("unprocessed", DEFAULT_RED_STATUS):
+            statuses.pop(key, None)
+            if key in current["ui_status_colors"]:
+                statuses[key] = current["ui_status_colors"][key]
     return upgraded
+
+
+def _has_name_default_fields(value: dict) -> bool:
+    statuses = value.get("ui_status_colors")
+    if isinstance(statuses, dict) and {"unprocessed", DEFAULT_RED_STATUS} & statuses.keys():
+        return True
+    for scope, rule_name in _DEFAULT_RANKINGS:
+        section = value.get(scope)
+        rules = section.get(rule_name) if isinstance(section, dict) else None
+        if isinstance(rules, list) and any(
+            isinstance(rule, dict) and rule.get("condition") == "default" for rule in rules
+        ):
+            return True
+    return False
+
+
+def _activate_packaged_name_defaults(value: dict, canonical: dict) -> dict:
+    # Upgrade a complete predecessor without overwriting its palettes or
+    # labels. A partial or malformed new policy must fail validation.
+    if _has_name_default_fields(value) or not _has_name_default_fields(canonical):
+        return value
+    value = deepcopy(value)
+    for scope, rule_name in _DEFAULT_RANKINGS:
+        section = value.get(scope)
+        rules = section.get(rule_name) if isinstance(section, dict) else None
+        if isinstance(rules, list):
+            rules.append(deepcopy(canonical[scope][rule_name][-1]))
+    statuses = value.get("ui_status_colors")
+    if isinstance(statuses, dict):
+        for key in ("unprocessed", DEFAULT_RED_STATUS):
+            statuses[key] = canonical["ui_status_colors"][key]
+    return value
 
 
 def validate_media_state_policy(value: object) -> dict:
     if not isinstance(value, dict):
         raise ValueError("Media-state policy must be a JSON object")
-    value = _upgrade_media_state_policy(value)
+    canonical = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
+    value = _activate_packaged_name_defaults(_upgrade_media_state_policy(value, canonical), canonical)
+    name_defaults = _has_name_default_fields(value)
     if int(value.get("schema_version", 0)) != 1:
         raise ValueError("unsupported schema_version")
     if value.get("policy_id") != CURRENT_POLICY_ID:
@@ -127,7 +165,7 @@ def validate_media_state_policy(value: object) -> dict:
             ("tracks_complete", "green"),
         ],
     }
-    for scope, rule_name in (("artist", "ranked_states"), ("album", "ranked_name_states")):
+    for scope, rule_name in _DEFAULT_RANKINGS:
         section = value.get(scope)
         rules = section.get(rule_name) if isinstance(section, dict) else None
         if not isinstance(rules, list) or not rules:
@@ -148,12 +186,19 @@ def validate_media_state_policy(value: object) -> dict:
             if rule["color"] in forbidden:
                 raise ValueError(f"{scope} names may not use {rule['color']}")
         actual_ranking = [(rule["condition"], rule["color"]) for rule in rules]
-        if actual_ranking != required_rankings[scope]:
+        expected = required_rankings[scope]
+        if name_defaults:
+            expected = [*expected, ("default", "red")]
+        if actual_ranking != expected:
             raise ValueError(f"{scope} name-color ranking differs from owner policy")
+        if name_defaults and (rules[-1]["key"], rules[-1]["ui_status_key"]) != ("default", DEFAULT_RED_STATUS):
+            raise ValueError(f"{scope} requires a distinct Default Red NAME state")
     status_colors = value.get("ui_status_colors")
-    if (not isinstance(status_colors, dict) or "unprocessed" in status_colors
+    if (not isinstance(status_colors, dict)
             or any(color not in colors for color in status_colors.values())):
         raise ValueError("ui_status_colors must reference named colors")
+    if name_defaults and any(status_colors.get(key) != "red" for key in ("unprocessed", DEFAULT_RED_STATUS)):
+        raise ValueError("Default Red and Unprocessed palette entries must be red")
     monitor = value.get("database_monitor")
     backends = monitor.get("backends") if isinstance(monitor, dict) else None
     states = monitor.get("states") if isinstance(monitor, dict) else None
@@ -197,7 +242,7 @@ def validate_media_state_policy(value: object) -> dict:
     # PostgreSQL/local mirror does not fail startup solely on that omission.
     if dots[-1].get("auxiliary", True) is not True:
         raise ValueError("animated cover.webp must be an auxiliary Album dot")
-    required_frames = json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))["album"]["card_frames"]
+    required_frames = canonical["album"]["card_frames"]
     if "override_presentation" in value or value["album"].get("card_frames") != required_frames:
         raise ValueError("Album card frames differ from owner policy")
     return value
@@ -396,7 +441,7 @@ def classify_media_state(scope: str, conditions: Iterable[str]) -> dict[str, str
     rules = section["ranked_states" if scope == "artist" else "ranked_name_states"]
     evidence = {str(value) for value in conditions}
     selected = next(
-        (rule for rule in rules if rule["condition"] in evidence),
+        (rule for rule in rules if rule["condition"] == "default" or rule["condition"] in evidence),
         None,
     )
     if selected is None:
