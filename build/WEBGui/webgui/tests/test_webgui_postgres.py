@@ -218,6 +218,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 response = client.get("/api/settings/" + endpoint)
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), expected_policy)
+            editor = client.get("/api/settings/media-state-policy?editor=1").json()
+            self.assertEqual(editor["policy"], expected)
+            self.assertEqual(json.loads(editor["editor_json"]), expected)
             self.assertEqual(self._stored_shared_policies(), (persisted, comp_before))
 
         restarted = create_app(self.config, self.url, token="", start_worker=False)
@@ -225,6 +228,33 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(restarted.state.context.media_state_policy_revision, 7)
             self.assertEqual(client.get("/api/settings/media-state-policy").json(), expected)
             self.assertEqual(self._stored_shared_policies(), (persisted, comp_before))
+
+    def test_default_policy_editor_preserves_packaged_json_text(self):
+        self._isolate_shared_policies()
+        source = media_policy.DEFAULT_POLICY.read_text(encoding="utf-8")
+        policy = json.loads(source)
+        for dot in policy["album"]["status_dots"][:-1]:
+            dot["auxiliary"] = False
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_state_classification_policy (policy,revision) VALUES (%s,4)",
+                (Jsonb(policy),),
+            )
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            before = self._stored_shared_policies()
+            editor = client.get("/api/settings/media-state-policy?editor=1").json()
+            self.assertEqual(editor, {"policy": policy, "editor_json": source})
+            self.assertEqual(self._stored_shared_policies(), before)
+            policy["colors"]["red"] = "#ab1234"
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            response = client.post("/api/settings/media-state-policy?editor=1", json={"policy": policy})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(json.loads(response.json()["editor_json"]), policy)
+            persisted, _ = self._stored_shared_policies()
+            self.assertEqual(persisted["revision"], 5)
+            self.assertEqual(persisted["policy"], policy)
 
     def test_media_state_loader_preserves_current_or_unrecognized_valid_metadata(self):
         self._isolate_shared_policies()

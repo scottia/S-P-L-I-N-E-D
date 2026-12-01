@@ -203,6 +203,21 @@ def validate_media_state_policy(value: object) -> dict:
     return value
 
 
+def media_state_policy_editor_text(value: dict) -> str:
+    """Show the packaged source verbatim when the active definition is the default."""
+    source = DEFAULT_POLICY.read_text(encoding="utf-8")
+    canonical = json.loads(source)
+    # Windows serializes the default false flag for ordinary (non-auxiliary)
+    # dots. Keep significance and array order for all other fields.
+    comparable = deepcopy(value)
+    for dot, default in zip(comparable["album"]["status_dots"], canonical["album"]["status_dots"]):
+        if "auxiliary" not in default and dot.get("auxiliary") is False:
+            del dot["auxiliary"]
+    if comparable == canonical:
+        return source
+    return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+
 def editable_policy_path() -> Path:
     configured = os.environ.get(POLICY_ENV, "").strip()
     if configured:
