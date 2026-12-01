@@ -11,7 +11,10 @@ use crate::catalog_index_coordinator::{
 };
 use crate::config::{Config, resolve_sources};
 use crate::database_audit;
-use crate::embedded_artwork::embedded_front_sha256s;
+use crate::embedded_artwork::{
+    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
+    replace_embedded_front_with_finalizer,
+};
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::index_batch_policy::{AdaptiveBatchController, checkpoint_payload_bytes};
 use crate::inspect::inspect_image;
@@ -4103,84 +4106,54 @@ pub fn record_compilation_artwork_application(
         .map_err(db_error("commit compilation artwork transaction"))
 }
 
-/// Persist one verified opposing-client COMP track without publishing a new
-/// local write or changing Album processing/ownership state.
-pub fn persist_opposing_compilation_artwork(
+pub fn apply_compilation_thumbnail_repair(
     config: &Config,
-    track_path: &Path,
-    expected_artwork_sha256: &str,
-) -> Result<bool, String> {
-    let expected = expected_artwork_sha256.trim().to_ascii_lowercase();
-    if expected.is_empty()
-        || !embedded_front_sha256s(track_path)?
-            .iter()
-            .any(|hash| hash.eq_ignore_ascii_case(&expected))
-    {
-        return Ok(false);
+    path: &Path,
+    artwork: &[u8],
+    side: u32,
+    read_postgres_album: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<(), String> {
+    if config.mode == crate::config::Mode::Read {
+        return Err("Enable Live Write before repairing a COMP thumbnail.".into());
     }
+    let album_path = path.parent().ok_or_else(|| "COMP track has no Album folder".to_string())?;
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
-    let canonical_track = mapper.to_canonical(&track_path.to_string_lossy())?;
-    let row = connection
-        .query_row(
-            "SELECT tracks.album_key,albums.path,COALESCE(tracks.musicbrainz_recordingid,''),COALESCE(tracks.musicbrainz_artistid,'') \
-             FROM tracks JOIN albums ON albums.album_key=tracks.album_key \
-             WHERE lower(tracks.path)=lower(?) LIMIT 1",
-            [&canonical_track],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
-        )
-        .optional()
-        .map_err(db_error("locate opposing COMP track"))?;
-    let Some((album_key, canonical_album, recording_mbid, artist_mbid)) = row else {
-        return Ok(false);
-    };
+    let track = mapper.to_canonical(&path.to_string_lossy())?;
+    let album = mapper.to_canonical(&album_path.to_string_lossy())?;
     let transaction = connection
-        .transaction()
-        .map_err(db_error("begin opposing COMP artwork transaction"))?;
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error("begin COMP repair transaction"))?;
+    let digest = hex_bytes(&Sha256::digest(artwork));
+    let updated = transaction.execute(
+        "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
+        AND outcome IN ('embedded-replaced','embedded-existing')",
+        params![digest, track],
+    ).map_err(db_error("record verified COMP repair thumbnail"))?;
+    let album_key = if updated == 1 {
+        resolve_outcome_identity(&transaction, None, &album)?.0
+    } else if config.scan.postgres_coordination {
+        read_postgres_album()?.ok_or("No authoritative PostgreSQL completion record for this COMP track.")?
+    } else {
+        return Err("Windows cannot repair this COMP thumbnail without an authoritative completion record.".into());
+    };
     let now = sqlite_now(&transaction)?;
-    transaction
-        .execute(
-            "INSERT INTO compilation_track_artwork(track_path,recording_mbid,artist_mbid,source_kind,source_locator,release_mbid,artwork_sha256,outcome,applied_at,splined_version) \
-             VALUES(?,?,?,'coordination-webgui','comp-track-write-coordination',NULL,?,'embedded-existing',?,?) \
-             ON CONFLICT(track_path) DO UPDATE SET recording_mbid=excluded.recording_mbid,artist_mbid=excluded.artist_mbid,source_kind=excluded.source_kind,source_locator=excluded.source_locator,artwork_sha256=excluded.artwork_sha256,outcome=excluded.outcome,applied_at=excluded.applied_at,splined_version=excluded.splined_version",
-            params![canonical_track, recording_mbid, artist_mbid, expected, now, env!("CARGO_PKG_VERSION")],
-        )
-        .map_err(db_error("persist opposing COMP artwork"))?;
-    let total = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM tracks WHERE album_key=? COLLATE NOCASE",
-            [&album_key],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(db_error("count opposing COMP tracks"))?
-        .max(0) as usize;
-    let completed = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM tracks JOIN compilation_track_artwork ON lower(compilation_track_artwork.track_path)=lower(tracks.path) \
-             WHERE tracks.album_key=? COLLATE NOCASE AND compilation_track_artwork.outcome IN ('embedded-replaced','embedded-existing')",
-            [&album_key],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(db_error("count completed opposing COMP tracks"))?
-        .max(0) as usize;
-    let local_album = PathBuf::from(mapper.to_local(&canonical_album)?);
-    record_compilation_progress_with_connection(
-        &transaction,
-        &mapper,
-        &local_album,
-        total,
-        completed,
+    queue_windows_comp_track_write(
+        &transaction, &album_key, mapper.canonical_root(), &track, &digest, "repair-comp-track", &now,
     )?;
-    transaction
-        .commit()
-        .map_err(db_error("commit opposing COMP artwork transaction"))?;
-    Ok(true)
+    // Reserve the ledger update and outbox entry before the file changes.
+    // The file writer keeps its backup until readback and this commit succeed.
+    replace_embedded_front_with_finalizer(path, artwork, &mut |_, _| {}, || {
+        if !embedded_front_matches(path, artwork)?
+            || !embedded_front_metadata(path)?
+                .is_some_and(|(width, height, _)| width == side && height == side)
+        {
+            return Err(format!(
+                "The repaired embedded art could not be verified for {}",
+                path.display()
+            ));
+        }
+        transaction.commit().map_err(db_error("commit COMP repair transaction"))
+    })
 }
 
 pub fn record_compilation_progress(

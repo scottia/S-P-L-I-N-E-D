@@ -490,7 +490,25 @@ class Services:
                 row["readable"] = self._persist_opposing_comp_track(row)
         return rows
 
+    def repair_comp_track(self, album_id: str, track_key: str, artist_id: str = "") -> dict:
+        def publish(path: Path, digest: str) -> dict[str, object]:
+            with closing(self.runtime.database.connect()) as db, db:
+                updated = db.execute(
+                    "UPDATE compilation_track_artwork SET artwork_sha256=? "
+                    "WHERE track_path=? AND outcome IN ('embedded-replaced','embedded-existing')",
+                    (digest, str(path)),
+                )
+                if updated.rowcount != 1:
+                    raise ValueError("The repaired COMP thumbnail has no authoritative completion record")
+            return self.record_comp_track_write(
+                {"album_key": album_id}, {"track_key": track_key, "path": str(path)},
+                "repair-comp-track", digest,
+            )
+
+        return self.catalog.repair_comp_track(album_id, track_key, artist_id, on_verified=publish)
+
     def save_comp_report_swaps(self, tracks: list[dict]) -> list[dict[str, object]]:
+        swap = comp_report_policy()["classification"]["actions"]["swap_comp"]
         if not tracks:
             raise ValueError("Choose verified COMP tracks before saving the report")
         changes = []
@@ -514,7 +532,7 @@ class Services:
                     raise ValueError("COMP coordination changed. Reopen the report and try the swap again.")
                 if self.catalog.comp_track_status(
                     album_id, track_key, expected_artwork_sha256=str(match["artwork_sha256"])
-                )["status"] != "green":
+                )["status"] != swap["current"]:
                     raise ValueError("Only verified full-size COMP thumbnails can be swapped.")
                 changes.append({"event_id": event_id, "revision": revision})
         try:
@@ -562,7 +580,7 @@ class Services:
             # new digest/event and therefore still takes the verified path
             # below before it can be presented as readable.
             projected = db.execute(
-                "SELECT artwork_sha256,outcome,source_kind FROM compilation_track_artwork "
+                "SELECT track_path,artwork_sha256,outcome,source_kind FROM compilation_track_artwork "
                 "WHERE lower(track_path)=lower(?)",
                 (str(track_path),),
             ).fetchone()
@@ -588,6 +606,16 @@ class Services:
                 return False
             if not artwork or hashlib.sha256(artwork).hexdigest() != expected:
                 return False
+            if (event.get("operation") == "repair-comp-track" and projected is not None
+                and projected["outcome"] in {"embedded-replaced", "embedded-existing"}):
+                # Repair replaces the thumbnail of an existing completion.
+                # Retain the validated identity and original source in this ledger.
+                updated = db.execute(
+                    "UPDATE compilation_track_artwork SET artwork_sha256=? "
+                    "WHERE track_path=? AND artwork_sha256=? AND outcome=?",
+                    (expected, projected["track_path"], projected["artwork_sha256"], projected["outcome"]),
+                )
+                return updated.rowcount == 1
             now = tags.utc_now()
             db.execute(
                 "INSERT INTO compilation_track_artwork"
@@ -2762,7 +2790,7 @@ class Services:
             media.update_artist_aggregate(db, row["artist_key"])
         self.catalog.invalidate_artist_projection()
 
-    def preview(self, payload, *, publish=True):
+    def preview(self, payload, *, publish=True, retained_webp: Path | None = None):
         source = self.catalog.image_source(str(payload.get("image", "")))
         kind = str(payload.get("kind", "cover"))
         output = self.runtime.cfg.get("output", {})
@@ -2786,7 +2814,20 @@ class Services:
         edited = any(float(value or 0) for value in adjustments.values() if isinstance(value, (int, float))) \
             or any(float(value or 0) for value in package_adjustments.values() if isinstance(value, (int, float))) \
             or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0)))
-        if kind == "cover" and animated_webp and not edited and not upscale_requested:
+        # Bind the write to the selected file before rendering can change its
+        # bytes. The retained source is only used to render a separate still.
+        derive_still = (
+            kind == "cover"
+            and source_format == "webp"
+            and retained_webp is not None
+            and isinstance(source, Path)
+            and source.name.casefold() == retained_webp.name.casefold()
+            and source.parent.resolve() == retained_webp.parent.resolve()
+        )
+        if (
+            kind == "cover" and animated_webp and not derive_still
+            and not edited and not upscale_requested
+        ):
             body = source.read_bytes() if isinstance(source, Path) else source
             return {
                 "image": self.catalog.image(body), "width": source_width,
@@ -2810,8 +2851,11 @@ class Services:
         target = "png"
         body = imaging.encode(image)
         if kind == "cover":
-            configured = core.formats(self.runtime.cfg)
-            target = source_format if source_format in configured else configured[0]
+            if derive_still:
+                target = "jpeg"
+            else:
+                configured = core.formats(self.runtime.cfg)
+                target = source_format if source_format in configured else configured[0]
             with _temporary_workspace(self.runtime, "prepared-previews") as directory:
                 path = directory / (uuid4().hex + ".png")
                 path.write_bytes(body)
@@ -2917,14 +2961,17 @@ class Services:
         row = self.album_row(str(payload.get("album_id", "")))
         if not str(row["musicbrainz_albumid"] or "").strip():
             raise ValueError("COMP artwork must be written to individual tracks")
-        rendered = self.preview(dict(payload, kind="cover"))
-        source = self.catalog.image_bytes(rendered["image"])
-        fmt = rendered["format"]
-        body = source
         stem = str(self.runtime.cfg.get("output", {}).get("file_name", "cover"))
         core.validate_filename(stem)
+        album_path = Path(row["path"])
+        rendered = self.preview(
+            dict(payload, kind="cover"),
+            retained_webp=album_path / f"{stem}.webp",
+        )
+        body = self.catalog.image_bytes(rendered["image"])
+        fmt = rendered["format"]
         extension = {"jpeg": ".jpg", "png": ".png", "webp": ".webp"}[fmt]
-        destination = Path(row["path"]) / (stem + extension)
+        destination = album_path / (stem + extension)
         outputs = core.canonical_cover_outputs(destination, body, stem)
         output_bodies = {
             path.resolve(strict=False): output_body for path, output_body in outputs
@@ -3853,11 +3900,19 @@ class Services:
             scoped = {track["key"] for track in group["tracks"]} if group else set()
             if any(key not in scoped for key in requested):
                 raise ValueError("Track is not in this Artist's COMP report")
+            selected_artist = self.catalog.artist(artist_id)
             normalized["artist_id"] = artist_id
-            normalized["artist_name"] = self.catalog.artist(artist_id)["name"]
+            normalized["artist_name"] = selected_artist["name"]
+            # Keep the focused catalog Artist's MBID in the session payload.
+            # The COMP runner may use it as selected-Artist authority, but no
+            # audio metadata is ever changed.
+            normalized["selected_artist_mbid"] = str(
+                selected_artist.get("mbid") or ""
+            ).strip()
         else:
             normalized.pop("artist_id", None)
             normalized.pop("artist_name", None)
+            normalized.pop("selected_artist_mbid", None)
         return normalized
 
     @serialized
@@ -3884,6 +3939,7 @@ class Services:
             "artist": row["artist_name"],
             "scope_artist_id": scope_artist_id,
             "scope_artist": payload.get("artist_name", ""),
+            "scope_artist_mbid": payload.get("selected_artist_mbid", ""),
         }
         requested = payload["track_keys"]
         records = self.indexed_tracks(row["album_key"], requested)
@@ -4024,6 +4080,7 @@ class Services:
                 publish_verified_write=publish_verified_track_write,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
+                selected_artist_id=str(payload.get("selected_artist_mbid", "")),
             )
         self.refresh_comp_track_baseline(row)
         result = asdict(summary)

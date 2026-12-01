@@ -4900,10 +4900,19 @@ def canonical_cover_outputs(
     still_output = (canonical.with_name(f"{file_name}.jpg"), encoded.getvalue())
     # An existing cover.webp is immutable source material, not an output.
     # It can be referenced to create a JPEG still, never replaced or moved.
-    if canonical.is_symlink():
+    name = canonical.name.casefold()
+    retained = (
+        [path for path in canonical.parent.iterdir() if path.name.casefold() == name]
+        if canonical.parent.is_dir() else []
+    )
+    if any(path.is_symlink() for path in retained):
         raise SplinedError("Refusing a symlinked WebP artwork source.")
-    if canonical.exists():
-        if not canonical.is_file() or canonical.read_bytes() != content:
+    if retained:
+        if (
+            len(retained) != 1
+            or not retained[0].is_file()
+            or retained[0].read_bytes() != content
+        ):
             raise SplinedError(
                 "Existing cover.webp is immutable; select the retained local WebP "
                 "to create a JPEG still, or choose a static JPEG candidate."

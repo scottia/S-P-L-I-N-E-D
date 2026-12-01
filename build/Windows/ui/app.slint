@@ -1,17 +1,18 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
 export struct UiLibraryRow { key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
+export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int }
 export struct UiAlbumStatusBullet { color: color, tip: string }
-export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string, overridden: bool }
+export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string, overridden: bool }
 export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
 export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
 export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
-export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int, red-dots: int, yellow-dots: int, orange-dots: int, green-dots: int, purple-dots: int, blue-dots: int, grey-dots: int, green-frames: int, yellow-frames: int, grey-frames: int, orange-purple-frames: int, green-purple-frames: int, comp-pending: int, comp-complete: int, feat: int, ost: int, various: int, artist: int, track-blue: int, track-green: int, track-purple: int }
+export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int, red-dots: int, yellow-dots: int, orange-dots: int, green-dots: int, purple-dots: int, blue-dots: int, grey-dots: int, blue-frames: int, green-frames: int, yellow-frames: int, grey-frames: int, orange-purple-frames: int, green-purple-frames: int, comp-pending: int, comp-complete: int, feat: int, ost: int, various: int, artist: int, track-blue: int, track-green: int, track-purple: int, track-grey: int }
 export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
 export struct UiBiographyWord { text: string, x: float, width: float }
 export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
-export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, completed: bool, selected: bool }
-export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, album-header: bool, expanded: bool, overridden: bool }
+export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, completed: bool, selected: bool }
+export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool }
 export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
 export struct UiCandidateRow { index: int, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
 export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
@@ -405,7 +406,14 @@ component LibraryItem inherits Rectangle {
             Image { source: root.item.artwork; width: parent.width; height: parent.height; image-fit: cover; visible: root.item.has-artwork; }
         }
         VerticalLayout { spacing: (2px * AppTheme.ui-scale); alignment: center;
-            Text { text: root.item.primary; color: root.item.status-color; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: !root.status-only-album-selection && (root.item.selected || root.item.expanded) ? 700 : 600; overflow: elide; }
+            Text {
+                text: root.item.primary;
+                color: root.item.kind == "artist" && root.item.status-color == transparent
+                    ? AppTheme.secondary-foreground : root.item.status-color;
+                font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale;
+                font-weight: !root.status-only-album-selection && (root.item.selected || root.item.expanded) ? 700 : 600;
+                overflow: elide;
+            }
             if root.item.secondary != "": Text { text: root.item.secondary; color: root.item.kind == "artist" ? AppTheme.magenta : AppTheme.secondary-foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; overflow: elide; }
         }
         if root.item.kind == "album" || root.item.kind == "album-child" || root.item.kind == "fallback-album": Rectangle {
@@ -451,14 +459,13 @@ component ArtistAlbumCard inherits Rectangle {
     }
     VerticalLayout {
         Rectangle {
-            property <bool> mixed-embedded-outline: !root.item.overridden && !root.item.fully-complete && root.item.check-embedded && (root.item.processed || (root.item.fallback && root.item.fallback-complete));
-            property <bool> green-purple-outline: root.item.fallback && root.item.fallback-complete && self.mixed-embedded-outline;
+            property <bool> mixed-embedded-outline: root.item.frame-secondary != transparent;
             property <bool> staged-outline: !root.item.overridden && root.item.queue-state == "staged";
             clip: true;
             border-radius: (7px * AppTheme.ui-scale);
             border-width: self.mixed-embedded-outline || self.staged-outline ? (0px * AppTheme.ui-scale) : (2px * AppTheme.ui-scale);
-    border-color: root.item.overridden ? root.item.status-color : (root.item.state-key == "Bypassed" ? AppTheme.yellow : (root.item.comp-loading || root.item.validating ? AppTheme.cyan : (root.item.fully-complete ? root.item.complete-frame : (root.item.check-embedded ? root.item.attention-frame : (root.item.processed ? root.item.pending-frame : root.item.status-color)))));
-            background: self.staged-outline ? @linear-gradient(135deg, root.item.pending-frame, root.item.attention-frame, root.item.pending-frame) : (self.mixed-embedded-outline ? (self.green-purple-outline ? @linear-gradient(135deg, root.item.complete-frame, root.item.attention-frame, root.item.complete-frame) : @linear-gradient(135deg, root.item.attention-frame, root.item.pending-frame, root.item.attention-frame)) : (album-touch.has-hover ? AppTheme.card-hover : AppTheme.card));
+    border-color: root.item.frame-primary;
+            background: self.staged-outline ? @linear-gradient(135deg, root.item.pending-frame, root.item.attention-frame, root.item.pending-frame) : (self.mixed-embedded-outline ? @linear-gradient(135deg, root.item.frame-primary, root.item.frame-secondary, root.item.frame-primary) : (album-touch.has-hover ? AppTheme.card-hover : AppTheme.card));
             if self.mixed-embedded-outline || self.staged-outline: Rectangle {
                 x: (2px * AppTheme.ui-scale); y: (2px * AppTheme.ui-scale); width: parent.width - (4px * AppTheme.ui-scale); height: parent.height - (4px * AppTheme.ui-scale);
                 border-radius: (5px * AppTheme.ui-scale); background: album-touch.has-hover ? AppTheme.card-hover : AppTheme.card;
@@ -524,6 +531,18 @@ component ArtistLegendCountRow inherits HorizontalLayout {
     height: (18px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
     Text { text: root.label; color: root.label-color; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: root.bold ? 800 : 400; horizontal-stretch: 1; overflow: elide; }
     Text { text: root.count; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; width: (32px * AppTheme.ui-scale); horizontal-alignment: right; }
+}
+component ArtistStateLegendItem inherits VerticalLayout {
+    in property <UiStateLegendRule> rule;
+    height: (35px * AppTheme.ui-scale);
+    if root.rule.secondary-label == "": ArtistLegendCountRow { label: root.rule.label; label-color: root.rule.primary; count: root.rule.count; }
+    if root.rule.secondary-label != "": HorizontalLayout {
+        height: (18px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
+        Text { text: root.rule.label; color: root.rule.primary; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+        Text { text: "/"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
+        ArtistLegendCountRow { label: root.rule.secondary-label; label-color: root.rule.secondary; count: root.rule.count; horizontal-stretch: 1; }
+    }
+    Text { text: root.rule.detail; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); overflow: elide; }
 }
 component ArtistBannerLegendRow inherits HorizontalLayout {
     in property <string> label;
@@ -909,7 +928,7 @@ component MediaLibraryPane inherits NeonPanel {
                                 border-width: (0px * AppTheme.ui-scale);
                                 HorizontalLayout { padding-left: (26px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     Text { text: "●"; color: track.status-color; width: (20px * AppTheme.ui-scale); font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center; }
-                                    Text { text: track.file-name; color: track.status-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Text { text: track.file-name; color: track.status-color == transparent ? AppTheme.foreground : track.status-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; horizontal-stretch: 1; }
                                 }
                                 // Keep the active track in the native model for processing,
                                 // but do not expose selection paint in the Fallback file list.
@@ -1753,6 +1772,9 @@ export component AppWindow inherits Window {
     in-out property <int> settings-preview-preset-index: 0;
     in-out property <bool> enhancement-help-visible: false;
     in property <UiArtistOverviewLegendCounts> artist-overview-legend-counts;
+    in property <[UiStateLegendRule]> album-dot-legend;
+    in property <[UiStateLegendRule]> album-frame-legend;
+    in property <[UiStateLegendRule]> comp-track-legend;
     in property <[UiCompilationTrackRow]> compilation-track-rows;
     in property <int> artist-overview-compilation-index: -1;
     in property <[UiSourceRow]> source-rows;
@@ -3059,45 +3081,11 @@ export component AppWindow inherits Window {
                                                             HorizontalLayout { spacing: (18px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                                 VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                                     Text { text: "STATUS DOTS"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Red"; label-color: root.media-state-red; count: root.artist-overview-legend-counts.red-dots; }
-                                                                    Text { text: "Incomplete album tracks"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Yellow"; label-color: root.media-state-yellow; count: root.artist-overview-legend-counts.yellow-dots; }
-                                                                    Text { text: "Artist/Album art missing/bypassed"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Orange"; label-color: root.media-state-orange; count: root.artist-overview-legend-counts.orange-dots; }
-                                                                    Text { text: "Processed, not yet complete"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Green"; label-color: root.media-state-green; count: root.artist-overview-legend-counts.green-dots; }
-                                                                    Text { text: "Artist's tracks complete"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Purple"; label-color: root.media-state-purple; count: root.artist-overview-legend-counts.purple-dots; }
-                                                                    Text { text: "Embedded art needs attention"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "●  Dark Grey"; label-color: root.media-state-dark-grey; count: root.artist-overview-legend-counts.grey-dots; }
-                                                                    Text { text: "Opposing album override"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
+                                                                    for entry in root.album-dot-legend: ArtistStateLegendItem { rule: entry; }
                                                                 }
                                                                 VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                                     Text { text: "ALBUM CARD FRAMES"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                     ArtistLegendCountRow { label: "Cyan"; label-color: AppTheme.cyan; count: root.artist-overview-legend-counts.validating; }
-                                                                     Text { text: "Validating embedded thumbnails"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Green"; label-color: root.media-state-green; count: root.artist-overview-legend-counts.green-frames; }
-                                                                    Text { text: "Complete at preferred thumb size"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    HorizontalLayout { height: (18px * AppTheme.ui-scale); spacing: (0px * AppTheme.ui-scale);
-                                                                        Text { text: "Orange"; color: root.media-state-orange; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (59px * AppTheme.ui-scale); }
-                                                                        Text { text: "/"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; width: (10px * AppTheme.ui-scale); }
-                                                                        Text { text: "Purple"; color: root.media-state-purple; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (57px * AppTheme.ui-scale); }
-                                                                        Rectangle { horizontal-stretch: 1; background: transparent; }
-                                                                        Text { text: root.artist-overview-legend-counts.orange-purple-frames; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; width: (32px * AppTheme.ui-scale); horizontal-alignment: right; }
-                                                                    }
-                                                                    Text { text: "Processed album; thumbnail check"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    HorizontalLayout { height: (18px * AppTheme.ui-scale); spacing: (0px * AppTheme.ui-scale);
-                                                                        Text { text: "Green"; color: root.media-state-green; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (52px * AppTheme.ui-scale); }
-                                                                        Text { text: "/"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; width: (10px * AppTheme.ui-scale); }
-                                                                        Text { text: "Purple"; color: root.media-state-purple; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (57px * AppTheme.ui-scale); }
-                                                                        Rectangle { horizontal-stretch: 1; background: transparent; }
-                                                                        Text { text: root.artist-overview-legend-counts.green-purple-frames; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; width: (32px * AppTheme.ui-scale); horizontal-alignment: right; }
-                                                                    }
-                                                                    Text { text: "COMP tracks done; thumbnail check"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Yellow"; label-color: root.media-state-yellow; count: root.artist-overview-legend-counts.yellow-frames; }
-                                                                    Text { text: "BYPASSED albums with custom art"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Dark Grey"; label-color: root.media-state-dark-grey; count: root.artist-overview-legend-counts.grey-frames; }
-                                                                    Text { text: "Overridden by opposing application"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
+                                                                    for entry in root.album-frame-legend: ArtistStateLegendItem { rule: entry; }
                                                                 }
                                                                 VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                                     Text { text: "BANNERS"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
@@ -3108,12 +3096,7 @@ export component AppWindow inherits Window {
                                                                 }
                                                                 VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                                     Text { text: "COMP TRACK ROWS"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Blue"; label-color: root.media-state-blue; count: root.artist-overview-legend-counts.track-blue; }
-                                                                    Text { text: "Pending artwork"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Green"; label-color: root.media-state-green; count: root.artist-overview-legend-counts.track-green; }
-                                                                    Text { text: "Artwork complete"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
-                                                                    ArtistLegendCountRow { label: "Purple"; label-color: root.media-state-purple; count: root.artist-overview-legend-counts.track-purple; }
-                                                                    Text { text: "Complete; thumb needs attention"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (17px * AppTheme.ui-scale); }
+                                                                    for entry in root.comp-track-legend: ArtistStateLegendItem { rule: entry; }
                                                                     Rectangle { height: (9px * AppTheme.ui-scale); background: transparent; }
                                                                     Text { text: "MISC STATUS"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
                                                                     ArtistLegendCountRow { label: "●  Animated"; label-color: root.media-state-blue; count: root.artist-overview-legend-counts.blue-dots; }
@@ -3223,13 +3206,13 @@ export component AppWindow inherits Window {
                                                                 Text { text: "TRACK FILE"; width: max((170px * AppTheme.ui-scale), min((310px * AppTheme.ui-scale), parent.width * 0.38)); horizontal-alignment: right; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
                                                             }
                                                             VerticalLayout { spacing: (3px * AppTheme.ui-scale);
-                                                                for track in root.compilation-report-rows: Rectangle { height: track.album-header ? (25px * AppTheme.ui-scale) : (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: track.overridden ? #25272b : (!track.album-header && track.path == root.compilation-report-preview-track-path && track.path != "" ? #263b4b : (track.album-header ? #182a38 : #171d24)); border-color: track.overridden ? root.media-state-dark-grey : (track.album-header ? #398efa : (track.status == "Purple" ? AppTheme.violet : (track.status == "Green" ? AppTheme.green : (track.status == "Checking" ? AppTheme.cyan : (track.status == "Error" ? AppTheme.danger : AppTheme.blue))))); border-width: (1px * AppTheme.ui-scale);
+                                                                for track in root.compilation-report-rows: Rectangle { height: track.album-header ? (25px * AppTheme.ui-scale) : (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: track.overridden ? #25272b : (!track.album-header && track.path == root.compilation-report-preview-track-path && track.path != "" ? #263b4b : (track.album-header ? #182a38 : #171d24)); border-color: track.error-color != transparent ? track.error-color : (track.album-header ? #398efa : track.name-color); border-width: (1px * AppTheme.ui-scale);
                                                                     HorizontalLayout { padding-left: (7px * AppTheme.ui-scale); padding-right: (7px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                                                         Rectangle { width: track.album-header ? (20px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: track.album-header ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: track.album-header ? #102c3d : transparent;
                                                                             Text { text: track.album-header ? (track.expanded ? "−" : "+") : ""; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
                                                                         }
-                                                                        Text { text: track.album-title; horizontal-stretch: 1; color: track.album-header ? AppTheme.foreground : (track.overridden ? AppTheme.secondary-foreground : (track.status == "Purple" ? AppTheme.violet : (track.status == "Green" ? AppTheme.green : (track.status == "Checking" ? AppTheme.cyan : (track.status == "Error" ? AppTheme.danger : AppTheme.blue))))); font-size: (track.album-header ? (13px * AppTheme.ui-scale) : (11px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: track.album-header ? 800 : 400; overflow: elide; vertical-alignment: center; }
-                                                                        Text { text: track.file-name; width: max((170px * AppTheme.ui-scale), min((310px * AppTheme.ui-scale), parent.width * 0.38)); horizontal-alignment: right; color: track.album-header ? AppTheme.cyan : AppTheme.secondary-foreground; font-size: (track.album-header ? (10px * AppTheme.ui-scale) : (9px * AppTheme.ui-scale)) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; }
+                                                                        Text { text: track.album-title; horizontal-stretch: 1; color: track.album-header || track.name-color == transparent ? AppTheme.foreground : track.name-color; font-size: (track.album-header ? (13px * AppTheme.ui-scale) : (11px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: track.album-header ? 800 : 400; overflow: elide; vertical-alignment: center; }
+                                                                        Text { text: track.file-name; width: max((170px * AppTheme.ui-scale), min((310px * AppTheme.ui-scale), parent.width * 0.38)); horizontal-alignment: right; color: track.album-header ? AppTheme.cyan : (track.name-color == transparent ? AppTheme.secondary-foreground : track.name-color); font-size: (track.album-header ? (10px * AppTheme.ui-scale) : (9px * AppTheme.ui-scale)) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; }
                                                                     }
                                                                     TouchArea { mouse-cursor: pointer;
                                                                         clicked => {

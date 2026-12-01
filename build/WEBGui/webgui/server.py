@@ -1209,7 +1209,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.get("/api/fallback/track-status")
     def track_status(id: str, key: str):
-        return context.require().catalog.comp_track_status(id, key)
+        return context.require().catalog.comp_track_status(id, key, include_coordination=True)
 
     @app.get("/api/fallback/thumbnail")
     def fallback_thumbnail(id: str, key: str):
@@ -1327,7 +1327,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if artist_required and not artist_id:
             raise ValueError("Choose the Artist COMP Report before repairing a track")
         with context.runtime.processing:
-            return services.catalog.repair_comp_track(
+            return services.repair_comp_track(
                 str(payload.get("album_id", "")),
                 str(payload.get("track_key", "")),
                 artist_id if artist_required else "",

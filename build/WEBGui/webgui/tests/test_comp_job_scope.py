@@ -33,7 +33,11 @@ class _Catalog:
     def artist(self, artist_id):
         if artist_id != "artist-1":
             raise KeyError("Artist not found")
-        return {"id": artist_id, "name": "Selected Artist"}
+        return {
+            "id": artist_id,
+            "name": "Selected Artist",
+            "mbid": "22222222-2222-4222-8222-222222222222",
+        }
 
 
 class CompJobScopeTests(unittest.TestCase):
@@ -65,6 +69,10 @@ class CompJobScopeTests(unittest.TestCase):
         self.assertEqual(normalized["track_keys"], ["artist-track"])
         self.assertEqual(normalized["artist_id"], "artist-1")
         self.assertEqual(normalized["artist_name"], "Selected Artist")
+        self.assertEqual(
+            normalized["selected_artist_mbid"],
+            "22222222-2222-4222-8222-222222222222",
+        )
         with self.assertRaisesRegex(ValueError, "not in this Artist's COMP report"):
             self.services.validate_comp_payload({
                 "artist_id": "artist-1",
@@ -164,6 +172,7 @@ class CompJobScopeTests(unittest.TestCase):
             normalized = {
                 "artist_id": "artist-1",
                 "artist_name": "Selected Artist",
+                "selected_artist_mbid": "22222222-2222-4222-8222-222222222222",
                 "album_id": "comp-1",
                 "track_keys": ["artist-track"],
                 "name": "Large Compilation",
@@ -211,6 +220,7 @@ class CompJobScopeTests(unittest.TestCase):
                 captured["musicbrainz_results_first"] = kwargs[
                     "musicbrainz_results_first"
                 ]
+                captured["selected_artist_id"] = kwargs["selected_artist_id"]
                 captured["discovery_state"] = kwargs["state"]
                 kwargs["track_context"](tracks[0])
                 kwargs["publish_verified_write"](tracks[0], b"verified-art")
@@ -233,6 +243,14 @@ class CompJobScopeTests(unittest.TestCase):
             self.assertEqual(captured["targets"], {str(target)})
             self.assertEqual(adapter.context["scope_artist_id"], "artist-1")
             self.assertEqual(adapter.context["scope_artist"], "Selected Artist")
+            self.assertEqual(
+                adapter.context["scope_artist_mbid"],
+                "22222222-2222-4222-8222-222222222222",
+            )
+            self.assertEqual(
+                captured["selected_artist_id"],
+                "22222222-2222-4222-8222-222222222222",
+            )
             self.assertEqual(adapter.context["track_key"], "artist-track")
             self.assertEqual(adapter.context["track_title"], "Target Song")
             self.assertIn("1 explicitly selected COMP track", progress[0]["message"])

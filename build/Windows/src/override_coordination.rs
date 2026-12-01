@@ -1020,16 +1020,63 @@ pub async fn synchronize_tracks(
     effective_track_write_states(database_path)
 }
 
+pub async fn recorded_comp_repair_album(
+    pool: &PgPool,
+    relative_album: &str,
+    relative_track: &str,
+) -> Result<Option<String>, String> {
+    let matches = sqlx::query_as::<_, (String, bool)>(
+        "SELECT albums.album_key, art.track_path IS NOT NULL \
+         FROM tracks JOIN albums ON albums.album_key=tracks.album_key \
+         LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
+             AND art.outcome IN ('embedded-replaced','embedded-existing') AND art.artwork_sha256 <> '' \
+         WHERE right('/' || lower(replace(albums.path,chr(92),'/')),length($1)+1)='/' || $1 \
+           AND right('/' || lower(replace(tracks.path,chr(92),'/')),length($2)+1)='/' || $2",
+    )
+    .bind(relative_album)
+    .bind(relative_track)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Unable to verify PostgreSQL COMP repair completion: {error}"))?;
+    Ok(match matches.as_slice() {
+        [(album, true)] => Some(album.clone()),
+        _ => None,
+    })
+}
+
 pub async fn save_comp_report_swaps(pool: &PgPool, changes: &[(String, i64)]) -> Result<(), String> {
+    let event_ids = changes.iter().map(|(event_id, _)| event_id.clone()).collect::<Vec<_>>();
+    let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
+    let evidence = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>)>(
+        "SELECT coord.event_id,coord.writer,coord.relative_track_path,coord.artwork_sha256, \
+                tracks.path,art.artwork_sha256 \
+         FROM comp_track_write_coordination coord \
+         LEFT JOIN tracks ON coord.writer='webgui' AND lower(tracks.album_key)=coord.album_key \
+         LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
+             AND art.outcome IN ('embedded-replaced','embedded-existing') \
+         WHERE coord.event_id=ANY($1)",
+    ).bind(&event_ids).fetch_all(&mut *transaction).await.map_err(|error| error.to_string())?;
+    for event_id in &event_ids {
+        let mut matches = evidence.iter().filter(|(id, writer, relative, _, path, _)| {
+            id == event_id && (writer == "windows" || path.as_ref().is_some_and(|path| {
+                normalize_relative_path(path).strip_suffix(relative).is_some_and(|root| root.ends_with('/'))
+            }))
+        });
+        if !matches.next().is_some_and(|(_, writer, _, digest, _, recorded)| {
+            writer == "windows" || recorded.as_ref().is_some_and(|value| value.eq_ignore_ascii_case(digest))
+        }) || matches.next().is_some() {
+            return Err("COMP completion changed. Reopen the report and try the swap again.".into());
+        }
+    }
     let changes = changes.iter().map(|(event_id, revision)| serde_json::json!({
         "event_id": event_id, "revision": revision,
     })).collect::<Vec<_>>();
     sqlx::query("SELECT 1 FROM flip_comp_report_track_swaps($1)")
         .bind(sqlx::types::Json(changes))
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .map_err(|error| format!("Unable to save shared COMP status: {error}"))?;
-    Ok(())
+    transaction.commit().await.map_err(|error| error.to_string())
 }
 
 pub fn local_writer(database_path: &Path, album_key: &str) -> Result<Option<String>, String> {

@@ -180,7 +180,6 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertIn("cover: group.cover || album.cover || null", application)
         self.assertIn("fallback_complete", application)
         self.assertIn("album-key-entry", application)
-        self.assertIn('"Overridden by opposing application"', application)
         self.assertIn("renderedPreview", application)
         self.assertIn("compReportLoading", application)
 
@@ -418,7 +417,7 @@ class BrowserFallbackTests(unittest.TestCase):
             )
             self.assertEqual(len(list((root / "comp-repair-backups").glob("*.original-image"))), 2)
 
-    def test_completed_comp_track_without_readable_art_is_blue_not_false_purple(self) -> None:
+    def test_recorded_comp_track_with_missing_art_is_nonrepairable_purple(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             album = root / "comp"
@@ -446,7 +445,7 @@ class BrowserFallbackTests(unittest.TestCase):
                 db.commit()
             app = PreviewApp(root, database, root, root, allow_comp_repairs=True)
             result = app.comp_track_status("comp", "track")
-            self.assertEqual(result["status"], "blue")
+            self.assertEqual(result["status"], "purple")
             self.assertFalse(result["repairable"])
 
     def test_only_missing_musicbrainz_album_ids_appear_in_fallback(self) -> None:

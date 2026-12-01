@@ -371,6 +371,180 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             "prepared_id": "", "prepared_sha256": "",
         })
 
+    def test_selected_artist_result_completes_without_second_release_lookup(self) -> None:
+        selected_artist = "f98711e5-06f7-43ed-8239-da0f61a9c460"
+        recording = "71d5f9b0-3085-4c4b-a7da-e326b9be60aa"
+        release_id = "5fe5b87d-f84b-4a52-94e5-10f6d6f74d1a"
+        track = SimpleNamespace(
+            path=Path("Don't Answer Me.mp3"),
+            artist="Alan Parsons Project",
+            title="Don't Answer Me",
+            album="Jaar Radio Top 2000",
+            album_artist="Various Artists",
+            artist_mbid="a6b68de3-ba6d-4280-b08f-52fb4fa002af",
+            recording_mbid="0feda980-af4a-464c-a1b3-f56d6df612f3",
+        )
+        discovered = SimpleNamespace(
+            release_mbid=release_id,
+            recording_mbid=recording,
+            recording_artist="The Alan Parsons Project",
+            release_artist="The Alan Parsons Project",
+            recording_title="Don't Answer Me",
+            release_title="Ammonia Avenue",
+            release_date="1984",
+            country="US",
+            release_class="album",
+            release_group_mbid="2c786d45-f96a-4c24-b9f2-3c86c2e05492",
+            release_group_title="Ammonia Avenue",
+            artist_mbids_key=selected_artist,
+            score=100,
+            match_basis="same-artist-title",
+        )
+        identity = SimpleNamespace(
+            candidates=(discovered,), error="", warnings=(),
+            identity_status="invalid", identity_message="Tagged IDs conflict",
+            recording_status="invalid", artist_status="invalid",
+            friendly_artist=track.artist, friendly_title=track.title,
+            focused_artist_mbid=selected_artist, used_fuzzy_search=True,
+        )
+        summary = SimpleNamespace(
+            unresolved=0, installed=0, failed=0, selected=0, resolved=0,
+            read_only=0,
+        )
+        persisted = []
+        applications = []
+
+        def record_application(*args, **kwargs):
+            applications.append((args, kwargs))
+            return kwargs["authority_validated"]
+
+        with (
+            mock.patch.object(
+                scan.core,
+                "compilation_manual_album_eligible",
+                return_value=True,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_manual_track_eligible",
+                return_value=(True, ""),
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_mbids",
+                side_effect=lambda value: {
+                    part.strip().casefold()
+                    for part in str(value or "").replace(",", ";").split(";")
+                    if len(part.strip()) == 36 and part.count("-") == 4
+                },
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_completed_track_paths",
+                return_value=set(),
+                create=True,
+            ),
+            mock.patch.object(scan, "_manual_progress"),
+            mock.patch.object(scan.core, "ui_cancelled", return_value=False),
+            mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
+            mock.patch.object(
+                scan.core,
+                "compilation_resolve_interactive_identity",
+                return_value=identity,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_local_artwork_rows",
+                return_value=[],
+                create=True,
+            ),
+            mock.patch.object(
+                scan,
+                "_manual_choose_release",
+                return_value=(
+                    "selected-embed",
+                    discovered,
+                    {"webgui_artwork": {"image": "https://cover.example/front"}},
+                ),
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_release_candidate_from_discovery",
+                return_value=discovered,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_release_from_candidate",
+                return_value=scan.core.Release(
+                    release_id,
+                    "Ammonia Avenue",
+                    "The Alan Parsons Project",
+                    None,
+                    None,
+                ),
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_resolve_release_id",
+                side_effect=AssertionError("second release lookup is forbidden"),
+                create=True,
+            ) as exact_lookup,
+            mock.patch.object(
+                scan.core, "compilation_replace_embedded", create=True
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_record_application",
+                side_effect=record_application,
+                create=True,
+            ),
+            mock.patch.object(scan.core, "emit_ui"),
+            mock.patch.object(scan.core, "debug_log"),
+        ):
+            continued = scan.run_manual_compilation_album(
+                SimpleNamespace(path=Path("Jaar Radio Top 2000")),
+                [track],
+                http=object(),
+                config_file=Path("config.toml"),
+                cfg={"mode": "write"},
+                sources=[],
+                cache=Path("cache"),
+                format_order=["jpeg"],
+                summary=summary,
+                api_queried=set(),
+                unresolved_items=[],
+                state={},
+                target_track_paths={str(track.path)},
+                prepare_selected_artwork=lambda _request: (
+                    b"artwork",
+                    {"width": 1200, "height": 1200},
+                    "jpeg",
+                ),
+                persist_track_authority=lambda _track, recording_id, artist_id: persisted.append(
+                    (recording_id, artist_id)
+                ),
+                verify_embedded_artwork=lambda *_args: True,
+                musicbrainz_results_first=True,
+                selected_artist_name="The Alan Parsons Project",
+                selected_artist_id=selected_artist,
+            )
+
+        self.assertTrue(continued)
+        exact_lookup.assert_not_called()
+        self.assertEqual(persisted, [(recording, selected_artist)])
+        self.assertTrue(applications[0][1]["authority_validated"])
+        self.assertEqual(track.recording_mbid, recording)
+        self.assertEqual(track.artist_mbid, selected_artist)
+        self.assertEqual(summary.installed, 1)
+        self.assertEqual(summary.resolved, 1)
+        self.assertEqual(summary.unresolved, 0)
+
     def test_musicbrainz_result_selection_preserves_comp_track_identity(self) -> None:
         target = SimpleNamespace(
             release_mbid="8f33a714-f8f6-4c8f-b6f3-8183f48c03bb",
