@@ -20,8 +20,8 @@ historical record. Closure of those PRs does not certify current installed parit
 The [Lifecycle guide](lifecycle-policy.md) documents the active native
 startup readers and the production behavior mapping. The
 [validation ledger](SCHEMA-VALIDATION.md) tracks the current version and
-installed acceptance evidence, including Draft
-[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). The Draft reconciles the WebGUI policy row and makes the Windows Artist
+installed acceptance evidence, including merged
+[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). That PR reconciles the WebGUI policy row and makes the Windows Artist
 status projection database-first. Windows uses the existing Artist/Album
 membership index, prepares evidence for affected Albums and publishes a single
 Artist status to both the list and the Artist Complete filter. Initial
@@ -31,8 +31,8 @@ new classification facts.
 
 For the Workflow 20 evaluation, compare the Windows baseline and candidate on
 the same isolated catalog. Capture policy activation, first usable catalog,
-classification passes and media reads. Verify neutral names when evidence is
-unresolved, genuine Red, and preservation of verified status through selection.
+classification passes and media reads. Verify Default Red for unmatched names, evidence-ranked Red, and preservation
+of verified status through selection.
 The historical 3.0.24 measurements apply to that earlier baseline.
 
 ## Historical finding

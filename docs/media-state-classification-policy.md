@@ -82,13 +82,13 @@ authority for preferred-size green versus attention-required purple/blue.
 
 ## Windows Artist list evidence
 
-Draft #413 applies the canonical ranking to resident SQLite catalog, local
+Merged PR #413 applies the canonical ranking to resident SQLite catalog, local
 verification and authorized coordination evidence. Rows and the Artist
 Complete filter share one result per Artist. Selection changes presentation
 scope. Bounded hydration publishes evidence for the Artists it actually
 affects. Raw Unprocessed remains a MEDIA FILTER count. A cold Artist with
-unmatched evidence has no status color, while verified incomplete evidence
-still qualifies as Red. The [loading review](windows-webgui-loading-parity.md)
+unmatched evidence uses Default Red. Verified remaining work selects the
+higher-ranked Red condition. The [loading review](windows-webgui-loading-parity.md)
 and [ledger](SCHEMA-VALIDATION.md) describe the validation boundary.
 
 ## Database connection badge
@@ -115,10 +115,11 @@ COMP track associated with that real Artist. The first applicable condition wins
 2. `missing_artist_art` (Artist or associated Album art is missing) → yellow
 3. `embedding_issues` → purple
 4. `all_albums_complete_or_overridden` → green
+5. `default` → Default Red
 
 White, dark grey, orange, gold, and blue are forbidden Artist-name colors.
-Unknown or unmatched evidence assigns no status color. Keep the name visible
-and retain its verified classification during hydration.
+Render Default Red for an unmatched Artist NAME and preserve its previously
+verified classification during transient hydration.
 Opposing overrides remain Album evidence: when every Album is complete or
 overridden, the Artist is green. A purple Album or COMP track makes the Artist
 purple unless red or yellow evidence has higher priority.
@@ -133,12 +134,12 @@ Album state is independent of the Artist aggregate. The first applicable conditi
 4. `embedding_issues` → purple
 5. `processed` → orange
 6. `tracks_complete` → green
+7. `default` → Default Red
 
-An unmatched Album name has no default classification.
-Red means independent **Incomplete/Error** evidence (canonical display label:
-`Incomplete / Error`). Missing Artist or Album art is yellow,
-not red unless independent incomplete/error evidence is also present. Blue is
-auxiliary status for an animated `cover.webp`; it is never an Album name color.
+An unmatched Album name uses Default Red. This presentation state carries
+no Incomplete/Error dot or processing evidence. Evidence-ranked Red is
+`Incomplete / Error`. Blue is the auxiliary animated `cover.webp` dot and
+may appear alongside verified Green when static cover art is present.
 White and blue are forbidden Album-name colors.
 
 Status dots are independent and multiple dots may be visible at once. Their
@@ -160,9 +161,10 @@ show the original artwork.
 
 ## Editing safely
 
-Keep `schema_version` at `1`. Use defined evidence for each Artist or Album name rule and reference named colors from `colors`. Preserve verified evidence during hydration. An unmatched rule assigns no color. Light-theme
+Keep `schema_version` at `1`. Use defined evidence for each Artist or Album name rule and reference named colors from `colors`. Preserve verified evidence during hydration. Both NAME arrays end with the Default Red rule. Light-theme
 values belong in `light_colors`. `ui_status_colors` maps the shared state keys
-to named colors used by both interfaces.
+to named colors used by both interfaces. The Red `unprocessed` palette entry
+belongs to the independent MEDIA FILTER inventory.
 
 The Windows and WebGUI policy loaders validate the owner-approved source
 ordering. The automated **Canonical policy JSON — review gate** protects the

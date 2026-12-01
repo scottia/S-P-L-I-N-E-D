@@ -111,8 +111,9 @@
       "rule": "Preserve the owner-approved independent Artist NAME, Album NAME, Album CARD dot and COMP-track contracts while switching views or incrementally hydrating details.",
       "acceptance": [
         "Selection, focus or transient hydration preserves verified classifications until current evidence establishes another applicable classification.",
-        "Artist Red requires applicable Albums remaining to process. Album Red requires an actual Incomplete/Error condition. No match assigns no classification, and Red is never an Album Card Frame or COMP Track ROW name.",
-        "All independently applicable Album status dots and approved frame/banner semantics are retained."
+        "Every Artist and Album NAME uses the first applicable canonical rank and uses Default Red when no evidence-ranked condition applies. White is forbidden on both NAME surfaces.",
+        "Artist evidence-ranked Red requires applicable Albums remaining to process, including COMP/Fallback. Album evidence-ranked Red and its status dot require actual Incomplete/Error evidence. Default Red NAME supplies no processing evidence or status dot.",
+        "All independently applicable Album status dots and approved frame/banner semantics are retained. Blue remains auxiliary animated cover.webp evidence. Red is never an Album Card Frame or COMP Track ROW name."
       ]
     },
     {

@@ -23,6 +23,8 @@
   },
   "ui_status_colors": {
     "all": "white",
+    "unprocessed": "red",
+    "defaultRed": "red",
     "incomplete": "red",
     "processed": "orange",
     "bypassed": "yellow",
@@ -87,6 +89,13 @@
         "ui_status_key": "albumsComplete",
         "label": "All applicable Albums complete or overridden",
         "color": "green"
+      },
+      {
+        "condition": "default",
+        "key": "default",
+        "ui_status_key": "defaultRed",
+        "label": "Default Red",
+        "color": "red"
       }
     ],
     "forbidden_name_colors": [
@@ -141,6 +150,13 @@
         "ui_status_key": "albumsComplete",
         "label": "Album tracks complete",
         "color": "green"
+      },
+      {
+        "condition": "default",
+        "key": "default",
+        "ui_status_key": "defaultRed",
+        "label": "Default Red",
+        "color": "red"
       }
     ],
     "status_dots": [

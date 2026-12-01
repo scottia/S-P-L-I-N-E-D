@@ -47,7 +47,7 @@ new controls or copying UI code.
 | `LIFE-003` | Bound discovery, metadata, image hydration, indexing probes and coordination; no request storms | `build/Windows/src/scan_controller.rs`, `catalog_index_coordinator.rs`, image-cache paths | `build/WEBGui/webgui/index_coordinator.py`, `static/app.js`, `static/operations.js` |
 | `LIFE-004` | Staged/running/review/terminal work stays coherent, recoverable and fail-closed | `build/Windows/src/application.rs`, `scan_runtime.rs`, `scan_controller.rs` | `build/WEBGui/webgui/jobs.py`, `static/operations.js` |
 | `LIFE-005` | Status is generation-owned; staging is not verified completion | `build/Windows/src/application.rs`, `scan_controller.rs`, Slint UI | `build/WEBGui/webgui/jobs.py`, `static/operations.js` |
-| `LIFE-006` | Selection does not discard verified completion or fabricate Red; preserve independent ranked colors/dots | `build/Windows/src/media_state_policy.rs`, `application.rs`, `ui/app.slint` | `build/WEBGui/webgui/media_state_policy.py`, `catalog.py`, `static/app.js` |
+| `LIFE-006` | Selection preserves verified completion. Default Red applies to unmatched names and adds no processing evidence or dots. | `build/Windows/src/media_state_policy.rs`, `application.rs`, `ui/app.slint` | `build/WEBGui/webgui/media_state_policy.py`, `catalog.py`, `static/app.js` |
 | `LIFE-007` | Typed Artist/Album search, shared `ART-004` catalog identity/credit resolution, pinned COMP selection, configured embedded dimensions and artwork-only writes | `build/Windows/src/media_database.rs`, `application.rs`, `comp_report_policy.rs`, `scan_runtime.rs` | `build/WEBGui/webgui/backend/splined_media_tags.py`, `catalog.py`, `comp_report_policy.py`, `services.py`, `static/operations.js` |
 | `LIFE-008` | Revalidation and background work preserve authoritative synchronized fields and separate owned evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/catalog_authority.py`, `services.py`, `index_coordinator.py` |
 | `LIFE-009` | Focused regression acceptance of normal, stale, cancelled, recovered and completed transitions, including equivalent `ART-004` outcomes through native implementations | Applicable Windows Rust/Slint and installed-client tests | Applicable WebGUI Python/browser/PostgreSQL and installed-client tests |
@@ -81,7 +81,7 @@ The shared lifecycle contract **supplements**, and never replaces:
 
 - [Artist/Album state classification](media-state-classification-policy.md),
   including independently ranked Artist names, Album names, simultaneous
-  status dots and Blue Pending Artwork frames while preserving verified evidence during loading. Unmatched evidence assigns no default color;
+  status dots and Blue Pending Artwork frames. Preserve verified evidence during loading and use Default Red for unmatched names with no verified state to retain.
 - [COMP report policy](comp-report-policy.md), its pinned results, percentage
   bands, authoritative completion and selected-Track rules;
 - `AUDIO-INTEGRITY-001..006`, requiring fail-closed front-artwork-only

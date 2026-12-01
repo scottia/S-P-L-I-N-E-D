@@ -44,9 +44,9 @@ boundary. See [catalog authority](catalog-authority.md).
   and any Windows in-memory or local fallback. Ignore object order and
   equivalent optional serialization defaults, and preserve ranked array order.
 
-## Proposed Media State reconciliation and Windows classification — Draft PR #413
+## Media State reconciliation and Windows classification — merged PR #413
 
-[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) remains a Draft.
+[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) established the indexed Artist classification paths on `dev`.
 The original reconciliation was validated at the implementation head below. The demonstrated row
 already had a compatible v2 layout, so the older-shape upgrade passed through
 its outdated Artist and Album descriptions and Green Artist label.
@@ -72,29 +72,43 @@ The Windows follow-up removes a second Artist status calculation from sidebar
 row generation. Its Artist-to-Album index maps an Album evidence update to the
 Artist memberships already in the catalog. The file list and Artist Complete
 filter read the same classified status. Local thumbnail and COMP hydration
-publish verified evidence through their existing paths. Unprocessed inventory
-with unresolved evidence leaves a cold Artist unclassified. A verified
-incomplete Album, timeout, or applicable pending COMP evidence can still
-classify an Artist Red. Selection preserves verified status during temporary
-hydration gaps.
+publish verified evidence through their existing paths. Verified unfinished
+Album or COMP work can classify an Artist Red. Selection preserves verified
+status during temporary hydration gaps.
 
 Both Settings editors show the packaged Media State JSON text when the active
 definition matches the default. PostgreSQL can still store a different object
 key order and equivalent optional flags. Active customizations appear in the
 editor and retain their existing save authority.
 
+## Canonical NAME activation — Draft PR #417
+
+[Draft #416](https://github.com/scottia/S-P-L-I-N-E-D/pull/416) stages the
+consumers and validators. [Draft #417](https://github.com/scottia/S-P-L-I-N-E-D/pull/417)
+supplies the canonical terminal Default Red rule for both NAME arrays and
+aligns `LIFE-006`. The ranked Red evidence conditions, MEDIA FILTER inventory,
+Album dot ordering, card frames, and COMP track states remain independent.
+Verified classifications survive transient hydration. The policy loader
+normalizes a validated earlier Media State document using the packaged name
+rules and preserves palette values and labels.
+
+The native and WebGUI regressions exercise the ranked conditions, overlap,
+Default Red, override, independent dots, and hydration. Check the Drafts
+for their exact source and validation evidence. Installed parity remains
+separate from these tests.
+
 ## Verified source and regression evidence
 
 | Evidence | Result and boundary |
 | --- | --- |
-| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and current Draft. WebGUI Docker and Workflow 20 package from those checked-in sources. A `3.0.38` owner evaluation build remains pending. |
+| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and #413. WebGUI Docker and Workflow 20 package from those checked-in sources. The `3.0.38` Workflow 20 evaluation belongs to the #413 baseline. |
 | Media State on disposable PostgreSQL | The prior validate-only path reproduced revision 6 remaining unchanged. The PR path corrected both descriptions and the Green label in the raw PostgreSQL row at revision 7, before the first Settings request. The Settings response matched the corrected row. Restart, reload and an already-current row caused no further update. Preference survival and invalid/unknown inputs were checked. |
 | COMP on disposable PostgreSQL | The current COMP row and revision stayed unchanged during Media State reconciliation. A separate older COMP fixture normalized the effective Settings payload while the independently queried stored payload and revision 3 remained unchanged. Focused COMP tests cover canonical validation and batch pinning. |
 | Windows reader compatibility | A native Rust harness compiled the reconciliation-baseline Media State and COMP readers, fetched revision 7 and revision 3 from the disposable database and activated both in memory. The harness checked the corrected text, preserved preferences and unchanged raw rows. This covers the reader and activation code, while full installed Windows startup remains a separate check. |
 | Lifecycle startup validation and production behavior | Two native Rust loader tests and three Python Lifecycle tests passed. They cover embedded/canonical load, invalid identity/scope/order/refinement, and WebGUI's fail-before-Context path. Source checks verify startup order and packaging. The catalog, selection, queue, rendering and authority code implements the production outcomes. Those paths do not interpret the acceptance prose as per-event rules. See the [Lifecycle source map](lifecycle-policy.md). |
 | Focused reconciliation verification | 35 focused Python tests passed for the original reconciliation and documentation review. The policy/Config validator, documentation links, Lifecycle source mapping and Media State rendering checks also passed. |
 | Default editor text | Native Rust verifies embedded source text and customized values. Disposable PostgreSQL tests compare the browser editor response, ordinary effective JSON and raw stored content. Loading the default adds no revision. An explicit customized save advances the revision through the existing path. |
-| Windows Artist evidence | The native regression exercises two Artists, a cold unclassified row, selection without reclassification, genuine Red, verified Green, temporary hydration, and verified Purple. Album hydration revisits the affected Artist once and preserves the other Artist. |
+| Windows Artist evidence | The native regression exercises two Artists, initial indexed classification, selection without reclassification, genuine Red, verified Green, temporary hydration, and verified Purple. Album hydration revisits the affected Artist once and preserves the other Artist. |
 | Implementation-head CI | [Run 46695211382](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382) passed for `45ac0dda5fcb248e435284a70f06c7b811588d79`. The [canonical review gate](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813176473) and [WebGUI Python/PostgreSQL, JS and Docker smoke job](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813635773) passed. The Windows job is advisory. For the documentation head, see the checks on [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413/checks). |
 
 ### Lifecycle assessment for the proposed correction

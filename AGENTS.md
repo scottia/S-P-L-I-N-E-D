@@ -71,16 +71,17 @@ PostgreSQL coordination. No mode-specific color policy is permitted.
 
 | Display surface | Highest → lowest priority | No matching category |
 | --- | --- | --- |
-| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | No default classification |
-| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | No default classification |
+| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green > Default Red** | Default Red |
+| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green > Default Red** | Default Red |
 | Album CARD status dots | **Dark Grey > Red > Yellow > Purple > Orange > Green > Blue** | Show every applicable dot, in order |
 
 - Keep Artist and Album names visible during hydration and retain any
-  verified classification. Unknown, undefined or unmatched evidence
-  assigns no status color. Red and substitute colors are prohibited as defaults.
-- **Red:** verified applicable Albums remaining to process for an Artist,
-  including COMP/Fallback. An Album name or dot requires actual
-  Incomplete/Error evidence.
+  verified classification. Use **Default Red** as the final NAME rule when
+  no evidence-ranked condition matches. Default Red describes presentation
+  only, with no Incomplete/Error dot or processing evidence.
+- **Evidence-ranked Red:** verified applicable Albums remaining to process
+  for an Artist, including COMP/Fallback. Album evidence-ranked Red NAME
+  and its status dot require actual Incomplete/Error evidence.
 - Artist NAME classification excludes White, Dark Grey, Orange, Gold and
   Blue. Album NAME classification excludes White and Blue.
   Processed/Bypassed/Override filters and COMP Track colors do not confer
@@ -99,7 +100,8 @@ PostgreSQL coordination. No mode-specific color policy is permitted.
 - `Unprocessed` is a **MEDIA FILTER numeric count only**. Do not turn
   the raw internal `unprocessed` label into a NAME category/status dot
   or independent Red-error evidence. Count it from its intended
-  inventory, separately from ranked name-color classification.
+  inventory, separately from ranked NAME classification. The
+  `unprocessed` palette entry is Red.
 - An animated `cover.webp` adds the auxiliary **Blue Album dot only**:
   it cannot satisfy the static-cover requirement or turn a NAME Blue.
 - All applicable Album status dots are displayed simultaneously in
@@ -203,8 +205,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   configured COMP embedded-size authority, and cross-client DB ownership.
 - Selection, focus or transient hydration must not invent a new Artist/Album
   name classification: preserve existing verified state until current evidence
-  establishes a different result. Apply the canonical ranking only when a
-  defined condition has evidence.
+  establishes a different result. Apply the terminal Default Red NAME rule
+  to an unmatched name with no verified classification to preserve.
 - Preserve Windows-owned synchronized field authority. Unresolved cross-client
   data semantics require separate owner review, never unilateral policy edits.
 - Do not amend `AGENTS.md`, normative policy documents or protected policy
@@ -317,7 +319,7 @@ folder-artwork tests that reject an attempted WebP replacement.
 
 **AUDIO-INTEGRITY-001..006** in `docs/POLICY-REGISTER.md` bind all Rust/Slint Windows and Python WebGUI code. SPLINED is an **artwork-only manager, never an audio tagger**. The only authorized alteration to an audio file is its selected embedded front picture. ID3v2.3/v2.4 input must retain its original version and exact non-artwork frame/value/multivalue structure; no version conversion, tag normalization, MusicBrainz metadata rewrite or audio-stream alteration is allowed. When frame-level verification cannot prove preservation, the artwork operation must fail without replacing the original. Never add an exception based on existing code, MBID matching, or a successful artwork readback.
 
-**COMP is a separate read/matching/artwork-selection policy.** Preserve `schema/comp-report-policy.json` entirely, including percentage-based results, fuzzy Artist recovery, batch revision pinning, verified-write events and unresolved-authority coordination. **COMP must never write MusicBrainz metadata to any media file.** The same universal non-artwork metadata prohibition applies to ordinary Album thumbnail embedding. Keep the canonical media-state JSON, existing classifications, status dots and COMP-track colors unchanged.
+**COMP is a separate read/matching/artwork-selection policy.** Preserve `schema/comp-report-policy.json` entirely, including percentage-based results, fuzzy Artist recovery, batch revision pinning, verified-write events and unresolved-authority coordination. **COMP must never write MusicBrainz metadata to any media file.** The same universal non-artwork metadata prohibition applies to ordinary Album thumbnail embedding. Keep the canonical Media State NAME rankings, status dots and COMP-track colors independent of media writes.
 
 Dedicated Windows and WebGUI real-writer CI routines are retired by narrow
 owner authorization. Do not recreate them as required PR or official-release
