@@ -9,7 +9,9 @@ from __future__ import annotations
 from webgui import source_root
 
 from contextlib import closing
+from copy import deepcopy
 from functools import lru_cache
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,14 @@ DEFAULT_POLICY = source_root() / "schema" / "media-state-classification.json"
 POLICY_FILENAME = "media-state-classification.json"
 CURRENT_POLICY_ID = "splined-media-state-v2"
 LEGACY_POLICY_IDS = {"splined-media-state-v1"}
+
+# SHA-256 over the compact JSON array of presentation fields below from the
+# released v2 predecessor (674828c3ed). A later compatible revision can add
+# a reviewed predecessor digest. Unrecognized and partially customized text
+# stays intact, including metadata from a newer release.
+_PREDECESSOR_PRESENTATION_DIGESTS = frozenset({
+    "0bac6bf8871db47cabac9a27ffbd4cebef3c4231ad920d36d3cbe03e5d909bcb",
+})
 _DATABASE_POLICY: dict | None = None
 _DATABASE_POLICY_LOCK = threading.RLock()
 
@@ -86,6 +96,8 @@ def validate_media_state_policy(value: object) -> dict:
     value = _upgrade_media_state_policy(value)
     if int(value.get("schema_version", 0)) != 1:
         raise ValueError("unsupported schema_version")
+    if value.get("policy_id") != CURRENT_POLICY_ID:
+        raise ValueError("unsupported media-state policy_id")
     colors = value.get("colors")
     if not isinstance(colors, dict) or not colors:
         raise ValueError("colors are required")
@@ -201,6 +213,38 @@ def editable_policy_path() -> Path:
     return configured_path
 
 
+def _artist_completion_rule(policy: dict) -> dict:
+    return next(
+        rule for rule in policy["artist"]["ranked_states"]
+        if rule["condition"] == "all_albums_complete_or_overridden"
+    )
+
+
+def _reconcile_persisted_media_state_policy(value: object) -> dict:
+    """Validate, then reconcile recognized same-schema presentation metadata."""
+    policy = validate_media_state_policy(value)
+    presentation = (
+        policy["artist"].get("description"),
+        policy["album"].get("description"),
+        _artist_completion_rule(policy)["label"],
+    )
+    if not all(isinstance(text, str) for text in presentation):
+        return policy
+    encoded = json.dumps(presentation, separators=(",", ":")).encode("utf-8")
+    digest = sha256(encoded).hexdigest()
+    if digest not in _PREDECESSOR_PRESENTATION_DIGESTS:
+        return policy
+
+    canonical = validate_media_state_policy(
+        json.loads(DEFAULT_POLICY.read_text(encoding="utf-8"))
+    )
+    reconciled = deepcopy(policy)
+    for scope in ("artist", "album"):
+        reconciled[scope]["description"] = canonical[scope]["description"]
+    _artist_completion_rule(reconciled)["label"] = _artist_completion_rule(canonical)["label"]
+    return validate_media_state_policy(reconciled)
+
+
 def save_media_state_policy(value: object) -> dict:
     policy = validate_media_state_policy(value)
     target = editable_policy_path()
@@ -233,12 +277,14 @@ def activate_media_state_policy(value: object) -> dict:
 
 
 def database_media_state_policy(database, *, seed_if_missing: bool = True) -> dict:
-    """Load the PostgreSQL policy authority, seeding it exactly once."""
+    """Load the PostgreSQL authority and persist any recognized normalization."""
     with closing(database.connect()) as db, db:
         db.raw.execute("SELECT pg_advisory_xact_lock(741520214)")
+        # Windows writes this row without the WebGUI advisory lock. Keep the
+        # row locked between reading the predecessor and persisting its update.
         row = db.raw.execute(
             "SELECT policy,revision,updated_at,updated_by "
-            "FROM media_state_classification_policy WHERE singleton=TRUE"
+            "FROM media_state_classification_policy WHERE singleton=TRUE FOR UPDATE"
         ).fetchone()
         if row is None:
             if not seed_if_missing:
@@ -251,7 +297,7 @@ def database_media_state_policy(database, *, seed_if_missing: bool = True) -> di
                 (json.dumps(seed),),
             ).fetchone()
         else:
-            upgraded = validate_media_state_policy(row["policy"])
+            upgraded = _reconcile_persisted_media_state_policy(row["policy"])
             if upgraded != row["policy"]:
                 row = db.raw.execute(
                     "UPDATE media_state_classification_policy SET "
