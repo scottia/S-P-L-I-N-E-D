@@ -66,6 +66,8 @@ COMP track associated with that real Artist. The first applicable condition wins
 4. `all_albums_complete_or_overridden` → green
 
 White, dark grey, orange, gold, and blue are forbidden Artist-name colors.
+Unknown or unmatched evidence assigns no status color. Keep the name visible
+and retain its verified classification during hydration.
 Opposing overrides remain Album evidence: when every Album is complete or
 overridden, the Artist is green. A purple Album or COMP track makes the Artist
 purple unless red or yellow evidence has higher priority.
@@ -81,6 +83,7 @@ Album state is independent of the Artist aggregate. The first applicable conditi
 5. `processed` → orange
 6. `tracks_complete` → green
 
+An unmatched Album name has no default classification.
 Red means independent **Incomplete/Error** evidence (canonical display label:
 `Incomplete / Error`). Missing Artist or Album art is yellow,
 not red unless independent incomplete/error evidence is also present. Blue is

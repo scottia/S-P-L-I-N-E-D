@@ -580,7 +580,7 @@ class Services:
             # new digest/event and therefore still takes the verified path
             # below before it can be presented as readable.
             projected = db.execute(
-                "SELECT artwork_sha256,outcome,source_kind FROM compilation_track_artwork "
+                "SELECT track_path,artwork_sha256,outcome,source_kind FROM compilation_track_artwork "
                 "WHERE lower(track_path)=lower(?)",
                 (str(track_path),),
             ).fetchone()
@@ -606,6 +606,16 @@ class Services:
                 return False
             if not artwork or hashlib.sha256(artwork).hexdigest() != expected:
                 return False
+            if (event.get("operation") == "repair-comp-track" and projected is not None
+                and projected["outcome"] in {"embedded-replaced", "embedded-existing"}):
+                # Repair replaces the thumbnail of an existing completion.
+                # Retain the validated identity and original source in this ledger.
+                updated = db.execute(
+                    "UPDATE compilation_track_artwork SET artwork_sha256=? "
+                    "WHERE track_path=? AND artwork_sha256=? AND outcome=?",
+                    (expected, projected["track_path"], projected["artwork_sha256"], projected["outcome"]),
+                )
+                return updated.rowcount == 1
             now = tags.utc_now()
             db.execute(
                 "INSERT INTO compilation_track_artwork"

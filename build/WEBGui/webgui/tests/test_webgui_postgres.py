@@ -1283,6 +1283,40 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(source, "itunes")
 
+    def test_windows_comp_repair_preserves_postgres_owned_completion(self):
+        self.set_flac_embedded_cover(self.files[0], 280)
+        original_digest = hashlib.sha256(embedded_track_artwork_bytes(self.files[0])).hexdigest()
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO compilation_track_artwork"
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,"
+                "release_mbid,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?,'verified-recording','verified-artist','itunes','provider-result',"
+                "'verified-release',?,'embedded-replaced','2026-11-30','original-version')",
+                (str(self.files[0]), original_digest),
+            )
+
+        self.set_flac_embedded_cover(self.files[0], 300)
+        digest = hashlib.sha256(embedded_track_artwork_bytes(self.files[0])).hexdigest()
+        self.assertNotEqual(original_digest, digest)
+        event = record_track_event(self.db, new_track_event(
+            self.row, {"path": self.files[0]}, self.services.runtime.music,
+            "windows", "repair-comp-track", digest,
+        ))
+        [projected] = self.services.comp_track_write_coordination()
+        self.assertTrue(projected["readable"])
+        self.assertEqual(projected["event_id"], event["event_id"])
+        with closing(self.db.connect()) as db:
+            completion = db.execute(
+                "SELECT recording_mbid,artist_mbid,source_kind,source_locator,release_mbid,"
+                "artwork_sha256,outcome,applied_at,splined_version FROM compilation_track_artwork WHERE track_path=?",
+                (str(self.files[0]),),
+            ).fetchone()
+        self.assertEqual(tuple(completion.values()), (
+            "verified-recording", "verified-artist", "itunes", "provider-result", "verified-release",
+            digest, "embedded-replaced", "2026-11-30", "original-version",
+        ))
+
     def test_failed_album_write_does_not_claim_coordination(self):
         with patch(
             "webgui.services.core.install_canonical_cover",

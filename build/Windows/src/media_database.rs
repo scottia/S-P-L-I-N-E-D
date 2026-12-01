@@ -11,7 +11,10 @@ use crate::catalog_index_coordinator::{
 };
 use crate::config::{Config, resolve_sources};
 use crate::database_audit;
-use crate::embedded_artwork::embedded_front_sha256s;
+use crate::embedded_artwork::{
+    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
+    replace_embedded_front_with_finalizer,
+};
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::index_batch_policy::{AdaptiveBatchController, checkpoint_payload_bytes};
 use crate::inspect::inspect_image;
@@ -4103,7 +4106,13 @@ pub fn record_compilation_artwork_application(
         .map_err(db_error("commit compilation artwork transaction"))
 }
 
-pub fn record_verified_compilation_repair(config: &Config, path: &Path, artwork: &[u8]) -> Result<(), String> {
+pub fn apply_compilation_thumbnail_repair(
+    config: &Config,
+    path: &Path,
+    artwork: &[u8],
+    side: u32,
+    read_postgres_album: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<(), String> {
     if config.mode == crate::config::Mode::Read {
         return Err("Enable Live Write before repairing a COMP thumbnail.".into());
     }
@@ -4111,22 +4120,40 @@ pub fn record_verified_compilation_repair(config: &Config, path: &Path, artwork:
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&path.to_string_lossy())?;
     let album = mapper.to_canonical(&album_path.to_string_lossy())?;
-    let transaction = connection.transaction().map_err(db_error("begin COMP repair transaction"))?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error("begin COMP repair transaction"))?;
     let digest = hex_bytes(&Sha256::digest(artwork));
     let updated = transaction.execute(
         "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
         AND outcome IN ('embedded-replaced','embedded-existing')",
         params![digest, track],
     ).map_err(db_error("record verified COMP repair thumbnail"))?;
-    if updated != 1 {
-        return Err("The repaired COMP thumbnail has no authoritative completion record".into());
-    }
+    let album_key = if updated == 1 {
+        resolve_outcome_identity(&transaction, None, &album)?.0
+    } else if config.scan.postgres_coordination {
+        read_postgres_album()?.ok_or("No authoritative PostgreSQL completion record for this COMP track.")?
+    } else {
+        return Err("Windows cannot repair this COMP thumbnail without an authoritative completion record.".into());
+    };
     let now = sqlite_now(&transaction)?;
-    let (album_key, _) = resolve_outcome_identity(&transaction, None, &album)?;
     queue_windows_comp_track_write(
         &transaction, &album_key, mapper.canonical_root(), &track, &digest, "repair-comp-track", &now,
     )?;
-    transaction.commit().map_err(db_error("commit COMP repair transaction"))
+    // Reserve the ledger update and outbox entry before the file changes.
+    // The file writer keeps its backup until readback and this commit succeed.
+    replace_embedded_front_with_finalizer(path, artwork, &mut |_, _| {}, || {
+        if !embedded_front_matches(path, artwork)?
+            || !embedded_front_metadata(path)?
+                .is_some_and(|(width, height, _)| width == side && height == side)
+        {
+            return Err(format!(
+                "The repaired embedded art could not be verified for {}",
+                path.display()
+            ));
+        }
+        transaction.commit().map_err(db_error("commit COMP repair transaction"))
+    })
 }
 
 pub fn record_compilation_progress(

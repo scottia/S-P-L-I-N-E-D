@@ -54,19 +54,19 @@ A selected name color must never suppress another applicable Album dot.
 
 | Surface | Priority from highest to lowest | Forbidden NAME colors | No matching category |
 | --- | --- | --- | --- |
-| **Artist FILE-LIST NAME** | **Red → Yellow → Purple → Green** | **White, Dark Grey, Orange, Gold, Blue** | **Red** |
-| **Album FILE-LIST NAME** | **Dark Grey → Red → Yellow → Purple → Orange → Green** | **White, Blue** | **Red** |
+| **Artist FILE-LIST NAME** | **Red → Yellow → Purple → Green** | **White, Dark Grey, Orange, Gold, Blue** | No default classification |
+| **Album FILE-LIST NAME** | **Dark Grey → Red → Yellow → Purple → Orange → Green** | **White, Blue** | No default classification |
 | **Album CARD status dots** | **Dark Grey → Red → Yellow → Purple → Orange → Green → auxiliary Blue** | Not a single name selection; show **every applicable dot** in this order | None unless applicable evidence exists |
 | **MEDIA FILTER** | Numeric state counts including Unprocessed, Processed, Bypassed and Override where applicable | **Not NAME classifications** | Calculate from the relevant inventory |
 
 The owner's exact precedence means:
 
-- **Red** denotes an independent Incomplete/Error condition and
-  outranks other eligible Artist/Album name colors. When **no**
-  category qualifies, the name still defaults to **Red**, not White,
-  neutral, a missing value or an inferred new category. The internal
-  processing label `unprocessed` **alone is not independent Red
-  error evidence**.
+- **Red** requires verified applicable Albums remaining to process for an
+  Artist, including COMP/Fallback. Red for Album names and dots requires
+  actual Incomplete/Error evidence. Unknown, undefined, loading or unmatched
+  evidence assigns no status color. Keep names visible and preserve verified
+  classifications during hydration. The raw `unprocessed` label alone does
+  not supply Red evidence.
 - **Yellow** denotes missing applicable `artist.*` or
   `banner.*` Artist Art, or missing ordinary Album static
   `cover.*` **excluding `cover.webp`**; it outranks Purple and

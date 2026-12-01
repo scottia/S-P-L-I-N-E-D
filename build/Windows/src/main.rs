@@ -63,7 +63,7 @@ use splined_core::media_database::{
     fallback_tracks_from_folder, load_artist_art_profile,
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
     persist_opposing_album_artwork, record_album_outcome,
-    record_album_outcome_from_runtime, record_verified_compilation_repair, save_album_category_override, save_artist_art_identity,
+    apply_compilation_thumbnail_repair, record_album_outcome_from_runtime, save_album_category_override, save_artist_art_identity,
     upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
@@ -13385,17 +13385,16 @@ fn bind_callbacks(
                         aborted = true;
                         break;
                     }
-                    match repair_compilation_thumb_from_embedded(track, &plan.cache_dir, plan.side) {
-                        Ok(Some(artwork)) => match record_verified_compilation_repair(&config, track, &artwork) {
-                            Ok(()) => {
-                                repaired += 1;
-                                if let Ok(mut app) = state.lock() {
-                                    app.comp_track_override_writers.insert(track.to_string_lossy().to_ascii_lowercase(), "windows".into());
-                                }
+                    match repair_compilation_thumb_from_embedded(&config, track, &plan.cache_dir, plan.side, || {
+                        read_postgres_comp_repair_album(&config, track)
+                    }) {
+                        Ok(true) => {
+                            repaired += 1;
+                            if let Ok(mut app) = state.lock() {
+                                app.comp_track_override_writers.insert(track.to_string_lossy().to_ascii_lowercase(), "windows".into());
                             }
-                            Err(error) => errors.push(error),
-                        },
-                        Ok(None) => {}
+                        }
+                        Ok(false) => {}
                         Err(error) => errors.push(error),
                     }
                     invalidate_embedded_track_metadata(track);
@@ -26128,18 +26127,25 @@ fn inspect_compilation_thumb_repair(
 }
 
 fn repair_compilation_thumb_from_embedded(
+    config: &Config,
     track: &Path,
     cache_dir: &Path,
     side: u32,
-) -> Result<Option<Vec<u8>>, String> {
+    read_postgres_album: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<bool, String> {
+    if config.mode == Mode::Read {
+        return Err("Enable Live Write before repairing a COMP thumbnail.".into());
+    }
     let policy = comp_report_policy();
     let repair = &policy.classification.actions["repair_comp"];
     match embedded_front_metadata(track)? {
-        Some((width, height, _)) if width == side && height == side => return Ok(None),
+        Some((width, height, _)) if width == side && height == side => return Ok(false),
         None => return Err(format!("{} has no embedded front art", track.display())),
         _ => {}
     }
-    if track_state_for_condition("embedding_issues") != repair.from {
+    if track_state_for_condition("embedding_issues") != repair.from
+        || track_state_for_condition("verified_complete_at_preferred_size") != repair.current
+    {
         return Err("The current COMP thumbnail is ineligible for repair.".into());
     }
     let candidate = embedded_candidate(track, cache_dir)?
@@ -26151,18 +26157,27 @@ fn repair_compilation_thumb_from_embedded(
         _ => StaticFormat::Jpeg,
     };
     let thumbnail = prepare_embedded_thumbnail(&bytes, side, format)?;
-    replace_embedded_front(track, &thumbnail)?;
-    if track_state_for_condition("verified_complete_at_preferred_size") != repair.current
-        || !embedded_front_matches(track, &thumbnail)?
-        || !embedded_front_metadata(track)?
-            .is_some_and(|(width, height, _)| width == side && height == side)
-    {
-        return Err(format!(
-            "The repaired embedded art could not be verified for {}",
-            track.display()
-        ));
-    }
-    Ok(Some(thumbnail))
+    apply_compilation_thumbnail_repair(config, track, &thumbnail, side, read_postgres_album)?;
+    Ok(true)
+}
+
+fn read_postgres_comp_repair_album(config: &Config, track: &Path) -> Result<Option<String>, String> {
+    let root = &config.library.music_library;
+    let Some(relative_album) = track.parent().and_then(|album| {
+        normalized_track_coordination_path(root, &album.to_string_lossy())
+    }) else { return Ok(None); };
+    let Some(relative_track) = normalized_track_coordination_path(root, &track.to_string_lossy()) else {
+        return Ok(None);
+    };
+    let Some(url) = coordination_database_url(config)? else { return Ok(None); };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+        .map_err(|error| error.to_string())?;
+    runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let pool = connect_pool(&url).await?;
+            splined_core::override_coordination::recorded_comp_repair_album(&pool, &relative_album, &relative_track).await
+        }).await.map_err(|_| "Timed out checking PostgreSQL COMP repair completion".to_string())?
+    })
 }
 
 fn album_embedded_check(path: &Path, side: u32) -> AlbumEmbeddedCheck {
@@ -28583,6 +28598,128 @@ mod tests {
             .lock()
             .unwrap()
             .remove(failed.to_string_lossy().as_ref());
+    }
+
+    #[test]
+    fn comp_repair_requires_sqlite_authority_and_publishes_only_verified_artwork() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Music");
+        let curated = library.join("Curated Compilations");
+        let album = curated.join("Fixture Album");
+        let track = album.join("01 - Fixture.mp3");
+        fs::create_dir_all(&album).unwrap();
+        let mut tags = Vec::new();
+        for (id, payload) in [
+            (b"TPE1", b"\x03Artist One\x00Artist Two".as_slice()),
+            (b"TXXX", b"\x03MusicBrainz Recording Id\x00fixture-recording".as_slice()),
+        ] {
+            tags.extend_from_slice(id);
+            tags.extend_from_slice(&[0, 0, 0, payload.len() as u8, 0, 0]);
+            tags.extend_from_slice(payload);
+        }
+        let mut audio = b"ID3\x04\x00\x00\x00\x00\x00".to_vec();
+        audio.push(tags.len() as u8);
+        audio.extend_from_slice(&tags);
+        for _ in 0..8 {
+            let mut frame = [0; 417];
+            frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
+            audio.extend_from_slice(&frame);
+        }
+        fs::write(&track, audio).unwrap();
+        let mut original_art = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(8, 8).write_to(&mut original_art, image::ImageFormat::Png).unwrap();
+        super::replace_embedded_front(&track, original_art.get_ref()).unwrap();
+        let original = fs::read(&track).unwrap();
+        let original_file = temp.path().join("original.mp3");
+        fs::write(&original_file, &original).unwrap();
+        let original_digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
+
+        let mut config = Config::default();
+        config.mode = super::Mode::Write;
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.library.curated_compilations_path = curated.to_string_lossy().into_owned();
+        let cache = temp.path().join("cache");
+        config.scan.cache_dir = cache.to_string_lossy().into_owned();
+        let snapshot = super::media_snapshot(&config, false).unwrap();
+        let db = rusqlite::Connection::open(snapshot.database_path).unwrap();
+        let canonical_track: String = db.query_row("SELECT path FROM tracks", [], |row| row.get(0)).unwrap();
+        let side = 300;
+        let repair = || super::repair_compilation_thumb_from_embedded(&config, &track, &cache, side, || {
+            panic!("standalone repair must use the SQLite completion ledger")
+        });
+        let outbox_count = || db.query_row("SELECT count(*) FROM comp_track_write_outbox", [], |row| row.get::<_, i64>(0)).unwrap();
+
+        let missing = repair().unwrap_err();
+        assert!(missing.contains("without an authoritative completion record"), "{missing}");
+        assert_eq!(fs::read(&track).unwrap(), original);
+        assert_eq!(outbox_count(), 0);
+
+        db.execute(
+            "INSERT INTO compilation_track_artwork(track_path, recording_mbid, artist_mbid, source_kind, \
+             source_locator, artwork_sha256, outcome, applied_at, splined_version) \
+             VALUES(?1,'recording','artist','local','fixture',?2,'embedded-existing','2026-11-30','test')",
+            rusqlite::params![canonical_track, original_digest],
+        ).unwrap();
+        db.execute_batch(
+            "CREATE TABLE repair_parent(id INTEGER PRIMARY KEY); \
+             CREATE TABLE repair_child(id INTEGER REFERENCES repair_parent(id) DEFERRABLE INITIALLY DEFERRED); \
+             CREATE TRIGGER reject_repair_commit AFTER INSERT ON comp_track_write_outbox \
+             BEGIN INSERT INTO repair_child VALUES(1); END;",
+        ).unwrap();
+        let rejected = repair().unwrap_err();
+        assert!(rejected.contains("commit COMP repair transaction"), "{rejected}");
+        assert_eq!(fs::read(&track).unwrap(), original);
+        assert_eq!(outbox_count(), 0);
+        let rejected_evidence: (String, i64) = db.query_row(
+            "SELECT artwork_sha256, (SELECT count(*) FROM comp_track_write_state) FROM compilation_track_artwork",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(rejected_evidence, (original_digest.clone(), 0));
+        db.execute_batch("DROP TRIGGER reject_repair_commit").unwrap();
+
+        assert!(repair().unwrap());
+        splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
+        assert_eq!(super::embedded_front_metadata(&track).unwrap().map(|(w, h, _)| (w, h)), Some((side, side)));
+        let digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
+        assert_ne!(digest, original_digest);
+        assert_eq!(outbox_count(), 1);
+        let evidence = db.query_row(
+            "SELECT ledger.artwork_sha256, queued.artwork_sha256, current.artwork_sha256, queued.operation, queued.writer \
+             FROM compilation_track_artwork ledger, comp_track_write_outbox queued \
+             JOIN comp_track_write_state current ON current.event_id=queued.event_id",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
+        ).unwrap();
+        assert_eq!(evidence, (digest.clone(), digest.clone(), digest, "repair-comp-track".into(), "windows".into()));
+        assert!(!repair().unwrap());
+        assert_eq!(outbox_count(), 1);
+
+        // A PostgreSQL-owned completion has no Windows ledger row. It still
+        // uses the normal Windows repair path and publishes to the PG catalog key.
+        db.execute_batch("DELETE FROM compilation_track_artwork;
+                          DELETE FROM comp_track_write_outbox;
+                          DELETE FROM comp_track_write_state;").unwrap();
+        fs::write(&track, &original).unwrap();
+        let mut shared = config.clone();
+        shared.scan.postgres_coordination = true;
+        let no_shared_record = super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || Ok(None)).unwrap_err();
+        assert!(no_shared_record.contains("No authoritative PostgreSQL completion record"), "{no_shared_record}");
+        assert_eq!(fs::read(&track).unwrap(), original);
+        assert_eq!(outbox_count(), 0);
+        assert!(super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
+            Ok(Some("postgres-fixture-album".into()))
+        }).unwrap());
+        splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
+        let shared_digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
+        let event = db.query_row(
+            "SELECT album_key, artwork_sha256, operation, writer, (SELECT count(*) FROM compilation_track_artwork) \
+             FROM comp_track_write_outbox",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
+        ).unwrap();
+        assert_eq!(event, ("postgres-fixture-album".into(), shared_digest, "repair-comp-track".into(), "windows".into(), 0));
+        assert_eq!(outbox_count(), 1);
     }
 
     #[test]

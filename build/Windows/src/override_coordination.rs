@@ -1020,6 +1020,30 @@ pub async fn synchronize_tracks(
     effective_track_write_states(database_path)
 }
 
+pub async fn recorded_comp_repair_album(
+    pool: &PgPool,
+    relative_album: &str,
+    relative_track: &str,
+) -> Result<Option<String>, String> {
+    let matches = sqlx::query_as::<_, (String, bool)>(
+        "SELECT albums.album_key, art.track_path IS NOT NULL \
+         FROM tracks JOIN albums ON albums.album_key=tracks.album_key \
+         LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
+             AND art.outcome IN ('embedded-replaced','embedded-existing') AND art.artwork_sha256 <> '' \
+         WHERE right('/' || lower(replace(albums.path,chr(92),'/')),length($1)+1)='/' || $1 \
+           AND right('/' || lower(replace(tracks.path,chr(92),'/')),length($2)+1)='/' || $2",
+    )
+    .bind(relative_album)
+    .bind(relative_track)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Unable to verify PostgreSQL COMP repair completion: {error}"))?;
+    Ok(match matches.as_slice() {
+        [(album, true)] => Some(album.clone()),
+        _ => None,
+    })
+}
+
 pub async fn save_comp_report_swaps(pool: &PgPool, changes: &[(String, i64)]) -> Result<(), String> {
     let event_ids = changes.iter().map(|(event_id, _)| event_id.clone()).collect::<Vec<_>>();
     let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
