@@ -40,9 +40,12 @@ COMP track embedding remains in the individual EMBED Comp workflow.
 
 ## Supported installations
 
-- WebGUI seeds the singleton PostgreSQL policy from
-  `schema/comp-report-policy.json` during migration.
-- Standalone Windows SQLite uses the repository default.
+- WebGUI packages the exact [canonical JSON](../schema/comp-report-policy.json)
+  under `/app/schema/`. After migrations it loads the singleton PostgreSQL
+  row. If missing, it seeds revision 1 from the validated configured policy
+  or the packaged default.
+- Windows compiles the repository default into the executable. Standalone
+  Windows uses the default when no validated local policy is present.
 - Shared-SQLite-only Windows creates or adopts an editable policy in the
   selected Provider Credential Directory.
 - Windows may opt into PostgreSQL artwork coordination with either local or
@@ -56,13 +59,33 @@ Connections → Artist COMP Report Policy · JSON**. A coordinated Windows save
 writes PostgreSQL first and mirrors the returned revision locally. WebGUI saves
 the same revisioned PostgreSQL authority.
 
+## Stored and effective COMP policy
+
+The [WebGUI validator](../build/WEBGui/webgui/comp_report_policy.py) recognizes
+an absent legacy `classification` section or the known predecessor lacking the
+Blue-current/Green-opposing transition. It takes the current classification
+from the packaged JSON and rejects unfamiliar incompatible definitions. The
+PostgreSQL loader activates that validated effective document and keeps the
+stored row's revision. A Settings GET can therefore show the canonical
+classification while the raw PostgreSQL JSON still has the predecessor form.
+A load or reload does not rewrite the COMP row or advance its revision.
+An explicit validated save persists the policy and advances the counter.
+
+The Windows reader likewise validates and normalizes compatible COMP input
+with its embedded contract. The local mirror, effective snapshot and raw
+PostgreSQL row must be inspected separately when auditing compatibility.
+The observed match on current COMP data and the disposable older-row
+normalization test are recorded in the
+[validation ledger](SCHEMA-VALIDATION.md#verified-source-and-regression-evidence).
+
 ## Deterministic synchronization and batch pinning
 
 Windows never contacts PostgreSQL on its blocking startup path. It:
 
 1. loads its last validated local policy mirror and opens normally;
 2. checks PostgreSQL for both shared policy revisions on a background thread;
-3. continues using the local mirrors if that bounded check fails;
+3. continues with the validated local COMP policy or embedded default if that
+   bounded check fails;
 4. waits until no scan, artwork write, or COMP operation is active before
    activating a newer validated revision; and
 5. captures one immutable policy snapshot when a COMP batch starts.
@@ -73,8 +96,8 @@ therefore use the same rules even if an administrator saves a new policy while
 the queue is still running. A direct single-track action pins the active
 revision for that action.
 
-No client reloads policy between tracks in one batch. The next idle operation
-uses the newly activated revision.
+Each batch keeps its pinned revision through its last track. A later
+operation can use the revision that the client has since activated.
 
 ## Artist identity and aliases
 

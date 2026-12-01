@@ -1,6 +1,11 @@
 # S:P:L:I:N:E:D — policy and indexer source map
 
-**Basis:** Windows/WebGUI implementation paths audited November 20, 2026, supplemented by an owner-directed shared lifecycle contract review on November 23, the owner-directed Config v5 coordination, completion and COMP presentation changes through November 29, and the owner-authorized retirement of manual canonical approval on December 1. This index maps approved requirements and accepted shared lifecycle outcomes to actual source surfaces; mapping alone does not prove deployed compliance. [POLICY-REGISTER.md](POLICY-REGISTER.md) remains the owner-authoritative behavioral register. [AGENTS.md](../AGENTS.md) governs repository work; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records the validation evidence and limitations.
+This index maps approved requirements to the Windows and WebGUI sources and
+tests. [POLICY-REGISTER.md](POLICY-REGISTER.md) defines the requirements,
+[AGENTS.md](../AGENTS.md) governs repository work, and
+[SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) separates verified source and CI
+evidence from installed acceptance. That ledger identifies Draft #413 as
+proposed WebGUI Media State reconciliation.
 
 ## Two application roots and indexers
 
@@ -21,8 +26,8 @@
 
 | Source | Owner and usage | Review status |
 | --- | --- | --- |
-| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Embedded by Windows for offline defaults; validated local credential-directory policy remains the fallback. After successful PostgreSQL authorization and policy validation, Windows activates the PostgreSQL snapshot in memory without a local media-state mirror. WebGUI loads/revisions the policy in PostgreSQL. | Exact priority validation added in both languages; deployed revision/palette comparison remains a separate read-only task. |
-| [`comp-report-policy.json`](../schema/comp-report-policy.json) | Shared Artist/Recording identity, MusicBrainz ranking, source/COMP options and batch revision pinning. | Protected accepted working contract; test runtime parity independently. |
+| [`media-state-classification.json`](../schema/media-state-classification.json) | Owner-approved Artist/Album NAME colors, all Album dots and serialized presentation settings. Windows embeds the default and starts with a validated local fallback where present. Authorized PostgreSQL policy activates in memory without a Windows media-state mirror. WebGUI packages the canonical JSON and loads the validated PostgreSQL row. | Exact priority validation in both languages. [Draft #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) adds recognized predecessor text reconciliation and persists a new revision only for a changed document. |
+| [`comp-report-policy.json`](../schema/comp-report-policy.json) | Shared Artist/Recording identity, ranking and batch pinning. Embedded in Windows and packaged in WebGUI. PostgreSQL supplies the revision, and coordinated Windows can maintain a local COMP mirror. | Supported predecessor classifications normalize for activation, so raw PostgreSQL and effective Settings content can differ without a revision increment. |
 | [`lifecycle-policy.json`](../schema/lifecycle-policy.json) | Owner-directed common lifecycle behavioral acceptance for equivalent Windows/SQLite and WebGUI/PostgreSQL workflows, with WebGUI-specific `WEB-LIFE` refinements. | Native Rust and Python consumers validate the checked-in contract before catalog/database startup; the automated review gate validates ordinary modifications and rejects add/delete/rename/type or mode changes. Behavioral and installed parity remain separately measured. |
 | [`media.sql`](../schema/media.sql) | Windows/compatible SQLite catalog DDL; not an Artist/Album color policy. | Validate schema and migrations with disposable databases before any change. |
 | [`settings-ui.json`](../schema/settings-ui.json) | Config v5 settings/UI field descriptions; no independent database or artwork authority. | Check defaults/ranges against both active implementations. |
@@ -117,7 +122,10 @@ evidence, and outstanding parity gaps. The source JSON and its loaders do not
 implement SQLite/PostgreSQL synchronization or prove installed behavioral parity.
 The numbered release workflows live under `.github/workflows/`; source builds and Docker packaging use `build/Windows/` and `build/WEBGui/`, not retired root application folders. [Build layout](build-layout.md).
 
-**Still to establish independently:** native Windows Rust/Slint validation against a real build, installed Artist/Album UI appearance, saved Windows credential-directory policy revision, full deployed PostgreSQL policy/palette comparison, and end-to-end migration/indexer persistence. The owner provided read-only PostgreSQL singleton evidence for media-state revision 3 and COMP revision 1 with matching listed condition/color order; this does not verify all saved fields or Windows mirrors. Prior CI passes do not prove those deployed properties. [Validation ledger](SCHEMA-VALIDATION.md).
+**Installed acceptance remains independent.** The
+[validation ledger](SCHEMA-VALIDATION.md) records the deployed read-only
+policy comparison, disposable PostgreSQL and native-reader evidence, and the
+remaining coordinated startup and Artist classification checks.
 
 ## Permanent canonical revision validation
 
@@ -133,14 +141,11 @@ changes. [Focused tests](../.github/scripts/test_policy_release_gates.py)
 exercise a valid policy revision without any owner comment, invalid operations,
 trust-boundary separation and the canonical validators.
 
-The sole canonical status-check name is `Canonical policy JSON — review gate`.
-On December 1, 2026 the `/dev /main protections` ruleset stopped requiring
-`Canonical policy JSON — trusted owner review` before its workflow was removed,
-preventing a permanently pending check. `SPLINED-POLICY-APPROVE` and
-`SPLINED-POLICY-REVOKE`, GitHub comment/identity lookup and
-`pull_request_target` are not part of the active mechanism. No replacement
-manual approval or privileged trigger is permitted. Exact same-repository
-dev-to-main promotion retains its prior accepted-dev provenance checks.
+The active status check is `Canonical policy JSON — review gate`. The
+[historical evidence](SCHEMA-VALIDATION.md#current-review-gate-and-historical-evidence)
+records retirement of the separate manual-comment workflow and promotion of
+the current gate. Normal owner merge approval and exact same-repository
+dev-to-main provenance checks remain in place.
 
 ## Documentation traceability and approval boundary
 

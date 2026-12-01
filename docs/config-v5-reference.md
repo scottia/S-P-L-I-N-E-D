@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media State](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.
 
 This is the permanent field and behavior reference opened by **Settings HELP**
 in the SPLINED WebGUI. Browser Settings is the normal editor; Config v5 is its
@@ -66,10 +66,12 @@ mounts.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
   [Artist & Album state policy](media-state-classification-policy.md). WebGUI
-  stores the authority in PostgreSQL; coordinated Windows keeps a validated
-  local JSON mirror. The same section owns the shared
-  [Artist COMP report policy](comp-report-policy.md). Both remain separate from
-  Config v5 so rules can change without recompiling an app.
+  stores the authority in PostgreSQL. Coordinated Windows activates the
+  validated Media State snapshot in memory. Its local policy is a fallback
+  and PostgreSQL activation does not update it. The same section owns the
+  [Artist COMP report policy](comp-report-policy.md), whose coordination path
+  can maintain a separate Windows local mirror. Config v5 stores settings
+  and policy-routing choices; these two policies have their own delivery.
 - **Backup & Recovery**: secret-free settings/reference export and catalog
   maintenance controls. Safe Settings JSON and the Shared Settings Contract
   both include the active media-state and COMP report policies.

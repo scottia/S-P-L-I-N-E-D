@@ -9,11 +9,29 @@
 3.0.24 UI diagnostics from installed commit
 `c30489d9a3f91c4ad253e9ee5b19b45d3d16547c`.
 
-**Decision boundary:** This is a source and diagnostic review, not an
-implementation approval. It changes no runtime behavior, database, schema,
-protected policy JSON, renderer, media file or release metadata.
+This is the historical diagnostic record from merged
+[#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307). Its source line
+references and comparative findings below belong to that baseline.
+[#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) is also a merged
+historical record. Closure of those PRs does not certify current installed parity.
 
-## Executive finding
+## Current evaluation boundary
+
+The [Lifecycle guide](lifecycle-policy.md) documents the active native
+startup readers and the production behavior mapping. The
+[validation ledger](SCHEMA-VALIDATION.md) tracks the current version and
+installed acceptance evidence, including Draft
+[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). That Media State
+change reconciles the WebGUI PostgreSQL policy row without changing library
+loading, Windows Artist aggregation, selection or hydration.
+
+For Windows `3.0.37` and the intended WebGUI `3.0.38` evaluation, capture
+policy revision activation separately from startup and selection timing.
+Check that verified Artist colors survive before and after selection, and
+record the Red-to-Green case independently. Historical `3.0.24` measurements
+do not establish those outcomes.
+
+## Historical finding
 
 WebGUI does not request one database record per Album during its initial
 Artist load. It obtains the complete Artist **summary projection** from
@@ -35,7 +53,7 @@ viewport artwork later, selected-scope detail** architecture in Windows. The
 browser implementation should not be copied literally because it retains some
 selected-Artist and Fallback filesystem work described below.
 
-## WebGUI loading process
+## WebGUI loading process at the audit baseline
 
 ### 1. Paint the workspace before loading the catalog
 
@@ -131,7 +149,7 @@ Source:
 These bounded exceptions are materially different from performing image work
 for the complete library on each Windows refresh.
 
-## Windows loading process
+## Windows loading process at the audit baseline
 
 ### 1. Load the database and application model before the event loop
 
@@ -246,7 +264,7 @@ the behavior. That result is consistent with the timings: database/model load
 is a small bounded part of the session, while repeated presentation and image
 work dominates interaction.
 
-## Shared lifecycle parity mapping
+## Historical lifecycle parity mapping
 
 The accepted `schema/lifecycle-policy.json` supplies equivalent outcome
 requirements for both clients. It does not require identical internals and it
@@ -266,11 +284,11 @@ not Windows implementation instructions.
 | `LIFE-008` database lifecycle authority | Windows SQLite remains synchronized-field authority. No proposed loading correction may merge/rewrite database identities or fields. | The transferred earlier-version reminder requires separate PostgreSQL-owned revalidation evidence; protected Windows fields must not be rewritten. |
 | `LIFE-009` focused regression evidence | Source diagnostics identify the hot path, but native build and installed timing acceptance remain required for a later behavior change. | Existing focused browser evidence is comparative only; implementation and owner acceptance remain separate. |
 
-This mapping records parity evidence and gaps only. Native lifecycle-policy
-loader/protection activation is reviewed separately; its
-presence or eventual acceptance does not make the open behaviors pass.
+This mapping records evidence and gaps at the review baseline. Native
+lifecycle loaders and the automated gate are active today. Current measured
+behavior is tracked separately in the [Lifecycle guide](lifecycle-policy.md).
 
-## Approval-gated Windows recommendation
+## Historical Windows recommendations
 
 ### Phase 1 — match WebGUI's loading boundary
 
@@ -357,7 +375,7 @@ catalog reminder after a successful Full Refresh. This issue is transferred to
 this parity review because the reminder is derived from synchronized catalog
 ownership, not from WebGUI presentation alone.
 
-### Current evidence
+### Evidence at the audit baseline
 
 - WebGUI `upgrade_status` counts Artist, Album and track rows whose
   `splined_version` major differs from the running application and presents the
@@ -393,10 +411,9 @@ revalidation:
 
 ### Approval boundary and acceptance criteria
 
-No implementation is included in this Draft. The current PostgreSQL schema
-does not expose an approved durable marker with this exact ownership contract.
-A new marker or schema change therefore requires explicit owner approval before
-code or migration work begins.
+This section records the audit's proposed acceptance, which is separate from
+the Media State policy reconciliation. No new revalidation schema or marker is
+approved by this review. Any such change requires separately approved scope.
 
 Any later implementation must demonstrate that:
 
