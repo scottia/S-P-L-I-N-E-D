@@ -9771,9 +9771,13 @@ fn sync_embed_queue_window(
                     .as_ref()
                     .map(|(_, source)| {
                         if source.starts_with("memory-preview://") {
-                            load_cached_preview_image(source, &app.current_cover_path)
+                            [320, 64, PREVIEW_CACHE_DIMENSION]
+                                .into_iter()
+                                .map(|size| cached_library_thumbnail(source, size, true))
+                                .find(|image| image.size().width != 0)
+                                .unwrap_or_else(|| load_album_card_image(&app.current_cover_path, 160, false))
                         } else {
-                            load_scaled_image(source, 160)
+                            load_album_card_image(source, 160, false)
                         }
                     })
                     .unwrap_or_default(),
@@ -9804,7 +9808,7 @@ fn sync_embed_queue_window(
                 .is_some_and(|check| check.tracks == job.total && !check.needs_attention());
             let key = format!("memory-preview://embed-queue/{}", job.id);
             let preview = if preload_scaled_image_bytes(&key, &job.thumbnail, 128) {
-                cached_scaled_image(&key, 128).unwrap_or_default()
+                cached_library_thumbnail(&key, 128, true)
             } else {
                 slint::Image::default()
             };
@@ -28398,8 +28402,16 @@ mod tests {
         super::preload_scaled_image(path_str, 64);
         std::fs::remove_file(&path).unwrap();
         let row = super::cached_library_thumbnail(path_str, 64, true);
+        let encoded = {
+            let mut output = std::io::Cursor::new(Vec::new());
+            source.write_to(&mut output, image::ImageFormat::Png).unwrap();
+            output.into_inner()
+        };
+        let queue_key = "memory-preview://round-album-test";
+        assert!(super::preload_scaled_image_bytes(queue_key, &encoded, 128));
+        let queued = super::cached_library_thumbnail(queue_key, 128, true);
         let square = super::cached_library_thumbnail(path_str, 64, false);
-        for image in [card, overridden.clone(), row] {
+        for image in [card, overridden.clone(), row, queued] {
             let pixels = image.to_rgba8().unwrap();
             assert_eq!(pixels.width(), pixels.height());
             assert_eq!(pixels.as_slice().first().unwrap().a, 0);
