@@ -197,8 +197,14 @@ def validate_media_state_policy(value: object) -> dict:
     if (not isinstance(status_colors, dict)
             or any(color not in colors for color in status_colors.values())):
         raise ValueError("ui_status_colors must reference named colors")
-    if name_defaults and any(status_colors.get(key) != "red" for key in ("unprocessed", DEFAULT_RED_STATUS)):
-        raise ValueError("Default Red and Unprocessed palette entries must be red")
+    if name_defaults:
+        if any(status_colors.get(key) != "red" for key in ("unprocessed", DEFAULT_RED_STATUS)):
+            raise ValueError("Default Red and Unprocessed palette entries must be red")
+        for scope, rule_name in _DEFAULT_RANKINGS:
+            for rule, expected in zip(value[scope][rule_name], canonical[scope][rule_name]):
+                if (rule["ui_status_key"] != expected["ui_status_key"]
+                        or status_colors.get(rule["ui_status_key"]) != rule["color"]):
+                    raise ValueError("NAME status keys must use the canonical palette mappings")
     monitor = value.get("database_monitor")
     backends = monitor.get("backends") if isinstance(monitor, dict) else None
     states = monitor.get("states") if isinstance(monitor, dict) else None
