@@ -669,6 +669,18 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
                 return Err("NAME rankings require a final Default Red rule".to_string());
             }
         }
+        for (scope, path, rules) in [
+            ("artist", "ranked_states", &value.artist.ranked_states),
+            ("album", "ranked_name_states", &value.album.ranked_name_states),
+        ] {
+            let packaged = seed[scope][path].as_array().ok_or("invalid packaged NAME rankings")?;
+            if rules.iter().zip(packaged).any(|(rule, expected)| {
+                expected["ui_status_key"].as_str() != Some(rule.ui_status_key.as_str())
+                    || value.ui_status_colors.get(&rule.ui_status_key) != Some(&rule.color)
+            }) {
+                return Err("NAME status keys must use the canonical palette mappings".to_string());
+            }
+        }
         if ["unprocessed", DEFAULT_RED_STATUS].into_iter()
             .any(|key| value.ui_status_colors.get(key).map(String::as_str) != Some("red"))
         {

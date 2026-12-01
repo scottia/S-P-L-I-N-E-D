@@ -1618,9 +1618,10 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             target_list_row = next(
                 item for item in app.artists("") if item["name"] == "Target Artist"
             )
-            # Other indexed Albums still need processing after COMP completes.
-            self.assertEqual(target_list_row["status"], "incomplete")
-            self.assertTrue(target_list_row["has_albums_remaining"])
+            # An unprocessed inventory label is independent of Red evidence.
+            # This fixture has missing static art for the other Albums.
+            self.assertEqual(target_list_row["status"], "bypassed")
+            self.assertFalse(target_list_row["has_albums_remaining"])
 
 
 if __name__ == "__main__":
