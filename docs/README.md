@@ -27,7 +27,7 @@ historical evidence separately from current behavior.
 - [Policy and indexer source map](POLICY-INDEX.md) — each canonical contract's actual Windows/WebGUI consumers and tests.
 - [Canonical policy and validation ledger](SCHEMA-VALIDATION.md) — packaging,
   loading, policy authority, raw versus effective content, CI and installed
-  acceptance. Includes the pending Draft #413 WebGUI reconciliation.
+  acceptance. Includes Draft #413 Media State reconciliation and Windows Artist evidence.
 - [Artist/Album state policy delivery](media-state-classification-policy.md) and [COMP report policy](comp-report-policy.md) — operational handling of the protected media-state and COMP JSON contracts. Neither creates a second rulebook.
 - [Config v5 reference](config-v5-reference.md) and [source policies/ranges](source-policies-range-types.md) — settings and candidate/artwork rules.
 - [Credentials/providers](credentials-providers.md), [MusicBrainz OAuth](musicbrainz-oauth.md) and [OAuth validation](oauth-validation.md).

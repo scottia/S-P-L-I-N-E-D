@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`. This is a historical diagnostic review, not current implementation or new approval.
+> **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`, [Media State](../schema/media-state-classification.json), and `STATE-POLICY-001..004`. The historical review below retains its original baseline.
 
 **Historical review basis:** `dev` at
 `7aa8ac9e3e9de9cf6159b2f28da0c75fbc6b304f`, plus operator-provided Windows
@@ -21,15 +21,19 @@ The [Lifecycle guide](lifecycle-policy.md) documents the active native
 startup readers and the production behavior mapping. The
 [validation ledger](SCHEMA-VALIDATION.md) tracks the current version and
 installed acceptance evidence, including Draft
-[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). That Media State
-change reconciles the WebGUI PostgreSQL policy row without changing library
-loading, Windows Artist aggregation, selection or hydration.
+[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). The Draft reconciles the WebGUI policy row and makes the Windows Artist
+status projection database-first. Windows uses the existing Artist/Album
+membership index, prepares evidence for affected Albums and publishes a single
+Artist status to both the list and the Artist Complete filter. Initial
+classification reads indexed facts and cached verification. Viewport and
+selected-Artist hydration publish later evidence. Selection alone supplies no
+new classification facts.
 
-For Windows `3.0.37` and the intended WebGUI `3.0.38` evaluation, capture
-policy revision activation separately from startup and selection timing.
-Check that verified Artist colors survive before and after selection, and
-record the Red-to-Green case independently. Historical `3.0.24` measurements
-do not establish those outcomes.
+For the Workflow 20 evaluation, compare the Windows baseline and candidate on
+the same isolated catalog. Capture policy activation, first usable catalog,
+classification passes and media reads. Verify neutral names when evidence is
+unresolved, genuine Red, and preservation of verified status through selection.
+The historical 3.0.24 measurements apply to that earlier baseline.
 
 ## Historical finding
 

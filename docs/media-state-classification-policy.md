@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `STATE-POLICY-001..004`, `VISUAL-001..004`, `LIFE-006`, `GUARD-001..004`; [canonical media-state contract](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
+> **Applicable references:** `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `STATE-POLICY-001..004`, `VISUAL-001..004`, `LIFE-002..003`, `LIFE-006`, `LIFE-008..009`, `GUARD-001..004`; [canonical media-state contract](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
 
 The owner-approved Artist/Album name colors and dot priorities are governed by
 [POLICY-REGISTER.md](POLICY-REGISTER.md). This page describes runtime policy
@@ -49,9 +49,12 @@ invalid rules fail validation. Later compatible text changes can extend the
 reviewed predecessor set. Git revision and app version do not establish a
 general ordering for all saved policies.
 
-The Settings GET returns effective policy content without the PostgreSQL
-revision envelope. Compare it separately from the raw stored definition and
-revision. See the [validation ledger](SCHEMA-VALIDATION.md) for identifiers,
+The ordinary Settings GET returns effective policy content without the
+PostgreSQL revision envelope. The editor requests a text representation of the
+same definition. When it matches the packaged default, both clients show the
+canonical source text, including property order and omission of optional
+defaults. A customized policy shows its active values. Compare either display
+separately from the raw stored definition and revision. See the [validation ledger](SCHEMA-VALIDATION.md) for identifiers,
 the disposable database result and outstanding installed-client acceptance.
 
 PostgreSQL coordination checks run in the background; unvalidated or unauthorized snapshots never supersede the validated local fallback. Media-state classification does not require a network request during rendering. COMP decisions retain their own revision-pinning requirements.
@@ -76,6 +79,17 @@ track state after an index reload. Re-reading the same unchanged coordination
 revision is a no-op; it does not refresh the file list, move scroll focus, or
 re-open the music file. The COMP report's lazy artwork inspection remains the
 authority for preferred-size green versus attention-required purple/blue.
+
+## Windows Artist list evidence
+
+Draft #413 applies the canonical ranking to resident SQLite catalog, local
+verification and authorized coordination evidence. Rows and the Artist
+Complete filter share one result per Artist. Selection changes presentation
+scope. Bounded hydration publishes evidence for the Artists it actually
+affects. Raw Unprocessed remains a MEDIA FILTER count. A cold Artist with
+unmatched evidence has no status color, while verified incomplete evidence
+still qualifies as Red. The [loading review](windows-webgui-loading-parity.md)
+and [ledger](SCHEMA-VALIDATION.md) describe the validation boundary.
 
 ## Database connection badge
 

@@ -44,10 +44,10 @@ boundary. See [catalog authority](catalog-authority.md).
   and any Windows in-memory or local fallback. Ignore object order and
   equivalent optional serialization defaults, and preserve ranked array order.
 
-## Proposed Media State reconciliation — Draft PR #413
+## Proposed Media State reconciliation and Windows classification — Draft PR #413
 
-[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) is validated at
-the implementation head below and remains unmerged. The demonstrated row
+[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) remains a Draft.
+The original reconciliation was validated at the implementation head below. The demonstrated row
 already had a compatible v2 layout, so the older-shape upgrade passed through
 its outdated Artist and Album descriptions and Green Artist label.
 
@@ -65,30 +65,47 @@ Future compatible changes to these fields can register a reviewed predecessor
 signature and take replacements from that build's packaged canonical file.
 This mechanism covers recognized predecessors. It provides neither general
 release ordering of installed policies nor comprehensive downgrade protection.
-It adds no lifecycle persistence, cross-client service, catalog migration,
-classification change or Windows production change.
+The reconciliation uses the existing WebGUI policy-row transaction.
+Windows receives the result through its existing in-memory activation.
+
+The Windows follow-up removes a second Artist status calculation from sidebar
+row generation. Its Artist-to-Album index maps an Album evidence update to the
+Artist memberships already in the catalog. The file list and Artist Complete
+filter read the same classified status. Local thumbnail and COMP hydration
+publish verified evidence through their existing paths. Unprocessed inventory
+with unresolved evidence leaves a cold Artist unclassified. A verified
+incomplete Album, timeout, or applicable pending COMP evidence can still
+classify an Artist Red. Selection preserves verified status during temporary
+hydration gaps.
+
+Both Settings editors show the packaged Media State JSON text when the active
+definition matches the default. PostgreSQL can still store a different object
+key order and equivalent optional flags. Active customizations appear in the
+editor and retain their existing save authority.
 
 ## Verified source and regression evidence
 
 | Evidence | Result and boundary |
 | --- | --- |
-| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies and identical Windows readers and startup entry point. WebGUI Docker and Workflow 20 package from those checked-in sources. A `3.0.38` owner evaluation build remains pending. |
+| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and current Draft. WebGUI Docker and Workflow 20 package from those checked-in sources. A `3.0.38` owner evaluation build remains pending. |
 | Media State on disposable PostgreSQL | The prior validate-only path reproduced revision 6 remaining unchanged. The PR path corrected both descriptions and the Green label in the raw PostgreSQL row at revision 7, before the first Settings request. The Settings response matched the corrected row. Restart, reload and an already-current row caused no further update. Preference survival and invalid/unknown inputs were checked. |
 | COMP on disposable PostgreSQL | The current COMP row and revision stayed unchanged during Media State reconciliation. A separate older COMP fixture normalized the effective Settings payload while the independently queried stored payload and revision 3 remained unchanged. Focused COMP tests cover canonical validation and batch pinning. |
-| Windows reader compatibility | A native Rust harness compiled the unchanged Media State and COMP readers, fetched revision 7 and revision 3 from the disposable database and activated both in memory. The harness checked the corrected text, preserved preferences and unchanged raw rows. This covers the reader and activation code, while full installed Windows startup remains a separate check. |
+| Windows reader compatibility | A native Rust harness compiled the reconciliation-baseline Media State and COMP readers, fetched revision 7 and revision 3 from the disposable database and activated both in memory. The harness checked the corrected text, preserved preferences and unchanged raw rows. This covers the reader and activation code, while full installed Windows startup remains a separate check. |
 | Lifecycle startup validation and production behavior | Two native Rust loader tests and three Python Lifecycle tests passed. They cover embedded/canonical load, invalid identity/scope/order/refinement, and WebGUI's fail-before-Context path. Source checks verify startup order and packaging. The catalog, selection, queue, rendering and authority code implements the production outcomes. Those paths do not interpret the acceptance prose as per-event rules. See the [Lifecycle source map](lifecycle-policy.md). |
-| Focused verification | 35 focused Python tests, including the disposable PostgreSQL scenarios and Windows reader check, passed. The documentation links, lifecycle source contract, automated gate, Media State rendering contract and canonical JSON/SQLite/Config v5 validator also passed. |
+| Focused reconciliation verification | 35 focused Python tests passed for the original reconciliation and documentation review. The policy/Config validator, documentation links, Lifecycle source mapping and Media State rendering checks also passed. |
+| Default editor text | Native Rust verifies embedded source text and customized values. Disposable PostgreSQL tests compare the browser editor response, ordinary effective JSON and raw stored content. Loading the default adds no revision. An explicit customized save advances the revision through the existing path. |
+| Windows Artist evidence | The native regression exercises two Artists, a cold unclassified row, selection without reclassification, genuine Red, verified Green, temporary hydration, and verified Purple. Album hydration revisits the affected Artist once and preserves the other Artist. |
 | Implementation-head CI | [Run 46695211382](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382) passed for `45ac0dda5fcb248e435284a70f06c7b811588d79`. The [canonical review gate](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813176473) and [WebGUI Python/PostgreSQL, JS and Docker smoke job](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813635773) passed. The Windows job is advisory. For the documentation head, see the checks on [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413/checks). |
 
 ### Lifecycle assessment for the proposed correction
 
 | Requirement | Verified boundary and remaining evidence |
 | --- | --- |
-| `LIFE-002` | The change runs in the existing WebGUI policy load before catalog readiness. It adds no catalog scan, media hydration, or Windows startup wait. First-paint and selection timings remain unmeasured on the evaluation build. |
-| `LIFE-003` | A singleton transaction handles recognized changes on the existing path. No poller or background service was added. Normal restart and reload are covered. The row lock can wait for concurrent writers; contention timing and a policy-specific lock timeout were not established. |
-| `LIFE-006` | The correction preserves ranking order, color mappings, dots, frames and classification inputs. Installed Windows Red-to-Green on Artist selection remains a separate investigation. |
-| `LIFE-008` | The change targets only the WebGUI-owned PostgreSQL Media State policy record. SQLite synchronized fields, PostgreSQL catalog ownership and artwork coordination are unchanged. |
-| `LIFE-009`, `STATE-POLICY-001..003` | Disposable WebGUI startup/Settings and the native Windows reader verify compatible delivery of the same corrected definition. Installed-client parity and media/Artist lifecycle behavior require separate acceptance. |
+| `LIFE-002` | Windows derives the initial status from resident indexed evidence. Existing viewport and selection hydration continue after catalog presentation. WebGUI uses its existing policy load before catalog readiness. |
+| `LIFE-003` | A local completion invalidates the affected Album check. Hydration affects its Artist dependencies. WebGUI uses the existing singleton transaction. Lock contention and installed workload timing require separate measurement. |
+| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and ranks genuine Red ahead of lower-priority evidence. Album names, dots, card frames and COMP tracks retain their independent presentation rules. |
+| `LIFE-008` | Policy persistence is scoped to the existing PostgreSQL Media State row. Windows projects SQLite catalog, local verification and authorized coordination evidence in memory under existing field ownership. |
+| `LIFE-009`, `STATE-POLICY-001..003` | Disposable WebGUI startup and Settings, native Windows policy and Artist projection tests, and canonical validation exercise the clients' native delivery and classification. Installed equivalence remains an owner acceptance item. |
 
 ## Installed-client acceptance and open work
 
@@ -103,15 +120,14 @@ classification change or Windows production change.
   Confirm exactly one revision increment and COMP isolation. Verify coordinated
   Windows `3.0.37` authorizes and activates the corrected revision after startup.
   Record app versions and source/revision identities separately.
-- Reproduce the Windows Artist Red-to-Green behavior with before/after
-  classification evidence. Maintain separate acceptance for startup
-  responsiveness, selection/hydration, synchronized catalog behavior and
-  artwork writes. The reconciliation does not establish those results.
-- The [WebGUI Settings copy](../build/WEBGui/webgui/static/operations.js) and
-  [Windows inline Help](../build/Windows/ui/app.slint) still describe a
-  coordinated Media State mirror. The native Media State route activates
-  the snapshot in memory. The sources for this UI wording are unchanged in
-  Draft #413.
+- Compare the installed Windows baseline and the Workflow 20 Windows
+  candidate from the same PR head. Record first usable catalog timing,
+  classification and file reads before and after viewport hydration and
+  selection. Check the originally reported Red Artists, genuinely incomplete
+  Albums, Artist Complete and raw Unprocessed filters, and COMP appearances.
+- Confirm both Settings editors show canonical source text for their default
+  and display active values after an intentional customization. WebGUI and
+  Windows Settings describe the Windows in-memory activation route.
 
 ## Current review gate and historical evidence
 
