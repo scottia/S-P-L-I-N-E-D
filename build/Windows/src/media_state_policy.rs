@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 
 const DEFAULT_POLICY: &str = include_str!("../../../schema/media-state-classification.json");
@@ -19,7 +19,7 @@ pub const POLICY_FILENAME: &str = "media-state-classification.json";
 const CURRENT_POLICY_ID: &str = "splined-media-state-v2";
 const LEGACY_POLICY_ID: &str = "splined-media-state-v1";
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct MediaStatePolicy {
     pub schema_version: u32,
     pub policy_id: String,
@@ -31,14 +31,14 @@ pub struct MediaStatePolicy {
     pub album: AlbumPolicy,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DatabaseMonitorPolicy {
     pub poll_seconds: u64,
     pub backends: BTreeMap<String, String>,
     pub states: BTreeMap<String, DatabaseMonitorState>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DatabaseMonitorState {
     pub label: String,
     pub color: String,
@@ -60,7 +60,7 @@ pub struct PostgresPolicySnapshot {
     pub revision: i64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct RankedPolicy {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -69,7 +69,7 @@ pub struct RankedPolicy {
     pub forbidden_name_colors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AlbumPolicy {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -81,7 +81,7 @@ pub struct AlbumPolicy {
     pub red_definition: String,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StatusDotRule {
     pub condition: String,
     pub label: String,
@@ -102,7 +102,7 @@ pub struct CardFrameRule {
     pub grayscale_thumbnail: bool,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct StateRule {
     pub condition: String,
     pub key: String,
@@ -121,6 +121,10 @@ pub struct MediaStateClassification {
 }
 
 static POLICY: LazyLock<RwLock<MediaStatePolicy>> = LazyLock::new(|| RwLock::new(load_policy()));
+static EMBEDDED_POLICY: LazyLock<MediaStatePolicy> = LazyLock::new(|| {
+    parse_policy(DEFAULT_POLICY).expect("repository media-state policy seed must be valid")
+});
+static POLICY_GENERATION: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_POSTGRES_REVISION: AtomicI64 = AtomicI64::new(0);
 
 pub fn policy() -> MediaStatePolicy {
@@ -128,7 +132,7 @@ pub fn policy() -> MediaStatePolicy {
 }
 
 pub fn classify_artist(conditions: &[&str]) -> MediaStateClassification {
-    let policy = policy();
+    let policy = POLICY.read().expect("media-state policy lock");
     classify(
         &policy,
         &policy.artist.ranked_states,
@@ -138,7 +142,7 @@ pub fn classify_artist(conditions: &[&str]) -> MediaStateClassification {
 }
 
 pub fn classify_album(conditions: &[&str]) -> MediaStateClassification {
-    let policy = policy();
+    let policy = POLICY.read().expect("media-state policy lock");
     classify(
         &policy,
         &policy.album.ranked_name_states,
@@ -219,7 +223,30 @@ pub fn album_status_dot(condition: &str) -> Option<StatusDotRule> {
 }
 
 pub fn policy_json() -> String {
-    serde_json::to_string_pretty(&policy()).expect("media-state policy serializes") + "\n"
+    editor_json(&POLICY.read().expect("media-state policy lock"))
+}
+
+fn editor_json(policy: &MediaStatePolicy) -> String {
+    if policy == &*EMBEDDED_POLICY {
+        DEFAULT_POLICY.replace("\r\n", "\n")
+    } else {
+        serde_json::to_string_pretty(policy).expect("media-state policy serializes") + "\n"
+    }
+}
+
+pub fn policy_generation() -> u64 {
+    POLICY_GENERATION.load(Ordering::Acquire)
+}
+
+fn set_policy(parsed: MediaStatePolicy) -> Result<(), String> {
+    let mut active = POLICY
+        .write()
+        .map_err(|_| "media-state policy lock is unavailable".to_string())?;
+    if *active != parsed {
+        *active = parsed;
+        POLICY_GENERATION.fetch_add(1, Ordering::Release);
+    }
+    Ok(())
 }
 
 pub fn validate_policy(text: &str) -> Result<(), String> {
@@ -235,18 +262,14 @@ pub fn save_policy(path: &Path, text: &str) -> Result<(), String> {
             .map_err(|error| format!("unable to verify media-state policy: {error}"))?;
         parse_policy(&value).map(|_| ())
     })?;
-    *POLICY
-        .write()
-        .map_err(|_| "media-state policy lock is unavailable".to_string())? = parsed;
+    set_policy(parsed)?;
     ACTIVE_POSTGRES_REVISION.store(0, Ordering::SeqCst);
     Ok(())
 }
 
 pub fn activate_policy(text: &str) -> Result<(), String> {
     let parsed = parse_policy(text)?;
-    *POLICY
-        .write()
-        .map_err(|_| "media-state policy lock is unavailable".to_string())? = parsed;
+    set_policy(parsed)?;
     Ok(())
 }
 
@@ -357,9 +380,7 @@ pub fn ensure_policy(config: &crate::config::Config) -> Result<PathBuf, String> 
             )?;
             return Ok(path);
         }
-        *POLICY
-            .write()
-            .map_err(|_| "media-state policy lock is unavailable".to_string())? = parsed;
+        set_policy(parsed)?;
         ACTIVE_POSTGRES_REVISION.store(0, Ordering::SeqCst);
         return Ok(path);
     }
@@ -415,7 +436,7 @@ fn load_policy() -> MediaStatePolicy {
             ),
         }
     }
-    parse_policy(DEFAULT_POLICY).expect("repository media-state policy seed must be valid")
+    EMBEDDED_POLICY.clone()
 }
 
 fn policy_candidates() -> Vec<PathBuf> {
@@ -696,6 +717,21 @@ mod tests {
         assert!(policy.album.status_dots.last().expect("animated blue dot").auxiliary);
         let json = serde_json::to_string(&policy).expect("serializable policy");
         assert!(json.contains("\"auxiliary\":true"));
+    }
+
+    #[test]
+    fn editor_displays_exact_embedded_source_or_preserves_custom_policy() {
+        let canonical = parse_policy(DEFAULT_POLICY).unwrap();
+        let normalized = serde_json::to_string(&canonical).unwrap();
+        assert_eq!(
+            editor_json(&parse_policy(&normalized).unwrap()),
+            DEFAULT_POLICY.replace("\r\n", "\n"),
+        );
+
+        let mut customized = canonical;
+        customized.colors.insert("red".into(), "#ab1234".into());
+        customized.artist.ranked_states[1].label = "Custom missing art label".into();
+        assert_eq!(parse_policy(&editor_json(&customized)).unwrap(), customized);
     }
 
     #[test]

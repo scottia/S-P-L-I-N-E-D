@@ -31,8 +31,8 @@ reconciliation, or modify the Windows-managed synchronized field set.
 For actual catalog authority and durable artwork events see
 [catalog-authority.md](catalog-authority.md).
 
-The previously approved WebGUI-specific `WEB-LIFE-001..009` rules remain
-in the [Policy Register](POLICY-REGISTER.md) as refinements. The new
+The approved WebGUI-specific `WEB-LIFE-001..009` rules remain
+in the [Policy Register](POLICY-REGISTER.md) as refinements. The shared
 `LIFE-001..009` shared rules apply the equivalent *behavioral guarantees*
 to supported Windows workflows too. When a client does not expose an
 equivalent operation, record the nonapplicable surface rather than inventing
@@ -52,11 +52,9 @@ new controls or copying UI code.
 | `LIFE-008` | Revalidation and background work preserve authoritative synchronized fields and separate owned evidence | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs` | `build/WEBGui/webgui/catalog_authority.py`, `services.py`, `index_coordinator.py` |
 | `LIFE-009` | Focused regression acceptance of normal, stale, cancelled, recovered and completed transitions, including equivalent `ART-004` outcomes through native implementations | Applicable Windows Rust/Slint and installed-client tests | Applicable WebGUI Python/browser/PostgreSQL and installed-client tests |
 
-The paths above identify **implementation surfaces to inspect**, not proof
-that the newly specified shared lifecycle contract is fully implemented.
+The paths above locate the native code that implements each outcome.
 Acceptance requires source tracing, targeted tests, and installed-client
-evidence for the affected behavior. Do not infer parity from shared terminology
-or a successful general CI job.
+evidence for the affected behavior.
 
 ## Focused source and behavior evidence
 
@@ -68,14 +66,14 @@ pass.
 | ID | Windows focused evidence | WebGUI focused evidence | Current parity gap |
 | --- | --- | --- | --- |
 | `LIFE-001` | `application.rs` selection/COMP event tests and `scan_controller.rs::duplicate_refresh_claims_attach_to_the_active_generation_result` | Browser tests for late API/metadata/COMP responses and single-flight writes | Installed rapid-selection parity remains unmeasured. |
-| `LIFE-002` | Resident-snapshot tests exist, but PR #307 records synchronous row artwork and broad model refresh during startup/selection | Visibility-queued thumbnails and stale-response tests; PR #314 retains measured load/selection defects | Windows shell-first/memory-only rows and both clients' accepted performance remain open. |
-| `LIFE-003` | Index batch bounds, generation claims and cancellation tests | Periodic-poll, action-refresh, single-flight and thumbnail-queue browser tests | PR #314 request fan-out/coordination/probe findings remain open; Windows image work remains under PR #307 review. |
-| `LIFE-004` | Scan queue, explicit COMP target, cancellation and recovery tests | Durable COMP submission, duplicate-selection, STOP and queue-decision browser tests | PR #314 stale SKIP/staged-batch defects remain open. |
-| `LIFE-005` | Target completion, failed-target recovery, index cancellation and published-catalog tests | Status ownership, verified COMP readback and refresh cancellation tests | PR #314 stale embedding/completion status remains open. |
-| `LIFE-006` | Artist aggregate, override, independent Album-row and media-state policy tests | Ranked classification and partial-hydration browser tests; PR #314 contains the focused GREEN→RED correction | PR #314 is still Draft; installed presentation parity is not claimed. |
-| `LIFE-007` | Explicit COMP target, selected MusicBrainz result, shared COMP policy and focused media-writer safeguard tests | Preferred-size COMP, pinned result/track, typed Album view and focused writer safeguard tests | PR #314 search typing, post-selection stage and normalization observations remain open. |
-| `LIFE-008` | SQLite generation ownership, resume/cancel and published-catalog preservation tests | `catalog_authority.py` field ownership and PostgreSQL refresh completion/cancellation tests | PR #307 documents the missing approved durable revalidation marker; no migration is authorized. |
-| `LIFE-009` | Native lifecycle loader negatives plus focused Rust behavior tests above | Native lifecycle loader negatives plus focused Python/browser tests above | Installed-client acceptance and remaining PR #307/#314 defect closure are still required. |
+| `LIFE-002` | Resident snapshot tests; the [3.0.24 audit](windows-webgui-loading-parity.md) recorded pre-event-loop sync and synchronous image work | Visibility-queued thumbnails and stale-response tests | Measure startup and selection responsiveness on the installed pair. |
+| `LIFE-003` | Index batch bounds, generation claims, cancellation and a bounded PostgreSQL policy check | Periodic-poll, action-refresh, single-flight and thumbnail-queue browser tests | Measure work under slow providers, database contention and repeated selection. |
+| `LIFE-004` | Scan queue, explicit COMP target, cancellation and recovery tests | Durable COMP submission, duplicate-selection, STOP and queue-decision browser tests | Installed restart and stale-decision behavior remains to be measured. |
+| `LIFE-005` | Target completion, failed-target recovery, index cancellation and published-catalog tests | Status ownership, verified COMP readback and refresh cancellation tests | Confirm installed progress and verified completion under delay and cancellation. |
+| `LIFE-006` | Draft #413 exercises cold, verified incomplete, verified complete, transient hydration and wrong-size Artist evidence through one indexed projection. Existing override and independent Album-row tests still apply. | Ranked classification and partial-hydration browser tests | Reproduce the reported Windows Red-to-Green behavior and verify the corrected path on the installed candidate. |
+| `LIFE-007` | Explicit COMP target, selected MusicBrainz result, shared COMP policy and focused media-writer safeguard tests | Preferred-size COMP, pinned result/track, typed Album view and focused writer safeguard tests | Installed search, COMP and write-path equivalence remains to be measured. |
+| `LIFE-008` | SQLite generation ownership, resume/cancel and published-catalog preservation tests | `catalog_authority.py` field ownership and PostgreSQL refresh completion/cancellation tests | Keep the earlier-major reminder investigation and its ownership boundary separate from policy delivery. |
+| `LIFE-009` | Native lifecycle loader negatives plus focused Rust behavior tests above | Native lifecycle loader negatives plus focused Python/browser tests above | Installed-client acceptance still requires measurements for the affected workflows. |
 
 ## Rule precedence
 
@@ -100,42 +98,37 @@ replace it with a fabricated default or green completion.
 
 The shared contract now has native, bounded, local fail-closed consumers:
 
-- Windows embeds `schema/lifecycle-policy.json`, validates it once at process
-  start, and fails before database/provider/catalog work if identity, runtime
-  scope, ordered IDs, refinement mapping or acceptance shape is invalid.
-- WebGUI reads the checked-in/container copy once and validates the same fields
-  before `Context`, PostgreSQL, workers or providers are initialized.
+- Windows compiles `schema/lifecycle-policy.json` into the executable and
+  validates it at [startup](../build/Windows/src/main.rs) using the
+  [Rust loader](../build/Windows/src/lifecycle_policy.rs). Invalid identity,
+  runtime scope, ordered IDs, refinement mapping or acceptance shape fails
+  before database/provider/catalog work.
+- The [WebGUI image](../build/WEBGui/Dockerfile) packages the same file under
+  `/app/schema/`. Its [Python loader](../build/WEBGui/webgui/lifecycle_policy.py)
+  validates the file before `Context`, PostgreSQL, workers or providers are
+  initialized and caches the parsed contract for the process.
 - The automated canonical-policy gate validates ordinary lifecycle-policy
   modifications and rejects addition, deletion, rename, file-type or mode
   changes without weakening the existing media-state or COMP protections.
 
-There is still no SQLite table, PostgreSQL table, synchronized revision, live
-policy mirror, database migration or automatic cross-client exchange. Loader
-success proves contract identity and availability, not every behavioral
-outcome or installed-client parity; the evidence table above remains binding.
+Delivery stays local to each app build. Lifecycle has no SQLite or PostgreSQL
+policy row, revision, mirror or migration. The production entry points validate
+the contract at startup. Selection, queues, status colors and ownership rules
+are enforced through the native code paths above. Neither runtime evaluates
+the JSON acceptance prose on each operation.
 
-## Activation implementation and remaining acceptance
+## Current acceptance and historical checkpoints
 
-The accepted JSON was introduced first by PR #318. The accepted activation
-stage implements the two source-enforcement prerequisites without
-claiming completion of the open behavior work:
-
-1. **Native policy consumers — implemented and focused-test validated.** Both
-   clients validate schema version, policy ID, nine stable IDs, both-client
-   applicability and WebGUI refinement mapping before database/catalog work.
-2. **Automated JSON protection — implemented and focused-test validated.**
-   Ordinary modifications require the real canonical validators to pass;
-   add/delete/rename/type or mode changes fail closed.
-3. **Measured behavior acceptance — partially evidenced, still open where
-   recorded above.** Defects remain in their independently scoped Draft PRs.
-4. **Zero coupling — source verified.** Consumer code has no DB, network,
-   provider, inventory, persistence or cross-client synchronization path.
-5. **Downstream sequencing — pending activation acceptance in `dev`.** PR #307
-   and PR #314 may be synchronized and mapped after this activation is accepted
-   into their current base; they retain independent review and merge gates.
-
-Do not describe the remaining behavior or installed-client gaps as complete.
-Source activation and automated protection are narrower than observed parity.
+[#318](https://github.com/scottia/S-P-L-I-N-E-D/pull/318) introduced the
+contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320)
+activated the readers. [#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307)
+and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) are merged
+historical reviews. The [validation ledger](SCHEMA-VALIDATION.md) records
+current loader tests, the assessment of Draft PR #413 against
+`LIFE-002/003/006/008/009`, and what remains to verify on installed clients.
+It also identifies protected metadata that still describes historical gate and
+PR states. Current repository validation uses the automated canonical review
+gate.
 
 ## Future implementation and review
 
