@@ -1,8 +1,8 @@
 fastapi==0.165.0
-uvicorn==0.54.0
+uvicorn==0.55.0
 psycopg[binary,pool]==3.3.9
 requests==2.34.2
 Pillow==13.0.0
 mutagen==1.48.1
-tomlkit==0.15.2
+tomlkit==0.15.3
 unicodedata2==18.0.0
