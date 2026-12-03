@@ -1,7 +1,10 @@
 """Enforce functional/presentation separation at both client boundaries."""
 import json
 import unittest
+from copy import deepcopy
 from pathlib import Path
+
+from validate_release_policy_contracts import validate_media_state_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -12,9 +15,9 @@ class MediaStateRenderingContracts(unittest.TestCase):
         python = (ROOT / "build/WEBGui/webgui/media_state_policy.py").read_text(encoding="utf-8")
         manifest = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
         self.assertIn('include_str!("../../../schema/media-state-classification.json")', rust)
-        self.assertIn(
-            'include_str!("../../../schema/media-classification-settings.json")',
+        self.assertRegex(
             (ROOT / "build/Windows/src/media_classification_settings.rs").read_text(encoding="utf-8"),
+            r'include_str!\s*\(\s*"(?:\.\./){3}schema/media-classification-settings\.json"\s*,?\s*\)',
         )
         self.assertIn('source_root() / "schema" / "media-state-classification.json"', python)
         self.assertIn(
@@ -58,12 +61,19 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertFalse(defaults["sharing_enabled"])
 
     def test_media_state_validator_does_not_hard_code_presentation_order(self):
-        rust = (ROOT / "build/Windows/src/media_state_policy.rs").read_text(encoding="utf-8")
-        python = (ROOT / "build/WEBGui/webgui/media_state_policy.py").read_text(encoding="utf-8")
-        self.assertIn("Config v5 Media Classification Settings owns", rust)
-        self.assertIn("Config v5 Media Classification", python)
-        self.assertNotIn("name-color ranking differs", rust)
-        self.assertNotIn("name-color ranking differs", python)
+        policy = json.loads(
+            (ROOT / "schema/media-state-classification.json").read_text(encoding="utf-8")
+        )
+        for scope, key in (
+            ("artist", "ranked_states"),
+            ("album", "ranked_name_states"),
+            ("album", "status_dots"),
+        ):
+            with self.subTest(scope=scope, rules=key):
+                candidate = deepcopy(policy)
+                candidate[scope][key].reverse()
+                result = validate_media_state_policy(candidate)
+                self.assertEqual(result[scope][key], list(reversed(policy[scope][key])))
 
     def test_no_theme_override_of_library_names(self):
         slint = (ROOT / "build/Windows/ui/app.slint").read_text(encoding="utf-8")
