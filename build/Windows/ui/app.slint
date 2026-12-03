@@ -3982,33 +3982,31 @@ export component AppWindow inherits Window {
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: 3px * AppTheme.ui-scale; padding-right: 6px * AppTheme.ui-scale;
                                 Rectangle {
-                                    min-height: 245px * AppTheme.ui-scale;
+                                    min-height: (98px + root.theme-banner-rows.length * 35px) * AppTheme.ui-scale;
                                     background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
                                     HorizontalLayout { padding: 9px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
                                         VerticalLayout { horizontal-stretch: 1; max-width: 510px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
-                                        Heading { text: "Album Card Banner Customization"; height: 26px * AppTheme.ui-scale; }
-                                        HorizontalLayout { height: 26px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
-                                            NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
-                                            NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
-                                        }
-                                         HorizontalLayout { height: 17px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
-                                             Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                             Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                             for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                             Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                         }
-                                        for style in root.theme-banner-rows: VerticalLayout {
-                                            if style.key != "override" || root.media-classification-sharing: HorizontalLayout { height: 31px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                            Heading { text: "Album Card Banner Customization"; height: 26px * AppTheme.ui-scale; }
+                                            HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                                NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
+                                                NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
+                                            }
+                                            HorizontalLayout { height: 18px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                            }
+                                            for style in root.theme-banner-rows: HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                                 LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
-                                                SettingsColorSwatch { width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
-                                                SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
-                                                SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
-                                                NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
+                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
+                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
+                                                NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
                                             }
                                         }
-                                        }
                                         VerticalLayout { width: 165px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
-                                            Text { text: "Sample Album Card"; color: AppTheme.foreground; font-weight: 800; height: 24px * AppTheme.ui-scale; }
+                                            Text { text: "Sample Album Card"; color: AppTheme.foreground; font-weight: 800; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; height: 24px * AppTheme.ui-scale; }
                                             ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; height: 190px * AppTheme.ui-scale; }
                                         }
                                         Rectangle { horizontal-stretch: 1; }
