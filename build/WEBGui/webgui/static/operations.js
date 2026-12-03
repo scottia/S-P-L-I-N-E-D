@@ -50,6 +50,7 @@ async function sessionStatus() {
   state.compReportPolicy = status.comp_report_policy || null;
   applyMediaStatePolicyPalette();
   applyDatabaseMonitor(status.database_monitor);
+  scheduleSharedClassificationPoll();
   state.compRepairEnabled = !!status.comp_repair; return status;
 }
 function applyDatabaseMonitor(monitor = null) {
@@ -70,12 +71,51 @@ function applyDatabaseMonitor(monitor = null) {
 async function refreshDatabaseMonitor() {
   if (!["available", "broken"].includes(state.databaseMonitor?.health)) return;
   const status = await api("/api/status?refresh_database_monitor=1");
-  state.server = {...(state.server || {}), ...status};
+  applyPolledStatus(status);
   applyDatabaseMonitor(status.database_monitor);
 }
 let databaseMonitorTimer = null;
 let databaseMonitorPollMilliseconds = 0;
 let databaseMonitorClickBound = false;
+let sharedClassificationTimer = null;
+let sharedClassificationPolling = false;
+function scheduleSharedClassificationPoll() {
+  const enabled = state.server?.authenticated && state.server?.media_classification?.sharing_enabled;
+  if (!enabled && sharedClassificationTimer !== null) {
+    window.clearInterval(sharedClassificationTimer);
+    sharedClassificationTimer = null;
+  }
+  if (!enabled || sharedClassificationTimer !== null) return;
+  sharedClassificationTimer = window.setInterval(async () => {
+    if (sharedClassificationPolling) return;
+    sharedClassificationPolling = true;
+    try {
+      const status = await api("/api/settings/media-classification");
+      if (state.server?.media_classification?.sharing_enabled) applyPolledStatus(status);
+    } catch (_error) {
+      // Keep rendering the last validated preferences while the server is unavailable.
+    } finally {
+      sharedClassificationPolling = false;
+    }
+  }, 5000);
+}
+function applyPolledStatus(status) {
+  const revision = state.server?.media_classification_revision;
+  if (revision != null && status.media_classification_revision != null
+      && status.media_classification_revision < revision) {
+    const {media_classification, media_classification_revision, ...other} = status;
+    state.server = {...state.server, ...other};
+    return;
+  }
+  state.server = {...(state.server || {}), ...status};
+  scheduleSharedClassificationPoll();
+  if (status.media_classification_revision != null && revision !== status.media_classification_revision) {
+    renderAll();
+    $("dialogBody")?.querySelector(".settings-workspace")?.dispatchEvent(
+      new CustomEvent("shared-classification-changed", {detail: status})
+    );
+  }
+}
 function scheduleDatabaseMonitorPoll() {
   const pollMilliseconds = Number(state.databaseMonitor?.poll_seconds) * 1000;
   if (!Number.isFinite(pollMilliseconds) || pollMilliseconds <= 0) return;
@@ -89,7 +129,7 @@ function scheduleDatabaseMonitorPoll() {
   databaseMonitorTimer = window.setInterval(async () => {
     try {
       const status = await api("/api/status");
-      state.server = {...(state.server || {}), ...status};
+      applyPolledStatus(status);
       applyDatabaseMonitor(status.database_monitor);
     } catch (_error) {
       applyDatabaseMonitor({backend: "postgres", health: "broken", text: "Postgres", description: "Connection broken", color: "#ff5268"});
@@ -1849,7 +1889,7 @@ function moveClassificationRank(classification, group, key, target) {
   keys.splice(current, 1); keys.splice(Math.max(0, Math.min(keys.length, target)), 0, key);
   keys.forEach((item, index) => classification.ranks[item] = index + 1);
 }
-function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
+function renderGraphicalEnhancement(host, draft, rerender, mediaContract, selectedSwatch = "") {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
   setSettingValue(draft, "webgui_ui.enhancement", graphical);
   const baseline = GRAPHICAL_ENHANCEMENT_DEFAULTS;
@@ -1866,9 +1906,6 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
     graphical.banner_random_harmony = classification.banner_random_harmony;
   }
   const panel = node("section", "graphical-enhancement");
-  const heading = node("div", "graphical-heading");
-  heading.append(node("div", "", "Media Classification Colors"), node("small", "", "Choose any swatch, then click or drag on the OLED Chroma Wheel. Colors change presentation only; indexed evidence remains authoritative."));
-  panel.append(heading);
   const layout = node("div", "graphical-layout"), wheelColumn = node("div", "graphical-wheel-column"), paletteColumn = node("div", "graphical-palette-column"), previewColumn = node("div", "graphical-preview-column");
   const wheel = node("div", "theme-wheel"); wheel.tabIndex = 0; wheel.setAttribute("role", "slider"); wheel.setAttribute("aria-label", "OLED Chroma Wheel");
   const marker = node("span", "theme-wheel-marker"); wheel.append(marker);
@@ -1877,7 +1914,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
   const brightnessLabel = node("label", "graphical-range-label"), brightnessRange = node("input"); brightnessRange.type = "range"; brightnessRange.min = "30"; brightnessRange.max = "170"; brightnessRange.value = String(graphical.wheel_brightness_percent); brightnessLabel.append(node("span", "", `Brightness · ${brightnessRange.value}%`), brightnessRange);
   wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`);
   wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100)));
-  wheelColumn.append(node("h4", "", "OLED Chroma Wheel"), wheel, selectedLine, hueLabel, brightnessLabel);
+  const wheelSurface = node("div", "classification-wheel-surface");
+  wheelSurface.append(node("h4", "", "OLED Chroma Wheel"), wheel);
+  const wheelControls = node("div", "classification-wheel-controls");
+  wheelControls.append(selectedLine, hueLabel, brightnessLabel);
+  wheelColumn.append(wheelSurface, wheelControls);
 
   let selected = null, previewBannerKey = "compiled", previewFrameKey = "complete";
   const previewCard = node("div", "album-card windows-card graphical-album-card");
@@ -1886,6 +1927,9 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
   previewBody.append(previewPicture, node("strong", "", "Album Card"), node("span", "album-card-foot", "2026   ☆☆☆☆☆")); previewCard.append(previewBanner, previewBody);
   previewColumn.append(node("h4", "", "Album card preview"), previewCard, node("small", "", "Live banner and frame preview"));
 
+  function paintSwatch(control, value) {
+    control.style.setProperty("--swatch", value);
+  }
   function updatePreview() {
     const style = graphical.banner_styles[previewBannerKey], frame = graphical.frame_styles[previewFrameKey];
     previewBanner.textContent = style.name; previewBanner.style.setProperty("--banner-bg", style.background); previewBanner.style.setProperty("--banner-ink", style.letters); previewBanner.style.borderColor = style.frame;
@@ -1897,34 +1941,40 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
     selected.object[selected.key] = value.toUpperCase();
     if (selected.bannerKey && graphical.banner_sync_frame_letters && ["frame", "letters"].includes(selected.key)) {
       selected.object.frame = selected.object.letters = selected.object[selected.key];
-      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"][data-color-key="frame"], [data-banner-key="${selected.bannerKey}"][data-color-key="letters"]`).forEach(input => { input.value = selected.object[input.dataset.colorKey]; });
+      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"][data-color-key="frame"], [data-banner-key="${selected.bannerKey}"][data-color-key="letters"]`).forEach(input => paintSwatch(input, selected.object[input.dataset.colorKey]));
     }
+    paintSwatch(selected.input, selected.object[selected.key]);
     updatePreview();
   }
   function chooseColor(object, key, label, input, bannerKey = "", frameKey = "") {
     selected = {object, key, label, input, bannerKey, frameKey};
     if (bannerKey) previewBannerKey = bannerKey;
     if (frameKey) previewFrameKey = frameKey;
-    panel.querySelectorAll("input[type=color]").forEach(control => control.classList.toggle("active", control === input));
+    panel.querySelectorAll(".graphical-color-input").forEach(control => {
+      control.classList.toggle("active", control === input);
+      control.setAttribute("aria-pressed", String(control === input));
+    });
     updatePreview();
   }
-  function colorControl(object, key, label, bannerKey = "", frameKey = "") {
-    const input = node("input", "graphical-color-input"); input.type = "color"; input.value = object[key]; input.dataset.bannerKey = bannerKey; input.dataset.colorKey = key;
-    input.addEventListener("focus", () => chooseColor(object, key, label, input, bannerKey, frameKey));
+  function colorControl(object, key, label, bannerKey = "", frameKey = "", swatchKey = "") {
+    const input = node("button", "graphical-color-input");
+    input.type = "button"; input.dataset.bannerKey = bannerKey; input.dataset.colorKey = key;
+    input.dataset.swatchKey = swatchKey || `${bannerKey || frameKey}.${key}`;
+    input.title = label; input.setAttribute("aria-label", label);
+    paintSwatch(input, object[key]);
     input.addEventListener("click", () => chooseColor(object, key, label, input, bannerKey, frameKey));
-    input.addEventListener("input", () => { chooseColor(object, key, label, input, bannerKey, frameKey); setColor(input.value); });
     return input;
   }
-  function classificationColorControl(colors, index, label) {
+  function classificationColorControl(colors, index, definition) {
     const bridge = {};
     Object.defineProperty(bridge, "color", {get: () => colors[index], set: value => colors[index] = value});
-    return colorControl(bridge, "color", label);
+    return colorControl(bridge, "color", `${definition.label} color ${index + 1}`, "", "", `${definition.key}.${index}`);
   }
   const controls = node("div", "graphical-controls");
   for (const [text, key] of [["Synchronize Banner Frame & Lettering", "banner_sync_frame_letters"], ["Random Harmony · Selected Banner", "banner_random_harmony"]]) {
     const label = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!graphical[key]; input.addEventListener("change", () => { graphical[key] = input.checked; if (mediaContract) classification[key] = input.checked; }); label.append(input, node("span", "", text)); controls.append(label);
   }
-  paletteColumn.append(node("h4", "", "Banners · Rename And Edit Each Color"), controls);
+  paletteColumn.append(node("h4", "", "Album Card Banner Customization"), controls);
   const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); paletteColumn.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
     if (key === "override" && mediaContract && !classification.sharing_enabled) continue;
@@ -1937,73 +1987,103 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
     });
     const background = colorControl(style, "background", `${style.name} background`, key), frame = colorControl(style, "frame", `${style.name} frame`, key), letters = colorControl(style, "letters", `${style.name} letters`, key);
     const bannerBaseline = mediaContract?.defaults?.banners?.[key] || baseline.banner_styles[key === "featured_on" ? "featuring" : key];
-    const reset = node("button", "palette-reset", "○ Reset"); reset.type = "button"; reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(bannerBaseline)); name.value = style.name; background.value = style.background; frame.value = style.frame; letters.value = style.letters; updatePreview(); });
+    const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+      for (const control of [background, frame, letters]) {
+        const key = control.dataset.colorKey;
+        style[key] = bannerBaseline[key];
+        paintSwatch(control, style[key]);
+      }
+      updatePreview();
+    });
     row.append(name, background, frame, letters, reset); paletteColumn.append(row);
   }
   if (mediaContract) {
     const sharing = node("label", "graphical-toggle media-sharing-toggle"), sharingInput = node("input"); sharingInput.type = "checkbox"; sharingInput.checked = !!classification.sharing_enabled;
     sharingInput.addEventListener("change", () => { classification.sharing_enabled = sharingInput.checked; rerender(); });
-    sharing.append(sharingInput, node("span", "", "Share Media Classification Settings · show OVERRIDE presentation controls"));
-    paletteColumn.prepend(sharing);
+    sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
+    wheelControls.prepend(sharing);
     for (const group of mediaContract.groups.filter(item => item.id !== "banner")) {
+      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Artist Album File-List Colored Ranking Classification"));
       const section = node("section", "classification-group"), groupHeading = node("div", "classification-group-heading");
+      section.classList.toggle("classification-paired", ["album_frame", "album_dot"].includes(group.id));
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
-      if (group.disable_key) {
-        const disable = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.disabled[group.disable_key];
-        input.addEventListener("change", () => { classification.disabled[group.disable_key] = input.checked; rerender(); });
-        disable.append(input, node("span", "", `Disable ${group.label.replace(/ (Color )?(Ranking|Customization)$/i, "")} Color`)); groupHeading.append(disable);
-        section.classList.toggle("classification-disabled", input.checked);
-      }
+      section.classList.toggle("classification-disabled", groupDisabled());
       section.append(groupHeading);
+      const columnHeader = node("div", "classification-row classification-column-header");
+      for (const label of ["Enable", group.definition_label, group.rankable ? "Rank" : "Fixed", "Color", "Baseline"]) columnHeader.append(node("span", "", label));
+      section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
-      const ordered = group.rankable ? [...visible].sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255)) : visible;
-      ordered.forEach((definition, index) => {
+      const rankable = visible.filter(row => row.kind !== "override").sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255));
+      const ordered = group.rankable ? visible.map(row => row.kind === "override" ? row : rankable.shift()) : visible;
+      ordered.forEach(definition => {
         const row = node("div", "classification-row"); row.draggable = group.rankable && definition.kind !== "override"; row.dataset.ruleKey = definition.key;
         if (row.draggable) {
-          const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank or click to move down";
-          drag.addEventListener("click", () => { moveClassificationRank(classification, group, definition.key, Math.min(ordered.length - 1, index + 1)); rerender(); });
+          const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank, click to move down, or Shift+click to move up";
+          const insertionIndex = classification.ranks[definition.key] - 1;
+          drag.addEventListener("click", event => { moveClassificationRank(classification, group, definition.key, insertionIndex + (event.shiftKey ? -1 : 1)); rerender(); });
           row.addEventListener("dragstart", event => event.dataTransfer.setData("text/plain", definition.key));
           row.addEventListener("dragover", event => event.preventDefault());
-          row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), index); rerender(); });
+          row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), insertionIndex); rerender(); });
           row.append(drag);
-        } else row.append(node("span", "classification-fixed", definition.kind === "override" ? "OVERRIDE" : "FIXED"));
-        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, node("span", "classification-label", definition.label));
+        } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(group.rows.indexOf(definition) + 1) : "n/a"));
+        const label = node("div", "classification-label", definition.label);
+        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, label);
         const colors = classification.colors[definition.key] || [];
-        colors.forEach((color, colorIndex) => {
-          const control = classificationColorControl(colors, colorIndex, `${definition.label} color ${colorIndex + 1}`);
-          control.classList.add(`classification-color-${colorIndex + 1}`);
-          control.disabled = groupDisabled(); row.append(control);
+        const swatches = node("div", "classification-colors");
+        const colorControls = colors.map((_, colorIndex) => {
+          const control = classificationColorControl(colors, colorIndex, definition);
+          control.disabled = groupDisabled(); swatches.append(control);
+          return control;
         });
-        if (definition.blinking) row.append(node("span", "classification-blink", "BLINK"));
+        if (definition.blinking) swatches.append(node("small", "classification-blink", "Blinking"));
+        row.append(swatches);
         if (definition.webp_key) {
-          const webp = node("label", "classification-webp"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.webp[definition.webp_key]; input.addEventListener("change", () => classification.webp[definition.webp_key] = input.checked); webp.append(input, node("span", "", "WebP")); row.append(webp);
+          const webp = node("label", "classification-webp"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.webp[definition.webp_key]; input.addEventListener("change", () => classification.webp[definition.webp_key] = input.checked); webp.append(input, node("span", "", "WebP")); label.append(webp);
         }
-        const reset = node("button", "palette-reset", "○ Reset"); reset.type = "button"; reset.addEventListener("click", () => { classification.enabled[definition.key] = mediaContract.defaults.enabled[definition.key]; classification.colors[definition.key] = [...mediaContract.defaults.colors[definition.key]]; if (definition.webp_key) classification.webp[definition.webp_key] = false; if (group.rankable && definition.kind !== "override") moveClassificationRank(classification, group, definition.key, mediaContract.defaults.ranks[definition.key] - 1); rerender(); }); row.append(reset);
+        const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+          for (const [index, color] of mediaContract.defaults.colors[definition.key].entries()) {
+            colors[index] = color;
+            paintSwatch(colorControls[index], color);
+          }
+          updatePreview();
+        }); row.append(reset);
         section.append(row);
       });
+      if (group.disable_key) {
+        const row = node("div", "classification-row classification-disable-row");
+        const disable = node("input", "classification-enable");
+        disable.type = "checkbox"; disable.checked = groupDisabled();
+        disable.setAttribute("aria-label", group.disable_label);
+        disable.addEventListener("change", () => { classification.disabled[group.disable_key] = disable.checked; rerender(); });
+        row.append(disable, node("span", "classification-label", group.disable_label), node("span", "classification-fixed", "n/a"), node("span", "classification-colors classification-neutral"));
+        section.append(row);
+      }
       paletteColumn.append(section);
     }
   } else {
     paletteColumn.append(node("h4", "frame-heading", "Album Card Frames"));
     for (const [key, style] of Object.entries(graphical.frame_styles)) {
       const row = node("div", "frame-style-row"), color = colorControl(style, "color", style.name, "", key), reset = node("button", "palette-reset", "○ Reset"); reset.type = "button";
-      reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.frame_styles[key])); color.value = style.color; updatePreview(); });
+      reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.frame_styles[key])); paintSwatch(color, style.color); updatePreview(); });
       row.append(node("span", "", style.name), color, reset); paletteColumn.append(row);
     }
   }
-  layout.append(wheelColumn, paletteColumn, previewColumn); panel.append(layout);
-  chooseColor(graphical.banner_styles.compiled, "background", "COMPILED background", paletteColumn.querySelector('input[data-banner-key="compiled"][data-color-key="background"]'), "compiled");
+  const top = node("div", "classification-top");
+  top.append(wheelColumn, previewColumn);
+  layout.append(top, paletteColumn); panel.append(layout);
+  const swatches = [...paletteColumn.querySelectorAll(".graphical-color-input")];
+  (swatches.find(swatch => swatch.dataset.swatchKey === selectedSwatch && !swatch.disabled) || swatches[0])?.click();
   function wheelColor(event) {
     if (!selected) return;
     const box = wheel.getBoundingClientRect(), x = (event.clientX - box.left) / box.width * 2 - 1, y = (event.clientY - box.top) / box.height * 2 - 1;
     const saturation = Math.min(1, Math.hypot(x, y)), hue = (Math.atan2(y, x) * 180 / Math.PI + 360 + Number(graphical.wheel_hue_shift_degrees)) % 360;
     const light = Math.min(1, .3 + Number(graphical.wheel_brightness_percent) / 170 * .7), value = hsvToHex(hue, saturation, light);
-    setColor(value); selected.input.value = value;
+    setColor(value);
     marker.style.left = `${(x + 1) * 50}%`; marker.style.top = `${(y + 1) * 50}%`;
     if (selected.bannerKey && selected.key === "background" && graphical.banner_random_harmony) {
       selected.object.frame = hsvToHex(hue + 145, .62, .86); selected.object.letters = hsvToHex(hue + 42, .72, 1);
-      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"]`).forEach(input => input.value = selected.object[input.dataset.colorKey]);
+      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"]`).forEach(input => paintSwatch(input, selected.object[input.dataset.colorKey]));
       updatePreview();
     }
   }
@@ -2470,6 +2550,20 @@ async function openSettings() {
   workspace.append(nav, content); body.append(workspace);
   let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [];
   const available = contract.sections.filter(section => (!section.runtimes || section.runtimes.includes("webgui")) && section.id !== "catalog");
+  workspace.addEventListener("shared-classification-changed", event => {
+    const status = event.detail;
+    if (!saved.config.media_classification?.sharing_enabled) return;
+    if (active === "media-classification" && JSON.stringify(draft.media_classification) !== JSON.stringify(saved.config.media_classification)) return;
+    saved.media_classification_revision = status.media_classification_revision;
+    saved.config.media_classification = status.media_classification;
+    if (active === "media-classification") {
+      const palette = content.querySelector(".graphical-palette-column");
+      const scrollTop = palette.scrollTop;
+      const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+      renderSection(active, false, selected);
+      content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
+    }
+  });
 
   function renderNav() {
     clear(nav); nav.append(node("div", "settings-nav-title", "SETTINGS SECTIONS"));
@@ -2487,7 +2581,15 @@ async function openSettings() {
     }
   }
   function addSpecialSection(section, fields) {
-    if (section.id === "media-classification") renderGraphicalEnhancement(fields, draft, () => renderSection(active, true), contract.media_classification);
+    if (section.id === "media-classification") {
+      renderGraphicalEnhancement(fields, draft, () => {
+        const palette = fields.querySelector(".graphical-palette-column");
+        const scrollTop = palette.scrollTop;
+        const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+        renderSection(active, true, selected);
+        content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
+      }, contract.media_classification, fields.dataset.selectedSwatch);
+    }
     if (section.id === "artwork") renderArtworkEnhancementPresets(fields, draft, () => renderSection(active, true));
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
@@ -2506,7 +2608,11 @@ async function openSettings() {
         setSettingValue(draft, "scan.artist_separator_profile", separator === DEFAULT_ARTIST_SEPARATOR_REGEX ? "Navidrome default" : (importedProfile && importedProfile !== "Navidrome default" ? importedProfile : "Custom Regex"));
       }
     }
-    saved = await post("/api/settings", {config: draft}); await sessionStatus();
+    saved = await post("/api/settings", {
+      config: draft,
+      save_media_classification: section.id === "media-classification",
+      media_classification_revision: saved.media_classification_revision,
+    }); await sessionStatus();
     applyGraphicalEnhancement(saved.config.webgui_ui?.enhancement);
     state.artworkRange = {...state.artworkRange, ...(saved.config.range || {})};
     state.sourceOrder = [...(saved.config.sources?.cover_sources || [])];
@@ -2519,7 +2625,7 @@ async function openSettings() {
       await requestLibraryChangeProbe();
     }
   }
-  function renderSection(id, preserveDraft = false) {
+  function renderSection(id, preserveDraft = false, selectedSwatch = "") {
     active = id; bindings = [];
     if (!preserveDraft) draft = structuredClone(saved.config);
     draft.library ||= {};
@@ -2535,6 +2641,7 @@ async function openSettings() {
       save.addEventListener("click", () => runAction(() => saveCurrentSection(section))); header.append(save);
     }
     content.append(header); const fields = node("div", `settings-fields settings-fields-${section.id}`); content.append(fields);
+    if (selectedSwatch) fields.dataset.selectedSwatch = selectedSwatch;
     addSpecialSection(section, fields);
     if (section.id === "library") settingsHelp(fields, "Which folders does SPLINED use?", "Music Library is the default scan root. Scan Mode may select a narrower server-visible folder. Persistent Cache, V/A / OST Artist Images, and Provider Credential directories must use persistent server-visible storage.");
     if (section.id === "artwork") settingsHelp(fields, "What is saved, and what is embedded?", "WRITE saves cover.*, artist.*, or banner.* files. EMBED Batch also stages a preference-sized square thumbnail for supported tracks; it does not shrink the saved full-resolution cover.");

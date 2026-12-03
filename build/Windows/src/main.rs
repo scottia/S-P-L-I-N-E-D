@@ -55,6 +55,7 @@ use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
     embedded_candidate, embedded_preview_cache_dir, install_prepared_canonical_artwork,
 };
+use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
     MediaAlbumSnapshot, MediaIndexChanges, MediaSnapshot, MediaTrackSnapshot,
     RuntimeArtworkMaterial, apply_compilation_thumbnail_repair, artist_projection_identity,
@@ -6065,6 +6066,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 != app.disable_confirmation_messages))
                     || (["Artwork", "Media Classification"].contains(&section.as_str())
                         && app.enhancement_settings_dirty)
+                    || (section == "Media Classification" && app.media_classification_dirty)
             });
         ui.set_settings_section_dirty(dirty);
         if ui.get_page_index() == 1 && section == "Runtime" {
@@ -6261,6 +6263,18 @@ fn main() -> Result<(), slint::PlatformError> {
             );
         },
     );
+
+    let media_classification_timer = Timer::default();
+    let classification_window = ui.as_weak();
+    let classification_state = Arc::clone(&state);
+    let classification_busy = Arc::new(AtomicBool::new(false));
+    media_classification_timer.start(TimerMode::Repeated, Duration::from_secs(5), move || {
+        refresh_shared_media_classification(
+            classification_window.clone(),
+            Arc::clone(&classification_state),
+            Arc::clone(&classification_busy),
+        );
+    });
 
     let storage_timer = Timer::default();
     let storage_weak = ui.as_weak();
@@ -9221,6 +9235,160 @@ fn schedule_shared_policy_refresh(
     });
 }
 
+fn activate_media_classification(
+    app: &mut ApplicationState,
+    snapshot: splined_core::media_classification_settings::SharedSnapshot,
+) {
+    app.banner_sync_frame_letters = snapshot.settings.banner_sync_frame_letters;
+    app.banner_random_harmony = snapshot.settings.banner_random_harmony;
+    app.config.media_classification = snapshot.settings.clone();
+    app.shared_media_classification = Some(snapshot);
+}
+
+fn refresh_shared_media_classification(
+    weak: slint::Weak<AppWindow>,
+    state: Arc<Mutex<ApplicationState>>,
+    busy: Arc<AtomicBool>,
+) {
+    let Some(config) = state.lock().ok().and_then(|app| {
+        (app.config.media_classification.sharing_enabled
+            && !app.media_classification_dirty
+            && !app.media_classification_saving
+            && app.phase == RunPhase::Idle)
+            .then(|| app.config.clone())
+    }) else {
+        return;
+    };
+    if busy.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Ok(snapshot) = exchange_media_classification(&config, None, false) {
+            let _ = slint::invoke_from_event_loop(move || {
+                let changed = state.lock().is_ok_and(|mut app| {
+                    if app.media_classification_dirty
+                        || app.media_classification_saving
+                        || app.phase != RunPhase::Idle
+                        || !app.config.media_classification.sharing_enabled
+                        || app.config.media_classification != config.media_classification
+                        || app.config.credentials.credential_dir
+                            != config.credentials.credential_dir
+                        || app.shared_media_classification.as_ref() == Some(&snapshot)
+                    {
+                        return false;
+                    }
+                    if app.config.media_classification_local.is_none() {
+                        let mut local = app.config.media_classification.clone();
+                        local.sharing_enabled = false;
+                        app.config.media_classification_local = Some(local);
+                    }
+                    activate_media_classification(&mut app, snapshot);
+                    true
+                });
+                if changed {
+                    refresh_weak(&weak, &state);
+                }
+            });
+        }
+        busy.store(false, Ordering::Release);
+    });
+}
+
+fn save_media_classification_async(
+    weak: slint::Weak<AppWindow>,
+    state: Arc<Mutex<ApplicationState>>,
+) {
+    let Ok(mut app) = state.lock() else { return };
+    if app.media_classification_saving {
+        return;
+    }
+    app.media_classification_saving = true;
+    let draft = app.config.media_classification.clone();
+    let local = app.config.media_classification_local.clone();
+    let known_snapshot = app.shared_media_classification.clone();
+    let wheel = (app.wheel_hue_shift_degrees, app.wheel_brightness_percent);
+    drop(app);
+    std::thread::spawn(move || {
+        let result = (|| {
+            let mut config = splined_core::config::load_config()?;
+            let snapshot = if draft.sharing_enabled {
+                if !config.media_classification.sharing_enabled
+                    || config.media_classification_local.is_none()
+                {
+                    let mut retained = local.unwrap_or_else(|| config.media_classification.clone());
+                    retained.sharing_enabled = false;
+                    config.media_classification_local = Some(retained);
+                }
+                let previous = config
+                    .media_classification
+                    .sharing_enabled
+                    .then_some(known_snapshot.as_ref())
+                    .flatten();
+                let validated = draft.clone().normalized();
+                let snapshot =
+                    exchange_media_classification(&config, Some((&validated, previous)), false)?;
+                config.media_classification = snapshot.settings.clone();
+                Some(snapshot)
+            } else {
+                config.media_classification = draft.clone().normalized();
+                config.media_classification_local = None;
+                None
+            };
+            let config = splined_core::settings::save_config(&config)?;
+            let mut preferences = splined_core::settings::load_ui_preferences()?;
+            (
+                preferences.wheel_hue_shift_degrees,
+                preferences.wheel_brightness_percent,
+            ) = wheel;
+            splined_core::settings::save_ui_preferences(&preferences)?;
+            Ok::<_, String>((
+                config.media_classification,
+                config.media_classification_local,
+                snapshot,
+            ))
+        })();
+        let _ = slint::invoke_from_event_loop(move || {
+            let status = match state.lock() {
+                Ok(mut app) => {
+                    app.media_classification_saving = false;
+                    match result {
+                        Ok((settings, local, snapshot)) => {
+                            app.config.media_classification_local = local;
+                            if app.config.media_classification == draft
+                                && (app.wheel_hue_shift_degrees, app.wheel_brightness_percent)
+                                    == wheel
+                            {
+                                app.config.media_classification = settings.clone();
+                                app.banner_sync_frame_letters = settings.banner_sync_frame_letters;
+                                app.banner_random_harmony = settings.banner_random_harmony;
+                                app.media_classification_dirty = false;
+                            }
+                            app.shared_media_classification = snapshot;
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(_) => return,
+            };
+            if let Some(ui) = weak.upgrade() {
+                ui.set_media_classification_conflict(
+                    status.as_ref().is_err_and(|error| {
+                        error.starts_with("Shared Media Classification changed.")
+                    }),
+                );
+            }
+            if status.is_ok()
+                && let Ok(mut app) = state.lock()
+            {
+                app.service_status = "Media Classification settings saved.".into();
+            }
+            record_action_result(&state, status);
+            refresh_weak(&weak, &state);
+        });
+    });
+}
+
 fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let value = value.trim();
     if value.is_empty() {
@@ -11958,12 +12126,16 @@ fn bind_callbacks(
                     )
                 })?;
                 let imported = splined_core::media_classification_settings::import_spl(&text)?;
-                let current = state
-                    .lock()
-                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
-                    .config
-                    .clone();
-                let merged =
+                let (current, shared_snapshot) = {
+                    let app = state
+                        .lock()
+                        .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                    if app.media_classification_saving {
+                        return Err("Wait for Media Classification to finish saving.".into());
+                    }
+                    (app.config.clone(), app.shared_media_classification.clone())
+                };
+                let mut merged =
                     splined_core::media_classification_settings::apply_import(&current, &imported)?;
                 let mut preferences = splined_core::settings::load_ui_preferences()?;
                 splined_core::media_classification_settings::apply_interface_import(
@@ -11972,6 +12144,31 @@ fn bind_callbacks(
                 )?;
                 // Complete all portable-format and cross-client validation
                 // before either persisted Settings document is changed.
+                let imported_classification = imported.config.get("media_classification").is_some();
+                let snapshot =
+                    if imported_classification && merged.media_classification.sharing_enabled {
+                        if merged.media_classification_local.is_none() {
+                            let mut local = current.media_classification.clone();
+                            local.sharing_enabled = false;
+                            merged.media_classification_local = Some(local);
+                        }
+                        if load_album_coordination_database_url(&merged)?.is_some() {
+                            let snapshot = exchange_media_classification(
+                                &merged,
+                                Some((&merged.media_classification, shared_snapshot.as_ref())),
+                                true,
+                            )?;
+                            merged.media_classification = snapshot.settings.clone();
+                            Some(snapshot)
+                        } else {
+                            None
+                        }
+                    } else {
+                        if imported_classification {
+                            merged.media_classification_local = None;
+                        }
+                        None
+                    };
                 let saved_config = splined_core::settings::save_config(&merged)?;
                 splined_core::settings::save_ui_preferences(&preferences)?;
                 *saved_preferences.borrow_mut() = preferences.clone();
@@ -11982,6 +12179,10 @@ fn bind_callbacks(
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
                     app.config = saved_config;
+                    if imported_classification {
+                        app.shared_media_classification = snapshot;
+                        app.media_classification_dirty = false;
+                    }
                     apply_ui_preferences(&mut app, &preferences);
                     app.appearance_mode = normalized_appearance.clone();
                     app.service_status = format!(
@@ -16614,11 +16815,11 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_banner_theme_sync_changed(move |enabled| {
             if let Ok(mut app) = state.lock()
-                && app.banner_sync_frame_letters != enabled
+                && app.config.media_classification.banner_sync_frame_letters != enabled
             {
                 app.banner_sync_frame_letters = enabled;
                 app.config.media_classification.banner_sync_frame_letters = enabled;
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16628,11 +16829,11 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_banner_theme_random_changed(move |enabled| {
             if let Ok(mut app) = state.lock()
-                && app.banner_random_harmony != enabled
+                && app.config.media_classification.banner_random_harmony != enabled
             {
                 app.banner_random_harmony = enabled;
                 app.config.media_classification.banner_random_harmony = enabled;
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16699,7 +16900,7 @@ fn bind_callbacks(
                     }
                     _ => return,
                 }
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16827,10 +17028,31 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_media_classification_sharing_changed(move |enabled| {
             if let Ok(mut app) = state.lock() {
+                if !enabled && let Some(local) = app.config.media_classification_local.clone() {
+                    app.config.media_classification = local;
+                }
                 app.config.media_classification.sharing_enabled = enabled;
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let busy = Arc::new(AtomicBool::new(false));
+        ui.on_reload_shared_media_classification(move || {
+            if let Ok(mut app) = state.lock() {
+                app.media_classification_dirty = false;
+            }
+            if let Some(ui) = weak.upgrade() {
+                ui.set_media_classification_conflict(false);
+            }
+            refresh_shared_media_classification(
+                weak.clone(),
+                Arc::clone(&state),
+                Arc::clone(&busy),
+            );
         });
     }
     {
@@ -16842,7 +17064,7 @@ fn bind_callbacks(
                     .media_classification
                     .enabled
                     .insert(key.to_string(), enabled);
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16868,7 +17090,7 @@ fn bind_callbacks(
                     .config
                     .media_classification
                     .move_rank(key.as_str(), target);
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16890,7 +17112,7 @@ fn bind_callbacks(
                         .media_classification
                         .webp
                         .insert(webp_key, enabled);
-                    app.enhancement_settings_dirty = true;
+                    app.media_classification_dirty = true;
                 }
             }
             refresh_weak(&weak, &state);
@@ -16905,7 +17127,7 @@ fn bind_callbacks(
                     .media_classification
                     .disabled
                     .insert(group.to_string(), disabled);
-                app.enhancement_settings_dirty = true;
+                app.media_classification_dirty = true;
             }
             refresh_weak(&weak, &state);
         });
@@ -16915,13 +17137,9 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_media_classification_reset(move |key| {
             if let Ok(mut app) = state.lock() {
-                let baseline = splined_core::media_classification_settings::MediaClassificationSettings::default();
-                if let Some(value) = baseline.enabled.get(key.as_str()) { app.config.media_classification.enabled.insert(key.to_string(), *value); }
-                if let Some(value) = baseline.colors.get(key.as_str()) { app.config.media_classification.colors.insert(key.to_string(), value.clone()); }
-                if let Some(value) = baseline.ranks.get(key.as_str()) { let _ = app.config.media_classification.move_rank(key.as_str(), *value); }
-                if let Some(definition) = splined_core::media_classification_settings::contract().groups.iter().flat_map(|group| group.rows.iter()).find(|row| row.key == key.as_str())
-                    && !definition.webp_key.is_empty() { app.config.media_classification.webp.insert(definition.webp_key.clone(), false); }
-                app.enhancement_settings_dirty = true;
+                if app.config.media_classification.reset_color(key.as_str()) {
+                    app.media_classification_dirty = true;
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -16932,8 +17150,8 @@ fn bind_callbacks(
         ui.on_theme_style_reset(move |target| {
             if let Ok(mut app) = state.lock() {
                 let target = target.as_str();
-                let restored = if let Some(baseline) = splined_core::media_classification_settings::MediaClassificationSettings::default().banners.get(target).cloned() {
-                    app.config.media_classification.banners.insert(target.to_string(), baseline);
+                let restored = if app.config.media_classification.reset_color(target) {
+                    app.media_classification_dirty = true;
                     true
                 } else if let Some(key) = target.strip_prefix("frame.") {
                     app.album_frame_theme_baseline_styles
@@ -16961,7 +17179,9 @@ fn bind_callbacks(
                         .is_some()
                 };
                 if restored {
-                    app.enhancement_settings_dirty = true;
+                    if !app.config.media_classification.banners.contains_key(target) {
+                        app.enhancement_settings_dirty = true;
+                    }
                     app.service_status =
                         "Baseline restored for this row. Save Media Classification to keep it."
                             .to_string();
@@ -17432,13 +17652,28 @@ fn bind_service_callbacks(
                     if app.phase != RunPhase::Idle {
                         return Err("Finish the active run before saving Settings.".to_string());
                     }
+                    if app.media_classification_saving {
+                        return Err("Wait for Media Classification to finish saving.".to_string());
+                    }
                 }
                 let section = ui.get_settings_section().to_string();
-                let mut config = state
-                    .lock()
-                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
-                    .config
-                    .clone();
+                if section == "Media Classification" {
+                    save_media_classification_async(weak.clone(), Arc::clone(&state));
+                    refresh_weak(&weak, &state);
+                    return Ok(());
+                }
+                let (mut config, pending_classification) = {
+                    let app = state.lock().map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                    (app.config.clone(), app.media_classification_dirty.then(|| (
+                        app.config.media_classification.clone(),
+                        app.config.media_classification_local.clone(),
+                    )))
+                };
+                if pending_classification.is_some() {
+                    let persisted = splined_core::config::load_config()?;
+                    config.media_classification = persisted.media_classification;
+                    config.media_classification_local = persisted.media_classification_local;
+                }
                 if section == "Sources" {
                     config.source_policies = settings_draft
                         .lock()
@@ -17502,6 +17737,10 @@ fn bind_service_callbacks(
                             "The SPLINED application state is unavailable.".to_string()
                         })?;
                         apply_saved_non_library_settings(&ui, &mut app, config.clone(), &section)?;
+                        if let Some((draft, local)) = pending_classification {
+                            app.config.media_classification = draft;
+                            app.config.media_classification_local = local;
+                        }
                     }
                     if section == "Sources" {
                         *settings_draft.lock().map_err(|_| {
@@ -17530,6 +17769,12 @@ fn bind_service_callbacks(
                 let prior_preferences = state
                     .lock()
                     .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                replacement.shared_media_classification = prior_preferences.shared_media_classification.clone();
+                replacement.media_classification_dirty = prior_preferences.media_classification_dirty;
+                if let Some((draft, local)) = pending_classification {
+                    replacement.config.media_classification = draft;
+                    replacement.config.media_classification_local = local;
+                }
                 replacement.disable_intro_message = if section == "Library" {
                     ui.get_settings_disable_intro_message()
                 } else {
@@ -18377,7 +18622,8 @@ fn bind_service_callbacks(
                 if action.as_str() == "backup-settings"
                     && (weak.upgrade().is_some_and(|ui| ui.get_settings_section_dirty())
                         || state.lock().is_ok_and(|app| {
-                            app.enhancement_settings_dirty || unsaved_adjustment_defaults(&app)
+                            app.enhancement_settings_dirty || app.media_classification_dirty
+                                || unsaved_adjustment_defaults(&app)
                         }))
                 {
                     if let Some(ui) = weak.upgrade() {
@@ -23018,6 +23264,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .collect(),
     ));
     let media_settings = &state.config.media_classification;
+    ui.set_media_classification_saving(state.media_classification_saving);
     ui.set_media_classification_sharing(media_settings.sharing_enabled);
     ui.set_media_disable_artist_name(
         media_settings
@@ -23071,6 +23318,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .filter(|definition| !definition.sharing_only || media_settings.sharing_enabled)
             .collect::<Vec<_>>();
         if group.rankable {
+            let override_position = definitions
+                .iter()
+                .position(|definition| definition.kind == "override");
+            let override_row = override_position.map(|index| definitions.remove(index));
             definitions.sort_by_key(|definition| {
                 media_settings
                     .ranks
@@ -23078,7 +23329,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                     .copied()
                     .unwrap_or(u8::MAX)
             });
+            if let Some((position, definition)) = override_position.zip(override_row) {
+                definitions.insert(position.min(definitions.len()), definition);
+            }
         }
+        let paired_colors = group.id == "album_frame" || group.id == "album_dot";
+        let group_len = definitions.len();
         for (index, definition) in definitions.into_iter().enumerate() {
             let colors = media_settings
                 .colors
@@ -23089,15 +23345,27 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 key: definition.key.clone().into(),
                 group: group.id.clone().into(),
                 group_label: group.label.clone().into(),
+                definition_label: group.definition_label.clone().into(),
+                disable_label: group.disable_label.clone().into(),
                 group_start: index == 0,
+                group_end: index + 1 == group_len,
                 label: definition.label.clone().into(),
-                rank: i32::from(
-                    media_settings
-                        .ranks
-                        .get(&definition.key)
-                        .copied()
-                        .unwrap_or_default(),
-                ),
+                rank: if group.id == "album_dot" {
+                    group
+                        .rows
+                        .iter()
+                        .position(|entry| entry.key == definition.key)
+                        .unwrap_or(index) as i32
+                        + 1
+                } else {
+                    i32::from(
+                        media_settings
+                            .ranks
+                            .get(&definition.key)
+                            .copied()
+                            .unwrap_or_default(),
+                    )
+                },
                 rankable: group.rankable && definition.kind != "override",
                 enabled: media_settings
                     .enabled
@@ -23111,6 +23379,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                     colors.get(1).map(String::as_str).unwrap_or("#454B52"),
                 ),
                 has_secondary: colors.len() > 1,
+                paired_colors,
                 blinking: definition.blinking,
                 webp_supported: !definition.webp_key.is_empty(),
                 webp_enabled: !definition.webp_key.is_empty()
@@ -23119,7 +23388,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                         .get(&definition.webp_key)
                         .copied()
                         .unwrap_or(false),
-                override_row: definition.kind == "override",
                 color_disabled: group_disabled,
             });
         }
@@ -24668,11 +24936,25 @@ fn apply_theme_selected_color(
         let Ok(index) = index.parse::<usize>() else {
             return false;
         };
+        if splined_core::media_classification_settings::contract()
+            .groups
+            .iter()
+            .any(|group| {
+                app.config
+                    .media_classification
+                    .disabled
+                    .get(&group.disable_key)
+                    == Some(&true)
+                    && group.rows.iter().any(|definition| definition.key == key)
+            })
+        {
+            return false;
+        }
         if let Some(colors) = app.config.media_classification.colors.get_mut(key)
             && let Some(color) = colors.get_mut(index)
         {
             *color = selected;
-            app.enhancement_settings_dirty = true;
+            app.media_classification_dirty = true;
             return true;
         }
         return false;
@@ -24733,7 +25015,7 @@ fn apply_theme_selected_color(
             legacy.frame = current.frame;
             legacy.letters = current.letters;
         }
-        app.enhancement_settings_dirty = true;
+        app.media_classification_dirty = true;
         return true;
     }
     let synchronize = app.banner_sync_frame_letters;

@@ -157,6 +157,37 @@ def validate_portable_settings(value: object) -> dict:
     return normalize(value)
 
 
+def shared_snapshot(database, seed=None, revision=None):
+    """Read, join, or update the shared presentation record in one transaction."""
+    with database.connect() as db:
+        db.raw.execute("SET LOCAL statement_timeout = '3s'")
+        if seed is not None:
+            payload = json.dumps(validate_portable_settings(seed) | {"sharing_enabled": True})
+            if revision is None:
+                db.raw.execute(
+                    "INSERT INTO media_classification_settings (settings) VALUES (%s::jsonb) "
+                    "ON CONFLICT (singleton) DO NOTHING", (payload,),
+                )
+            else:
+                updated = db.raw.execute(
+                    "UPDATE media_classification_settings "
+                    "SET settings = %s::jsonb, revision = revision + 1 "
+                    "WHERE singleton AND revision = %s RETURNING revision",
+                    (payload, revision),
+                ).fetchone()
+                if updated is None:
+                    raise ValueError("Shared Media Classification changed. Reopen Settings and try again.")
+        row = db.raw.execute(
+            "SELECT settings, revision FROM media_classification_settings WHERE singleton"
+        ).fetchone()
+        if row is None:
+            return None
+        settings = validate_portable_settings(row["settings"])
+        if not settings["sharing_enabled"]:
+            raise ValueError("Invalid shared Media Classification record")
+        return int(row["revision"]), settings
+
+
 def from_config(config: dict) -> dict:
     """Normalize Config v5 and migrate the prior palette without duplication."""
     existing = config.get("media_classification")

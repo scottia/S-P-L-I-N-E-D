@@ -110,6 +110,10 @@ pub struct GroupDefinition {
     pub label: String,
     pub rankable: bool,
     pub disable_key: String,
+    #[serde(default)]
+    pub definition_label: String,
+    #[serde(default)]
+    pub disable_label: String,
     pub rows: Vec<RuleDefinition>,
 }
 
@@ -124,6 +128,134 @@ pub struct Contract {
 pub struct StatusKey {
     pub color_names: BTreeMap<String, String>,
     pub groups: BTreeMap<String, Vec<(String, String)>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedSnapshot {
+    pub revision: i64,
+    pub settings: MediaClassificationSettings,
+    pub(crate) authority: [u8; 32],
+}
+
+/// Read, join, or update the presentation singleton through the existing coordination pool.
+pub async fn shared_snapshot(
+    pool: &sqlx::PgPool,
+    edit: Option<(&MediaClassificationSettings, Option<i64>)>,
+) -> Result<Option<SharedSnapshot>, String> {
+    use sqlx::Row;
+
+    let unavailable = |_| "Shared Media Classification is unavailable in PostgreSQL.".to_string();
+    let mut transaction = pool.begin().await.map_err(unavailable)?;
+    sqlx::query("SET LOCAL statement_timeout = '3s'")
+        .execute(&mut *transaction)
+        .await
+        .map_err(unavailable)?;
+    if let Some((settings, revision)) = edit {
+        settings.validate_portable()?;
+        let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+        if let Some(revision) = revision {
+            let update = sqlx::query(
+                "UPDATE media_classification_settings SET settings = $1::jsonb, revision = revision + 1 \
+                 WHERE singleton AND revision = $2",
+            )
+            .bind(&payload)
+            .bind(revision)
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+            if update.rows_affected() != 1 {
+                return Err(
+                    "Shared Media Classification changed. Reopen Settings and try again.".into(),
+                );
+            }
+        } else {
+            sqlx::query(
+                "INSERT INTO media_classification_settings (settings) VALUES ($1::jsonb) \
+                 ON CONFLICT (singleton) DO NOTHING",
+            )
+            .bind(&payload)
+            .execute(&mut *transaction)
+            .await
+            .map_err(unavailable)?;
+        }
+    }
+    let row = sqlx::query(
+        "SELECT settings::text AS settings, revision FROM media_classification_settings WHERE singleton",
+    )
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(unavailable)?;
+    let snapshot = if let Some(row) = row {
+        let text: String = row.try_get("settings").map_err(unavailable)?;
+        let settings: MediaClassificationSettings = serde_json::from_str(&text)
+            .map_err(|_| "Invalid shared Media Classification record.".to_string())?;
+        settings.validate_portable()?;
+        if !settings.sharing_enabled {
+            return Err("Invalid shared Media Classification record.".into());
+        }
+        Some(SharedSnapshot {
+            revision: row.try_get("revision").map_err(unavailable)?,
+            settings: settings.normalized(),
+            authority: [0; 32],
+        })
+    } else {
+        None
+    };
+    transaction.commit().await.map_err(unavailable)?;
+    Ok(snapshot)
+}
+
+pub fn exchange_with_postgres(
+    config: &crate::config::Config,
+    edit: Option<(&MediaClassificationSettings, Option<&SharedSnapshot>)>,
+    importing: bool,
+) -> Result<SharedSnapshot, String> {
+    use sha2::{Digest, Sha256};
+
+    let url = crate::credential_store::load_album_coordination_database_url(config)?
+        .ok_or("Set the PostgreSQL credentials in Connections before enabling Settings sharing.")?;
+    let authority: [u8; 32] = Sha256::digest(url.as_bytes()).into();
+    let edit = edit.map(|(settings, previous)| {
+        (
+            settings,
+            previous
+                .filter(|snapshot| snapshot.authority == authority)
+                .map(|snapshot| snapshot.revision),
+        )
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Could not start the shared Settings connection.".to_string())?;
+    runtime.block_on(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let pool = crate::override_coordination::connect_pool(&url)
+                .await
+                .map_err(|_| {
+                    "Shared Media Classification is unavailable in PostgreSQL.".to_string()
+                })?;
+            let result = match edit {
+                Some((settings, None)) if importing => {
+                    let current = shared_snapshot(&pool, None).await?;
+                    shared_snapshot(&pool, Some((settings, current.map(|value| value.revision))))
+                        .await
+                }
+                Some(edit) => shared_snapshot(&pool, Some(edit)).await,
+                None => match shared_snapshot(&pool, None).await? {
+                    Some(snapshot) => Ok(Some(snapshot)),
+                    None => {
+                        shared_snapshot(&pool, Some((&config.media_classification, None))).await
+                    }
+                },
+            };
+            let mut snapshot =
+                result?.ok_or("No valid shared Media Classification was returned.")?;
+            snapshot.authority = authority;
+            Ok(snapshot)
+        })
+        .await
+        .map_err(|_| "The shared Media Classification connection timed out.".to_string())?
+    })
 }
 
 pub fn contract() -> &'static Contract {
@@ -143,6 +275,21 @@ impl Default for MediaClassificationSettings {
 }
 
 impl MediaClassificationSettings {
+    pub fn reset_color(&mut self, key: &str) -> bool {
+        let baseline = &contract().defaults;
+        if let Some(colors) = baseline.colors.get(key) {
+            self.colors.insert(key.to_string(), colors.clone());
+            return true;
+        }
+        if let Some((style, default)) = self.banners.get_mut(key).zip(baseline.banners.get(key)) {
+            style.background.clone_from(&default.background);
+            style.frame.clone_from(&default.frame);
+            style.letters.clone_from(&default.letters);
+            return true;
+        }
+        false
+    }
+
     fn validate_portable(&self) -> Result<(), String> {
         let defaults = Self::default();
         if self.version != SETTINGS_VERSION {
@@ -978,4 +1125,34 @@ mod tests {
         );
         assert_eq!(settings.colors["artist_default"], ["#21D8FF"]);
     }
+}
+#[test]
+fn baseline_reset_only_restores_color_components() {
+    let mut settings = MediaClassificationSettings::default();
+    settings.enabled.insert("dot_cover_present".into(), false);
+    settings.webp.insert("dot_cover_present".into(), true);
+    settings.disabled.insert("album_dot".into(), true);
+    settings.move_rank("comp_complete", 5).unwrap();
+    settings
+        .colors
+        .insert("dot_cover_present".into(), vec!["#000000".into()]);
+    settings.colors.insert(
+        "frame_cover_present".into(),
+        vec!["#000000".into(), "#FFFFFF".into()],
+    );
+    let banner = settings.banners.get_mut("compiled").unwrap();
+    banner.name = "CUSTOM".into();
+    banner.background = "#123456".into();
+    let mut expected = settings.clone();
+    let baseline = MediaClassificationSettings::default();
+    for key in ["dot_cover_present", "frame_cover_present"] {
+        expected
+            .colors
+            .insert(key.into(), baseline.colors[key].clone());
+        assert!(settings.reset_color(key));
+    }
+    expected.banners.get_mut("compiled").unwrap().background =
+        baseline.banners["compiled"].background.clone();
+    assert!(settings.reset_color("compiled"));
+    assert_eq!(settings, expected);
 }

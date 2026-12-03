@@ -396,6 +396,9 @@ pub struct Config {
     /// Presentation-only media classification settings shared by Windows and WebGUI.
     #[serde(default)]
     pub media_classification: MediaClassificationSettings,
+    /// Local presentation preset retained while the shared preset is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_classification_local: Option<MediaClassificationSettings>,
 }
 
 fn default_config_version() -> u32 {
@@ -579,6 +582,7 @@ impl Default for Config {
             logging: LoggingConfig::default(),
             history: HistoryConfig::default(),
             media_classification: MediaClassificationSettings::default(),
+            media_classification_local: None,
         }
     }
 }
@@ -671,6 +675,9 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     let mut config: Config = toml::from_str(text)
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
     config.media_classification = config.media_classification.normalized();
+    config.media_classification_local = config
+        .media_classification_local
+        .map(|saved| saved.normalized());
 
     if config.config_version != CURRENT_CONFIG_VERSION {
         return Err(format!(

@@ -3968,6 +3968,9 @@ pub struct ArtistOverviewCacheEntry {
 #[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
+    pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
+    pub media_classification_dirty: bool,
+    pub media_classification_saving: bool,
     pub library: LibraryState,
     pub sources: Vec<SourceState>,
     pub scan_scope: ScanScope,
@@ -4453,6 +4456,9 @@ impl ApplicationState {
             album_frame_theme_baseline_styles: default_album_frame_theme_styles(),
             appearance_mode: "Default".to_string(),
             enhancement_settings_dirty: false,
+            shared_media_classification: None,
+            media_classification_dirty: false,
+            media_classification_saving: false,
             media_selector_expanded: true,
             candidate_filter_expanded: false,
             media_filter_locked: false,
