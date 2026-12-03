@@ -1888,6 +1888,10 @@ export component AppWindow inherits Window {
     in-out property <string> compilation-report-pending-scope;
     property <bool> compilation-report-pending-only: root.compilation-report-filter-scope != "" && root.compilation-report-pending-scope == root.compilation-report-filter-scope;
     callback compilation-report-filter-changed();
+    function toggle-compilation-report-pending-filter() {
+        root.compilation-report-pending-scope = root.compilation-report-pending-only ? "" : root.compilation-report-filter-scope;
+        root.compilation-report-filter-changed();
+    }
     in property <int> compilation-report-override-count;
     in property <bool> compilation-report-needs-save;
     in property <bool> compilation-report-can-swap;
@@ -3212,12 +3216,20 @@ export component AppWindow inherits Window {
                                                                     label: root.compilation-report-blue-count + " blue" + (root.compilation-report-pending-only ? " · Show all tracks" : "");
                                                                     accessible-role: button;
                                                                     accessible-label: self.label;
+                                                                    width: (root.compilation-report-pending-only ? 145px : 62px) * AppTheme.ui-scale * AppTheme.font-scale;
                                                                     height: (18px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "cyan";
                                                                     accessible-description: root.compilation-report-pending-only ? "Show all COMP tracks" : "Show only tracks that need artwork";
-                                                                    clicked => {
-                                                                        root.compilation-report-pending-scope = root.compilation-report-pending-only ? "" : root.compilation-report-filter-scope;
-                                                                        root.compilation-report-filter-changed();
+                                                                    forward-focus: pending-filter-keys;
+                                                                    pending-filter-keys := FocusScope {
+                                                                        key-pressed(event) => {
+                                                                            if (event.text == Key.Return || event.text == " ") {
+                                                                                root.toggle-compilation-report-pending-filter();
+                                                                                return accept;
+                                                                            }
+                                                                            reject
+                                                                        }
                                                                     }
+                                                                    clicked => root.toggle-compilation-report-pending-filter();
                                                                 }
                                                                 Text { text: root.compilation-report-override-count + " overridden"; color: root.media-state-dark-grey; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-checking-count > 0: Text { text: root.compilation-report-checking-count + " checking"; color: AppTheme.cyan; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
