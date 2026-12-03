@@ -47,6 +47,14 @@ from webgui.comp_report_policy import (
     database_comp_report_policy,
     save_database_comp_report_policy,
 )
+from webgui.media_classification_settings import (
+    contract as media_classification_contract,
+    apply_import as apply_portable_settings_import,
+    export_spl as export_media_classification_spl,
+    import_spl as import_media_classification_spl,
+    from_config as media_classification_from_config,
+    normalize as normalize_media_classification,
+)
 
 
 SETTINGS_UI = source_root() / "schema/settings-ui.json"
@@ -196,6 +204,7 @@ class Context:
                 ).read_text(encoding="utf-8")
             )
         cfg.setdefault("output", {}).setdefault("embedded_thumbnail_size", 1200)
+        cfg["media_classification"] = media_classification_from_config(cfg)
         cfg.setdefault("database", {})["url"] = ""
         saved_separator = str(cfg.get("scan", {}).get(
             "artist_separator_regex", core.DEFAULT_ARTIST_SEPARATOR_REGEX,
@@ -224,6 +233,9 @@ class Context:
         if not url:
             raise ValueError("Enter a PostgreSQL connection URL")
         cfg = dict(cfg)
+        cfg["media_classification"] = normalize_media_classification(
+            cfg.get("media_classification")
+        )
         cfg["database"] = {"url": url}
         if self.runtime and url == self.url:
             self.runtime.save_settings(cfg)
@@ -684,6 +696,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "database_migration": context.database_migration,
             "media_state_policy": media_state_policy(),
             "comp_report_policy": comp_report_policy(),
+            "media_classification": media_classification_from_config(r.cfg if r else {}),
         }
         if session["authenticated"]:
             result.update(
@@ -799,6 +812,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         contract = json.loads(SETTINGS_UI.read_text(encoding="utf-8"))
         contract["media_state_policy"] = media_state_policy()
         contract["comp_report_policy"] = comp_report_policy()
+        contract["media_classification"] = media_classification_contract()
         return contract
 
     @app.get("/api/settings")
@@ -808,6 +822,26 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     @app.post("/api/settings")
     def save_settings(payload: dict):
         return context.configure((payload).get("config"))
+
+    @app.get("/api/settings/export")
+    def export_settings():
+        body = export_media_classification_spl(context.settings()["config"])
+        return Response(
+            content=body,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="SPLINED-Settings-v3.0.39.SPL"'},
+        )
+
+    @app.post("/api/settings/import")
+    async def import_settings(request: Request):
+        raw = await request.body()
+        if len(raw) > 1_000_000:
+            raise ValueError("Portable Settings file is too large")
+        imported = import_media_classification_spl(raw.decode("utf-8"))
+        current = context.settings()["config"]
+        # Only the explicit cross-client allowlist is merged. Client paths,
+        # credentials, authentication, and database authority stay local.
+        return context.configure(apply_portable_settings_import(current, imported))
 
     @app.get("/api/settings/media-state-policy")
     def get_media_state_policy(editor: bool = False):

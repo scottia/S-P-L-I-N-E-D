@@ -389,7 +389,8 @@ pub(crate) struct CatalogCredit {
 pub(crate) fn catalog_ordered_mbids(value: &str) -> Vec<String> {
     static MBID: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     MBID.get_or_init(|| {
-        Regex::new(r"(?i-u:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)").unwrap()
+        Regex::new(r"(?i-u:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)")
+            .unwrap()
     })
     .find_iter(value)
     .map(|id| id.as_str().to_ascii_lowercase())
@@ -409,16 +410,23 @@ fn catalog_credit_slots<'a>(
         let name = catalog_credit_trim(name);
         (!name.is_empty()).then_some(name)
     };
-    let tagged: Vec<_> = track_artist.split(['\0', '\x1f']).filter_map(clean).collect();
+    let tagged: Vec<_> = track_artist
+        .split(['\0', '\x1f'])
+        .filter_map(clean)
+        .collect();
     let ids = catalog_ordered_mbids(track_artist_mbids);
     let bind = |names: Vec<&str>, positional: bool, explicit: bool| {
         let ids_match = positional && names.len() == ids.len();
-        names.into_iter().enumerate().map(|(index, name)| CatalogCredit {
-            name: name.to_string(),
-            position: positional.then_some(index),
-            mbid: ids_match.then(|| ids[index].clone()),
-            explicit,
-        }).collect::<Vec<_>>()
+        names
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| CatalogCredit {
+                name: name.to_string(),
+                position: positional.then_some(index),
+                mbid: ids_match.then(|| ids[index].clone()),
+                explicit,
+            })
+            .collect::<Vec<_>>()
     };
     // Stage 04. Explicit boundaries always precede any separator heuristic.
     if tagged.len() > 1 {
@@ -438,12 +446,18 @@ fn catalog_credit_slots<'a>(
     if !owner_key.is_empty() && ids.len() > 1 && joined.contains('\\') {
         let names: Vec<_> = joined.split('\\').filter_map(clean).collect();
         if names.len() == ids.len()
-            && names.first().is_some_and(|lead| casefold(lead) == owner_key)
+            && names
+                .first()
+                .is_some_and(|lead| casefold(lead) == owner_key)
         {
             return bind(names, true, true);
         }
     }
-    let configured: Vec<_> = separator.split(joined).into_iter().filter_map(clean).collect();
+    let configured: Vec<_> = separator
+        .split(joined)
+        .into_iter()
+        .filter_map(clean)
+        .collect();
     if configured.len() > 1 && configured.len() == ids.len() {
         return bind(configured, true, true);
     }
@@ -459,7 +473,9 @@ fn catalog_credit_slots<'a>(
         if owner_key.is_empty() || casefold(catalog_credit_trim(value)) == owner_key {
             return None;
         }
-        compiled.get_or_init(|| Regex::new(pattern).unwrap()).find_iter(value)
+        compiled
+            .get_or_init(|| Regex::new(pattern).unwrap())
+            .find_iter(value)
             .find_map(|split| {
                 let lead = clean(&value[..split.start()])?;
                 let guest = clean(&value[split.end()..])?;
@@ -480,11 +496,21 @@ fn catalog_credit_slots<'a>(
     let mut credits = bind(tagged, true, true);
     // Delimited MBIDs can validate a single raw tag as a complete identity.
     // A title or filename cannot lend positional evidence to that tag.
-    for value in [title, filename].into_iter().filter_map(numbered_track_artist_credit) {
-        if credits.iter().any(|credit| casefold(&credit.name) == casefold(value)) {
+    for value in [title, filename]
+        .into_iter()
+        .filter_map(numbered_track_artist_credit)
+    {
+        if credits
+            .iter()
+            .any(|credit| casefold(&credit.name) == casefold(value))
+        {
             continue;
         }
-        let configured: Vec<_> = separator.split(value).into_iter().filter_map(clean).collect();
+        let configured: Vec<_> = separator
+            .split(value)
+            .into_iter()
+            .filter_map(clean)
+            .collect();
         let names = anchored(value, true).unwrap_or_else(|| {
             if value.contains(" & ") && configured.len() < 2 {
                 Vec::new()
@@ -505,8 +531,17 @@ fn indexed_track_artist_credits(
     owner: &str,
     separator: &crate::artist_separator::ArtistSeparator,
 ) -> Vec<String> {
-    catalog_credit_slots(track_artist, track_artist_mbids, title, filename, owner, separator)
-        .into_iter().map(|credit| credit.name).collect()
+    catalog_credit_slots(
+        track_artist,
+        track_artist_mbids,
+        title,
+        filename,
+        owner,
+        separator,
+    )
+    .into_iter()
+    .map(|credit| credit.name)
+    .collect()
 }
 
 /// Project MBID-backed shared and Featured releases from the indexed tracks.
@@ -535,8 +570,9 @@ pub fn indexed_artist_appearances(
     if current != SCHEMA_VERSION {
         return Err(incompatible_schema(current));
     }
-    let separator = crate::artist_separator::ArtistSeparator::parse(&config.scan.artist_separator_regex)
-        .unwrap_or_default();
+    let separator =
+        crate::artist_separator::ArtistSeparator::parse(&config.scan.artist_separator_regex)
+            .unwrap_or_default();
     let escaped = artist_name
         .replace('\\', "\\\\")
         .replace('%', "\\%")
@@ -582,7 +618,9 @@ pub fn indexed_artist_appearances(
             &separator,
         )
         .into_iter()
-        .any(|credit| crate::artist_unicode::casefold(&credit) == crate::artist_unicode::casefold(artist_name));
+        .any(|credit| {
+            crate::artist_unicode::casefold(&credit) == crate::artist_unicode::casefold(artist_name)
+        });
         if !matched {
             continue;
         }
@@ -612,21 +650,31 @@ pub fn indexed_artist_catalog_projection(
     if current != SCHEMA_VERSION {
         return Err(incompatible_schema(current));
     }
-    let snapshot = connection.unchecked_transaction()
+    let snapshot = connection
+        .unchecked_transaction()
         .map_err(db_error("pin Artist evidence generation"))?;
     read_artist_catalog_inventory(&snapshot)?.project(artist_separator_regex)
 }
 
 fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogInventory, String> {
-    let owners = snapshot.prepare(
-        "SELECT albums.album_key,albums.artist_key,artists.artist_name,\
+    let owners = snapshot
+        .prepare(
+            "SELECT albums.album_key,albums.artist_key,artists.artist_name,\
             COALESCE(artists.musicbrainz_artistid,''),albums.representative_file \
          FROM albums JOIN artists ON artists.artist_key=albums.artist_key",
-    )
+        )
         .map_err(db_error("prepare physical Album owners"))?
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, ArtistOwnerLabel {
-            key: row.get(1)?, name: row.get(2)?, mbid: row.get(3)?, representative: row.get(4)?,
-        })))
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                ArtistOwnerLabel {
+                    key: row.get(1)?,
+                    name: row.get(2)?,
+                    mbid: row.get(3)?,
+                    representative: row.get(4)?,
+                },
+            ))
+        })
         .map_err(db_error("query physical Album owners"))?
         .collect::<Result<BTreeMap<_, _>, _>>()
         .map_err(db_error("read physical Album owners"))?;
@@ -644,12 +692,18 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
         .query_map([], |row| {
             let size: i64 = row.get(5)?;
             let mtime: i64 = row.get(6)?;
-            let original = row.get::<_, Option<String>>(7)?.as_deref()
+            let original = row
+                .get::<_, Option<String>>(7)?
+                .as_deref()
                 .and_then(|payload| serde_json::from_str::<OriginalArtistCredit>(payload).ok())
                 .filter(|tags| tags.file_size == size && tags.file_mtime_ns == mtime);
             Ok(ArtistTrackInput {
-                album_key: row.get(0)?, artist: row.get(1)?, title: row.get(2)?,
-                path: row.get(3)?, mbids: row.get(4)?, original,
+                album_key: row.get(0)?,
+                artist: row.get(1)?,
+                title: row.get(2)?,
+                path: row.get(3)?,
+                mbids: row.get(4)?,
+                original,
             })
         })
         .map_err(db_error("query indexed Artist catalog"))?
@@ -677,11 +731,14 @@ impl ArtistCatalogInventory {
                 continue;
             };
             if owner.representative == track.path {
-                if let Some(name) = [tags.album_artist.as_deref().unwrap_or_default(), &tags.artist]
-                    .into_iter()
-                    .flat_map(|value| value.split(['\0', '\x1f']))
-                    .map(str::trim)
-                    .find(|name| !name.is_empty())
+                if let Some(name) = [
+                    tags.album_artist.as_deref().unwrap_or_default(),
+                    &tags.artist,
+                ]
+                .into_iter()
+                .flat_map(|value| value.split(['\0', '\x1f']))
+                .map(str::trim)
+                .find(|name| !name.is_empty())
                 {
                     owner.name = name.to_string();
                 }
@@ -1578,7 +1635,11 @@ impl OriginalArtistCredit {
     }
 }
 
-fn publish_original_artist_credit(connection: &Connection, track: &TrackRow, now: &str) -> Result<(), String> {
+fn publish_original_artist_credit(
+    connection: &Connection,
+    track: &TrackRow,
+    now: &str,
+) -> Result<(), String> {
     let Some(tags) = &track.original_artist_credit else {
         return Ok(());
     };
@@ -1595,10 +1656,13 @@ fn publish_original_artist_credit(connection: &Connection, track: &TrackRow, now
 }
 
 fn remove_orphaned_artist_credits(connection: &Connection) -> Result<(), String> {
-    connection.execute(
-        "DELETE FROM cache_entries WHERE cache_type='art004-track' AND NOT EXISTS( \
-         SELECT 1 FROM tracks WHERE tracks.track_key=substr(cache_entries.cache_key,14))", [],
-    ).map_err(db_error("remove stale Artist tag evidence"))?;
+    connection
+        .execute(
+            "DELETE FROM cache_entries WHERE cache_type='art004-track' AND NOT EXISTS( \
+         SELECT 1 FROM tracks WHERE tracks.track_key=substr(cache_entries.cache_key,14))",
+            [],
+        )
+        .map_err(db_error("remove stale Artist tag evidence"))?;
     Ok(())
 }
 #[derive(Debug, Default)]
@@ -2260,7 +2324,8 @@ fn media_snapshot_inner(
     publish_missing_shared_inventory: bool,
     progress: Option<&mut dyn FnMut(CatalogIndexStatus) -> bool>,
 ) -> Result<MediaSnapshot, String> {
-    let separator_warning = crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex);
+    let separator_warning =
+        crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex);
     if refresh && let Some(warning) = separator_warning {
         return Err(warning.to_string());
     }
@@ -2287,7 +2352,11 @@ fn media_snapshot_inner(
         let (connection, current) = open_database_read_only(database_access.path())?;
         if current == SCHEMA_VERSION {
             let saved_signature = read_signature(&connection)?;
-            validate_signature_fields(config, saved_signature.as_ref(), separator_warning.is_none())?;
+            validate_signature_fields(
+                config,
+                saved_signature.as_ref(),
+                separator_warning.is_none(),
+            )?;
             let usable = saved_signature.is_some()
                 && connection
                     .query_row("SELECT count(*) FROM albums", [], |row| {
@@ -3027,7 +3096,13 @@ fn refresh_owned_album_inventory_baseline(
         let file_mtime_ns = modified_ns(&metadata);
         if embedded {
             retain_embedded_original_credit(
-                transaction, album_key, &canonical_track, track, file_size, file_mtime_ns, now,
+                transaction,
+                album_key,
+                &canonical_track,
+                track,
+                file_size,
+                file_mtime_ns,
+                now,
             )?;
         }
         transaction
@@ -3069,8 +3144,10 @@ fn retain_embedded_original_credit(
     let Some((cache_key, payload, old_size, old_mtime)) = indexed else {
         return Ok(());
     };
-    let Some(mut saved) = serde_json::from_str::<OriginalArtistCredit>(&payload).ok()
-        .filter(|saved| saved.file_size == old_size && saved.file_mtime_ns == old_mtime) else {
+    let Some(mut saved) = serde_json::from_str::<OriginalArtistCredit>(&payload)
+        .ok()
+        .filter(|saved| saved.file_size == old_size && saved.file_mtime_ns == old_mtime)
+    else {
         return Ok(());
     };
     // Resume can finish a Track written by a prior queue invocation. Compare
@@ -3082,14 +3159,17 @@ fn retain_embedded_original_credit(
     saved.file_mtime_ns = mtime;
     if saved == OriginalArtistCredit::capture(&tags, size, mtime)
         && fs::metadata(path).is_ok_and(|current| {
-            i64::try_from(current.len()).unwrap_or(i64::MAX) == size && modified_ns(&current) == mtime
+            i64::try_from(current.len()).unwrap_or(i64::MAX) == size
+                && modified_ns(&current) == mtime
         })
     {
-        transaction.execute(
-            "UPDATE cache_entries SET payload_json=json_set(payload_json,
+        transaction
+            .execute(
+                "UPDATE cache_entries SET payload_json=json_set(payload_json,
                 '$.file_size',?1,'$.file_mtime_ns',?2),updated_at=?3 WHERE cache_key=?4",
-            params![size, mtime, now, cache_key],
-        ).map_err(db_error("retain verified Track's original credit evidence"))?;
+                params![size, mtime, now, cache_key],
+            )
+            .map_err(db_error("retain verified Track's original credit evidence"))?;
     }
     Ok(())
 }
@@ -4116,7 +4196,9 @@ pub fn apply_compilation_thumbnail_repair(
     if config.mode == crate::config::Mode::Read {
         return Err("Enable Live Write before repairing a COMP thumbnail.".into());
     }
-    let album_path = path.parent().ok_or_else(|| "COMP track has no Album folder".to_string())?;
+    let album_path = path
+        .parent()
+        .ok_or_else(|| "COMP track has no Album folder".to_string())?;
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&path.to_string_lossy())?;
     let album = mapper.to_canonical(&album_path.to_string_lossy())?;
@@ -4124,21 +4206,33 @@ pub fn apply_compilation_thumbnail_repair(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_error("begin COMP repair transaction"))?;
     let digest = hex_bytes(&Sha256::digest(artwork));
-    let updated = transaction.execute(
-        "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
+    let updated = transaction
+        .execute(
+            "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
         AND outcome IN ('embedded-replaced','embedded-existing')",
-        params![digest, track],
-    ).map_err(db_error("record verified COMP repair thumbnail"))?;
+            params![digest, track],
+        )
+        .map_err(db_error("record verified COMP repair thumbnail"))?;
     let album_key = if updated == 1 {
         resolve_outcome_identity(&transaction, None, &album)?.0
     } else if config.scan.postgres_coordination {
-        read_postgres_album()?.ok_or("No authoritative PostgreSQL completion record for this COMP track.")?
+        read_postgres_album()?
+            .ok_or("No authoritative PostgreSQL completion record for this COMP track.")?
     } else {
-        return Err("Windows cannot repair this COMP thumbnail without an authoritative completion record.".into());
+        return Err(
+            "Windows cannot repair this COMP thumbnail without an authoritative completion record."
+                .into(),
+        );
     };
     let now = sqlite_now(&transaction)?;
     queue_windows_comp_track_write(
-        &transaction, &album_key, mapper.canonical_root(), &track, &digest, "repair-comp-track", &now,
+        &transaction,
+        &album_key,
+        mapper.canonical_root(),
+        &track,
+        &digest,
+        "repair-comp-track",
+        &now,
     )?;
     // Reserve the ledger update and outbox entry before the file changes.
     // The file writer keeps its backup until readback and this commit succeed.
@@ -4152,7 +4246,9 @@ pub fn apply_compilation_thumbnail_repair(
                 path.display()
             ));
         }
-        transaction.commit().map_err(db_error("commit COMP repair transaction"))
+        transaction
+            .commit()
+            .map_err(db_error("commit COMP repair transaction"))
     })
 }
 
@@ -4452,7 +4548,9 @@ pub fn load_album_category_overrides(
     read_album_category_overrides(&connection)
 }
 
-fn read_album_category_overrides(connection: &Connection) -> Result<HashMap<String, String>, String> {
+fn read_album_category_overrides(
+    connection: &Connection,
+) -> Result<HashMap<String, String>, String> {
     if !has_album_category_schema(connection)? {
         return Ok(HashMap::new());
     }
@@ -4860,7 +4958,11 @@ fn validate_signature(config: &Config, saved: Option<&Value>) -> Result<(), Stri
     validate_signature_fields(config, saved, true)
 }
 
-fn validate_signature_fields(config: &Config, saved: Option<&Value>, check_separator: bool) -> Result<(), String> {
+fn validate_signature_fields(
+    config: &Config,
+    saved: Option<&Value>,
+    check_separator: bool,
+) -> Result<(), String> {
     let Some(saved) = saved else {
         return Ok(());
     };
@@ -5240,9 +5342,10 @@ fn rebuild_index_generation(
                     .and_then(|value| value.to_str())
                     .unwrap_or("Unknown Album"),
             );
-            let artist_key = prior_status.as_ref().filter(|_| reuse)
-                .map_or_else(|| artist_key(&artist_name, &tags.musicbrainz_album_artist_id),
-                             |prior| prior.artist_key.clone());
+            let artist_key = prior_status.as_ref().filter(|_| reuse).map_or_else(
+                || artist_key(&artist_name, &tags.musicbrainz_album_artist_id),
+                |prior| prior.artist_key.clone(),
+            );
             let base_key = album_key(&artist_key, &album_name, &tags);
             let mut logical_key = prior_key
                 .filter(|value| {
@@ -5406,8 +5509,9 @@ fn rebuild_index_generation(
                     } else {
                         track_tag_reads += 1;
                         let evidence = track_evidence.remove(track_path).flatten();
-                        original_artist_credit = evidence.as_ref()
-                            .map(|tags| OriginalArtistCredit::capture(tags, file_size, file_mtime_ns));
+                        original_artist_credit = evidence.as_ref().map(|tags| {
+                            OriginalArtistCredit::capture(tags, file_size, file_mtime_ns)
+                        });
                         let title = evidence
                             .as_ref()
                             .map(|value| value.title.trim())
@@ -6203,9 +6307,10 @@ fn rebuild_index_legacy(
                 .and_then(|value| value.to_str())
                 .unwrap_or("Unknown Album"),
         );
-        let artist_key = prior_status.as_ref().filter(|_| reuse)
-            .map_or_else(|| artist_key(&artist_name, &tags.musicbrainz_album_artist_id),
-                         |prior| prior.artist_key.clone());
+        let artist_key = prior_status.as_ref().filter(|_| reuse).map_or_else(
+            || artist_key(&artist_name, &tags.musicbrainz_album_artist_id),
+            |prior| prior.artist_key.clone(),
+        );
         let base_key = album_key(&artist_key, &album_name, &tags);
         let mut logical_key = prior_key
             .filter(|value| value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
@@ -6299,7 +6404,8 @@ fn rebuild_index_legacy(
                 } else {
                     track_tag_reads += 1;
                     let evidence = read_catalog_track_evidence(track_path).ok();
-                    original_artist_credit = evidence.as_ref()
+                    original_artist_credit = evidence
+                        .as_ref()
                         .map(|tags| OriginalArtistCredit::capture(tags, file_size, file_mtime_ns));
                     let title = evidence
                         .as_ref()
@@ -6807,47 +6913,71 @@ fn load_compilation_track_snapshots(
     connection: &Connection,
     mapper: &PathMapper,
 ) -> Result<HashMap<String, Vec<MediaTrackSnapshot>>, String> {
-    let mut verified = connection.prepare(
-        "SELECT track_path FROM compilation_track_artwork
+    let mut verified = connection
+        .prepare(
+            "SELECT track_path FROM compilation_track_artwork
          WHERE outcome IN ('embedded-replaced','embedded-existing') ORDER BY track_path",
-    ).map_err(db_error("prepare verified COMP paths"))?;
-    let verified = verified.query_map([], |row| row.get::<_, String>(0))
+        )
+        .map_err(db_error("prepare verified COMP paths"))?;
+    let verified = verified
+        .query_map([], |row| row.get::<_, String>(0))
         .map_err(db_error("query verified COMP paths"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error("read verified COMP paths"))?;
-    let verified_paths = verified.iter().map(|value| value.to_ascii_lowercase())
+    let verified_paths = verified
+        .iter()
+        .map(|value| value.to_ascii_lowercase())
         .collect::<HashSet<_>>();
 
     let mut folders = HashMap::<String, Vec<String>>::new();
-    let mut albums = connection.prepare(
-        "SELECT album_key,path FROM albums WHERE trim(COALESCE(musicbrainz_albumid,''))=''",
-    ).map_err(db_error("prepare COMP Album paths"))?;
-    for row in albums.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+    let mut albums = connection
+        .prepare(
+            "SELECT album_key,path FROM albums WHERE trim(COALESCE(musicbrainz_albumid,''))=''",
+        )
+        .map_err(db_error("prepare COMP Album paths"))?;
+    for row in albums
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(db_error("query COMP Album paths"))?
     {
         let (key, path) = row.map_err(db_error("read COMP Album path"))?;
-        folders.entry(path.trim_end_matches(['/', '\\']).to_ascii_lowercase())
-            .or_default().push(key.to_ascii_lowercase());
+        folders
+            .entry(path.trim_end_matches(['/', '\\']).to_ascii_lowercase())
+            .or_default()
+            .push(key.to_ascii_lowercase());
     }
 
-    let mut tracks = connection.prepare(
-        "SELECT tracks.album_key,tracks.path,tracks.title,tracks.artist_name
+    let mut tracks = connection
+        .prepare(
+            "SELECT tracks.album_key,tracks.path,tracks.title,tracks.artist_name
          FROM tracks JOIN albums ON tracks.album_key=albums.album_key
          WHERE trim(COALESCE(albums.musicbrainz_albumid,''))=''
          ORDER BY tracks.path COLLATE NOCASE,tracks.path",
-    ).map_err(db_error("prepare cached compilation tracks"))?;
+        )
+        .map_err(db_error("prepare cached compilation tracks"))?;
     let mut projected = HashMap::<String, BTreeMap<String, MediaTrackSnapshot>>::new();
-    for row in tracks.query_map([], |row| Ok((
-        row.get::<_, String>(0)?, row.get::<_, String>(1)?,
-        row.get::<_, String>(2)?, row.get::<_, String>(3)?,
-    ))).map_err(db_error("query cached compilation tracks"))?
+    for row in tracks
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })
+        .map_err(db_error("query cached compilation tracks"))?
     {
         let (key, path, title, artist) = row.map_err(db_error("read cached compilation track"))?;
         let local = mapper.to_local(&path)?;
-        let track = projected.entry(key.to_ascii_lowercase()).or_default()
+        let track = projected
+            .entry(key.to_ascii_lowercase())
+            .or_default()
             .entry(local.to_ascii_lowercase())
             .or_insert_with(|| MediaTrackSnapshot {
-                path: local, title: String::new(), artist: String::new(),
+                path: local,
+                title: String::new(),
+                artist: String::new(),
                 embedded_artwork_recorded: false,
             });
         if track.title.trim().is_empty() {
@@ -6865,10 +6995,15 @@ fn load_compilation_track_snapshots(
                 let local = mapper.to_local(&path)?;
                 let identity = local.to_ascii_lowercase();
                 for key in keys {
-                    projected.entry(key.clone()).or_default().entry(identity.clone())
+                    projected
+                        .entry(key.clone())
+                        .or_default()
+                        .entry(identity.clone())
                         .and_modify(|track| track.embedded_artwork_recorded = true)
                         .or_insert_with(|| MediaTrackSnapshot {
-                            path: local.clone(), title: String::new(), artist: String::new(),
+                            path: local.clone(),
+                            title: String::new(),
+                            artist: String::new(),
                             embedded_artwork_recorded: true,
                         });
                 }
@@ -6876,7 +7011,10 @@ fn load_compilation_track_snapshots(
             remaining = parent;
         }
     }
-    Ok(projected.into_iter().map(|(key, tracks)| (key, tracks.into_values().collect())).collect())
+    Ok(projected
+        .into_iter()
+        .map(|(key, tracks)| (key, tracks.into_values().collect()))
+        .collect())
 }
 
 fn load_snapshot(
@@ -6884,7 +7022,8 @@ fn load_snapshot(
     db_path: &Path,
     mapper: &PathMapper,
 ) -> Result<MediaSnapshot, String> {
-    let transaction = connection.unchecked_transaction()
+    let transaction = connection
+        .unchecked_transaction()
         .map_err(db_error("pin Select Media inventory"))?;
     let connection = &transaction;
     let compilation_tracks = load_compilation_track_snapshots(connection, mapper)?;
@@ -7584,7 +7723,13 @@ pub(crate) fn artist_key(name: &str, mbid: &str) -> String {
     if mbid.trim().is_empty() {
         let normalized = crate::artist_unicode::normalized_fold(name)
             .chars()
-            .map(|character| if crate::artist_unicode::alphanumeric(character) { character } else { ' ' })
+            .map(|character| {
+                if crate::artist_unicode::alphanumeric(character) {
+                    character
+                } else {
+                    ' '
+                }
+            })
             .collect::<String>()
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -7598,7 +7743,14 @@ pub(crate) fn artist_key(name: &str, mbid: &str) -> String {
             }
         )
     } else {
-        format!("mbid:{}", mbid.split(['\0', '\x1f']).next().unwrap_or_default().trim().to_ascii_lowercase())
+        format!(
+            "mbid:{}",
+            mbid.split(['\0', '\x1f'])
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+        )
     }
 }
 
@@ -7879,16 +8031,22 @@ mod tests {
     fn art004_positioned_local_credits_match_shared_fixture() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../.github/test-data/artist-identity-conformance.json"
-        )).unwrap();
+        ))
+        .unwrap();
         for case in fixture["positioned_credit_cases"].as_array().unwrap() {
             let field = |key: &str| case[key].as_str().unwrap();
             let credits = catalog_credit_slots(
-                field("value"), field("artist_mbids"), field("title"), field("filename"),
-                field("owner"), &crate::artist_separator::ArtistSeparator::parse(field("separator_regex")).unwrap(),
+                field("value"),
+                field("artist_mbids"),
+                field("title"),
+                field("filename"),
+                field("owner"),
+                &crate::artist_separator::ArtistSeparator::parse(field("separator_regex")).unwrap(),
             );
-            let actual = credits.iter().map(|credit| {
-                json!([credit.name, credit.position, credit.mbid, credit.explicit])
-            }).collect::<Vec<_>>();
+            let actual = credits
+                .iter()
+                .map(|credit| json!([credit.name, credit.position, credit.mbid, credit.explicit]))
+                .collect::<Vec<_>>();
             assert_eq!(Value::Array(actual), case["expected"], "{}", field("id"));
         }
     }
@@ -7897,33 +8055,48 @@ mod tests {
     fn art004_owner_artist_id_alias_conflicts_remain_local_evidence() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../.github/test-data/artist-identity-conformance.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let ids = &fixture["conflicting_owner_artist_ids"];
         let first = ids[0].as_str().unwrap();
         let second = ids[1].as_str().unwrap();
         let temporary = tempfile::TempDir::new().unwrap();
         let path = temporary.path().join("01.mp3");
-        write_index_test_frames(&path, &[
-            id3_test_frame("TPE2", "Stage Owner"),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMARTISTID\0{first}")),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_RELEASEARTISTID\0{second}")),
-        ]);
+        write_index_test_frames(
+            &path,
+            &[
+                id3_test_frame("TPE2", "Stage Owner"),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMARTISTID\0{first}")),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_RELEASEARTISTID\0{second}")),
+            ],
+        );
         let (album, track) = read_album_index_tags_and_track_evidence(&path).unwrap();
         assert_eq!(album.musicbrainz_album_artist_id, first);
-        assert_eq!(track.unwrap().album_artist_mbids, Some(format!("{first}\0{second}")));
+        assert_eq!(
+            track.unwrap().album_artist_mbids,
+            Some(format!("{first}\0{second}"))
+        );
     }
 
     #[test]
     fn art004_original_inventory_preserves_owner_and_credit_slots() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../.github/test-data/artist-identity-conformance.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let case = &fixture["local_inventory_case"];
         let album = case["album"].as_str().unwrap();
         let owner = case["album_artist"].as_str().unwrap();
         let album_mbid = case["album_mbid"].as_str().unwrap();
-        let join_slots = |key: &str| case[key].as_array().unwrap().iter()
-            .map(|value| value.as_str().unwrap()).collect::<Vec<_>>().join("\0");
+        let join_slots = |key: &str| {
+            case[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("\0")
+        };
         let names = join_slots("track_artists");
         let ids = join_slots("track_artist_mbids");
         let temp = tempfile::tempdir().unwrap();
@@ -7931,14 +8104,17 @@ mod tests {
         let album_folder = library.join("Unrelated physical folder").join(album);
         fs::create_dir_all(&album_folder).unwrap();
         let file = album_folder.join("01.mp3");
-        write_index_test_frames(&file, &[
-            id3_test_frame("TIT2", "Fixture track"),
-            id3_test_frame("TPE1", &names),
-            id3_test_frame("TALB", album),
-            id3_test_frame("TPE2", owner),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{album_mbid}")),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ARTISTID\0{ids}")),
-        ]);
+        write_index_test_frames(
+            &file,
+            &[
+                id3_test_frame("TIT2", "Fixture track"),
+                id3_test_frame("TPE1", &names),
+                id3_test_frame("TALB", album),
+                id3_test_frame("TPE2", owner),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{album_mbid}")),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_ARTISTID\0{ids}")),
+            ],
+        );
         let original = fs::read(&file).unwrap();
         let mut config = Config::default();
         config.library.music_library = library.to_string_lossy().into_owned();
@@ -7946,14 +8122,21 @@ mod tests {
         let snapshot = media_snapshot(&config, false).unwrap();
         let album_key = format!("mbid:{album_mbid}");
         let connection = Connection::open(&snapshot.database_path).unwrap();
-        let owner_key: String = connection.query_row(
-            "SELECT artist_key FROM albums WHERE album_key=?", [&album_key], |row| row.get(0)
-        ).unwrap();
+        let owner_key: String = connection
+            .query_row(
+                "SELECT artist_key FROM albums WHERE album_key=?",
+                [&album_key],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(owner_key, case["expected_owner_key"].as_str().unwrap());
-        let track: (String, String) = connection.query_row(
-            "SELECT artist_name,musicbrainz_artistid FROM tracks WHERE album_key=?", [&album_key],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).unwrap();
+        let track: (String, String) = connection
+            .query_row(
+                "SELECT artist_name,musicbrainz_artistid FROM tracks WHERE album_key=?",
+                [&album_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
         assert_eq!(track, (names, ids));
         let original_credit: String = connection.query_row(
             "SELECT payload_json FROM cache_entries WHERE album_key=? AND cache_type='art004-track'",
@@ -7965,50 +8148,80 @@ mod tests {
         assert_eq!(original_credit.album_artist_mbids.as_deref(), Some(""));
         assert_eq!(original_credit.tag_source.as_deref(), Some("id3v2"));
         let projected = indexed_artist_catalog_projection(
-            &snapshot.database_path, crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX,
-        ).unwrap();
-        let credits = projected.positioned_track_credits[&album_key].values()
-            .flatten().map(|credit| {
-                json!([credit.name, credit.position, credit.mbid, credit.explicit])
-            }).collect::<Vec<_>>();
+            &snapshot.database_path,
+            crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX,
+        )
+        .unwrap();
+        let credits = projected.positioned_track_credits[&album_key]
+            .values()
+            .flatten()
+            .map(|credit| json!([credit.name, credit.position, credit.mbid, credit.explicit]))
+            .collect::<Vec<_>>();
         assert_eq!(Value::Array(credits), case["positioned_credits"]);
         let original_database = fs::read(&snapshot.database_path).unwrap();
         let incompatible = r"\p{White_Space}+";
         config.scan.artist_separator_regex = incompatible.to_owned();
         let native = Regex::new(incompatible).unwrap();
-        assert_eq!(canonical_artist_credit_text("Artist Guest", "", &native), "Artist\0Guest");
+        assert_eq!(
+            canonical_artist_credit_text("Artist Guest", "", &native),
+            "Artist\0Guest"
+        );
         let retained = media_snapshot(&config, false).unwrap();
         let retained_projection = indexed_artist_catalog_projection(
-            &retained.database_path, &config.scan.artist_separator_regex,
-        ).unwrap();
-        assert_eq!(projected.positioned_track_credits, retained_projection.positioned_track_credits);
+            &retained.database_path,
+            &config.scan.artist_separator_regex,
+        )
+        .unwrap();
+        assert_eq!(
+            projected.positioned_track_credits,
+            retained_projection.positioned_track_credits
+        );
         assert_eq!(
             media_snapshot(&config, true).err().as_deref(),
             Some(crate::artist_separator::REMEDIATION),
         );
         assert_eq!(config.scan.artist_separator_regex, incompatible);
-        assert_eq!(fs::read(&snapshot.database_path).unwrap(), original_database);
-        config.scan.artist_separator_regex = crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX.to_owned();
+        assert_eq!(
+            fs::read(&snapshot.database_path).unwrap(),
+            original_database
+        );
+        config.scan.artist_separator_regex =
+            crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX.to_owned();
         // An inventory publication after this snapshot belongs to the next
         // load, including the Artist credits and category decisions.
         connection.execute(
             "UPDATE tracks SET artist_name='Replacement',musicbrainz_artistid=NULL WHERE album_key=?",
             [&album_key],
         ).unwrap();
-        connection.execute("DELETE FROM cache_entries WHERE album_key=?", [&album_key]).unwrap();
+        connection
+            .execute("DELETE FROM cache_entries WHERE album_key=?", [&album_key])
+            .unwrap();
         let mut state = crate::application::LibraryState::from_snapshot(snapshot).unwrap();
         state.configure_library_categories(&config);
-        let expected_names = case["expected_artist_names"].as_array().unwrap().iter()
-            .map(|value| value.as_str().unwrap()).collect::<Vec<_>>();
+        let expected_names = case["expected_artist_names"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect::<Vec<_>>();
         let rows = state.rows();
-        assert_eq!(rows.iter().map(|row| row.primary.as_str()).collect::<Vec<_>>(), expected_names);
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.primary.as_str())
+                .collect::<Vec<_>>(),
+            expected_names
+        );
         assert!(rows.iter().all(|row| row.album_count == 1));
         state.set_artist_filter(case["literal_artist_query"].as_str().unwrap());
         assert_eq!(state.rows()[0].primary, expected_names[0]);
         assert_eq!(state.rows().len(), 1);
         assert!(state.focus_artist(expected_names[0]));
-        assert_eq!(state.catalog_artist_appearances(expected_names[0]).featured_album_keys,
-                   BTreeSet::from([album_key]));
+        assert_eq!(
+            state
+                .catalog_artist_appearances(expected_names[0])
+                .featured_album_keys,
+            BTreeSet::from([album_key])
+        );
         assert_eq!(fs::read(file).unwrap(), original);
     }
 
@@ -8016,7 +8229,8 @@ mod tests {
     fn art004_verified_album_embed_preserves_original_credit_and_conflicts() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../.github/test-data/artist-identity-conformance.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let case = &fixture["backslash_inventory_case"];
         let text = |key: &str| case[key].as_str().unwrap();
         let ids = case["track_artist_mbids"].as_array().unwrap();
@@ -8026,26 +8240,43 @@ mod tests {
         let library = temp.path().join("music");
         let album = library.join(text("owner")).join(text("joined_album"));
         fs::create_dir_all(&album).unwrap();
-        let other_album = library.join("A Great Big World").join("Is There Anybody Out There");
+        let other_album = library
+            .join("A Great Big World")
+            .join("Is There Anybody Out There");
         fs::create_dir_all(&other_album).unwrap();
-        write_index_test_frames(&other_album.join("01.mp3"), &[
-            id3_test_frame("TIT2", text("other_track_title")),
-            id3_test_frame("TALB", text("other_album")),
-            id3_test_frame("TPE2", text("owner")),
-            id3_test_frame("TPE1", text("owner")),
-        ]);
+        write_index_test_frames(
+            &other_album.join("01.mp3"),
+            &[
+                id3_test_frame("TIT2", text("other_track_title")),
+                id3_test_frame("TALB", text("other_album")),
+                id3_test_frame("TPE2", text("owner")),
+                id3_test_frame("TPE1", text("owner")),
+            ],
+        );
         let file = album.join("01.mp3");
         let release = text("release_id");
-        write_index_test_frames(&file, &[
-            id3_test_frame("TIT2", text("track_title")),
-            id3_test_frame("TALB", text("joined_album")),
-            id3_test_frame("TPE2", text("owner")),
-            id3_test_frame("TPE1", text("joined_credit")),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ARTISTID\0{owner_mbid}; {guest_mbid}")),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMARTISTID\0{owner_mbid}")),
-            id3_test_frame("TXXX", &format!("MusicBrainz Release Artist Id\0{}", text("conflicting_owner_mbid"))),
-            id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{release}")),
-        ]);
+        write_index_test_frames(
+            &file,
+            &[
+                id3_test_frame("TIT2", text("track_title")),
+                id3_test_frame("TALB", text("joined_album")),
+                id3_test_frame("TPE2", text("owner")),
+                id3_test_frame("TPE1", text("joined_credit")),
+                id3_test_frame(
+                    "TXXX",
+                    &format!("MUSICBRAINZ_ARTISTID\0{owner_mbid}; {guest_mbid}"),
+                ),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMARTISTID\0{owner_mbid}")),
+                id3_test_frame(
+                    "TXXX",
+                    &format!(
+                        "MusicBrainz Release Artist Id\0{}",
+                        text("conflicting_owner_mbid")
+                    ),
+                ),
+                id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{release}")),
+            ],
+        );
         let mut bytes = fs::read(&file).unwrap();
         bytes.truncate(bytes.len() - 4);
         let audio_start = bytes.len();
@@ -8066,8 +8297,10 @@ mod tests {
         let connection = Connection::open(&snapshot.database_path).unwrap();
         let assert_artist = |snapshot: MediaSnapshot| {
             let projection = indexed_artist_catalog_projection(
-                &snapshot.database_path, &config.scan.artist_separator_regex,
-            ).unwrap();
+                &snapshot.database_path,
+                &config.scan.artist_separator_regex,
+            )
+            .unwrap();
             let slots = projection.positioned_track_credits[&album_key]
                 .values()
                 .flatten()
@@ -8075,19 +8308,35 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(Value::Array(slots), case["positioned_credits"]);
             assert_eq!(projection.owner_labels[&album_key].name, text("owner"));
-            assert_eq!(projection.owner_keys[&album_key], format!("mbid:{owner_mbid}"));
+            assert_eq!(
+                projection.owner_keys[&album_key],
+                format!("mbid:{owner_mbid}")
+            );
             let mut state = crate::application::LibraryState::from_snapshot(snapshot).unwrap();
             state.set_artist_filter(text("query"));
             let rows = state.rows();
-            assert_eq!(rows.iter().map(|row| (row.primary.as_str(), row.album_count))
-                .collect::<Vec<_>>(), [(text("owner"), 2)]);
+            assert_eq!(
+                rows.iter()
+                    .map(|row| (row.primary.as_str(), row.album_count))
+                    .collect::<Vec<_>>(),
+                [(text("owner"), 2)]
+            );
             assert!(state.focus_artist(text("owner")));
-            let overview_titles = state.artist_state_album_indices(text("owner"))
-                .into_iter().map(|index| state.albums[index].snapshot.title.as_str())
+            let overview_titles = state
+                .artist_state_album_indices(text("owner"))
+                .into_iter()
+                .map(|index| state.albums[index].snapshot.title.as_str())
                 .collect::<BTreeSet<_>>();
-            assert_eq!(overview_titles, BTreeSet::from([text("other_album"), text("joined_album")]));
-            assert_eq!(state.catalog_artist_appearances(text("guest")).featured_album_keys,
-                BTreeSet::from([album_key.clone()]));
+            assert_eq!(
+                overview_titles,
+                BTreeSet::from([text("other_album"), text("joined_album")])
+            );
+            assert_eq!(
+                state
+                    .catalog_artist_appearances(text("guest"))
+                    .featured_album_keys,
+                BTreeSet::from([album_key.clone()])
+            );
         };
         let read = || -> (OriginalArtistCredit, i64, i64) {
             connection.query_row(
@@ -8100,20 +8349,36 @@ mod tests {
         };
         let (before, before_size, _) = read();
         assert_eq!(before.artist, text("joined_credit"));
-        assert_eq!(catalog_ordered_mbids(&before.mbids), [owner_mbid, guest_mbid]);
+        assert_eq!(
+            catalog_ordered_mbids(&before.mbids),
+            [owner_mbid, guest_mbid]
+        );
         assert!(!before.album_artist_mbids.as_deref().unwrap().is_empty());
         assert_artist(snapshot);
         let mut artwork = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(4, 4).write_to(&mut artwork, image::ImageFormat::Png).unwrap();
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut artwork, image::ImageFormat::Png)
+            .unwrap();
         crate::embedded_artwork::replace_embedded_front(&file, artwork.get_ref()).unwrap();
         crate::artwork_integrity::verify_only_front_artwork(&original, &file).unwrap();
         record_album_outcome(&config, &album, "installed", Some("embed-queue")).unwrap();
         let (after, size, mtime) = read();
         assert_ne!(before_size, size);
-        assert_eq!(after, OriginalArtistCredit { file_size: size, file_mtime_ns: mtime, ..before });
+        assert_eq!(
+            after,
+            OriginalArtistCredit {
+                file_size: size,
+                file_mtime_ns: mtime,
+                ..before
+            }
+        );
         assert_artist(media_snapshot(&config, false).unwrap());
-        connection.execute("DELETE FROM cache_entries WHERE album_key=?1 AND cache_type='art004-track'",
-            [&album_key]).unwrap();
+        connection
+            .execute(
+                "DELETE FROM cache_entries WHERE album_key=?1 AND cache_type='art004-track'",
+                [&album_key],
+            )
+            .unwrap();
         assert_artist(media_snapshot(&config, false).unwrap());
         assert_artist(media_snapshot(&config, true).unwrap());
     }
@@ -8122,7 +8387,8 @@ mod tests {
     fn art004_authoritative_local_owner_labels_use_album_counts_without_category_roots() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../../.github/test-data/artist-identity-conformance.json"
-        )).unwrap();
+        ))
+        .unwrap();
         let case = &fixture["local_inventory_case"]["owner_label_evidence"];
         let owner_id = case["artist_mbid"].as_str().unwrap();
         let temporary = tempfile::tempdir().unwrap();
@@ -8140,13 +8406,20 @@ mod tests {
                 id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMARTISTID\0{owner_id}")),
             ];
             if !release.is_empty() {
-                tags.push(id3_test_frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{release}")));
+                tags.push(id3_test_frame(
+                    "TXXX",
+                    &format!("MUSICBRAINZ_ALBUMID\0{release}"),
+                ));
             }
             write_index_test_frames(&folder.join("01.mp3"), &tags);
         }
         let mut config = Config::default();
         config.library.music_library = library.to_string_lossy().into_owned();
-        config.scan.cache_dir = temporary.path().join("cache").to_string_lossy().into_owned();
+        config.scan.cache_dir = temporary
+            .path()
+            .join("cache")
+            .to_string_lossy()
+            .into_owned();
         let snapshot = media_snapshot(&config, false).unwrap();
         let mut state = crate::application::LibraryState::from_snapshot(snapshot).unwrap();
         assert_eq!(state.artist_inventory_count(), 1);
@@ -8154,20 +8427,35 @@ mod tests {
         let expected = case["expected_display"].as_str().unwrap();
         let rows = state.rows();
         assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].primary.as_str(), rows[0].album_count), (expected, 3));
+        assert_eq!(
+            (rows[0].primary.as_str(), rows[0].album_count),
+            (expected, 3)
+        );
         assert!(state.focus_artist("Alias? Long Name"));
         assert_eq!(state.focused_artist.as_deref(), Some(expected));
         state.set_album_filter("no matching Album");
         state.set_status_filter(crate::application::StatusFilter::Processed);
         assert!(state.rows().is_empty());
         assert_eq!(state.artist_inventory_count(), 1);
-        let album_keys = state.albums.iter().map(|row| row.snapshot.album_key.clone()).collect::<Vec<_>>();
-        state.apply_album_category_override(&album_keys[0], "various-artists").unwrap();
-        state.apply_album_category_override(&album_keys[1], "fallback").unwrap();
+        let album_keys = state
+            .albums
+            .iter()
+            .map(|row| row.snapshot.album_key.clone())
+            .collect::<Vec<_>>();
+        state
+            .apply_album_category_override(&album_keys[0], "various-artists")
+            .unwrap();
+        state
+            .apply_album_category_override(&album_keys[1], "fallback")
+            .unwrap();
         assert_eq!(state.artist_inventory_count(), 1);
-        state.apply_album_category_override(&album_keys[2], "soundtracks").unwrap();
+        state
+            .apply_album_category_override(&album_keys[2], "soundtracks")
+            .unwrap();
         assert_eq!(state.artist_inventory_count(), 0);
-        state.apply_album_category_override(&album_keys[2], "artist").unwrap();
+        state
+            .apply_album_category_override(&album_keys[2], "artist")
+            .unwrap();
         assert_eq!(state.artist_inventory_count(), 1);
     }
 
@@ -9056,8 +9344,10 @@ mod tests {
             ["Ike", "Tina Turner"]
         );
 
-        let default_separator =
-            crate::artist_separator::ArtistSeparator::parse(crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX).unwrap();
+        let default_separator = crate::artist_separator::ArtistSeparator::parse(
+            crate::config::DEFAULT_ARTIST_SEPARATOR_REGEX,
+        )
+        .unwrap();
         assert_eq!(
             indexed_track_artist_credits(
                 "Ike & Tina Turner",

@@ -115,7 +115,7 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
         self.assertIn("white", policy["artist"]["forbidden_name_colors"])
         self.assertIn("white", policy["album"]["forbidden_name_colors"])
 
-    def test_saved_policy_rank_and_dot_order_cannot_silently_drift(self) -> None:
+    def test_presentation_order_is_configurable_but_functional_inventory_is_not(self) -> None:
         canonical = media_state_policy()
         for scope, key in (
             ("artist", "ranked_states"),
@@ -126,10 +126,8 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
             changed[scope][key][0], changed[scope][key][1] = (
                 changed[scope][key][1], changed[scope][key][0]
             )
-            error = "status-dot order" if key == "status_dots" else "ranking"
             with self.subTest(scope=scope, key=key):
-                with self.assertRaisesRegex(ValueError, error):
-                    validate_media_state_policy(changed)
+                validate_media_state_policy(changed)
 
         customized = json.loads(json.dumps(canonical))
         customized["colors"]["red"] = "#ab1234"
@@ -137,6 +135,11 @@ class MediaStateClassificationPolicyTests(unittest.TestCase):
         self.assertEqual(
             validate_media_state_policy(customized)["colors"]["red"], "#ab1234"
         )
+
+        missing = json.loads(json.dumps(canonical))
+        missing["artist"]["ranked_states"].pop()
+        with self.assertRaisesRegex(ValueError, "functional condition inventory"):
+            validate_media_state_policy(missing)
 
     def test_blue_dot_is_auxiliary_without_requiring_legacy_metadata(self) -> None:
         canonical = media_state_policy()

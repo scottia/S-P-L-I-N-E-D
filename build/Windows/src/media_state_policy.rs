@@ -158,27 +158,21 @@ pub fn status_color(status_key: &str) -> String {
         .get(status_key)
         .map(String::as_str)
         .unwrap_or("");
-    policy
-        .colors
-        .get(color_name)
-        .cloned()
-        .unwrap_or_default()
+    policy.colors.get(color_name).cloned().unwrap_or_default()
 }
 
 pub fn named_color(color_name: &str) -> String {
     let policy = policy();
-    policy
-        .colors
-        .get(color_name)
-        .cloned()
-        .unwrap_or_default()
+    policy.colors.get(color_name).cloned().unwrap_or_default()
 }
 
 pub fn album_card_frame(conditions: &[&str], fallback: bool) -> Option<CardFrameRule> {
     let allowed = fallback.then(crate::comp_report_policy::album_card_frame_conditions);
     policy().album.card_frames.into_iter().find(|rule| {
         conditions.contains(&rule.condition.as_str())
-            && allowed.as_ref().is_none_or(|frames| frames.contains(&rule.condition))
+            && allowed
+                .as_ref()
+                .is_none_or(|frames| frames.contains(&rule.condition))
     })
 }
 
@@ -459,7 +453,8 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
         .map_err(|error| format!("invalid repository media-state policy: {error}"))?;
     let id = raw["policy_id"].as_str();
     if id == Some(LEGACY_POLICY_ID)
-        || (id == Some(CURRENT_POLICY_ID) && raw.get("override_presentation").is_some()
+        || (id == Some(CURRENT_POLICY_ID)
+            && raw.get("override_presentation").is_some()
             && raw["album"].get("card_frames").is_none())
     {
         raw["policy_id"] = seed["policy_id"].clone();
@@ -488,30 +483,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
     if value.policy_id != CURRENT_POLICY_ID || value.ui_status_colors.contains_key("unprocessed") {
         return Err("media-state policy identity or inventory-only status is invalid".to_string());
     }
-    for required in ["white", "dark_grey", "orange", "gold", "blue"] {
-        if !value
-            .artist
-            .forbidden_name_colors
-            .iter()
-            .any(|color| color == required)
-        {
-            return Err(format!(
-                "media-state policy Artist forbidden_name_colors must include {required}"
-            ));
-        }
-    }
-    for required in ["white", "blue"] {
-        if !value
-            .album
-            .forbidden_name_colors
-            .iter()
-            .any(|color| color == required)
-        {
-            return Err(format!(
-                "media-state policy Album forbidden_name_colors must include {required}"
-            ));
-        }
-    }
     for rule in value
         .artist
         .ranked_states
@@ -530,26 +501,6 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
                 "media-state policy references unknown color {}",
                 rule.color
             ));
-        }
-    }
-    for rule in &value.artist.ranked_states {
-        if value
-            .artist
-            .forbidden_name_colors
-            .iter()
-            .any(|color| color == &rule.color)
-        {
-            return Err(format!("Artist names may not use {}", rule.color));
-        }
-    }
-    for rule in &value.album.ranked_name_states {
-        if value
-            .album
-            .forbidden_name_colors
-            .iter()
-            .any(|color| color == &rule.color)
-        {
-            return Err(format!("Album names may not use {}", rule.color));
         }
     }
     for (status, color) in &value.ui_status_colors {
@@ -597,70 +548,89 @@ fn parse_policy(text: &str) -> Result<MediaStatePolicy, String> {
             return Err("media-state policy contains an invalid Album status dot".to_string());
         }
     }
-    // Validate the owner's exact precedence without replacing user palettes.
-    // A configured runtime policy may retain old labels, but cannot reorder
-    // Artist names, Album names, or their independent Album status dots.
-    let artist_order = [
-        ("albums_remaining", "red"),
-        ("missing_artist_art", "yellow"),
-        ("embedding_issues", "purple"),
-        ("all_albums_complete_or_overridden", "green"),
-    ];
-    if value.artist.ranked_states.len() != artist_order.len()
-        || value
+    // Media State remains the functional condition authority. Presentation
+    // colors and precedence are intentionally not validated here: Config v5
+    // Media Classification Settings owns both and may change at runtime.
+    validate_condition_inventory(
+        "Artist",
+        value
             .artist
             .ranked_states
             .iter()
-            .zip(artist_order)
-            .any(|(rule, (condition, color))| rule.condition != condition || rule.color != color)
-    {
-        return Err("Artist name-color ranking differs from owner policy".to_string());
-    }
-    let album_order = [
-        ("opposing_override", "dark_grey"),
-        ("incomplete_tracks", "red"),
-        ("missing_art", "yellow"),
-        ("embedding_issues", "purple"),
-        ("processed", "orange"),
-        ("tracks_complete", "green"),
-    ];
-    if value.album.ranked_name_states.len() != album_order.len()
-        || value
+            .map(|rule| rule.condition.as_str()),
+        [
+            "albums_remaining",
+            "missing_artist_art",
+            "embedding_issues",
+            "all_albums_complete_or_overridden",
+        ],
+    )?;
+    validate_condition_inventory(
+        "Album",
+        value
             .album
             .ranked_name_states
             .iter()
-            .zip(album_order)
-            .any(|(rule, (condition, color))| rule.condition != condition || rule.color != color)
-    {
-        return Err("Album name-color ranking differs from owner policy".to_string());
-    }
-    let dot_order = [
-        ("opposing_override", "dark_grey"),
-        ("incomplete_tracks", "red"),
-        ("missing_art", "yellow"),
-        ("embedding_issues", "purple"),
-        ("processed", "orange"),
-        ("tracks_complete", "green"),
-        ("animated_webp", "blue"),
-    ];
-    if value.album.status_dots.len() != dot_order.len()
-        || value
+            .map(|rule| rule.condition.as_str()),
+        [
+            "opposing_override",
+            "incomplete_tracks",
+            "missing_art",
+            "embedding_issues",
+            "processed",
+            "tracks_complete",
+        ],
+    )?;
+    validate_condition_inventory(
+        "Album status dot",
+        value
             .album
             .status_dots
             .iter()
-            .zip(dot_order)
-            .any(|(dot, (condition, color))| dot.condition != condition || dot.color != color)
-    {
-        return Err("Album status-dot order differs from owner policy".to_string());
+            .map(|rule| rule.condition.as_str()),
+        [
+            "opposing_override",
+            "incomplete_tracks",
+            "missing_art",
+            "embedding_issues",
+            "processed",
+            "tracks_complete",
+            "animated_webp",
+        ],
+    )?;
+    if value.album.card_frames.is_empty() {
+        return Err("media-state policy requires functional Album card-frame rules".to_string());
     }
-    let expected: Vec<CardFrameRule> = serde_json::from_value(seed["album"]["card_frames"].clone())
-        .map_err(|error| format!("invalid repository Album frame policy: {error}"))?;
-    if value.album.card_frames != expected
-        || expected.iter().flat_map(|frame| &frame.colors).any(|color| !value.colors.contains_key(color))
-    {
-        return Err("Album card frames differ from owner policy".to_string());
+    let mut frame_conditions = HashSet::new();
+    for frame in &value.album.card_frames {
+        if frame.condition.trim().is_empty()
+            || frame.label.trim().is_empty()
+            || frame.colors.is_empty()
+            || !frame_conditions.insert(frame.condition.as_str())
+            || frame
+                .colors
+                .iter()
+                .any(|color| !value.colors.contains_key(color))
+        {
+            return Err("media-state policy contains an invalid Album card-frame rule".to_string());
+        }
     }
     Ok(value)
+}
+
+fn validate_condition_inventory<'a, const N: usize>(
+    scope: &str,
+    actual: impl Iterator<Item = &'a str>,
+    required: [&str; N],
+) -> Result<(), String> {
+    let actual = actual.collect::<HashSet<_>>();
+    let required = required.into_iter().collect::<HashSet<_>>();
+    if actual != required {
+        return Err(format!(
+            "media-state policy {scope} functional condition inventory is invalid"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_colors(colors: &BTreeMap<String, String>) -> Result<(), String> {
@@ -684,37 +654,53 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn approved_artist_album_and_dot_order_rejects_saved_policy_drift() {
+    fn presentation_order_and_palette_are_configurable_but_conditions_are_not() {
         let canonical: serde_json::Value =
             serde_json::from_str(DEFAULT_POLICY).expect("canonical seed JSON");
-        for (scope, key, expected_error) in [
-            ("artist", "ranked_states", "Artist name-color ranking"),
-            ("album", "ranked_name_states", "Album name-color ranking"),
-            ("album", "status_dots", "Album status-dot order"),
+        for (scope, key) in [
+            ("artist", "ranked_states"),
+            ("album", "ranked_name_states"),
+            ("album", "status_dots"),
         ] {
             let mut changed = canonical.clone();
             changed[scope][key]
                 .as_array_mut()
-                .expect("approved ranked array")
+                .expect("functional rule array")
                 .swap(0, 1);
-            let error = validate_policy(&changed.to_string())
-                .expect_err("reordered saved policy must fail");
-            assert!(error.contains(expected_error), "{error}");
+            validate_policy(&changed.to_string())
+                .expect("presentation order must not be constrained by Media State");
         }
 
-        // Descriptive labels and hex palette choices are not the rank order.
-        let mut customized = canonical;
+        let mut customized = canonical.clone();
         customized["colors"]["red"] = serde_json::json!("#ab1234");
         customized["artist"]["ranked_states"][1]["label"] =
             serde_json::json!("Existing local description");
         validate_policy(&customized.to_string())
-            .expect("owner-approved rank with custom palette and label must remain valid");
+            .expect("custom palette and label must remain valid");
+
+        let mut missing_condition = canonical;
+        missing_condition["artist"]["ranked_states"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(
+            validate_policy(&missing_condition.to_string())
+                .expect_err("functional condition removal must fail")
+                .contains("functional condition inventory")
+        );
     }
 
     #[test]
     fn auxiliary_blue_dot_metadata_survives_policy_serialization() {
         let policy = parse_policy(DEFAULT_POLICY).expect("canonical seed policy");
-        assert!(policy.album.status_dots.last().expect("animated blue dot").auxiliary);
+        assert!(
+            policy
+                .album
+                .status_dots
+                .last()
+                .expect("animated blue dot")
+                .auxiliary
+        );
         let json = serde_json::to_string(&policy).expect("serializable policy");
         assert!(json.contains("\"auxiliary\":true"));
     }
@@ -765,8 +751,14 @@ mod tests {
     #[test]
     fn red_album_definition_distinguishes_incomplete_error_from_missing_art() {
         assert_eq!(policy().album.red_definition, "Incomplete / Error");
-        assert_eq!(classify_artist(&["missing_artist_art"]).label, "Missing Artist or Album Art");
-        assert_eq!(classify_album(&["incomplete_tracks"]).label, "Incomplete / Error");
+        assert_eq!(
+            classify_artist(&["missing_artist_art"]).label,
+            "Missing Artist or Album Art"
+        );
+        assert_eq!(
+            classify_album(&["incomplete_tracks"]).label,
+            "Incomplete / Error"
+        );
         assert_eq!(classify_album(&["incomplete_tracks"]).color_name, "red");
         assert_eq!(classify_album(&["missing_art"]).color_name, "yellow");
     }

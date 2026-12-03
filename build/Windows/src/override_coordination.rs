@@ -729,9 +729,11 @@ pub fn effective_track_write_states(
         .busy_timeout(Duration::from_secs(10))
         .map_err(|error| format!("Unable to configure COMP track coordination state: {error}"))?;
     ensure_sqlite_schema(&connection)?;
-    let mut swaps = connection.prepare("SELECT event_id FROM comp_track_report_swap_state WHERE active=1")
+    let mut swaps = connection
+        .prepare("SELECT event_id FROM comp_track_report_swap_state WHERE active=1")
         .map_err(|error| error.to_string())?;
-    let swaps = swaps.query_map([], |row| row.get::<_, String>(0))
+    let swaps = swaps
+        .query_map([], |row| row.get::<_, String>(0))
         .map_err(|error| error.to_string())?
         .collect::<Result<std::collections::HashSet<_>, _>>()
         .map_err(|error| error.to_string())?;
@@ -991,7 +993,9 @@ pub async fn synchronize_tracks(
             params![event.track_identity,event.album_identity,event.album_key,event.relative_track_path,
                 event.writer,event.operation,event.event_id,event.artwork_sha256,event.source_completed_ms,event.revision,event.completed_at],
         ).map_err(|error| format!("Unable to acknowledge COMP track coordination row: {error}"))?;
-        let active = row.try_get::<bool, _>(11).map_err(|error| error.to_string())?;
+        let active = row
+            .try_get::<bool, _>(11)
+            .map_err(|error| error.to_string())?;
         transaction.execute(
             "INSERT INTO comp_track_report_swap_state(event_id,revision,active) VALUES(?,?,?) \
              ON CONFLICT(event_id) DO UPDATE SET revision=excluded.revision, active=excluded.active \
@@ -1044,10 +1048,26 @@ pub async fn recorded_comp_repair_album(
     })
 }
 
-pub async fn save_comp_report_swaps(pool: &PgPool, changes: &[(String, i64)]) -> Result<(), String> {
-    let event_ids = changes.iter().map(|(event_id, _)| event_id.clone()).collect::<Vec<_>>();
+pub async fn save_comp_report_swaps(
+    pool: &PgPool,
+    changes: &[(String, i64)],
+) -> Result<(), String> {
+    let event_ids = changes
+        .iter()
+        .map(|(event_id, _)| event_id.clone())
+        .collect::<Vec<_>>();
     let mut transaction = pool.begin().await.map_err(|error| error.to_string())?;
-    let evidence = sqlx::query_as::<_, (String, String, String, String, Option<String>, Option<String>)>(
+    let evidence = sqlx::query_as::<
+        _,
+        (
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+        ),
+    >(
         "SELECT coord.event_id,coord.writer,coord.relative_track_path,coord.artwork_sha256, \
                 tracks.path,art.artwork_sha256 \
          FROM comp_track_write_coordination coord \
@@ -1055,28 +1075,55 @@ pub async fn save_comp_report_swaps(pool: &PgPool, changes: &[(String, i64)]) ->
          LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
              AND art.outcome IN ('embedded-replaced','embedded-existing') \
          WHERE coord.event_id=ANY($1)",
-    ).bind(&event_ids).fetch_all(&mut *transaction).await.map_err(|error| error.to_string())?;
+    )
+    .bind(&event_ids)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|error| error.to_string())?;
     for event_id in &event_ids {
-        let mut matches = evidence.iter().filter(|(id, writer, relative, _, path, _)| {
-            id == event_id && (writer == "windows" || path.as_ref().is_some_and(|path| {
-                normalize_relative_path(path).strip_suffix(relative).is_some_and(|root| root.ends_with('/'))
-            }))
-        });
-        if !matches.next().is_some_and(|(_, writer, _, digest, _, recorded)| {
-            writer == "windows" || recorded.as_ref().is_some_and(|value| value.eq_ignore_ascii_case(digest))
-        }) || matches.next().is_some() {
-            return Err("COMP completion changed. Reopen the report and try the swap again.".into());
+        let mut matches = evidence
+            .iter()
+            .filter(|(id, writer, relative, _, path, _)| {
+                id == event_id
+                    && (writer == "windows"
+                        || path.as_ref().is_some_and(|path| {
+                            normalize_relative_path(path)
+                                .strip_suffix(relative)
+                                .is_some_and(|root| root.ends_with('/'))
+                        }))
+            });
+        if !matches
+            .next()
+            .is_some_and(|(_, writer, _, digest, _, recorded)| {
+                writer == "windows"
+                    || recorded
+                        .as_ref()
+                        .is_some_and(|value| value.eq_ignore_ascii_case(digest))
+            })
+            || matches.next().is_some()
+        {
+            return Err(
+                "COMP completion changed. Reopen the report and try the swap again.".into(),
+            );
         }
     }
-    let changes = changes.iter().map(|(event_id, revision)| serde_json::json!({
-        "event_id": event_id, "revision": revision,
-    })).collect::<Vec<_>>();
+    let changes = changes
+        .iter()
+        .map(|(event_id, revision)| {
+            serde_json::json!({
+                "event_id": event_id, "revision": revision,
+            })
+        })
+        .collect::<Vec<_>>();
     sqlx::query("SELECT 1 FROM flip_comp_report_track_swaps($1)")
         .bind(sqlx::types::Json(changes))
         .execute(&mut *transaction)
         .await
         .map_err(|error| format!("Unable to save shared COMP status: {error}"))?;
-    transaction.commit().await.map_err(|error| error.to_string())
+    transaction
+        .commit()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 pub fn local_writer(database_path: &Path, album_key: &str) -> Result<Option<String>, String> {

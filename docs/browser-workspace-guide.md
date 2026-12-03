@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, and `AUDIO-INTEGRITY-001..006`; [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
+> **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, and `AUDIO-INTEGRITY-001..006`; [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
 
 This is the user guide for the Python/browser implementation. WebGUI handles
 providers, image processing, library files, and artwork-only media writes; PostgreSQL stores
@@ -57,11 +57,13 @@ Sections** is one workspace-wide state.
 
 - **Library & Files** owns library, cache, log, credential, Artist Art, and
   optional Scan Folder paths. A blank Scan Folder uses Music Library.
-- **Artwork & Embedding** shows the fixed filename stems and supported formats,
-  preservation rules, embedded size, and optional sample output.
-- **Enhancement** owns palette, presets, fitment, resolution ranges, and bounded
-  conventional enlargement. WebGUI-only presentation choices are saved under
-  `webgui_ui` in Config v5.
+- **Media Classification** appears above Artwork and owns configurable status
+  colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
+  dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
+  live Album Status Key.
+- **Artwork & Embedding** shows fixed filename stems and formats, preservation,
+  embedded size, optional sample output, Enhancement Defaults/presets,
+  fitment, Resolution Range, and bounded enlargement.
 - **Artwork Sources** owns provider order and source-policy controls.
 - **Connections** edits and tests the supported credential files. Saved secrets
   are masked, separate from Config v5, and blank secret fields retain their
@@ -70,9 +72,9 @@ Sections** is one workspace-wide state.
   and [Artist COMP report policy](comp-report-policy.md) above Optional
   AISPLINED Provider; validation and save update their revisioned PostgreSQL
   authorities without rebuilding WebGUI.
-- **Backup & Recovery** owns settings export/restore and deliberate catalog
-  maintenance. Both the Safe Settings JSON and Shared Settings Contract exports
-  include the active media-state and COMP report policies.
+- **Backup & Recovery** exposes portable `.SPL` IMPORT/EXPORT for compatible
+  Config v5 user preferences and retains the existing recovery export/restore
+  controls separately.
 - **Processing & Logs** owns mode, history, diagnostic level, and retention.
 
 Container deployments normally supply PostgreSQL credentials through the
@@ -103,13 +105,19 @@ known MusicBrainz Artist ID to its Artist page. Similar Artists remain
 left-aligned, use readable portrait sizes, and show whether each Artist is
 indexed locally.
 
-Album status dots and frames follow the same meanings as Windows. PostgreSQL cover and embedded-track counts drive the current state, and a completed embedding job refreshes the visible cards without requiring the artist to be reselected. A grey **EMBED Batch** button means the album is already staged; it remains clickable and the queue prevents a duplicate job.
+Album status dots and frames follow the same functional meanings and current
+Config v5 Media Classification Settings as Windows. PostgreSQL cover and
+embedded-track evidence drives the state; colors never do. A completed
+embedding job refreshes visible cards without requiring reselection. A grey
+**EMBED Batch** button means the Album is already staged; it remains clickable
+and the queue prevents a duplicate job.
 
-When the Windows application completed the most recent verified artwork write
-for an Album, WebGUI renders only that Album thumbnail in grayscale with a red
-frame, uses the configurable **OVERRIDE** banner, and shows **Windows override**
-in Selected Artwork. The status dots, text, status calculations, candidates and
-previews remain unchanged.
+When sharing is enabled and Windows completed the most recent verified artwork
+write for an Album, WebGUI renders only that Album through the configured
+OVERRIDE presentation and shows **Windows override** in Selected Artwork. The
+status dots, text, status calculations, candidates, and previews remain
+unchanged. Sharing alone does not create an override; sharing OFF hides its
+presentation without changing the coordination row.
 The independent red **Overridden** count reports these cards. A later successful
 WebGUI WRITE or EMBED returns the WebGUI card to its normal presentation and
 transfers the same indicator to Windows. Preview, selection, refresh, restart,
@@ -126,9 +134,9 @@ PostgreSQL keeps queue order, progress, and state. The persistent cache keeps se
 
 An interactive scan that is waiting for an artwork decision keeps configuration and library paths stable, but it does not reserve the media-write lock. The shared **WRITE Cover / WRITE Artist Art / EMBED Comp** control and the separate **EMBED Batch** staging control therefore remain responsive. Actual file writes are still serialized, and queued execution retains its existing order.
 
-An album without a MusicBrainz Album ID uses the COMP workflow. Its Artist Overview and Fallback album cards display the indexed folder `cover.*` when one exists, just like an album identity card. That display cover is never substituted for an individual COMP track's embedded artwork and is not an artwork candidate for that track. Artist selection reads only the indexed COMP card summary; it does not rescan fallback albums or build a full report. The Artist Overview retains that card inventory while you inspect other Albums. **COMP Report** deliberately loads the focused Artist's matching tracks from every COMP album in that Artist's indexed list, then validates recorded thumbnails without allowing stale requests to replace a newer Artist/report selection. Opening an Album from the separate **Fallback** library tab shows every indexed track in that one compilation. Track inventory is the only operational difference: both views use the same MusicBrainz search and percentage results, existing-album matches, candidate review, enhancements, upscale, repair, and one-track embedding workflow. Green means recorded artwork has a valid thumbnail; purple means a successfully read recorded thumbnail needs repair; blue needs an artwork decision. A temporary validation failure stays separate and is retried when the report is reopened rather than being mislabeled purple.
+An album without a MusicBrainz Album ID uses the COMP workflow. Its Artist Overview and Fallback album cards display the indexed folder `cover.*` when one exists, just like an album identity card. That display cover is never substituted for an individual COMP track's embedded artwork and is not an artwork candidate for that track. Artist selection reads only the indexed COMP card summary; it does not rescan fallback albums or build a full report. The Artist Overview retains that card inventory while you inspect other Albums. **COMP Report** deliberately loads the focused Artist's matching tracks from every COMP album in that Artist's indexed list, then validates recorded thumbnails without allowing stale requests to replace a newer Artist/report selection. Opening an Album from the separate **Fallback** library tab shows every indexed track in that one compilation. Track inventory is the only operational difference: both views use the same MusicBrainz search and percentage results, existing-album matches, candidate review, enhancements, upscale, repair, and one-track embedding workflow. Functional COMP states distinguish recorded valid artwork, repair, pending artwork, and errors; the current Settings supply their colors and ranks. A temporary validation failure stays separate and is retried when the report is reopened rather than being mislabeled as a repair condition.
 
-Selecting a report track loads its current embedded image into **Selected Artwork**. The COMP action row is **Upscale Preview**, **EMBED Comp**, and the disabled album-only **EMBED Batch** control. Current artwork can be enhanced, optionally upscaled, and written with **EMBED Comp** without opening MusicBrainz results. For COMP, Upscale Preview first applies the Windows Ideal policy to the full-resolution working image, reports the actual applied percentage rather than the configured ceiling, then prepares and displays the separate `output.embedded_thumbnail_size` square in memory with cyan **Embedded Thumb Ready** confirmation. No audio is changed by that preview. **EMBED Comp** writes that exact prepared JPEG to only the selected track and reopens it to verify the bytes and dimensions. **LAUNCH COMP** is the optional replacement-artwork route: each track first validates the tagged Artist ID, then the Recording ID and its Artist relationship. Exact Recording releases lead, related-Work recordings are restricted to that validated Artist, and lower-confidence title recovery is constrained by Artist ID. After an explicit release selection, candidate artwork is presented as compact cards with source, original dimensions, and quality/range status. Provider diagnostics remain in a separate expandable area. Advanced IDs edits Recording and Artist IDs only; the selected Release ID is session-scoped and is never assigned to the COMP Fallback Album. An unrelated or stale queued decision cannot replace the selected report track's thumb or retarget its actions. If artwork is written while authoritative IDs remain unresolved, the verified write is reported but no completion ledger is created and the track remains blue. Completion refreshes the same COMP Report. **CLOSE REPORT** returns to Artist Overview, and **REPAIR COMP** preserves original embedded images in the cache. Read mode disables COMP launch and write actions.
+Selecting a report track loads its current embedded image into **Selected Artwork**. The COMP action row is **Upscale Preview**, **EMBED Comp**, and the disabled album-only **EMBED Batch** control. Current artwork can be enhanced, optionally upscaled, and written with **EMBED Comp** without opening MusicBrainz results. For COMP, Upscale Preview first applies the Windows Ideal policy to the full-resolution working image, reports the actual applied percentage rather than the configured ceiling, then prepares and displays the separate `output.embedded_thumbnail_size` square in memory with cyan **Embedded Thumb Ready** confirmation. No audio is changed by that preview. **EMBED Comp** writes that exact prepared JPEG to only the selected track and reopens it to verify the bytes and dimensions. **LAUNCH COMP** is the optional replacement-artwork route: each track first validates the tagged Artist ID, then the Recording ID and its Artist relationship. Exact Recording releases lead, related-Work recordings are restricted to that validated Artist, and lower-confidence title recovery is constrained by Artist ID. After an explicit release selection, candidate artwork is presented as compact cards with source, original dimensions, and quality/range status. Provider diagnostics remain in a separate expandable area. Advanced IDs edits Recording and Artist IDs only; the selected Release ID is session-scoped and is never assigned to the COMP Fallback Album. An unrelated or stale queued decision cannot replace the selected report track's thumb or retarget its actions. If artwork is written while authoritative IDs remain unresolved, the verified write is reported but no completion ledger is created and the track remains in the applicable pending functional state. Completion refreshes the same COMP Report. **CLOSE REPORT** returns to Artist Overview, and **REPAIR COMP** preserves original embedded images in the cache. Read mode disables COMP launch and write actions.
 
 A verified COMP-track write publishes track-scoped writer authority. On the
 opposing client, only that track row and thumbnail become grayscale; the track
@@ -203,7 +211,16 @@ is unchanged.
 
 Back up PostgreSQL using a consistent database dump, plus the config, credential, cache/staged-artwork, and any external artist-art volumes. Track changes require a music-library backup for full recovery. Do not treat a SQLite snapshot or the image cache as a PostgreSQL backup.
 
-**Settings → Backup & Recovery** can download or restore a secret-free current-settings JSON and download the shared settings presentation contract. Catalog Maintenance is grouped directly below Restore so full refresh and one-time SQLite import remain deliberate recovery-adjacent actions. Safe JSON includes the WebGUI palette and enhancement presets but excludes provider secrets and PostgreSQL contents. Sample cover writing is disabled by default and requires an explicit persistent directory when enabled. These files help compare deployments and prevent UI/default drift; neither replaces PostgreSQL, credential, cache, Artist Art, or music-library backups. **Processing & Logs** shows a bounded view of PostgreSQL WebGUI audit events; it never returns credential values.
+**Settings → Backup & Recovery** provides versioned non-JSON `.SPL` IMPORT
+SETTINGS and EXPORT SETTINGS for compatible Config v5 preferences. The
+existing secret-free Safe JSON recovery path remains separate. Both exclude
+provider secrets and PostgreSQL contents; portable `.SPL` additionally
+excludes all client-specific connection and path settings. Catalog Maintenance
+remains grouped below recovery so full refresh and one-time SQLite import are
+deliberate recovery-adjacent actions. None of these files replaces PostgreSQL,
+credential, cache, Artist Art, or music-library backups. **Processing & Logs**
+shows a bounded view of PostgreSQL WebGUI audit events; it never returns
+credential values.
 
 Run one WebGUI application process per catalog. Loopback operation may omit an access token; network binding requires one. Use HTTPS through a reverse proxy for remote access. The service rejects cross-origin writes and requires a session request token for mutations.
 

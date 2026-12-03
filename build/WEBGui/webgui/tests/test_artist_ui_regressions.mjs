@@ -9,6 +9,7 @@ const indexSource = readFileSync(new URL("../static/index.html", import.meta.url
 const cssSource = readFileSync(new URL("../static/app.css", import.meta.url), "utf8");
 const mediaPolicy = JSON.parse(readFileSync(new URL("../../../../schema/media-state-classification.json", import.meta.url), "utf8"));
 const compPolicy = JSON.parse(readFileSync(new URL("../../../../schema/comp-report-policy.json", import.meta.url), "utf8"));
+const mediaClassificationContract = JSON.parse(readFileSync(new URL("../../../../schema/media-classification-settings.json", import.meta.url), "utf8"));
 
 test("safe settings and shared contract exports include the media-state policy", () => {
   const backupSettings = between(
@@ -321,6 +322,11 @@ function load(source, values) {
   const state = values.state || {};
   state.mediaStatePolicy ??= mediaPolicy;
   state.compReportPolicy ??= compPolicy;
+  state.server ??= {};
+  state.server.media_classification ??= JSON.parse(JSON.stringify(mediaClassificationContract.defaults));
+  // Existing override-focused regressions opt into sharing. Dedicated tests
+  // below exercise the required sharing-off presentation behavior.
+  state.server.media_classification.sharing_enabled = values.classificationSharing ?? true;
   state.verifiedCompTracks ??= new Map();
   const context = vm.createContext({state});
   vm.runInContext(
@@ -569,13 +575,29 @@ test("opposing Album overrides use their own dark-grey filter and never inflate 
     ...album, missing_artist_art: true, list_status_key: "incomplete",
   }), "incomplete");
   assert.equal(context.mediaStatusColor("override"), "#6b737b");
-  assert.match(appSource, /applyStatusPalette\(button, overridden \? "override" : album\.list_status_key \|\| albumCardState\(album, state\.artist\)\.stateKey\)/);
+  assert.match(appSource, /applyStatusPalette\(button, overridden \? "overridden" : album\.list_status_key \|\| albumCardState\(album, state\.artist\)\.stateKey, "album"\)/);
   assert.match(appSource, /item\.has_albums_remaining === true/);
   assert.match(appSource, /classifyMediaState\("artist", evidence\)\.ui_status_key/);
   assert.match(appSource, /artist\.missing_artist_art = missing/);
   assert.match(cssSource, /\.fallback-library-track\.opposing-track-override\{filter:grayscale/);
   assert.match(cssSource, /\.fallback-track\.opposing-track-override\{border-color:var\(--media-state-dark-grey/);
   assert.doesNotMatch(appSource, /counts\.set\("bypassed", \(counts\.get\("bypassed"\) \|\| 0\) \+ overrideCount\)/);
+});
+
+test("sharing OFF hides OVERRIDE presentation without changing coordination evidence", () => {
+  const album = {id: "album-1", album_mbid: "release-1", status: "partial"};
+  const evidence = new Map([["album-1", {writer: "windows", event_id: "verified"}]]);
+  const state = {albumOverrides: evidence};
+  const context = load(mediaStatusFunctions, {
+    state,
+    classificationSharing: false,
+    albumOverride: item => evidence.get(item.id),
+  });
+  assert.equal(context.mediaStatusKey(album), "partial");
+  assert.equal(state.server.media_classification.enabled.album_name_override, true);
+  assert.equal(evidence.get("album-1").event_id, "verified");
+  state.server.media_classification.sharing_enabled = true;
+  assert.equal(context.mediaStatusKey(album), "overridden");
 });
 
 test("Artist State exposes six filters plus an Unprocessed heading and Album total", () => {
@@ -594,18 +616,18 @@ test("Artist State exposes six filters plus an Unprocessed heading and Album tot
   assert.equal(context.mediaStatusColor("unprocessed"), "");
   assert.equal(context.mediaStatusColor("incomplete"), "#ff5268");
   assert.equal(context.classifyMediaState("artist", ["missing_artist_art", "embedding_issues"]).ui_status_key, "bypassed");
-  assert.equal(context.classifyMediaState("artist", ["embedding_issues", "albums_remaining"]).ui_status_key, "incomplete");
-  assert.equal(context.classifyMediaState("artist", ["albums_remaining", "opposing_override"]).ui_status_key, "incomplete");
-  assert.deepEqual(mediaPolicy.artist.forbidden_name_colors, ["white", "dark_grey", "orange", "gold", "blue"]);
+  assert.equal(context.classifyMediaState("artist", ["embedding_issues", "albums_remaining"]).ui_status_key, "partial");
+  assert.equal(context.classifyMediaState("artist", ["albums_remaining", "opposing_override"]).ui_status_key, "");
+  assert.equal(mediaClassificationContract.defaults.ranks.artist_default, 1);
   assert.equal(context.classifyMediaState("artist", []).ui_status_key, "");
   assert.equal(context.classifyMediaState("album", []).ui_status_key, "");
 });
 
-test("Artist Red requires remaining Albums and outranks lazy missing Art Yellow", () => {
+test("configurable Artist rank applies before legacy color expectations", () => {
   const context = load(mediaStatusFunctions, {state: {}, albumOverride: () => null});
   assert.equal(context.mediaStatusKey({
     status: "incomplete", missing_artist_art: true, has_albums_remaining: true,
-  }), "incomplete");
+  }), "bypassed");
   assert.equal(context.mediaStatusKey({
     status: "incomplete", missing_artist_art: true, has_albums_remaining: false,
   }), "bypassed");
@@ -634,7 +656,7 @@ test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", (
   );
 });
 
-test("Album Status Key puts Dark Grey and Blue first in their own columns", () => {
+test("Album Status Key uses the Rev. 3 four-column order and live configured rows", () => {
   const keySource = between(appSource, "function renderAlbumStatusKey", "function updateBiographyToggle");
   const node = (tag, className, text) => ({
     tag, className, text, style: {}, children: [],
@@ -644,22 +666,24 @@ test("Album Status Key puts Dark Grey and Blue first in their own columns", () =
   const context = load(keySource, {
     state: {compGroups: [], graphicalEnhancement: {banner_styles: {}}},
     $: () => host, node, clear: item => { item.children = []; },
+    albumDisplayBannerKind: () => "artist",
     albumCardState: () => ({
-      dots: [[mediaPolicy.colors.dark_grey], [mediaPolicy.colors.blue]],
-      frameRule: {condition: "pending_artwork"},
+      dots: [["#21D8FF", "No cover", "", false, "dot_default"]],
+      frameRule: {condition: "frame_default"},
     }),
   });
   context.renderAlbumStatusKey([{}], {});
-  const [dots, frames, , tracks] = host.children[1].children;
+  const [dots, frames, banners, tracks] = host.children[1].children;
   const labels = column => column.children.slice(1)
     .filter(entry => entry.className === "album-key-entry")
     .map(entry => entry.children[0].children[0].children.map(part => part.text).join(" "));
-  assert.deepEqual(labels(dots), ["● Dark Grey", "● Red", "● Yellow", "● Purple", "● Orange", "● Green"]);
-  assert.deepEqual(labels(frames), ["Blue", "Orange / Purple", "Green / Purple", "Green", "Yellow", "Dark Grey"]);
-  assert.equal(frames.children[1].children[1].text, "Pending Artwork");
+  assert.deepEqual(labels(dots), ["● Default / No cover", "● Override / ● Override", "● In Process / Thumbnail / ● In Process / Thumbnail", "● COMP Embedding / ● COMP Embedding", "● Mismatched", "● Cover present", "● Animated WebP", "● Error", "● Complete WebP / ● Complete WebP", "● Complete"]);
+  assert.deepEqual(labels(frames), ["Default", "In Process / Thumbnail / In Process / Thumbnail", "COMP Embedding / COMP Embedding", "Mismatched", "Cover present / Cover present", "Error", "Complete", "Override / Override"]);
+  assert.equal(frames.children[1].children[1].text, "Default");
   assert.equal(frames.children[1].children[0].children[1].text, "1");
   assert.equal(dots.children[1].children[0].children[1].text, "1");
-  assert.equal(labels(tracks).at(-1), "● Animated");
+  assert.equal(banners.children[0].text, "Banners");
+  assert.deepEqual(labels(tracks), ["Default", "Cover present", "Mismatched", "Complete", "Incomplete / Error", "Override"]);
 });
 const albumBannerFunctions = between(
   appSource,
@@ -3514,8 +3538,8 @@ test("Artist Albums row reports shown, Completed, and in Process with status col
   assert.deepEqual(children.map(item => item.text), [
     "3 shown", "/", "1 Completed", "/", "1 in Process", "/", "1 Overridden",
   ]);
-  assert.equal(styles["--album-complete-color"], "theme-complete");
-  assert.equal(styles["--album-process-color"], "theme-process");
+  assert.equal(styles["--album-complete-color"], "#32DDA0");
+  assert.equal(styles["--album-process-color"], "#EFA54E");
   assert.equal(host["aria-label"], "3 Albums shown, 1 Completed, 1 in Process, 1 overridden by Windows");
 });
 
@@ -3563,11 +3587,12 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     assert.equal(unknown.validating, false, `${type.name} is processed, not actively validating`);
     assert.equal(unknown.checkEmbedded, false, `${type.name} is not falsely purple`);
     assert.equal(unknown.dots.some(([color]) => color === "#7c4dff"), false);
-    assert.equal(unknown.frame, "#3478ff", `${type.name} uses the pending artwork frame`);
+    assert.equal(unknown.frame, "#EFA54E", `${type.name} uses the configured Cover Present frame`);
+    assert.equal(unknown.mixedFrame, "#EFA54E-#3478FF");
 
     const checking = context.albumCardState({...base, embedded_validation: "checking"}, artist);
     assert.equal(checking.validating, true, `${type.name} separately reports active validation`);
-    assert.equal(checking.frame, "#3478ff");
+    assert.equal(checking.frame, "#EFA54E");
 
     const retry = context.albumCardState({...base, embedded_validation: "retry"}, artist);
     assert.equal(retry.embeddedRetry, true, `${type.name} exposes retry`);
@@ -3581,11 +3606,12 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
 
     const complete = context.albumCardState({...base, embedded: 2, embedded_validation: "verified"}, artist);
     assert.equal(complete.fullyComplete, true, `${type.name} verified complete is green`);
-    assert.equal(complete.dots.some(([color]) => color === "#32dda0"), true);
+    assert.equal(complete.dots.some(([color]) => color === "#32DDA0"), true);
 
     const staleUnprocessed = context.albumCardState({...base, status: "unprocessed", embedded: 2, embedded_validation: "verified"}, artist);
     assert.equal(staleUnprocessed.fullyComplete, true, `${type.name} verified material outranks stale unprocessed status`);
-    assert.equal(staleUnprocessed.stateKey, "albumsComplete");
+    assert.equal(staleUnprocessed.stateKey, "processed",
+      `${type.name} uses the configured Cover Present rank before Complete`);
   }
 
   state.compGroups = [{id: "comp-verified", tracks: [{status: "green", completed: true}, {status: "green", completed: true}]}];
@@ -3603,8 +3629,9 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     tracks: 2, embedded: 0, embedded_validation: "unknown",
   }, artist);
   assert.equal(webpOnly.missingArt, true, "animated WebP does not count as a static cover");
-  assert.equal(webpOnly.dots.some(([color]) => color === "#f4cc4d"), true);
-  assert.equal(webpOnly.dots.some(([color]) => color === "#ff5268"), false,
+  assert.equal(webpOnly.dots.some(([color]) => color === "#21D8FF"), true);
+  assert.equal(webpOnly.dots.some(([color]) => color === "#3478FF"), true);
+  assert.equal(webpOnly.dots.some(([color]) => color === "#FF5268"), false,
     "missing static artwork must not create independent red/error evidence");
   assert.equal(webpOnly.fullyComplete, false);
 
@@ -3613,9 +3640,9 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     static_cover_found: true, cover: "cover.jpg",
     tracks: 2, embedded: 0, embedded_validation: "unknown",
   }, artist);
-  assert.equal(unprocessedWithStaticCover.stateKey, "",
-    "an existing static cover does not manufacture Processed status");
-  assert.equal(unprocessedWithStaticCover.dots.some(([color]) => color === "#efa54e"), false);
+  assert.equal(unprocessedWithStaticCover.stateKey, "processed",
+    "the configured Cover Present condition presents existing static artwork");
+  assert.equal(unprocessedWithStaticCover.dots.some(([color]) => color === "#EFA54E"), true);
 
   state.libraryMode = "albums"; state.editorMode = "album"; state.album = {id: "va-ost"};
   const vaOstAlbum = context.albumCardState({
@@ -3627,7 +3654,8 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     "hiding the V/A OST Artist profile does not suppress missing Artist-art evidence");
   assert.equal(vaOstAlbum.stateKey, "bypassed",
     "the selected V/A OST Album keeps the same Yellow classification as its file-list row");
-  assert.equal(vaOstAlbum.dots.some(([color]) => color === "#f4cc4d"), true);
+  assert.equal(vaOstAlbum.nameColor, "#F4CC4D");
+  assert.equal(vaOstAlbum.dots.some(([color]) => color === "#EFA54E"), true);
 
   const verifiedVaOst = context.albumCardState({
     id: "va-ost", album_mbid: "release-va", library_group: "various-artists",
@@ -3635,9 +3663,10 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     static_cover_found: true, cover: "cover.jpg", tracks: 12, embedded: 12,
     embedded_validation: "verified",
   }, null);
-  assert.equal(verifiedVaOst.stateKey, "albumsComplete");
-  assert.equal(verifiedVaOst.frame, "#32dda0");
-  assert.deepEqual(Array.from(verifiedVaOst.dots, ([color]) => color), ["#32dda0"]);
+  assert.equal(verifiedVaOst.stateKey, "processed",
+    "the configured Cover Present rank precedes Complete for the Album name");
+  assert.equal(verifiedVaOst.frame, "#32DDA0");
+  assert.deepEqual(Array.from(verifiedVaOst.dots, ([color]) => color), ["#32DDA0"]);
 });
 
 test("opposing Album override keeps independent card dots and suppresses stale cover evidence", () => {
@@ -3652,19 +3681,19 @@ test("opposing Album override keeps independent card dots and suppresses stale c
 
   const stale = context.albumCardState(album, artist);
   assert.equal(stale.stateKey, "overridden");
-  assert.equal(stale.frame, "#6b737b");
-  assert.deepEqual(dotColors(stale), ["#6b737b"]);
+  assert.equal(stale.frame, "#6B737B");
+  assert.deepEqual(dotColors(stale), ["#6B737B"]);
 
   const incomplete = context.albumCardState({...album, status: "timeout"}, artist);
   assert.equal(incomplete.stateKey, "overridden");
-  assert.deepEqual(dotColors(incomplete), ["#6b737b", "#ff5268"]);
+  assert.deepEqual(dotColors(incomplete), ["#6B737B", "#FF5268"]);
 
   const complete = context.albumCardState({
     ...album, status: "incomplete", static_cover_found: true, embedded: 2, embedded_validation: "verified",
   }, artist);
   assert.equal(complete.stateKey, "overridden");
-  assert.equal(complete.frame, "#6b737b");
-  assert.deepEqual(dotColors(complete), ["#6b737b", "#32dda0"]);
+  assert.equal(complete.frame, "#6B737B");
+  assert.deepEqual(dotColors(complete), ["#6B737B", "#32DDA0"]);
 });
 
 test("Artist COMP card frames follow pending and saved swaps only for completed albums", () => {
@@ -3690,11 +3719,11 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
     renderHero() {}, renderCandidates() {}, renderReview() {}, setStatus() {},
   });
   const card = () => context.albumCardState(album, state.artist);
-  const grey = "#6b737b";
+  const grey = "#6B737B";
   assert.equal(card().frame, grey);
   context.toggleCompReportSwap([swapped]);
-  assert.equal(card().frame, "#32dda0");
-  assert.deepEqual(Array.from(card().dots, ([color]) => color), ["#32dda0"]);
+  assert.equal(card().frame, "#32DDA0");
+  assert.deepEqual(Array.from(card().dots, ([color]) => color), ["#32DDA0"]);
   context.closeArtistCompReport();
   assert.equal(card().frame, grey, "closing discards an unsaved frame change");
 
@@ -3705,21 +3734,21 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   assert.equal(card().frame, grey, "an unswapped override still owns the frame");
   state.compGroups[0].tracks.pop();
   local.status = "blue";
-  assert.equal(card().frame, "#3478ff", "pending artwork blocks completion");
+  assert.equal(card().frame, "#21D8FF", "pending COMP evidence uses the configured default frame");
   local.status = "green";
   local.status = "purple";
-  assert.equal(card().frameRule.condition, "comp_embedding_issues");
+  assert.equal(card().frameRule.condition, "frame_comp_embedding");
   local.status = "green";
   context.saveCompReportSwap();
   context.closeArtistCompReport();
-  assert.equal(card().frame, "#32dda0", "the saved frame survives closing the report");
+  assert.equal(card().frame, "#32DDA0", "the saved frame survives closing the report");
 
   state.compReportSwap = null;
   context.applyCompTrackStatus(swapped, {...swapped});
   state.compGroups[0].tracks[0] = context.retainVerifiedCompTrack({...swapped, status: "checking", width: 0, height: 0, side: 0});
-  assert.equal(card().frame, "#32dda0", "indexed hydration can use the saved verification for the same event");
+  assert.equal(card().frame, "#32DDA0", "indexed hydration can use the saved verification for the same event");
   state.compGroups[0].tracks[0].status = "purple";
-  assert.equal(card().frameRule.condition, "comp_embedding_issues");
+  assert.equal(card().frameRule.condition, "frame_comp_embedding");
   state.compGroups[0].tracks[0] = swapped;
   state.compTrackOverrides.set(swapped.coordination_path, {...firstEvent, event_id: "new-write"});
   assert.equal(card().frame, grey, "the old swap does not apply to a newer write");
@@ -3805,14 +3834,14 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
 
   state.artist.albums[0].status = "incomplete";
   assert.equal(context.syncSelectedArtistStatus(), "incomplete",
-    "current incomplete/error evidence still outranks indexed Green");
+    "current incomplete/error evidence invalidates stale completion");
   state.artist.albums[0].status = "partial";
   assert.equal(context.syncSelectedArtistStatus(), "partial",
-    "current embedding evidence still outranks indexed Green");
+    "current embedded-thumbnail evidence selects the configured Purple condition");
   state.artist.albums[0].status = "processed";
   state.artist.portrait = "";
   assert.equal(context.syncSelectedArtistStatus(), "bypassed",
-    "current missing-art evidence still outranks indexed Green");
+    "current missing-art evidence selects the configured Yellow condition");
 });
 
 test("Artist overview lazily verifies unresolved regular Albums without touching COMP fallback", async () => {
@@ -4222,7 +4251,7 @@ test("only actual staged Albums receive transient presentation and opposing Dark
   assert.match(operationsSource, /jobState: job\.state/);
   assert.match(appSource, /--staged-indicator-a", mediaPolicyColor\("orange"\)/);
   assert.match(appSource, /--staged-indicator-b", mediaPolicyColor\("purple"\)/);
-  assert.match(appSource, /for \(const \[color, tip\] of cardState\.dots\)/);
+  assert.match(appSource, /for \(const \[color, tip, secondary, blinking\] of cardState\.dots\)/);
   assert.match(cssSource, /@keyframes staged-blink\{50%\{color:var\(--staged-indicator-b/);
   assert.doesNotMatch(cssSource, /@keyframes staged-blink\{[^}]*#ff4b36/);
 });

@@ -9,11 +9,10 @@ use slint::{
     Color, ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel,
 };
 use splined_core::application::{
-    AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState, ApplicationState, ArtistOverviewCacheEntry,
-    CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView, MusicBrainzResult,
-    PostgresCompCompletion, RunPhase,
-    ScanScope, SelectionResult, StatusFilter, musicbrainz_artist_album_preferred,
-    musicbrainz_match_section,
+    AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState, ApplicationState,
+    ArtistOverviewCacheEntry, CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView,
+    MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
+    musicbrainz_artist_album_preferred, musicbrainz_match_section,
 };
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
@@ -26,10 +25,10 @@ use splined_core::comp_report_policy::{
     PostgresPolicySnapshot as CompReportPostgresPolicySnapshot,
     activate_policy as activate_comp_report_policy,
     active_revision as active_comp_report_policy_revision,
-    fetch_postgres_policy as fetch_postgres_comp_report_policy,
-    policy as comp_report_policy, resolve_track_state, track_state_for_condition,
-    policy_path as comp_report_policy_path, save_policy as save_comp_report_policy,
-    save_postgres_policy as save_postgres_comp_report_policy,
+    fetch_postgres_policy as fetch_postgres_comp_report_policy, policy as comp_report_policy,
+    policy_path as comp_report_policy_path, resolve_track_state,
+    save_policy as save_comp_report_policy,
+    save_postgres_policy as save_postgres_comp_report_policy, track_state_for_condition,
     validate_policy as validate_comp_report_policy,
 };
 use splined_core::config::{
@@ -44,8 +43,8 @@ use splined_core::credential_store::{
 use splined_core::download::DownloadCache;
 use splined_core::embed_queue;
 use splined_core::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s, replace_embedded_front,
-    replace_embedded_front_with_trace,
+    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
+    replace_embedded_front, replace_embedded_front_with_trace,
 };
 use splined_core::final_artwork::{
     PreparedArtwork, PreparedArtworkInfo, UpscaleBackend, apply_selected_image_adjustments,
@@ -58,30 +57,29 @@ use splined_core::local_artwork::{
 };
 use splined_core::media_database::{
     MediaAlbumSnapshot, MediaIndexChanges, MediaSnapshot, MediaTrackSnapshot,
-    RuntimeArtworkMaterial, artist_projection_identity, backfill_windows_comp_track_coordination,
-    clear_album_bypass_from_runtime, database_path, detect_media_index_changes,
-    fallback_tracks_from_folder, load_artist_art_profile,
+    RuntimeArtworkMaterial, apply_compilation_thumbnail_repair, artist_projection_identity,
+    backfill_windows_comp_track_coordination, clear_album_bypass_from_runtime, database_path,
+    detect_media_index_changes, fallback_tracks_from_folder, load_artist_art_profile,
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
-    persist_opposing_album_artwork, record_album_outcome,
-    apply_compilation_thumbnail_repair, record_album_outcome_from_runtime, save_album_category_override, save_artist_art_identity,
-    upgrade_database_schema,
+    persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
+    save_album_category_override, save_artist_art_identity, upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
     PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
     activate_policy_revision as activate_media_state_policy_revision,
-    active_revision as active_media_state_policy_revision, album_card_frame, classify_album, classify_artist,
-    database_monitor_poll_seconds, database_monitor_presentation, fetch_postgres_policy,
-    named_color, policy as media_state_policy, policy_json as media_state_policy_json,
-    policy_generation as media_state_policy_generation, policy_path as media_state_policy_path,
+    active_revision as active_media_state_policy_revision, database_monitor_poll_seconds,
+    database_monitor_presentation, fetch_postgres_policy, named_color,
+    policy as media_state_policy, policy_generation as media_state_policy_generation,
+    policy_json as media_state_policy_json, policy_path as media_state_policy_path,
     postgres_authority_configured as media_state_postgres_configured,
-    save_policy as save_media_state_policy, save_postgres_policy, status_color as media_status_color,
-    validate_policy as validate_media_state_policy,
+    save_policy as save_media_state_policy, save_postgres_policy,
+    status_color as media_status_color, validate_policy as validate_media_state_policy,
 };
 use splined_core::musicbrainz::{ArtistLookup, ArtistSearchHit, MusicBrainzClient};
 use splined_core::override_coordination::{
     AlbumWriteState, TrackWriteState, connect_pool, coordination_database_url,
-    effective_track_write_states, effective_write_states_for_catalog, save_comp_report_swaps, synchronize,
-    synchronize_tracks,
+    effective_track_write_states, effective_write_states_for_catalog, save_comp_report_swaps,
+    synchronize, synchronize_tracks,
 };
 use splined_core::range::Range;
 use splined_core::safe_write::{
@@ -1154,6 +1152,7 @@ struct LibraryUiModel {
     rows: Vec<LibraryRow>,
     preview_size: u32,
     embed_locked_keys: HashSet<String>,
+    status_colors: HashMap<String, Color>,
 }
 
 impl Model for LibraryUiModel {
@@ -1180,7 +1179,19 @@ impl Model for LibraryUiModel {
             key: SharedString::from(row.key.clone()),
             primary: SharedString::from(row.primary.clone()),
             secondary: SharedString::from(row.secondary.clone()),
-            status_color: library_status_color(&row.status),
+            status_color: self
+                .status_colors
+                .get(&format!(
+                    "{}:{}",
+                    if row.kind == "artist" {
+                        "artist"
+                    } else {
+                        "album"
+                    },
+                    row.status
+                ))
+                .copied()
+                .unwrap_or_else(|| library_status_color(&row.status)),
             has_artwork: artwork.size().width > 0,
             artwork,
             status: SharedString::from(row.status.clone()),
@@ -1499,18 +1510,15 @@ fn publish_library_thumbnail_paths(
     verified_artists: Vec<String>,
     inventory_revision: u64,
 ) {
-    let changed = state
-        .lock()
-        .ok()
-        .is_some_and(|mut app| {
-            let mut changed = false;
-            if app.library.artist_inventory_revision == inventory_revision {
-                for artist in verified_artists {
-                    changed |= app.library.set_artist_art_presence(&artist, true);
-                }
+    let changed = state.lock().ok().is_some_and(|mut app| {
+        let mut changed = false;
+        if app.library.artist_inventory_revision == inventory_revision {
+            for artist in verified_artists {
+                changed |= app.library.set_artist_art_presence(&artist, true);
             }
-            apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids) || changed
-        });
+        }
+        apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids) || changed
+    });
     if !changed {
         return;
     }
@@ -1887,69 +1895,81 @@ fn refresh_navidrome_thumbnails(
     {
         ui.invoke_load_artist_top_songs();
     }
-    let Some((config, albums, local_artists, needs_refresh, lookup_override, indexed_artist_mbid, indexed_appearances, inventory_revision)) =
-        state.lock().ok().map(|mut app| {
-            let local_artists = app.library.artist_state_album_index_map().into_keys()
-                .map(|name| (artist_projection_identity(&name), name))
-                .collect::<HashMap<_, _>>();
-            let lookup_override = requested_artist
-                .as_ref()
-                .and_then(|artist| app.artist_lookup_overrides.get(artist).cloned());
-            let albums = app
-                .library
-                .albums
-                .iter()
-                .map(|album| ThumbnailAlbumTarget {
-                    album_key: album.snapshot.album_key.clone(),
-                    artist: album.snapshot.artist.clone(),
-                    artist_mbid: album.snapshot.artist_mbid.clone(),
-                    title: album.snapshot.title.clone(),
-                    path: album.snapshot.path.clone(),
-                    album_mbid: album.snapshot.album_mbid.clone(),
-                    release_year: album.snapshot.release_year.clone(),
-                    cover_path: album.snapshot.cover_path.clone(),
-                })
-                .collect::<Vec<_>>();
-            // A completed artist hydration is authoritative for this session even
-            // when Navidrome has no image for one of its albums. Missing artwork
-            // must not trigger the entire API sequence again on every click.
-            let needs_refresh = requested_artist
-                .as_ref()
-                .is_none_or(|requested| !app.artist_overview_cache.contains_key(requested));
-            if !full_refresh {
-                app.artist_overview_loading = needs_refresh;
-                app.artist_overview_hydrating = needs_refresh;
-                if needs_refresh && app.phase == RunPhase::Idle && !app.operation_busy {
-                    app.operation_status = COMPILATION_GATHERING_STATUS.to_string();
-                    app.operation_tone = "cyan".to_string();
-                } else if !needs_refresh && app.operation_status == COMPILATION_GATHERING_STATUS {
-                    app.operation_status = "Artist overview ready".to_string();
-                    app.operation_tone = "green".to_string();
-                }
+    let Some((
+        config,
+        albums,
+        local_artists,
+        needs_refresh,
+        lookup_override,
+        indexed_artist_mbid,
+        indexed_appearances,
+        inventory_revision,
+    )) = state.lock().ok().map(|mut app| {
+        let local_artists = app
+            .library
+            .artist_state_album_index_map()
+            .into_keys()
+            .map(|name| (artist_projection_identity(&name), name))
+            .collect::<HashMap<_, _>>();
+        let lookup_override = requested_artist
+            .as_ref()
+            .and_then(|artist| app.artist_lookup_overrides.get(artist).cloned());
+        let albums = app
+            .library
+            .albums
+            .iter()
+            .map(|album| ThumbnailAlbumTarget {
+                album_key: album.snapshot.album_key.clone(),
+                artist: album.snapshot.artist.clone(),
+                artist_mbid: album.snapshot.artist_mbid.clone(),
+                title: album.snapshot.title.clone(),
+                path: album.snapshot.path.clone(),
+                album_mbid: album.snapshot.album_mbid.clone(),
+                release_year: album.snapshot.release_year.clone(),
+                cover_path: album.snapshot.cover_path.clone(),
+            })
+            .collect::<Vec<_>>();
+        // A completed artist hydration is authoritative for this session even
+        // when Navidrome has no image for one of its albums. Missing artwork
+        // must not trigger the entire API sequence again on every click.
+        let needs_refresh = requested_artist
+            .as_ref()
+            .is_none_or(|requested| !app.artist_overview_cache.contains_key(requested));
+        if !full_refresh {
+            app.artist_overview_loading = needs_refresh;
+            app.artist_overview_hydrating = needs_refresh;
+            if needs_refresh && app.phase == RunPhase::Idle && !app.operation_busy {
+                app.operation_status = COMPILATION_GATHERING_STATUS.to_string();
+                app.operation_tone = "cyan".to_string();
+            } else if !needs_refresh && app.operation_status == COMPILATION_GATHERING_STATUS {
+                app.operation_status = "Artist overview ready".to_string();
+                app.operation_tone = "green".to_string();
             }
-            let indexed_artist_mbid = requested_artist
-                .as_ref()
-                .and_then(|artist| {
-                    app.library
-                        .artist_appearance_musicbrainz_ids
-                        .get(&artist.trim().to_ascii_lowercase())
-                })
-                .cloned()
-                .unwrap_or_default();
-            let indexed_appearances = focused_artist.as_deref()
-                .map(|artist| app.library.catalog_artist_appearances(artist))
-                .unwrap_or_default();
-            (
-                app.config.clone(),
-                albums,
-                local_artists,
-                needs_refresh,
-                lookup_override,
-                indexed_artist_mbid,
-                indexed_appearances,
-                app.library.artist_inventory_revision,
-            )
-        })
+        }
+        let indexed_artist_mbid = requested_artist
+            .as_ref()
+            .and_then(|artist| {
+                app.library
+                    .artist_appearance_musicbrainz_ids
+                    .get(&artist.trim().to_ascii_lowercase())
+            })
+            .cloned()
+            .unwrap_or_default();
+        let indexed_appearances = focused_artist
+            .as_deref()
+            .map(|artist| app.library.catalog_artist_appearances(artist))
+            .unwrap_or_default();
+        (
+            app.config.clone(),
+            albums,
+            local_artists,
+            needs_refresh,
+            lookup_override,
+            indexed_artist_mbid,
+            indexed_appearances,
+            app.library.artist_inventory_revision,
+        )
+    })
     else {
         if full_refresh {
             FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
@@ -2779,75 +2799,81 @@ fn refresh_visible_navidrome_thumbnails(
     if defer_thumbnail_requests_while_indexing(&requests) {
         return;
     }
-    let Some((config, artist_names, artist_targets, album_targets, hydration_request_keys, inventory_revision)) =
-        state.lock().ok().map(|mut app| {
-            let mut artist_names = BTreeSet::new();
-            let mut album_targets = Vec::new();
-            let mut hydration_request_keys = Vec::new();
-            for (key, kind) in requests {
-                let key = key.trim();
-                if key.is_empty() {
-                    continue;
-                }
-                if kind.eq_ignore_ascii_case("artist") {
-                    let normalized = key.to_ascii_lowercase();
-                    let request_key = format!("artist:{normalized}");
-                    if app.thumbnail_hydration_attempts.insert(request_key.clone()) {
-                        artist_names.insert(key.to_string());
-                        hydration_request_keys.push(request_key);
-                    }
-                    continue;
-                }
-                let normalized = key.to_ascii_lowercase();
-                let request_key = format!("album:{normalized}");
-                if !app.thumbnail_hydration_attempts.insert(request_key.clone()) {
-                    continue;
-                }
-                hydration_request_keys.push(request_key);
-                if let Some(album) = app
-                    .library
-                    .albums
-                    .iter()
-                    .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
-                {
-                    if app.library.view == LibraryView::Artists
-                        && app.library.focused_artist.as_ref().is_some_and(|artist| {
-                            album.snapshot.artist.trim().eq_ignore_ascii_case(artist)
-                        })
-                    {
-                        // The focused-artist hydrator supplies its complete card
-                        // strip and richer overview in one bounded request.
-                        continue;
-                    }
-                    album_targets.push(ThumbnailAlbumTarget {
-                        album_key: album.snapshot.album_key.clone(),
-                        artist: album.snapshot.artist.clone(),
-                        artist_mbid: album.snapshot.artist_mbid.clone(),
-                        title: album.snapshot.title.clone(),
-                        path: album.snapshot.path.clone(),
-                        album_mbid: album.snapshot.album_mbid.clone(),
-                        release_year: album.snapshot.release_year.clone(),
-                        cover_path: album.snapshot.cover_path.clone(),
-                    });
-                }
+    let Some((
+        config,
+        artist_names,
+        artist_targets,
+        album_targets,
+        hydration_request_keys,
+        inventory_revision,
+    )) = state.lock().ok().map(|mut app| {
+        let mut artist_names = BTreeSet::new();
+        let mut album_targets = Vec::new();
+        let mut hydration_request_keys = Vec::new();
+        for (key, kind) in requests {
+            let key = key.trim();
+            if key.is_empty() {
+                continue;
             }
-            let artist_targets = artist_names
+            if kind.eq_ignore_ascii_case("artist") {
+                let normalized = key.to_ascii_lowercase();
+                let request_key = format!("artist:{normalized}");
+                if app.thumbnail_hydration_attempts.insert(request_key.clone()) {
+                    artist_names.insert(key.to_string());
+                    hydration_request_keys.push(request_key);
+                }
+                continue;
+            }
+            let normalized = key.to_ascii_lowercase();
+            let request_key = format!("album:{normalized}");
+            if !app.thumbnail_hydration_attempts.insert(request_key.clone()) {
+                continue;
+            }
+            hydration_request_keys.push(request_key);
+            if let Some(album) = app
+                .library
+                .albums
                 .iter()
-                .filter_map(|artist| {
-                    focused_artist_art_target(&app, artist)
-                        .ok()
-                        .map(|target| (artist.clone(), target))
-                })
-                .collect::<Vec<_>>();
-            (
-                app.config.clone(),
-                artist_names,
-                artist_targets,
-                album_targets,
-                hydration_request_keys,
-                app.library.artist_inventory_revision,
-            )
-        })
+                .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
+            {
+                if app.library.view == LibraryView::Artists
+                    && app.library.focused_artist.as_ref().is_some_and(|artist| {
+                        album.snapshot.artist.trim().eq_ignore_ascii_case(artist)
+                    })
+                {
+                    // The focused-artist hydrator supplies its complete card
+                    // strip and richer overview in one bounded request.
+                    continue;
+                }
+                album_targets.push(ThumbnailAlbumTarget {
+                    album_key: album.snapshot.album_key.clone(),
+                    artist: album.snapshot.artist.clone(),
+                    artist_mbid: album.snapshot.artist_mbid.clone(),
+                    title: album.snapshot.title.clone(),
+                    path: album.snapshot.path.clone(),
+                    album_mbid: album.snapshot.album_mbid.clone(),
+                    release_year: album.snapshot.release_year.clone(),
+                    cover_path: album.snapshot.cover_path.clone(),
+                });
+            }
+        }
+        let artist_targets = artist_names
+            .iter()
+            .filter_map(|artist| {
+                focused_artist_art_target(&app, artist)
+                    .ok()
+                    .map(|target| (artist.clone(), target))
+            })
+            .collect::<Vec<_>>();
+        (
+            app.config.clone(),
+            artist_names,
+            artist_targets,
+            album_targets,
+            hydration_request_keys,
+            app.library.artist_inventory_revision,
+        )
+    })
     else {
         return;
     };
@@ -3469,16 +3495,16 @@ fn artist_banner_targets_for_albums<'a>(
         directory,
         true,
     )
-        .into_iter()
-        .map(|target| {
-            let stem = if target.managed {
-                format!("banner-{}", target.stem.trim_start_matches("artist-"))
-            } else {
-                "banner".to_string()
-            };
-            (target.directory, stem)
-        })
-        .collect()
+    .into_iter()
+    .map(|target| {
+        let stem = if target.managed {
+            format!("banner-{}", target.stem.trim_start_matches("artist-"))
+        } else {
+            "banner".to_string()
+        };
+        (target.directory, stem)
+    })
+    .collect()
 }
 
 fn local_artist_banner_for_albums(
@@ -3565,9 +3591,15 @@ fn saved_artist_package_for_albums(
             } else {
                 continue;
             };
-            if !path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| {
-                ["jpg", "jpeg", "png", "webp"].iter().any(|format| extension.eq_ignore_ascii_case(format))
-            }) {
+            if !path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    ["jpg", "jpeg", "png", "webp"]
+                        .iter()
+                        .any(|format| extension.eq_ignore_ascii_case(format))
+                })
+            {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
@@ -3581,8 +3613,14 @@ fn saved_artist_package_for_albums(
                 readable = false;
                 continue;
             }
-            let modified = entry.metadata().and_then(|metadata| metadata.modified()).unwrap_or(UNIX_EPOCH);
-            if result.as_ref().is_none_or(|(previous, _)| modified >= *previous) {
+            let modified = entry
+                .metadata()
+                .and_then(|metadata| metadata.modified())
+                .unwrap_or(UNIX_EPOCH);
+            if result
+                .as_ref()
+                .is_none_or(|(previous, _)| modified >= *previous)
+            {
                 *result = Some((modified, path));
             }
         }
@@ -3619,8 +3657,7 @@ fn local_artist_art_candidates<'a>(
     cache_dir: &Path,
 ) -> Vec<(String, String)> {
     let mut result = Vec::new();
-    for target in
-        artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir)
+    for target in artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir)
     {
         let banner_stem = if target.managed {
             format!("banner-{}", target.stem.trim_start_matches("artist-"))
@@ -4306,7 +4343,9 @@ fn apply_album_coordination_states(
             .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"));
         if album.opposing_override != opposing_override {
             album.opposing_override = opposing_override;
-            app.library.artist_classification_index.dirty_album_paths
+            app.library
+                .artist_classification_index
+                .dirty_album_paths
                 .insert(album.snapshot.path.to_lowercase());
         }
     }
@@ -4333,13 +4372,18 @@ fn normalized_track_coordination_path(root: &str, path: &str) -> Option<String> 
     };
     let root = normalize(root);
     let path = normalize(path);
-    (if root.is_empty() { Some(path.as_str()) } else { path.strip_prefix(&root)?.strip_prefix('/') })
-        .map(str::to_owned)
-        .filter(|relative| {
-            !relative.is_empty() && relative.split('/').all(|part| {
-                !part.is_empty() && !matches!(part, "." | "..")
-            })
-        })
+    (if root.is_empty() {
+        Some(path.as_str())
+    } else {
+        path.strip_prefix(&root)?.strip_prefix('/')
+    })
+    .map(str::to_owned)
+    .filter(|relative| {
+        !relative.is_empty()
+            && relative
+                .split('/')
+                .all(|part| !part.is_empty() && !matches!(part, "." | ".."))
+    })
 }
 
 struct CoordinatedCatalogAlbum {
@@ -4367,10 +4411,27 @@ async fn read_coordinated_catalog_albums(
              WHERE right('/' || lower(replace(albums.path,chr(92),'/')), \
                          length(local.relative)+1) = '/' || local.relative \
          )",
-    ).bind(keys).bind(relative_paths).fetch_all(pool).await.map_err(|error| error.to_string())?;
-    Ok(rows.into_iter().map(|(key, path, track_count, embedded_tracks, validation, writer)| {
-        CoordinatedCatalogAlbum { key, path, track_count, embedded_tracks, validation, writer }
-    }).collect())
+    )
+    .bind(keys)
+    .bind(relative_paths)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(key, path, track_count, embedded_tracks, validation, writer)| {
+                CoordinatedCatalogAlbum {
+                    key,
+                    path,
+                    track_count,
+                    embedded_tracks,
+                    validation,
+                    writer,
+                }
+            },
+        )
+        .collect())
 }
 
 fn coordinated_catalog_album<'a>(
@@ -4381,15 +4442,16 @@ fn coordinated_catalog_album<'a>(
     if let Some(relative) = relative {
         let suffix = format!("/{relative}");
         let mut matches = albums.iter().filter(|album| {
-            normalized_track_coordination_path("", &album.path).is_some_and(|path| {
-                path == relative || path.ends_with(&suffix)
-            })
+            normalized_track_coordination_path("", &album.path)
+                .is_some_and(|path| path == relative || path.ends_with(&suffix))
         });
         if let Some(album) = matches.next() {
             return matches.next().is_none().then_some(album);
         }
     }
-    let mut matches = albums.iter().filter(|album| album.key.eq_ignore_ascii_case(local_key));
+    let mut matches = albums
+        .iter()
+        .filter(|album| album.key.eq_ignore_ascii_case(local_key));
     let album = matches.next()?;
     matches.next().is_none().then_some(album)
 }
@@ -4399,7 +4461,9 @@ fn refresh_comp_report_authority(
     tracks: &[ArtistCompReportTrack],
     selection_epoch: u64,
 ) {
-    let Ok(app) = state.lock() else { return; };
+    let Ok(app) = state.lock() else {
+        return;
+    };
     let config = app.config.clone();
     let root = if app.library.local_root.is_empty() {
         app.config.library.music_library.clone()
@@ -4407,14 +4471,32 @@ fn refresh_comp_report_authority(
         app.library.local_root.clone()
     };
     drop(app);
-    let album_keys = tracks.iter().map(|track| track.album_key.to_lowercase())
-        .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    if album_keys.is_empty() { return; }
-    let paths = tracks.iter()
-        .filter_map(|track| normalized_track_coordination_path(&root, &track.album_path.to_string_lossy()))
-        .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-    let Ok(Some(url)) = coordination_database_url(&config) else { return; };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return; };
+    let album_keys = tracks
+        .iter()
+        .map(|track| track.album_key.to_lowercase())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    if album_keys.is_empty() {
+        return;
+    }
+    let paths = tracks
+        .iter()
+        .filter_map(|track| {
+            normalized_track_coordination_path(&root, &track.album_path.to_string_lossy())
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    let Ok(Some(url)) = coordination_database_url(&config) else {
+        return;
+    };
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
     let authority = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(4), async {
         let pool = connect_pool(&url).await?;
         let albums = read_coordinated_catalog_albums(&pool, &album_keys, &paths).await?;
@@ -4440,7 +4522,10 @@ fn refresh_comp_report_authority(
     }).await });
     let Ok(Ok((albums, ledger, events))) = authority else {
         if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-            log.record(format!("comp-postgres-status unavailable tracks={}", tracks.len()));
+            log.record(format!(
+                "comp-postgres-status unavailable tracks={}",
+                tracks.len()
+            ));
         }
         return;
     };
@@ -4450,39 +4535,88 @@ fn refresh_comp_report_authority(
             digests.entry((album, relative)).or_default().push(digest);
         }
     }
-    let events = events.into_iter().map(|(album_key, relative_track_path, writer, event_id, artwork_sha256, revision, report_swapped)| {
-        let key = (album_key.clone(), relative_track_path.clone());
-        (key, TrackWriteState { album_key, relative_track_path, writer, event_id, artwork_sha256, revision, report_swapped })
-    }).collect::<HashMap<_, _>>();
+    let events = events
+        .into_iter()
+        .map(
+            |(
+                album_key,
+                relative_track_path,
+                writer,
+                event_id,
+                artwork_sha256,
+                revision,
+                report_swapped,
+            )| {
+                let key = (album_key.clone(), relative_track_path.clone());
+                (
+                    key,
+                    TrackWriteState {
+                        album_key,
+                        relative_track_path,
+                        writer,
+                        event_id,
+                        artwork_sha256,
+                        revision,
+                        report_swapped,
+                    },
+                )
+            },
+        )
+        .collect::<HashMap<_, _>>();
     let mut matched = 0;
     let mut recorded = 0;
     let mut pending = 0;
     let mut overrides = 0;
     for track in tracks {
-        if !state.lock().is_ok_and(|app| app.library.selection_epoch == selection_epoch) {
+        if !state
+            .lock()
+            .is_ok_and(|app| app.library.selection_epoch == selection_epoch)
+        {
             return;
         }
         let path = track.path.to_string_lossy();
         let album_path = track.album_path.to_string_lossy();
         let relative = normalized_track_coordination_path(&root, &album_path);
-        let Some(album) = coordinated_catalog_album(&albums, &track.album_key, relative.as_deref()) else { continue; };
+        let Some(album) = coordinated_catalog_album(&albums, &track.album_key, relative.as_deref())
+        else {
+            continue;
+        };
         matched += 1;
-        let Some(in_album) = normalized_track_coordination_path(&album_path, &path) else { continue; };
-        let Some([digest]) = digests.get(&(album.key.clone(), in_album)).map(Vec::as_slice) else { continue; };
+        let Some(in_album) = normalized_track_coordination_path(&album_path, &path) else {
+            continue;
+        };
+        let Some([digest]) = digests
+            .get(&(album.key.clone(), in_album))
+            .map(Vec::as_slice)
+        else {
+            continue;
+        };
         let key = path.to_ascii_lowercase();
         let event = normalized_track_coordination_path(&root, &path)
             .and_then(|relative| events.get(&(album.key.to_lowercase(), relative)));
         let Some(digest) = digest else {
             // Missing ledger evidence can be transient. Only an exact verified
             // WebGUI write can supersede an earlier displayed completion.
-            let unresolved = event.filter(|event| event.writer == "webgui" && !event.artwork_sha256.is_empty())
-                .filter(|event| embedded_front_sha256s(&track.path).is_ok_and(|hashes| {
-                    hashes.iter().any(|hash| hash.eq_ignore_ascii_case(&event.artwork_sha256))
-                }));
-            let Ok(mut app) = state.lock() else { return; };
-            if app.library.selection_epoch != selection_epoch { return; }
-            if let Some(event) = unresolved.filter(|event| app.comp_track_report_events.get(&key)
-                .is_none_or(|prior| prior.revision <= event.revision)) {
+            let unresolved = event
+                .filter(|event| event.writer == "webgui" && !event.artwork_sha256.is_empty())
+                .filter(|event| {
+                    embedded_front_sha256s(&track.path).is_ok_and(|hashes| {
+                        hashes
+                            .iter()
+                            .any(|hash| hash.eq_ignore_ascii_case(&event.artwork_sha256))
+                    })
+                });
+            let Ok(mut app) = state.lock() else {
+                return;
+            };
+            if app.library.selection_epoch != selection_epoch {
+                return;
+            }
+            if let Some(event) = unresolved.filter(|event| {
+                app.comp_track_report_events
+                    .get(&key)
+                    .is_none_or(|prior| prior.revision <= event.revision)
+            }) {
                 apply_unresolved_shared_comp_write(&mut app, &track.album_key, &key, event);
             } else if let std::collections::hash_map::Entry::Vacant(entry) =
                 app.comp_track_postgres_completion.entry(key)
@@ -4499,48 +4633,74 @@ fn refresh_comp_report_authority(
         let _ = cached_embedded_front_metadata(&track.path);
         let opposing = event
             .filter(|event| !digest.is_empty() && event.artwork_sha256.eq_ignore_ascii_case(digest))
-            .filter(|_| embedded_front_sha256s(&track.path)
-                .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest))));
-        let Ok(mut app) = state.lock() else { return; };
-        if app.library.selection_epoch != selection_epoch { return; }
-        if event.is_some_and(|event| app.comp_track_report_events.get(&key)
-            .is_some_and(|prior| prior.revision > event.revision)) {
+            .filter(|_| {
+                embedded_front_sha256s(&track.path)
+                    .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)))
+            });
+        let Ok(mut app) = state.lock() else {
+            return;
+        };
+        if app.library.selection_epoch != selection_epoch {
+            return;
+        }
+        if event.is_some_and(|event| {
+            app.comp_track_report_events
+                .get(&key)
+                .is_some_and(|prior| prior.revision > event.revision)
+        }) {
             continue;
         }
-        if let Some(snapshot) = app.library.albums.iter_mut()
+        if let Some(snapshot) = app
+            .library
+            .albums
+            .iter_mut()
             .map(|album| &mut album.snapshot)
             .find(|album| album.album_key.eq_ignore_ascii_case(&track.album_key))
-            && let Some(current) = snapshot.compilation_tracks.iter_mut().find(|track| {
-                track.path.eq_ignore_ascii_case(&path)
-            })
+            && let Some(current) = snapshot
+                .compilation_tracks
+                .iter_mut()
+                .find(|track| track.path.eq_ignore_ascii_case(&path))
         {
             let was_recorded = current.embedded_artwork_recorded;
             current.embedded_artwork_recorded = true;
             if !was_recorded {
-                snapshot.compilation_completed_tracks = snapshot.compilation_tracks.iter()
-                    .filter(|track| track.embedded_artwork_recorded).count() as i64;
+                snapshot.compilation_completed_tracks = snapshot
+                    .compilation_tracks
+                    .iter()
+                    .filter(|track| track.embedded_artwork_recorded)
+                    .count() as i64;
             }
             let completion = if was_recorded || opposing.is_some() {
                 PostgresCompCompletion::Recorded
             } else {
                 PostgresCompCompletion::RecordedSharedOnly
             };
-            app.comp_track_postgres_completion.entry(key.clone())
+            app.comp_track_postgres_completion
+                .entry(key.clone())
                 .and_modify(|prior| {
-                    if matches!(prior, PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite) || opposing.is_some() {
+                    if matches!(
+                        prior,
+                        PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite
+                    ) || opposing.is_some()
+                    {
                         *prior = completion;
                     }
                 })
                 .or_insert(completion);
-            if let Some(event) = opposing.filter(|event| app.comp_track_report_events.get(&key)
-                .is_none_or(|prior| prior.revision <= event.revision)) {
+            if let Some(event) = opposing.filter(|event| {
+                app.comp_track_report_events
+                    .get(&key)
+                    .is_none_or(|prior| prior.revision <= event.revision)
+            }) {
                 overrides += usize::from(event.presentation_writer() == "webgui");
                 if event.presentation_writer() == "webgui" {
-                    app.comp_track_override_events.insert(key.clone(), event.event_id.clone());
+                    app.comp_track_override_events
+                        .insert(key.clone(), event.event_id.clone());
                 } else {
                     app.comp_track_override_events.remove(&key);
                 }
-                app.comp_track_override_writers.insert(key.clone(), event.presentation_writer().into());
+                app.comp_track_override_writers
+                    .insert(key.clone(), event.presentation_writer().into());
                 app.comp_track_report_events.insert(key, event.clone());
             }
             if !was_recorded {
@@ -4556,17 +4716,37 @@ fn refresh_comp_report_authority(
     }
 }
 
-fn apply_unresolved_shared_comp_write(app: &mut ApplicationState, album_key: &str, path: &str, event: &TrackWriteState) {
-    let previous = app.comp_track_postgres_completion.insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
-    app.comp_track_report_events.insert(path.into(), event.clone());
+fn apply_unresolved_shared_comp_write(
+    app: &mut ApplicationState,
+    album_key: &str,
+    path: &str,
+    event: &TrackWriteState,
+) {
+    let previous = app
+        .comp_track_postgres_completion
+        .insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
+    app.comp_track_report_events
+        .insert(path.into(), event.clone());
     app.comp_track_override_events.remove(path);
     app.comp_track_override_writers.remove(path);
-    if let Some(album) = app.library.albums.iter_mut().find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
-        && let Some(track) = album.snapshot.compilation_tracks.iter_mut().find(|track| track.path.eq_ignore_ascii_case(path))
+    if let Some(album) = app
+        .library
+        .albums
+        .iter_mut()
+        .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
+        && let Some(track) = album
+            .snapshot
+            .compilation_tracks
+            .iter_mut()
+            .find(|track| track.path.eq_ignore_ascii_case(path))
     {
         track.embedded_artwork_recorded = false;
-        album.snapshot.compilation_completed_tracks = album.snapshot.compilation_tracks.iter()
-            .filter(|track| track.embedded_artwork_recorded).count() as i64;
+        album.snapshot.compilation_completed_tracks = album
+            .snapshot
+            .compilation_tracks
+            .iter()
+            .filter(|track| track.embedded_artwork_recorded)
+            .count() as i64;
         if previous != Some(PostgresCompCompletion::UnresolvedWrite) {
             mark_artist_album_evidence(Path::new(&album.snapshot.path));
         }
@@ -4611,10 +4791,15 @@ fn apply_track_coordination_states(
         }
         let (album_index, track_index, path) = &matches[0];
         let path_key = path.to_ascii_lowercase();
-        if app.comp_track_report_events.get(&path_key)
+        if app
+            .comp_track_report_events
+            .get(&path_key)
             .is_some_and(|event| event.revision > state.revision)
         {
-            accepted.insert(relative.clone(), app.comp_track_report_events[&path_key].clone());
+            accepted.insert(
+                relative.clone(),
+                app.comp_track_report_events[&path_key].clone(),
+            );
             continue;
         }
         let projection_is_current = (state.writer.eq_ignore_ascii_case("webgui")
@@ -4629,8 +4814,11 @@ fn apply_track_coordination_states(
         if previous.get(relative) == Some(state) && (projection_is_current || unresolved) {
             continue;
         }
-        if previous.get(relative).is_some_and(|prior| prior.event_id == state.event_id)
-            && app.library.albums[*album_index].snapshot.compilation_tracks[*track_index].embedded_artwork_recorded
+        if previous
+            .get(relative)
+            .is_some_and(|prior| prior.event_id == state.event_id)
+            && app.library.albums[*album_index].snapshot.compilation_tracks[*track_index]
+                .embedded_artwork_recorded
         {
             accepted.insert(relative.clone(), state.clone());
             changed = true;
@@ -4639,12 +4827,16 @@ fn apply_track_coordination_states(
         if state.writer.eq_ignore_ascii_case("webgui") {
             let digest = &state.artwork_sha256;
             match embedded_front_sha256s(Path::new(path)) {
-                Ok(hashes) if !digest.is_empty()
-                    && hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)) => {
+                Ok(hashes)
+                    if !digest.is_empty()
+                        && hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)) =>
+                {
                     // An incoming event certifies provenance only. Scoped
                     // PostgreSQL catalog reads supply recorded completion in memory.
                     app.compilation_report_preload_ready = false;
-                    if app.comp_track_postgres_completion.get(&path_key) == Some(&PostgresCompCompletion::Pending) {
+                    if app.comp_track_postgres_completion.get(&path_key)
+                        == Some(&PostgresCompCompletion::Pending)
+                    {
                         app.comp_track_postgres_completion.remove(&path_key);
                     }
                     invalidate_embedded_track_metadata(Path::new(path));
@@ -4658,7 +4850,9 @@ fn apply_track_coordination_states(
                     if app
                         .compilation_report_preview_track_path
                         .eq_ignore_ascii_case(path)
-                        || app.current_compilation_track_path.eq_ignore_ascii_case(path)
+                        || app
+                            .current_compilation_track_path
+                            .eq_ignore_ascii_case(path)
                     {
                         app.clear_compilation_track_preview(path);
                         if let Ok(Some(preview)) = cached_compilation_report_thumb(
@@ -4712,7 +4906,9 @@ fn apply_track_coordination_states(
     for (relative, track) in &accepted {
         if let Some([(_, _, path)]) = resolved.get(relative).map(Vec::as_slice) {
             let path = path.to_ascii_lowercase();
-            if app.comp_track_postgres_completion.get(&path) != Some(&PostgresCompCompletion::UnresolvedWrite) {
+            if app.comp_track_postgres_completion.get(&path)
+                != Some(&PostgresCompCompletion::UnresolvedWrite)
+            {
                 writers.insert(path.clone(), track.presentation_writer().into());
                 if track.presentation_writer() == "webgui" {
                     events.insert(path.clone(), track.event_id.clone());
@@ -5246,7 +5442,11 @@ fn main() -> Result<(), slint::PlatformError> {
         load_application_state_with_startup_feedback()?;
     startup_window.set_startup_stage("Preparing the artwork workspace…".into());
     startup_window.set_startup_elapsed(
-        format!("Elapsed: {} seconds", state_load_started.elapsed().as_secs()).into(),
+        format!(
+            "Elapsed: {} seconds",
+            state_load_started.elapsed().as_secs()
+        )
+        .into(),
     );
     startup_window.show()?;
     if let Some(config) = staged_archive_config {
@@ -5303,6 +5503,21 @@ fn main() -> Result<(), slint::PlatformError> {
             "WARNING: Backup retention could not complete: {error}"
         )),
         _ => {}
+    }
+    if !setup_required && !active_config_has_media_classification_table() {
+        migrate_legacy_media_presentation(&mut state.config, &preferences);
+        match splined_core::settings::save_config(&state.config) {
+            Ok(saved) => {
+                state.config = saved;
+                state.push_log(
+                    "Migrated existing banner and Album frame customizations into Config v5 Media Classification settings."
+                        .to_string(),
+                );
+            }
+            Err(error) => state.push_log(format!(
+                "WARNING: Existing Media Classification customizations were loaded but could not be persisted: {error}"
+            )),
+        }
     }
     apply_ui_preferences(&mut state, &preferences);
     let mut workspace_layout = WorkspaceLayout::from_preferences(&preferences);
@@ -5672,7 +5887,9 @@ fn main() -> Result<(), slint::PlatformError> {
         while let Ok(notice) = notices.try_recv() {
             changed = true;
             match notice {
-                ControllerNotice::AlbumEvidenceChanged(path) => invalidate_album_embedded_check(Path::new(&path)),
+                ControllerNotice::AlbumEvidenceChanged(path) => {
+                    invalidate_album_embedded_check(Path::new(&path))
+                }
                 ControllerNotice::RunFinished => run_finished = true,
                 ControllerNotice::StateChanged => {}
             }
@@ -5845,7 +6062,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         && (ui.get_settings_disable_intro_message() != app.disable_intro_message
                             || ui.get_settings_disable_confirmation_messages()
                                 != app.disable_confirmation_messages))
-                    || (section == "Enhancement" && app.enhancement_settings_dirty)
+                    || (["Artwork", "Media Classification"].contains(&section.as_str())
+                        && app.enhancement_settings_dirty)
             });
         ui.set_settings_section_dirty(dirty);
         if ui.get_page_index() == 1 && section == "Runtime" {
@@ -6404,19 +6622,24 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
     replacement.comp_track_override_events = previous.comp_track_override_events.clone();
     replacement.comp_track_report_events = previous.comp_track_report_events.clone();
     if replacement.config.scan.postgres_coordination {
-        replacement.comp_track_postgres_completion = previous.comp_track_postgres_completion.clone();
+        replacement.comp_track_postgres_completion =
+            previous.comp_track_postgres_completion.clone();
         for album in &mut replacement.library.albums {
             let mut recorded = 0;
             for track in &mut album.snapshot.compilation_tracks {
-                if let Some(completion) = replacement.comp_track_postgres_completion
+                if let Some(completion) = replacement
+                    .comp_track_postgres_completion
                     .get_mut(&track.path.to_ascii_lowercase())
                 {
                     if *completion == PostgresCompCompletion::UnresolvedWrite {
                         track.embedded_artwork_recorded = false;
-                    } else if track.embedded_artwork_recorded && *completion == PostgresCompCompletion::Pending {
+                    } else if track.embedded_artwork_recorded
+                        && *completion == PostgresCompCompletion::Pending
+                    {
                         *completion = PostgresCompCompletion::Recorded;
                     } else {
-                        track.embedded_artwork_recorded = *completion != PostgresCompCompletion::Pending;
+                        track.embedded_artwork_recorded =
+                            *completion != PostgresCompCompletion::Pending;
                     }
                 }
                 recorded += i64::from(track.embedded_artwork_recorded);
@@ -6454,6 +6677,65 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
         replacement.candidate_excluded_policies = previous.candidate_excluded_policies.clone();
         replacement.candidate_excluded_ranges = previous.candidate_excluded_ranges.clone();
     }
+}
+
+fn active_config_has_media_classification_table() -> bool {
+    let Some(path) = splined_core::config::config_path() else {
+        return true;
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+        .is_some_and(|value| value.get("media_classification").is_some())
+}
+
+fn migrate_legacy_media_presentation(config: &mut Config, preferences: &UiPreferences) {
+    for legacy in
+        splined_core::settings::normalize_banner_theme_styles(&preferences.banner_theme_styles)
+    {
+        let key = if legacy.key.eq_ignore_ascii_case("featuring") {
+            "featured_on"
+        } else {
+            legacy.key.as_str()
+        };
+        if let Some(banner) = config.media_classification.banners.get_mut(key) {
+            banner.name = legacy.name;
+            banner.background = legacy.background;
+            banner.frame = legacy.frame;
+            banner.letters = legacy.letters;
+        }
+    }
+    config.media_classification.banner_sync_frame_letters = preferences.banner_sync_frame_letters;
+    config.media_classification.banner_random_harmony = preferences.banner_random_harmony;
+
+    let legacy_frames = if preferences.album_frame_theme_styles.len() == 3 {
+        preferences.album_frame_theme_styles.clone()
+    } else {
+        splined_core::settings::default_album_frame_theme_styles()
+    };
+    for legacy in legacy_frames {
+        let targets: &[(&str, usize)] = match legacy.key.as_str() {
+            "complete" => &[("frame_complete", 0)],
+            "in_process" => &[
+                ("frame_in_process_thumbnail", 0),
+                ("frame_cover_present", 0),
+            ],
+            "thumbnail" => &[
+                ("frame_in_process_thumbnail", 1),
+                ("frame_comp_embedding", 1),
+                ("frame_mismatched", 0),
+            ],
+            _ => &[],
+        };
+        for (key, component) in targets {
+            if let Some(colors) = config.media_classification.colors.get_mut(*key)
+                && let Some(color) = colors.get_mut(*component)
+            {
+                *color = legacy.color.clone();
+            }
+        }
+    }
+    config.media_classification = config.media_classification.normalized();
 }
 
 fn apply_ui_preferences(state: &mut ApplicationState, preferences: &UiPreferences) {
@@ -6986,13 +7268,16 @@ fn hydrate_fallback_album(
                         );
                         app.operation_tone = if pending > 0 { "cyan" } else { "green" }.into();
                         if app.library.show_tracks {
-                            let tracks = rows.into_iter().map(|track| ArtistCompReportTrack {
-                                album_key: album_key.clone(),
-                                album_title: String::new(),
-                                album_path: PathBuf::from(&album_path),
-                                path: PathBuf::from(track.path),
-                                completed: track.embedded_artwork_recorded,
-                            }).collect::<Vec<_>>();
+                            let tracks = rows
+                                .into_iter()
+                                .map(|track| ArtistCompReportTrack {
+                                    album_key: album_key.clone(),
+                                    album_title: String::new(),
+                                    album_path: PathBuf::from(&album_path),
+                                    path: PathBuf::from(track.path),
+                                    completed: track.embedded_artwork_recorded,
+                                })
+                                .collect::<Vec<_>>();
                             authority_scope = Some((tracks, app.library.selection_epoch));
                         }
                     }
@@ -8850,9 +9135,10 @@ fn schedule_shared_policy_refresh(
     weak: slint::Weak<AppWindow>,
     state: Arc<Mutex<ApplicationState>>,
 ) {
-    let config = state.lock().ok().and_then(|app| {
-        media_state_postgres_configured(&app.config).then(|| app.config.clone())
-    });
+    let config = state
+        .lock()
+        .ok()
+        .and_then(|app| media_state_postgres_configured(&app.config).then(|| app.config.clone()));
     let Some(config) = config else {
         return;
     };
@@ -11588,6 +11874,159 @@ fn bind_callbacks(
         let layout = Rc::clone(&workspace_layout);
         let appearance = Rc::clone(&appearance);
         let custom_window = custom_window_state.clone();
+        ui.on_export_portable_settings(move || {
+            let result = (|| {
+                let ui = weak
+                    .upgrade()
+                    .ok_or_else(|| "The SPLINED Settings window is unavailable.".to_string())?;
+                let preferences =
+                    capture_ui_preferences(&ui, &state, &layout, &appearance, &custom_window)
+                        .ok_or_else(|| {
+                            "Unable to capture portable interface preferences.".to_string()
+                        })?;
+                let config = state
+                    .lock()
+                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
+                    .config
+                    .clone();
+                let interface =
+                    splined_core::media_classification_settings::portable_interface(&preferences)?;
+                let text =
+                    splined_core::media_classification_settings::export_spl(&config, interface)?;
+                let Some(mut path) = rfd::FileDialog::new()
+                    .set_title("Export SPLINED Portable Config v5 Settings")
+                    .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
+                    .set_file_name("SPLINED-Settings-v3.0.39.SPL")
+                    .save_file()
+                else {
+                    return Ok(());
+                };
+                if path.extension().is_none() {
+                    path.set_extension("SPL");
+                }
+                splined_core::safe_write::replace_text_file(
+                    &path,
+                    &text,
+                    "portable settings",
+                    |candidate| {
+                        splined_core::media_classification_settings::import_spl(candidate)
+                            .map(|_| ())
+                    },
+                )?;
+                if let Ok(mut app) = state.lock() {
+                    app.service_status = format!(
+                        "Exported portable Config v5 Settings to {}.",
+                        path.display()
+                    );
+                    app.operation_tone = "green".into();
+                }
+                Ok(())
+            })();
+            record_action_result(&state, result);
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let appearance = Rc::clone(&appearance);
+        let saved_preferences = Rc::clone(&last_preferences);
+        ui.on_import_portable_settings(move || {
+            let result = (|| {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("Import SPLINED Portable Config v5 Settings")
+                    .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
+                    .pick_file()
+                else {
+                    return Ok(());
+                };
+                let metadata = fs::metadata(&path).map_err(|error| {
+                    format!(
+                        "Unable to inspect Portable Settings {}: {error}",
+                        path.display()
+                    )
+                })?;
+                if metadata.len() > 1024 * 1024 {
+                    return Err("Portable Settings files may not exceed 1 MiB.".to_string());
+                }
+                let text = fs::read_to_string(&path).map_err(|error| {
+                    format!(
+                        "Unable to read Portable Settings {}: {error}",
+                        path.display()
+                    )
+                })?;
+                let imported = splined_core::media_classification_settings::import_spl(&text)?;
+                let current = state
+                    .lock()
+                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
+                    .config
+                    .clone();
+                let merged =
+                    splined_core::media_classification_settings::apply_import(&current, &imported)?;
+                let mut preferences = splined_core::settings::load_ui_preferences()?;
+                splined_core::media_classification_settings::apply_interface_import(
+                    &mut preferences,
+                    &imported.interface,
+                )?;
+                // Complete all portable-format and cross-client validation
+                // before either persisted Settings document is changed.
+                let saved_config = splined_core::settings::save_config(&merged)?;
+                splined_core::settings::save_ui_preferences(&preferences)?;
+                *saved_preferences.borrow_mut() = preferences.clone();
+                let normalized_appearance = normalize_appearance(&preferences.appearance);
+                *appearance.borrow_mut() = normalized_appearance.clone();
+                {
+                    let mut app = state
+                        .lock()
+                        .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                    app.config = saved_config;
+                    apply_ui_preferences(&mut app, &preferences);
+                    app.appearance_mode = normalized_appearance.clone();
+                    app.service_status = format!(
+                        "Imported portable Config v5 Settings from {}.",
+                        path.display()
+                    );
+                    app.operation_tone = "green".into();
+                }
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_appearance_mode(normalized_appearance.clone().into());
+                    ui.set_status_bar_intensity(
+                        normalize_status_bar_intensity(&preferences.status_bar_intensity).into(),
+                    );
+                    ui.set_status_bar_position(
+                        normalize_status_bar_position(&preferences.status_bar_position).into(),
+                    );
+                    ui.set_status_bar_size(
+                        normalize_status_bar_size(&preferences.status_bar_size).into(),
+                    );
+                    ui.set_display_scale_percent(i32::from(
+                        preferences.display_scale_percent.clamp(80, 125),
+                    ));
+                    ui.set_settings_status_bar_intensity(
+                        normalize_status_bar_intensity(&preferences.status_bar_intensity).into(),
+                    );
+                    ui.set_settings_status_bar_position(
+                        normalize_status_bar_position(&preferences.status_bar_position).into(),
+                    );
+                    ui.set_settings_status_bar_size(
+                        normalize_status_bar_size(&preferences.status_bar_size).into(),
+                    );
+                    ui.set_settings_display_scale(
+                        format!("{}%", preferences.display_scale_percent.clamp(80, 125)).into(),
+                    );
+                }
+                Ok(())
+            })();
+            record_action_result(&state, result);
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let layout = Rc::clone(&workspace_layout);
+        let appearance = Rc::clone(&appearance);
+        let custom_window = custom_window_state.clone();
         let saved_preferences = Rc::clone(&last_preferences);
         let restore_pending = Arc::clone(&interface_restore_pending_restart);
         ui.on_save_backup_preferences(move || {
@@ -11666,7 +12105,7 @@ fn bind_callbacks(
                 preferences.status_bar_position = position.to_string();
                 preferences.status_bar_size = size.to_string();
                 preferences.display_scale_percent = display_scale;
-                let saving_enhancement = ui.get_settings_section() == "Enhancement";
+                let saving_enhancement = matches!(ui.get_settings_section().as_str(), "Artwork" | "Media Classification");
                 if saving_enhancement && let Ok(app) = state.lock() {
                     preferences.adjustment_presets = app.adjustment_presets.clone();
                     preferences.banner_theme_styles = app.banner_theme_styles.clone();
@@ -12078,7 +12517,11 @@ fn bind_callbacks(
         let controller = Arc::clone(&controller);
         ui.on_compilation_album_launch(move |album_key, include_bypassed| {
             let result = if let Ok(mut app) = state.lock() {
-                match select_fallback_compilation_report_tracks(&mut app, album_key.as_str(), include_bypassed) {
+                match select_fallback_compilation_report_tracks(
+                    &mut app,
+                    album_key.as_str(),
+                    include_bypassed,
+                ) {
                     Ok(0) => {
                         app.operation_status =
                             "This artist's COMP tracks are already complete.".to_string();
@@ -14660,7 +15103,10 @@ fn bind_callbacks(
                         return;
                     }
                     "Fallback" => {
-                        ui.invoke_compilation_album_launch(ui.get_overview_album_key(), ui.get_include_bypassed());
+                        ui.invoke_compilation_album_launch(
+                            ui.get_overview_album_key(),
+                            ui.get_include_bypassed(),
+                        );
                         return;
                     }
                     _ => {}
@@ -16169,6 +16615,7 @@ fn bind_callbacks(
                 && app.banner_sync_frame_letters != enabled
             {
                 app.banner_sync_frame_letters = enabled;
+                app.config.media_classification.banner_sync_frame_letters = enabled;
                 app.enhancement_settings_dirty = true;
             }
             refresh_weak(&weak, &state);
@@ -16182,6 +16629,7 @@ fn bind_callbacks(
                 && app.banner_random_harmony != enabled
             {
                 app.banner_random_harmony = enabled;
+                app.config.media_classification.banner_random_harmony = enabled;
                 app.enhancement_settings_dirty = true;
             }
             refresh_weak(&weak, &state);
@@ -16279,7 +16727,12 @@ fn bind_callbacks(
                 let mut rgb = rgb_from_hex(current);
                 if let Some(component) = rgb.get_mut(channel as usize) {
                     *component = value;
-                    apply_theme_selected_color(&mut app, &ui.get_theme_color_target(), hex_from_rgb(rgb), None);
+                    apply_theme_selected_color(
+                        &mut app,
+                        &ui.get_theme_color_target(),
+                        hex_from_rgb(rgb),
+                        None,
+                    );
                 }
             }
             refresh_weak(&weak, &state);
@@ -16321,7 +16774,8 @@ fn bind_callbacks(
                 picking.store(false, Ordering::Release);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade()
-                        && ui.get_page_index() == 1 && ui.get_settings_section() == "Enhancement"
+                        && ui.get_page_index() == 1
+                        && ui.get_settings_section() == "Media Classification"
                         && ui.get_theme_color_target() == target
                         && let Ok(mut app) = state.lock()
                     {
@@ -16345,13 +16799,126 @@ fn bind_callbacks(
             if name.trim().is_empty() {
                 return;
             }
-            if let Ok(mut app) = state.lock()
-                && let Some(style) = app
+            if let Ok(mut app) = state.lock() {
+                if let Some(style) = app
+                    .config
+                    .media_classification
+                    .banners
+                    .get_mut(key.as_str())
+                {
+                    style.name = name.clone();
+                }
+                if let Some(style) = app
                     .banner_theme_styles
                     .iter_mut()
                     .find(|style| style.key == key.as_str())
-            {
-                style.name = name;
+                {
+                    style.name = name;
+                }
+                app.enhancement_settings_dirty = true;
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_sharing_changed(move |enabled| {
+            if let Ok(mut app) = state.lock() {
+                app.config.media_classification.sharing_enabled = enabled;
+                app.enhancement_settings_dirty = true;
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_enabled_changed(move |key, enabled| {
+            if let Ok(mut app) = state.lock() {
+                app.config
+                    .media_classification
+                    .enabled
+                    .insert(key.to_string(), enabled);
+                app.enhancement_settings_dirty = true;
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_rank_moved(move |key, direction| {
+            if let Ok(mut app) = state.lock() {
+                let current = app
+                    .config
+                    .media_classification
+                    .ranks
+                    .get(key.as_str())
+                    .copied()
+                    .unwrap_or(1);
+                let target = if direction < 0 {
+                    current.saturating_sub(1).max(1)
+                } else {
+                    current.saturating_add(1)
+                };
+                let _ = app
+                    .config
+                    .media_classification
+                    .move_rank(key.as_str(), target);
+                app.enhancement_settings_dirty = true;
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_webp_changed(move |key, enabled| {
+            if let Ok(mut app) = state.lock() {
+                let webp_key = splined_core::media_classification_settings::contract()
+                    .groups
+                    .iter()
+                    .flat_map(|group| group.rows.iter())
+                    .find(|row| row.key == key.as_str())
+                    .map(|row| row.webp_key.clone())
+                    .unwrap_or_default();
+                if !webp_key.is_empty() {
+                    app.config
+                        .media_classification
+                        .webp
+                        .insert(webp_key, enabled);
+                    app.enhancement_settings_dirty = true;
+                }
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_disable_changed(move |group, disabled| {
+            if let Ok(mut app) = state.lock() {
+                app.config
+                    .media_classification
+                    .disabled
+                    .insert(group.to_string(), disabled);
+                app.enhancement_settings_dirty = true;
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_media_classification_reset(move |key| {
+            if let Ok(mut app) = state.lock() {
+                let baseline = splined_core::media_classification_settings::MediaClassificationSettings::default();
+                if let Some(value) = baseline.enabled.get(key.as_str()) { app.config.media_classification.enabled.insert(key.to_string(), *value); }
+                if let Some(value) = baseline.colors.get(key.as_str()) { app.config.media_classification.colors.insert(key.to_string(), value.clone()); }
+                if let Some(value) = baseline.ranks.get(key.as_str()) { let _ = app.config.media_classification.move_rank(key.as_str(), *value); }
+                if let Some(definition) = splined_core::media_classification_settings::contract().groups.iter().flat_map(|group| group.rows.iter()).find(|row| row.key == key.as_str())
+                    && !definition.webp_key.is_empty() { app.config.media_classification.webp.insert(definition.webp_key.clone(), false); }
                 app.enhancement_settings_dirty = true;
             }
             refresh_weak(&weak, &state);
@@ -16363,7 +16930,10 @@ fn bind_callbacks(
         ui.on_theme_style_reset(move |target| {
             if let Ok(mut app) = state.lock() {
                 let target = target.as_str();
-                let restored = if let Some(key) = target.strip_prefix("frame.") {
+                let restored = if let Some(baseline) = splined_core::media_classification_settings::MediaClassificationSettings::default().banners.get(target).cloned() {
+                    app.config.media_classification.banners.insert(target.to_string(), baseline);
+                    true
+                } else if let Some(key) = target.strip_prefix("frame.") {
                     app.album_frame_theme_baseline_styles
                         .iter()
                         .find(|style| style.key == key)
@@ -16391,7 +16961,7 @@ fn bind_callbacks(
                 if restored {
                     app.enhancement_settings_dirty = true;
                     app.service_status =
-                        "Baseline restored for this row. Save Enhancement Settings to keep it."
+                        "Baseline restored for this row. Save Media Classification to keep it."
                             .to_string();
                 }
             }
@@ -16989,7 +17559,7 @@ fn bind_service_callbacks(
                 };
                 replacement.enhancement_settings_dirty =
                     prior_preferences.enhancement_settings_dirty;
-                if section == "Enhancement" && ui.get_settings_preview_preset_index() != 0 {
+                if section == "Artwork" && ui.get_settings_preview_preset_index() != 0 {
                     replacement.adjustments = prior_preferences.adjustments.clone();
                 }
                 drop(prior_preferences);
@@ -17002,7 +17572,7 @@ fn bind_service_callbacks(
                     );
                     splined_core::settings::save_ui_preferences(&preferences)?;
                 }
-                if section == "Enhancement" {
+                if section == "Artwork" {
                     let mut preferences = splined_core::settings::load_ui_preferences()?;
                     preferences.adjustment_presets = replacement.adjustment_presets.clone();
                     preferences.banner_theme_styles = replacement.banner_theme_styles.clone();
@@ -18265,23 +18835,50 @@ fn bind_service_callbacks(
 
 fn render_settings_preview(config: &Config) -> image::RgbaImage {
     static SAMPLE: OnceLock<image::RgbaImage> = OnceLock::new();
-    let mut adjusted = SAMPLE.get_or_init(|| {
-        image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
-            .expect("the bundled SPLINED preview logo must decode")
-            .thumbnail(560, 560)
-            .to_rgba8()
-    }).clone();
-    let [picture, sharpen, softness, contrast, exposure, brightness, gamma, color, hue, darkness, tint] =
-        AdjustmentState::from_config(config).slider_values().map(|value| value as f32);
+    let mut adjusted = SAMPLE
+        .get_or_init(|| {
+            image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
+                .expect("the bundled SPLINED preview logo must decode")
+                .thumbnail(560, 560)
+                .to_rgba8()
+        })
+        .clone();
+    let [
+        picture,
+        sharpen,
+        softness,
+        contrast,
+        exposure,
+        brightness,
+        gamma,
+        color,
+        hue,
+        darkness,
+        tint,
+    ] = AdjustmentState::from_config(config)
+        .slider_values()
+        .map(|value| value as f32);
     // Match the settings-only CSS preview filter in WebGUI.
     let bright = (1.0 + (exposure + brightness + gamma - darkness) / 120.0).max(0.35);
     let contrast = (1.0 + (contrast + sharpen - softness) / 100.0).max(0.4);
     let saturation = (1.0 + (picture + color.abs() * 0.08 + tint.abs() * 0.05) / 60.0).max(0.0);
     let (sin, cos) = (hue + color * 0.25).to_radians().sin_cos();
     let hue_matrix = [
-        [0.213 + 0.787 * cos - 0.213 * sin, 0.715 - 0.715 * cos - 0.715 * sin, 0.072 - 0.072 * cos + 0.928 * sin],
-        [0.213 - 0.213 * cos + 0.143 * sin, 0.715 + 0.285 * cos + 0.140 * sin, 0.072 - 0.072 * cos - 0.283 * sin],
-        [0.213 - 0.213 * cos - 0.787 * sin, 0.715 - 0.715 * cos + 0.715 * sin, 0.072 + 0.928 * cos + 0.072 * sin],
+        [
+            0.213 + 0.787 * cos - 0.213 * sin,
+            0.715 - 0.715 * cos - 0.715 * sin,
+            0.072 - 0.072 * cos + 0.928 * sin,
+        ],
+        [
+            0.213 - 0.213 * cos + 0.143 * sin,
+            0.715 + 0.285 * cos + 0.140 * sin,
+            0.072 - 0.072 * cos - 0.283 * sin,
+        ],
+        [
+            0.213 - 0.213 * cos - 0.787 * sin,
+            0.715 - 0.715 * cos + 0.715 * sin,
+            0.072 + 0.928 * cos + 0.072 * sin,
+        ],
     ];
     for pixel in adjusted.pixels_mut().filter(|pixel| pixel[3] > 0) {
         let rgb = [pixel[0], pixel[1], pixel[2]].map(|channel| {
@@ -18291,7 +18888,11 @@ fn render_settings_preview(config: &Config) -> image::RgbaImage {
         let luma = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
         let rgb = rgb.map(|channel| (luma + (channel - luma) * saturation).clamp(0.0, 1.0));
         for (channel, weights) in hue_matrix.iter().enumerate() {
-            let value: f32 = weights.iter().zip(rgb).map(|(weight, channel)| weight * channel).sum();
+            let value: f32 = weights
+                .iter()
+                .zip(rgb)
+                .map(|(weight, channel)| weight * channel)
+                .sum();
             pixel[channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
         }
     }
@@ -18300,7 +18901,9 @@ fn render_settings_preview(config: &Config) -> image::RgbaImage {
 
 fn publish_settings_preview(ui: &AppWindow, adjusted: &image::RgbaImage) {
     let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        adjusted.as_raw(), adjusted.width(), adjusted.height(),
+        adjusted.as_raw(),
+        adjusted.width(),
+        adjusted.height(),
     );
     ui.set_settings_current_preview(slint::Image::from_rgba8(pixels));
 }
@@ -18609,8 +19212,7 @@ fn apply_saved_non_library_settings(
 ) -> Result<(), String> {
     let coordination_changed =
         app.config.scan.postgres_coordination != config.scan.postgres_coordination;
-    let preview_adjustments = (section == "Enhancement"
-        && ui.get_settings_preview_preset_index() != 0)
+    let preview_adjustments = (section == "Artwork" && ui.get_settings_preview_preset_index() != 0)
         .then(|| app.adjustments.clone());
     app.apply_saved_runtime_config(config)?;
     if let Some(adjustments) = preview_adjustments {
@@ -18622,7 +19224,7 @@ fn apply_saved_non_library_settings(
         preferences.animate_webp_preview = app.animate_webp_preview;
         splined_core::settings::save_ui_preferences(&preferences)?;
     }
-    if section == "Enhancement" {
+    if section == "Artwork" {
         let mut preferences = splined_core::settings::load_ui_preferences()?;
         preferences.adjustment_presets = app.adjustment_presets.clone();
         preferences.banner_theme_styles = app.banner_theme_styles.clone();
@@ -18678,8 +19280,11 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_artist_separator_regex(config.scan.artist_separator_regex.clone().into());
     ui.set_settings_artist_separator_profile(config.scan.artist_separator_profile.clone().into());
     ui.set_settings_artist_separator_warning(
-        splined_core::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex)
-            .unwrap_or_default().into(),
+        splined_core::artist_separator::ArtistSeparator::warning(
+            &config.scan.artist_separator_regex,
+        )
+        .unwrap_or_default()
+        .into(),
     );
     ui.set_settings_database_dir(
         splined_core::portable::display_path(Path::new(&config.scan.cache_dir)).into(),
@@ -19032,6 +19637,48 @@ fn apply_settings_section_ui(
             )?;
             config.samples.sample_write = ui.get_settings_sample_write();
             config.samples.sample_dir = ui.get_settings_sample_dir().trim().to_string();
+            config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
+            config.output.upscale_max_percent = parse_setting(
+                &ui.get_settings_upscale_max_percent(),
+                "Maximum upscale percent",
+            )?;
+            config.output.upscale_adaptive_defaults = ui.get_settings_upscale_adaptive();
+            if ui.get_settings_preview_preset_index() == 0 {
+                config.output.upscale_picture_percent =
+                    parse_setting(&ui.get_settings_upscale_picture(), "Picture adjustment")?;
+                config.output.upscale_sharpen_percent =
+                    parse_setting(&ui.get_settings_upscale_sharpen(), "Sharpen adjustment")?;
+                config.output.upscale_softness_percent =
+                    parse_setting(&ui.get_settings_upscale_softness(), "Softness adjustment")?;
+                config.output.upscale_contrast_percent =
+                    parse_setting(&ui.get_settings_upscale_contrast(), "Contrast adjustment")?;
+                config.output.upscale_exposure_percent =
+                    parse_setting(&ui.get_settings_upscale_exposure(), "Exposure adjustment")?;
+                config.output.upscale_brightness_percent = parse_setting(
+                    &ui.get_settings_upscale_brightness(),
+                    "Brightness adjustment",
+                )?;
+                config.output.upscale_gamma_percent =
+                    parse_setting(&ui.get_settings_upscale_gamma(), "Gamma adjustment")?;
+                config.output.upscale_color_temperature =
+                    parse_setting(&ui.get_settings_upscale_color(), "Color temperature")?;
+                config.output.upscale_hue_degrees =
+                    parse_setting(&ui.get_settings_upscale_hue(), "Hue")?;
+                config.output.upscale_darkness_percent =
+                    parse_setting(&ui.get_settings_upscale_darkness(), "Darkness")?;
+                config.output.upscale_tint_percent =
+                    parse_setting(&ui.get_settings_upscale_tint(), "Tint")?;
+                config.output.upscale_tint_color =
+                    ui.get_settings_upscale_tint_color().trim().to_string();
+            }
+            config.output.evaluate_final_image = ui.get_settings_evaluate_final();
+            config.range.min = parse_setting(&ui.get_settings_range_min(), "Range minimum")?;
+            config.range.ideal = parse_setting(&ui.get_settings_range_ideal(), "Range ideal")?;
+            config.range.max = parse_setting(&ui.get_settings_range_max(), "Range maximum")?;
+            config.range.ladder = parse_setting(&ui.get_settings_range_ladder(), "Range ladder")?;
+        }
+        "Media Classification" => {
+            config.media_classification = config.media_classification.normalized();
         }
         "Enhancement" => {
             config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
@@ -21166,7 +21813,9 @@ fn schedule_completed_compilation_report_close(
                 app.compilation_report_close_pending = false;
                 app.compilation_report_auto_close_armed = false;
                 false
-            } else if all_still_green && !app.operation_busy && app.phase == RunPhase::Idle
+            } else if all_still_green
+                && !app.operation_busy
+                && app.phase == RunPhase::Idle
                 && pending_compilation_report_swap(&app).is_none()
             {
                 close_artist_compilation_report(&mut app);
@@ -21412,8 +22061,13 @@ fn refresh_media_filter_weak(
 fn sync_media_filter_ui(ui: &AppWindow, state: &mut ApplicationState) {
     let start = Instant::now();
     let classified = refresh_artist_classification_statuses(state);
-    if classified != 0 && let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-        log.record(format!("artist-classification artists={classified} elapsed_ms={}", start.elapsed().as_millis()));
+    if classified != 0
+        && let Some(log) = UI_DEBUG_LOG_HANDLE.get()
+    {
+        log.record(format!(
+            "artist-classification artists={classified} elapsed_ms={}",
+            start.elapsed().as_millis()
+        ));
     }
     let mut library_rows = if state.library.show_tracks {
         state.library.fallback_album_rows()
@@ -21560,7 +22214,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
     };
-    if state.compilation_report_swap.is_some() && pending_compilation_report_swap(&state).is_none() {
+    if state.compilation_report_swap.is_some() && pending_compilation_report_swap(&state).is_none()
+    {
         state.compilation_report_swap = None;
     }
     sync_workspace_scroll_context(ui, &state);
@@ -21878,9 +22533,17 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_compilation_report_needs_save(needs_save);
     let shared_changes = compilation_report_swap_scope(&state)
         .map(|scope| shared_compilation_report_swap_changes(&state, &scope, &report_tracks));
-    ui.set_compilation_report_can_swap(needs_save || shared_changes.is_some_and(|changes| !changes.is_empty())
-        || report_tracks.iter().any(|row| !state.comp_track_report_events.contains_key(&row.path.to_ascii_lowercase())
-            && verified_compilation_override(row, &state.comp_track_override_events).is_some()));
+    ui.set_compilation_report_can_swap(
+        needs_save
+            || shared_changes.is_some_and(|changes| !changes.is_empty())
+            || report_tracks.iter().any(|row| {
+                !state
+                    .comp_track_report_events
+                    .contains_key(&row.path.to_ascii_lowercase())
+                    && verified_compilation_override(row, &state.comp_track_override_events)
+                        .is_some()
+            }),
+    );
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
         !compilation_report_track_is_excluded(row, &state)
             && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
@@ -21892,23 +22555,37 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             row.overridden = false;
         }
         if row.status == "Green" {
-            row.name_color = comp_track_name_color(&resolve_track_state(
-                "green", "green", row.overridden,
-            ));
+            let path = Path::new(row.path.as_str());
+            let (name_color, overridden) = comp_track_presentation(
+                &state,
+                path,
+                row.status.as_str(),
+                comp_report_thumbnail_error(path),
+            );
+            row.name_color = name_color;
+            row.overridden = overridden;
         }
     }
     if report_visible {
-        overview_legend.track_green = report_tracks.iter().filter(|row| row.status == "Green" && !row.overridden).count() as i32;
-        overview_legend.track_grey = report_tracks.iter().filter(|row| row.overridden).count() as i32;
-        overview_legend.track_purple = report_tracks.iter().filter(|row| row.status == "Purple").count() as i32;
-        overview_legend.track_blue = report_tracks.iter().filter(|row| row.status == "Blue").count() as i32;
+        overview_legend.track_green = report_tracks
+            .iter()
+            .filter(|row| row.status == "Green" && !row.overridden)
+            .count() as i32;
+        overview_legend.track_grey =
+            report_tracks.iter().filter(|row| row.overridden).count() as i32;
+        overview_legend.track_purple = report_tracks
+            .iter()
+            .filter(|row| row.status == "Purple")
+            .count() as i32;
+        overview_legend.track_blue = report_tracks
+            .iter()
+            .filter(|row| row.status == "Blue")
+            .count() as i32;
     }
-    set_artist_state_legend(ui, &overview_legend);
+    set_artist_state_legend(ui, &state, &overview_legend);
     ui.set_artist_overview_legend_counts(overview_legend);
-    let report_rows = group_compilation_report_rows(
-        &report_tracks,
-        &state.compilation_report_collapsed_albums,
-    );
+    let report_rows =
+        group_compilation_report_rows(&report_tracks, &state.compilation_report_collapsed_albums);
     let fallback_report_summary = if fallback_report_visible {
         format!(
             "{} tracks · {} green · {} thumb check · {} need artwork",
@@ -22307,20 +22984,19 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         state.wheel_brightness_percent,
     ));
     ui.set_theme_banner_rows(model(
-        state
-            .banner_theme_styles
-            .iter()
-            .map(|style| UiBannerThemeRow {
-                key: style.key.clone().into(),
-                name: style.name.clone().into(),
-                background: theme_swatch_color(&style.background),
-                frame: theme_swatch_color(&style.frame),
-                letters: theme_swatch_color(&style.letters),
-                at_baseline: state
-                    .banner_theme_baseline_styles
-                    .iter()
-                    .any(|baseline| baseline.key == style.key && baseline == style),
-            })
+        splined_core::media_classification_settings::contract().groups[0]
+            .rows.iter()
+            .filter(|definition| !definition.sharing_only || state.config.media_classification.sharing_enabled)
+            .filter_map(|definition| state.config.media_classification.banners.get(&definition.key)
+                .map(|style| UiBannerThemeRow {
+                    key: definition.key.clone().into(),
+                    name: style.name.clone().into(),
+                    background: theme_swatch_color(&style.background),
+                    frame: theme_swatch_color(&style.frame),
+                    letters: theme_swatch_color(&style.letters),
+                    at_baseline: splined_core::media_classification_settings::MediaClassificationSettings::default()
+                        .banners.get(&definition.key).is_some_and(|baseline| baseline == style),
+                }))
             .collect(),
     ));
     ui.set_theme_frame_rows(model(
@@ -22338,6 +23014,114 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             })
             .collect(),
     ));
+    let media_settings = &state.config.media_classification;
+    ui.set_media_classification_sharing(media_settings.sharing_enabled);
+    ui.set_media_disable_artist_name(
+        media_settings
+            .disabled
+            .get("artist_name")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_name(
+        media_settings
+            .disabled
+            .get("album_name")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_frame(
+        media_settings
+            .disabled
+            .get("album_frame")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_dot(
+        media_settings
+            .disabled
+            .get("album_dot")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_comp_track(
+        media_settings
+            .disabled
+            .get("comp_track")
+            .copied()
+            .unwrap_or(false),
+    );
+    let mut media_rows = Vec::new();
+    for group in splined_core::media_classification_settings::contract()
+        .groups
+        .iter()
+        .skip(1)
+    {
+        let group_disabled = media_settings
+            .disabled
+            .get(&group.disable_key)
+            .copied()
+            .unwrap_or(false);
+        let mut definitions = group
+            .rows
+            .iter()
+            .filter(|definition| !definition.sharing_only || media_settings.sharing_enabled)
+            .collect::<Vec<_>>();
+        if group.rankable {
+            definitions.sort_by_key(|definition| {
+                media_settings
+                    .ranks
+                    .get(&definition.key)
+                    .copied()
+                    .unwrap_or(u8::MAX)
+            });
+        }
+        for (index, definition) in definitions.into_iter().enumerate() {
+            let colors = media_settings
+                .colors
+                .get(&definition.key)
+                .cloned()
+                .unwrap_or_default();
+            media_rows.push(UiMediaClassificationRow {
+                key: definition.key.clone().into(),
+                group: group.id.clone().into(),
+                group_label: group.label.clone().into(),
+                group_start: index == 0,
+                label: definition.label.clone().into(),
+                rank: i32::from(
+                    media_settings
+                        .ranks
+                        .get(&definition.key)
+                        .copied()
+                        .unwrap_or_default(),
+                ),
+                rankable: group.rankable && definition.kind != "override",
+                enabled: media_settings
+                    .enabled
+                    .get(&definition.key)
+                    .copied()
+                    .unwrap_or(true),
+                primary: theme_swatch_color(
+                    colors.first().map(String::as_str).unwrap_or("#454B52"),
+                ),
+                secondary: theme_swatch_color(
+                    colors.get(1).map(String::as_str).unwrap_or("#454B52"),
+                ),
+                has_secondary: colors.len() > 1,
+                blinking: definition.blinking,
+                webp_supported: !definition.webp_key.is_empty(),
+                webp_enabled: !definition.webp_key.is_empty()
+                    && media_settings
+                        .webp
+                        .get(&definition.webp_key)
+                        .copied()
+                        .unwrap_or(false),
+                override_row: definition.kind == "override",
+                color_disabled: group_disabled,
+            });
+        }
+    }
+    ui.set_media_classification_rows(model(media_rows));
     let color_target = ui.get_theme_color_target().to_string();
     let selected_hex = theme_target_hex(&state, &color_target).unwrap_or("#3478FF");
     let rgb = rgb_from_hex(selected_hex);
@@ -22349,7 +23133,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_theme_picker_value(value);
     let [red, green, blue] = hsv_to_rgb(ui.get_theme_picker_hue(), 1.0, 1.0);
     ui.set_theme_picker_hue_color(Color::from_rgb_u8(red, green, blue));
-    ui.set_theme_selected_rgb(model(rgb.map(|value| SharedString::from(value.to_string())).to_vec()));
+    ui.set_theme_selected_rgb(model(
+        rgb.map(|value| SharedString::from(value.to_string()))
+            .to_vec(),
+    ));
     ui.set_theme_selected_color(theme_swatch_color(selected_hex));
     ui.set_theme_selected_hex(selected_hex.into());
     ui.set_theme_selected_label(theme_target_label(&state, &color_target).into());
@@ -23083,7 +23870,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
 }
 
 fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow]) {
-    if !rows.iter().any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder")) {
+    if !rows
+        .iter()
+        .any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder"))
+    {
         return;
     }
     let albums = state
@@ -23099,9 +23889,52 @@ fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow])
             let artist = (row.kind == "album-child")
                 .then(|| state.library.focused_artist.as_deref())
                 .flatten();
-            row.status =
-                classify_album(&album_policy_conditions(state, album, artist)).ui_status_key;
+            let conditions = album_policy_conditions(state, album, artist);
+            let applicable = [
+                (!album.snapshot.has_local_artwork).then_some("album_name_default"),
+                conditions
+                    .contains(&"missing_art")
+                    .then_some("album_name_missing_art"),
+                album
+                    .snapshot
+                    .has_local_artwork
+                    .then_some("album_name_cover_present"),
+                conditions
+                    .contains(&"embedding_issues")
+                    .then_some("album_name_mismatched"),
+                conditions
+                    .contains(&"tracks_complete")
+                    .then_some("album_name_complete"),
+                conditions
+                    .contains(&"opposing_override")
+                    .then_some("album_name_override"),
+                conditions
+                    .contains(&"incomplete_tracks")
+                    .then_some("album_name_error"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            row.status = album_name_status_key(&configured_media_choice(
+                state,
+                &applicable,
+                Some("album_name_override"),
+            ))
+            .to_string();
         }
+    }
+}
+
+fn album_name_status_key(key: &str) -> &'static str {
+    match key {
+        "album_name_default" => "unprocessed",
+        "album_name_missing_art" => "bypassed",
+        "album_name_cover_present" => "processed",
+        "album_name_mismatched" => "partial",
+        "album_name_complete" => "albumsComplete",
+        "album_name_override" => "overridden",
+        "album_name_error" => "incomplete",
+        _ => "",
     }
 }
 
@@ -23123,6 +23956,28 @@ fn library_ui_model_from_rows(
             })
             .map(|album| album.snapshot.album_key.to_lowercase())
             .collect(),
+        status_colors: [
+            ("artist:unprocessed", "artist_default", "artist_name"),
+            ("artist:bypassed", "artist_missing_art", "artist_name"),
+            ("artist:incomplete", "artist_missing_art", "artist_name"),
+            ("artist:partial", "artist_mismatched", "artist_name"),
+            ("artist:albumsComplete", "artist_complete", "artist_name"),
+            ("album:unprocessed", "album_name_default", "album_name"),
+            ("album:bypassed", "album_name_missing_art", "album_name"),
+            ("album:processed", "album_name_cover_present", "album_name"),
+            ("album:partial", "album_name_mismatched", "album_name"),
+            ("album:albumsComplete", "album_name_complete", "album_name"),
+            ("album:overridden", "album_name_override", "album_name"),
+            ("album:incomplete", "album_name_error", "album_name"),
+        ]
+        .into_iter()
+        .map(|(semantic, key, group)| {
+            (
+                semantic.to_string(),
+                configured_media_color(state, key, group, 0),
+            )
+        })
+        .collect(),
     })
     .into()
 }
@@ -23146,13 +24001,21 @@ fn album_policy_conditions<'a>(
     let scoped_paths = if fallback && artist.is_some() {
         artist_fallback_embedded_track_paths(state, album)
     } else if fallback {
-        album.snapshot.compilation_tracks.iter().map(|track| PathBuf::from(&track.path)).collect()
+        album
+            .snapshot
+            .compilation_tracks
+            .iter()
+            .map(|track| PathBuf::from(&track.path))
+            .collect()
     } else {
         Vec::new()
     };
     let embedded_check = if fallback {
-        scoped_comp_embedded_check_from_cache(&album.snapshot, &scoped_paths,
-            state.config.output.embedded_thumbnail_size)
+        scoped_comp_embedded_check_from_cache(
+            &album.snapshot,
+            &scoped_paths,
+            state.config.output.embedded_thumbnail_size,
+        )
     } else {
         album_embedded_check_cache().lock().ok().and_then(|cache| {
             cache
@@ -23167,7 +24030,9 @@ fn album_policy_conditions<'a>(
     let comp_override = fallback
         && fallback_progress.is_some_and(|(done, total)| done > 0 && done == total)
         && embedded_check.is_some_and(|check| !check.needs_attention())
-        && scoped_paths.iter().any(|path| comp_track_is_presented_as_override(state, &path.to_string_lossy()));
+        && scoped_paths
+            .iter()
+            .any(|path| comp_track_is_presented_as_override(state, &path.to_string_lossy()));
     album_policy_conditions_from_evidence(
         state,
         album,
@@ -23197,17 +24062,24 @@ fn album_policy_conditions_from_evidence(
             || album.snapshot.compilation_tracks.iter().any(|track| {
                 !track.embedded_artwork_recorded
                     && comp_track_pending_artwork(state, Path::new(&track.path))
-                    && artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name))
+                    && artist.is_none_or(|name| {
+                        LibraryState::track_matches_artist_in_album(album, track, name)
+                    })
             }));
     let fully_complete = artist_overview_is_fully_complete(
         fallback,
         fallback_complete,
-        !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive),
+        !matches!(
+            album.state,
+            AlbumState::Bypassed | AlbumState::TimeoutActive
+        ),
         static_cover,
         embedded_check,
     );
     let mut conditions = Vec::new();
-    if !fallback && !overridden && !static_cover
+    if !fallback
+        && !overridden
+        && !static_cover
         && (album.state != AlbumState::New || embedded_check.is_some() || webp_without_still)
     {
         conditions.push("missing_art");
@@ -23218,7 +24090,10 @@ fn album_policy_conditions_from_evidence(
     if !fallback
         && !overridden
         && !fully_complete
-        && matches!(album.state, AlbumState::Incomplete | AlbumState::TimeoutActive)
+        && matches!(
+            album.state,
+            AlbumState::Incomplete | AlbumState::TimeoutActive
+        )
     {
         conditions.push("incomplete_tracks");
     }
@@ -23288,15 +24163,17 @@ fn projected_artist_featured_album_keys(
 }
 
 fn artist_file_list_policy_state_from_conditions(
+    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
     artist_art_present: Option<bool>,
     indices: &[usize],
     mut conditions_for: impl FnMut(usize) -> Vec<&'static str>,
-) -> splined_core::media_state_policy::MediaStateClassification {
+) -> String {
     let mut evidence = HashSet::<&'static str>::new();
     if artist_art_present == Some(false) {
         evidence.insert("missing_artist_art");
     }
     let mut all_complete_or_overridden = artist_art_present == Some(true) && !indices.is_empty();
+    let mut any_processed = false;
     for &index in indices {
         let conditions = conditions_for(index);
         if conditions.contains(&"missing_art") {
@@ -23310,12 +24187,33 @@ fn artist_file_list_policy_state_from_conditions(
         }
         let complete_or_overridden =
             conditions.contains(&"tracks_complete") || conditions.contains(&"opposing_override");
+        any_processed |= complete_or_overridden || conditions.contains(&"processed");
         all_complete_or_overridden &= complete_or_overridden;
     }
     if all_complete_or_overridden {
         evidence.insert("all_albums_complete_or_overridden");
     }
-    classify_artist(&evidence.into_iter().collect::<Vec<_>>())
+    let mut applicable = Vec::new();
+    if artist_art_present == Some(false) && !any_processed {
+        applicable.push("artist_default");
+    }
+    if evidence.contains("missing_artist_art") {
+        applicable.push("artist_missing_art");
+    }
+    if evidence.contains("embedding_issues") {
+        applicable.push("artist_mismatched");
+    }
+    if evidence.contains("all_albums_complete_or_overridden") {
+        applicable.push("artist_complete");
+    }
+    match settings.ranked_choice(applicable, None).as_deref() {
+        Some("artist_default") => "unprocessed",
+        Some("artist_missing_art") => "bypassed",
+        Some("artist_mismatched") => "partial",
+        Some("artist_complete") => "albumsComplete",
+        _ => "",
+    }
+    .to_string()
 }
 
 fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize {
@@ -23332,17 +24230,27 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             let identity = artist_projection_identity(&artist);
             for &album in &albums {
                 let path = state.library.albums[album].snapshot.path.to_lowercase();
-                index.artists_by_album_path.entry(path).or_default().push(identity.clone());
+                index
+                    .artists_by_album_path
+                    .entry(path)
+                    .or_default()
+                    .push(identity.clone());
             }
             index.albums_by_artist.insert(identity, (artist, albums));
         }
-        state.library.artist_classification_statuses
+        state
+            .library
+            .artist_classification_statuses
             .retain(|artist, _| index.albums_by_artist.contains_key(artist));
-        index.dirty_artists.extend(index.albums_by_artist.keys().cloned());
+        index
+            .dirty_artists
+            .extend(index.albums_by_artist.keys().cloned());
         index.inventory_revision = Some(revision);
     }
     if index.context != Some(context) {
-        index.dirty_artists.extend(index.albums_by_artist.keys().cloned());
+        index
+            .dirty_artists
+            .extend(index.albums_by_artist.keys().cloned());
         index.context = Some(context);
     }
     if let Ok(mut pending) = ARTIST_ALBUM_EVIDENCE_CHANGES.lock() {
@@ -23350,7 +24258,10 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     }
     for path in index.dirty_album_paths.drain() {
         for directory in Path::new(&path).ancestors() {
-            if let Some(artists) = directory.to_str().and_then(|path| index.artists_by_album_path.get(path)) {
+            if let Some(artists) = directory
+                .to_str()
+                .and_then(|path| index.artists_by_album_path.get(path))
+            {
                 index.dirty_artists.extend(artists.iter().cloned());
             }
         }
@@ -23365,6 +24276,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             continue;
         };
         let status = artist_file_list_policy_state_from_conditions(
+            &state.config.media_classification,
             state.library.artist_art_presence.get(&identity).copied(),
             albums,
             |album_index| {
@@ -23377,7 +24289,9 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                                 None,
                                 fallback_embedded_checks_by_artist(album, side),
                                 if album.snapshot.album_mbid.trim().is_empty() {
-                                    state.library.fallback_track_progress_by_identity(album_index)
+                                    state
+                                        .library
+                                        .fallback_track_progress_by_identity(album_index)
                                 } else {
                                     HashMap::new()
                                 },
@@ -23385,8 +24299,10 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         } else {
                             (
                                 album_embedded_check_cache().lock().ok().and_then(|cache| {
-                                    cache.get(&album_embedded_check_key(&album.snapshot.path, side))
-                                        .copied().flatten()
+                                    cache
+                                        .get(&album_embedded_check_key(&album.snapshot.path, side))
+                                        .copied()
+                                        .flatten()
                                 }),
                                 HashMap::new(),
                                 HashMap::new(),
@@ -23410,14 +24326,23 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     *ordinary_check
                 };
                 album_policy_conditions_from_evidence(
-                    state, album, Some(artist), *fallback, *overridden, progress, embedded_check,
+                    state,
+                    album,
+                    Some(artist),
+                    *fallback,
+                    *overridden,
+                    progress,
+                    embedded_check,
                 )
             },
-        ).ui_status_key;
+        );
         // No verified match during hydration leaves the last verified
         // classification in place. A cold Artist stays neutral.
         if !status.is_empty() {
-            state.library.artist_classification_statuses.insert(identity, status);
+            state
+                .library
+                .artist_classification_statuses
+                .insert(identity, status);
         }
         classified += 1;
     }
@@ -23476,6 +24401,43 @@ fn media_policy_color(color_name: &str) -> Color {
     Color::from_rgb_u8(red, green, blue)
 }
 
+fn configured_media_color(state: &ApplicationState, key: &str, group: &str, index: usize) -> Color {
+    if !state
+        .config
+        .media_classification
+        .enabled
+        .get(key)
+        .copied()
+        .unwrap_or(true)
+    {
+        return Color::default();
+    }
+    let light = state.appearance_mode.eq_ignore_ascii_case("Light");
+    let colors = state
+        .config
+        .media_classification
+        .display_colors(key, group, light);
+    theme_swatch_color(
+        colors
+            .get(index)
+            .or_else(|| colors.first())
+            .map(String::as_str)
+            .unwrap_or("#454B52"),
+    )
+}
+
+fn configured_media_choice(
+    state: &ApplicationState,
+    applicable: &[&str],
+    override_key: Option<&str>,
+) -> String {
+    state
+        .config
+        .media_classification
+        .ranked_choice(applicable.iter().copied(), override_key)
+        .unwrap_or_default()
+}
+
 fn themed_color(value: &str, appearance: &str, background: bool) -> Color {
     let mut channels = rgb_from_hex(value);
     for channel in &mut channels {
@@ -23502,6 +24464,16 @@ fn themed_color(value: &str, appearance: &str, background: bool) -> Color {
 }
 
 fn theme_target_hex<'a>(state: &'a ApplicationState, target: &str) -> Option<&'a str> {
+    if let Some(rest) = target.strip_prefix("classification.") {
+        let (key, index) = rest.rsplit_once('.')?;
+        return state
+            .config
+            .media_classification
+            .colors
+            .get(key)?
+            .get(index.parse::<usize>().ok()?)
+            .map(String::as_str);
+    }
     if let Some(key) = target.strip_prefix("frame.") {
         return state
             .album_frame_theme_styles
@@ -23510,6 +24482,14 @@ fn theme_target_hex<'a>(state: &'a ApplicationState, target: &str) -> Option<&'a
             .map(|style| style.color.as_str());
     }
     let (key, part) = target.split_once('.')?;
+    if let Some(style) = state.config.media_classification.banners.get(key) {
+        return match part {
+            "background" => Some(style.background.as_str()),
+            "frame" => Some(style.frame.as_str()),
+            "letters" => Some(style.letters.as_str()),
+            _ => None,
+        };
+    }
     let style = state
         .banner_theme_styles
         .iter()
@@ -23523,13 +24503,37 @@ fn theme_target_hex<'a>(state: &'a ApplicationState, target: &str) -> Option<&'a
 }
 
 fn theme_target_label(state: &ApplicationState, target: &str) -> String {
-    let Some((key, part)) = target.split_once('.') else { return target.into() };
-    if key == "frame" {
-        return state.album_frame_theme_styles.iter().find(|style| style.key == part)
-            .map(|style| style.name.clone()).unwrap_or_else(|| target.into());
+    if let Some(rest) = target.strip_prefix("classification.") {
+        let (key, index) = rest.rsplit_once('.').unwrap_or((rest, "0"));
+        let label = splined_core::media_classification_settings::contract()
+            .groups
+            .iter()
+            .flat_map(|group| group.rows.iter())
+            .find(|row| row.key == key)
+            .map(|row| row.label.as_str())
+            .unwrap_or(key);
+        return format!("{label} color {}", index.parse::<usize>().unwrap_or(0) + 1);
     }
-    state.banner_theme_styles.iter().find(|style| style.key == key)
-        .map(|style| format!("{} {part}", style.name)).unwrap_or_else(|| target.into())
+    let Some((key, part)) = target.split_once('.') else {
+        return target.into();
+    };
+    if key == "frame" {
+        return state
+            .album_frame_theme_styles
+            .iter()
+            .find(|style| style.key == part)
+            .map(|style| style.name.clone())
+            .unwrap_or_else(|| target.into());
+    }
+    if let Some(style) = state.config.media_classification.banners.get(key) {
+        return format!("{} {part}", style.name);
+    }
+    state
+        .banner_theme_styles
+        .iter()
+        .find(|style| style.key == key)
+        .map(|style| format!("{} {part}", style.name))
+        .unwrap_or_else(|| target.into())
 }
 
 fn theme_swatch_color(hex: &str) -> Color {
@@ -23607,7 +24611,7 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
         fully_complete: selected_frame == "complete",
         fallback: false,
         fallback_complete: false,
-        featured: banner_key == "featuring",
+        featured: banner_key == "featured_on",
         soundtrack: banner_key == "soundtrack",
         various_artists: banner_key == "various",
         separator_before: false,
@@ -23654,6 +24658,22 @@ fn apply_theme_selected_color(
     selected: String,
     wheel_hue: Option<f32>,
 ) -> bool {
+    if let Some(rest) = target.strip_prefix("classification.") {
+        let Some((key, index)) = rest.rsplit_once('.') else {
+            return false;
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            return false;
+        };
+        if let Some(colors) = app.config.media_classification.colors.get_mut(key)
+            && let Some(color) = colors.get_mut(index)
+        {
+            *color = selected;
+            app.enhancement_settings_dirty = true;
+            return true;
+        }
+        return false;
+    }
     if let Some(key) = target.strip_prefix("frame.") {
         if let Some(style) = app
             .album_frame_theme_styles
@@ -23669,6 +24689,50 @@ fn apply_theme_selected_color(
     let Some((key, part)) = target.split_once('.') else {
         return false;
     };
+    let synchronize_media_banner = app.config.media_classification.banner_sync_frame_letters;
+    let random_media_banner = app.config.media_classification.banner_random_harmony;
+    if let Some(style) = app.config.media_classification.banners.get_mut(key) {
+        match part {
+            "background" => style.background = selected.clone(),
+            "frame" if !synchronize_media_banner => style.frame = selected.clone(),
+            "letters" if !synchronize_media_banner => style.letters = selected.clone(),
+            "frame" | "letters" => {
+                style.frame = selected.clone();
+                style.letters = selected.clone();
+            }
+            _ => return false,
+        }
+        if random_media_banner
+            && part == "background"
+            && let Some(hue) = wheel_hue
+        {
+            let frame = hex_from_rgb(hsv_to_rgb(hue + 145.0, 0.62, 0.86));
+            style.frame = frame.clone();
+            style.letters = if synchronize_media_banner {
+                frame
+            } else {
+                hex_from_rgb(hsv_to_rgb(hue + 42.0, 0.72, 1.0))
+            };
+        }
+        let current = style.clone();
+        let legacy_key = if key == "featured_on" {
+            "featuring"
+        } else {
+            key
+        };
+        if let Some(legacy) = app
+            .banner_theme_styles
+            .iter_mut()
+            .find(|legacy| legacy.key == legacy_key)
+        {
+            legacy.name = current.name;
+            legacy.background = current.background;
+            legacy.frame = current.frame;
+            legacy.letters = current.letters;
+        }
+        app.enhancement_settings_dirty = true;
+        return true;
+    }
     let synchronize = app.banner_sync_frame_letters;
     let random = app.banner_random_harmony;
     if let Some(style) = app
@@ -23679,7 +24743,10 @@ fn apply_theme_selected_color(
         if !set_banner_theme_color(style, part, selected, synchronize) {
             return false;
         }
-        if random && part == "background" && let Some(hue) = wheel_hue {
+        if random
+            && part == "background"
+            && let Some(hue) = wheel_hue
+        {
             let frame = hex_from_rgb(hsv_to_rgb(hue + 145.0, 0.62, 0.86));
             style.frame = frame.clone();
             style.letters = if synchronize {
@@ -23771,9 +24838,8 @@ fn sample_theme_screen_color() -> Option<String> {
                 }
                 let color = GetPixel(desktop, point.x, point.y).0;
                 ReleaseDC(None, desktop);
-                return (color != u32::MAX).then(|| hex_from_rgb([
-                    color as u8, (color >> 8) as u8, (color >> 16) as u8,
-                ]));
+                return (color != u32::MAX)
+                    .then(|| hex_from_rgb([color as u8, (color >> 8) as u8, (color >> 16) as u8]));
             }
             released |= !pressed;
         }
@@ -23786,7 +24852,10 @@ fn sample_theme_screen_color() -> Option<String> {
 fn wheel_position(x: f32, y: f32, hue_shift: u16) -> (f32, f32) {
     let x = x * 2.0 - 1.0;
     let y = y * 2.0 - 1.0;
-    ((y.atan2(x).to_degrees() + f32::from(hue_shift)).rem_euclid(360.0), x.hypot(y).min(1.0))
+    (
+        (y.atan2(x).to_degrees() + f32::from(hue_shift)).rem_euclid(360.0),
+        x.hypot(y).min(1.0),
+    )
 }
 
 fn theme_wheel_rgb(x: f32, y: f32, hue_shift: u16, brightness: u8) -> [u8; 3] {
@@ -23844,10 +24913,19 @@ fn theme_wheel_image(hue_shift: u16, brightness: u8) -> slint::Image {
             let normalized_y = (y as f32 + 0.5) / side as f32;
             let rgb = theme_wheel_rgb(normalized_x, normalized_y, hue_shift, brightness);
             let radius = (normalized_x * 2.0 - 1.0).hypot(normalized_y * 2.0 - 1.0);
-            image::Rgba([rgb[0], rgb[1], rgb[2], ((1.0 - radius) * 128.0 + 0.5).clamp(0.0, 1.0).mul_add(255.0, 0.0) as u8])
+            image::Rgba([
+                rgb[0],
+                rgb[1],
+                rgb[2],
+                ((1.0 - radius) * 128.0 + 0.5)
+                    .clamp(0.0, 1.0)
+                    .mul_add(255.0, 0.0) as u8,
+            ])
         });
         let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-            wheel.as_raw(), side, side,
+            wheel.as_raw(),
+            side,
+            side,
         );
         let image = slint::Image::from_rgba8(buffer);
         *cache.borrow_mut() = Some(((hue_shift, brightness), image.clone()));
@@ -24045,11 +25123,19 @@ fn artist_overview_ui_model_with_show_all(
             let scoped_paths = if fallback && artist_mode {
                 artist_fallback_embedded_track_paths(state, album)
             } else {
-                snapshot.compilation_tracks.iter().map(|track| PathBuf::from(&track.path)).collect()
+                snapshot
+                    .compilation_tracks
+                    .iter()
+                    .map(|track| PathBuf::from(&track.path))
+                    .collect()
             };
-            let embedded_status = if fallback { None } else {
+            let embedded_status = if fallback {
+                None
+            } else {
                 album_embedded_check_cache().lock().ok().and_then(|cache| {
-                    cache.get(&album_embedded_check_key(&snapshot.path, side)).copied()
+                    cache
+                        .get(&album_embedded_check_key(&snapshot.path, side))
+                        .copied()
                 })
             };
             let embedded_check = if fallback {
@@ -24059,39 +25145,63 @@ fn artist_overview_ui_model_with_show_all(
             };
             let check_embedded = embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention);
             let fully_complete = artist_overview_is_fully_complete(
-                fallback, fallback_complete,
-                !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive),
-                snapshot.has_local_artwork, embedded_check,
+                fallback,
+                fallback_complete,
+                !matches!(
+                    album.state,
+                    AlbumState::Bypassed | AlbumState::TimeoutActive
+                ),
+                snapshot.has_local_artwork,
+                embedded_check,
             );
-            let comp_override = fallback && fully_complete && !scoped_paths.is_empty()
+            let comp_override = fallback
+                && fully_complete
+                && !scoped_paths.is_empty()
                 && scoped_paths.iter().any(|path| {
                     comp_track_is_presented_as_override(state, &path.to_string_lossy())
                 });
             let overridden = ordinary_override || comp_override;
-            let mut frame_evidence = Vec::new();
-            if overridden { frame_evidence.push("opposing_override"); }
-            if check_embedded && fallback { frame_evidence.push("comp_embedding_issues"); }
-            if check_embedded && !fallback && processed { frame_evidence.push("processed_embedding_issues"); }
-            if fully_complete { frame_evidence.push("tracks_complete"); }
-            if bypassed && snapshot.has_local_artwork { frame_evidence.push("bypassed"); }
             let pending_comp_artwork = fallback_progress.is_some_and(|(done, total)| done < total)
-                && (!state.config.scan.postgres_coordination || snapshot.compilation_tracks.iter().any(|track| {
-                    !track.embedded_artwork_recorded
-                        && scoped_paths.iter().any(|path| path.to_string_lossy().eq_ignore_ascii_case(&track.path))
-                        && comp_track_pending_artwork(state, Path::new(&track.path))
-                }));
-            if pending_comp_artwork
-                || (!fallback && snapshot.track_count > 0 && !fully_complete && !bypassed)
-            {
-                frame_evidence.push("pending_artwork");
-            }
-            let frame_rule = album_card_frame(&frame_evidence, fallback);
-            let banner_key = frame_rule.as_ref().and_then(|rule| rule.banner.as_deref())
-                .unwrap_or(["artist", "featuring", "soundtrack", "various", "compiled"][usize::from(group)]);
-            let banner_style = state
-                .banner_theme_styles
-                .iter()
-                .find(|style| style.key == banner_key);
+                && (!state.config.scan.postgres_coordination
+                    || snapshot.compilation_tracks.iter().any(|track| {
+                        !track.embedded_artwork_recorded
+                            && scoped_paths.iter().any(|path| {
+                                path.to_string_lossy().eq_ignore_ascii_case(&track.path)
+                            })
+                            && comp_track_pending_artwork(state, Path::new(&track.path))
+                    }));
+            let pending_artwork = pending_comp_artwork
+                || (!fallback && snapshot.track_count > 0 && !fully_complete && !bypassed);
+            let incomplete_for_frame = !fallback
+                && !overridden
+                && !fully_complete
+                && matches!(
+                    album.state,
+                    AlbumState::Incomplete | AlbumState::TimeoutActive
+                );
+            let frame_applicable = [
+                (!snapshot.has_local_artwork).then_some("frame_default"),
+                overridden.then_some("frame_override"),
+                (check_embedded && !fallback && processed).then_some("frame_in_process_thumbnail"),
+                (check_embedded && fallback).then_some("frame_comp_embedding"),
+                check_embedded.then_some("frame_mismatched"),
+                (snapshot.has_local_artwork && pending_artwork).then_some("frame_cover_present"),
+                incomplete_for_frame.then_some("frame_error"),
+                fully_complete.then_some("frame_complete"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            let frame_key =
+                configured_media_choice(state, &frame_applicable, Some("frame_override"));
+            let default_banner_key =
+                ["artist", "featured_on", "soundtrack", "various", "compiled"][usize::from(group)];
+            let banner_key = if state.config.media_classification.sharing_enabled && overridden {
+                "override"
+            } else {
+                default_banner_key
+            };
+            let banner_style = state.config.media_classification.banners.get(banner_key);
             let banner_text = banner_style
                 .map(|style| style.name.as_str())
                 .unwrap_or("ARTIST");
@@ -24122,110 +25232,118 @@ fn artist_overview_ui_model_with_show_all(
                 &state.appearance_mode,
                 false,
             );
-            let frame_color = |key: &str, fallback: &str| {
-                themed_color(
-                    state
-                        .album_frame_theme_styles
-                        .iter()
-                        .find(|style| style.key == key)
-                        .map(|style| style.color.as_str())
-                        .unwrap_or(fallback),
-                    &state.appearance_mode,
-                    false,
-                )
-            };
-            let validating = !fallback && matches!(embedded_status, Some(None))
-                && processed && snapshot.has_local_artwork;
+            let validating = !fallback
+                && matches!(embedded_status, Some(None))
+                && processed
+                && snapshot.has_local_artwork;
             let incomplete = !fallback
                 && !overridden
                 && !fully_complete
-                && matches!(album.state, AlbumState::Incomplete | AlbumState::TimeoutActive);
+                && matches!(
+                    album.state,
+                    AlbumState::Incomplete | AlbumState::TimeoutActive
+                );
             let (has_webp, needs_still) = canonical_webp_status(snapshot);
-            let embedding_detail = embedded_check
-                .filter(|check| check.needs_attention())
-                .map(|check| {
-                    format!(
-                        "Check Embedded · {} missing, {} wrong size; preference {} × {}",
-                        check.missing,
-                        check.wrong_size,
-                        state.config.output.embedded_thumbnail_size,
-                        state.config.output.embedded_thumbnail_size
-                    )
-                })
-                .unwrap_or_default();
-            let mut bullet_evidence = HashMap::from([
-                (
-                    "opposing_override",
-                    (overridden, "Opposing Album override".to_string()),
-                ),
-                (
-                    "incomplete_tracks",
-                    (
-                        incomplete,
-                        "Incomplete / timed-out Album".to_string(),
-                    ),
-                ),
-                (
-                    "missing_art",
-                    (
-                        !has_artist_art || missing_album_art || bypassed,
-                        if !has_artist_art {
-                            "Missing Artist Art"
-                        } else if missing_album_art {
-                            "Missing Album Art"
-                        } else {
-                            "Bypassed Album"
-                        }
-                        .to_string(),
-                    ),
-                ),
-                (
-                    "embedding_issues",
-                    (!embedding_detail.is_empty(), embedding_detail),
-                ),
-                (
-                    "processed",
-                    (processed && !fully_complete, "Processed Album".to_string()),
-                ),
-                (
-                    "tracks_complete",
-                    (
-                        fully_complete,
-                        if fallback {
-                            "Selected Artist's COMP tracks complete"
-                        } else {
-                            "Album tracks complete"
-                        }
-                        .to_string(),
-                    ),
-                ),
-                (
-                    "animated_webp",
-                    (
-                        has_webp,
-                        if needs_still {
-                            "cover.webp preserved · WRITE Cover to create cover.jpg and embed a still"
-                        } else {
-                            "cover.webp preserved alongside a still cover"
-                        }
-                        .to_string(),
-                    ),
-                ),
-            ]);
             let mut bullets = Vec::new();
-            for rule in media_state_policy().album.status_dots {
-                let Some((applicable, detail)) = bullet_evidence.remove(rule.condition.as_str())
-                else {
-                    continue;
-                };
-                if applicable {
+            let dot_rows = [
+                (
+                    "dot_default",
+                    !snapshot.has_local_artwork,
+                    "No cover art",
+                    false,
+                ),
+                (
+                    "dot_override",
+                    overridden,
+                    "Verified opposing-app override",
+                    true,
+                ),
+                (
+                    "dot_in_process_thumbnail",
+                    check_embedded && !fallback && processed,
+                    "In Process / Thumbnail Check",
+                    true,
+                ),
+                (
+                    "dot_comp_embedding",
+                    check_embedded && fallback,
+                    "COMP Embedding Track Check",
+                    true,
+                ),
+                (
+                    "dot_mismatched",
+                    check_embedded,
+                    "Mismatched embedded thumbnails",
+                    false,
+                ),
+                (
+                    "dot_cover_present",
+                    !fully_complete
+                        && (snapshot.has_local_artwork
+                            || state
+                                .config
+                                .media_classification
+                                .webp
+                                .get("dot_cover_present")
+                                .copied()
+                                .unwrap_or(false)
+                                && has_webp),
+                    "Album Cover.* present",
+                    false,
+                ),
+                (
+                    "dot_animated_webp",
+                    has_webp,
+                    if needs_still {
+                        "Animated cover.webp · still required"
+                    } else {
+                        "Animated cover.webp"
+                    },
+                    false,
+                ),
+                (
+                    "dot_error",
+                    incomplete,
+                    "Incomplete / timed-out Album",
+                    false,
+                ),
+                (
+                    "dot_complete_webp",
+                    fully_complete && has_webp,
+                    "Complete processed WebP",
+                    true,
+                ),
+                (
+                    "dot_complete",
+                    fully_complete,
+                    "Complete embedded, no errors",
+                    false,
+                ),
+            ];
+            for (key, applicable, detail, blinking) in dot_rows {
+                if applicable
+                    && state
+                        .config
+                        .media_classification
+                        .enabled
+                        .get(key)
+                        .copied()
+                        .unwrap_or(true)
+                    && (key != "dot_override" || state.config.media_classification.sharing_enabled)
+                {
                     bullets.push(UiAlbumStatusBullet {
-                        color: media_policy_color(&rule.color),
-                        tip: SharedString::from(if detail.is_empty() {
-                            rule.label
-                        } else {
-                            detail
-                        }),
+                        key: key.into(),
+                        color: configured_media_color(state, key, "album_dot", 0),
+                        secondary: state
+                            .config
+                            .media_classification
+                            .colors
+                            .get(key)
+                            .filter(|colors| colors.len() > 1)
+                            .map(|_| configured_media_color(state, key, "album_dot", 1))
+                            .unwrap_or_default(),
+                        blinking,
+                        tip: detail.into(),
                     });
                 }
             }
@@ -24248,7 +25366,38 @@ fn artist_overview_ui_model_with_show_all(
             if (processed || validating) && !fully_complete {
                 classification_conditions.push("processed");
             }
-            let classification = classify_album(&classification_conditions);
+            let album_name_applicable = [
+                (!snapshot.has_local_artwork).then_some("album_name_default"),
+                ((!has_artist_art || missing_album_art || bypassed)
+                    || state
+                        .config
+                        .media_classification
+                        .webp
+                        .get("album_name_missing_art")
+                        .copied()
+                        .unwrap_or(false)
+                        && !has_webp)
+                    .then_some("album_name_missing_art"),
+                (snapshot.has_local_artwork
+                    || state
+                        .config
+                        .media_classification
+                        .webp
+                        .get("album_name_cover_present")
+                        .copied()
+                        .unwrap_or(false)
+                        && has_webp)
+                    .then_some("album_name_cover_present"),
+                check_embedded.then_some("album_name_mismatched"),
+                fully_complete.then_some("album_name_complete"),
+                overridden.then_some("album_name_override"),
+                incomplete.then_some("album_name_error"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>();
+            let album_name_key =
+                configured_media_choice(state, &album_name_applicable, Some("album_name_override"));
             let queue_state = state
                 .embed_album_states
                 .get(&snapshot.path.to_lowercase())
@@ -24260,11 +25409,7 @@ fn artist_overview_ui_model_with_show_all(
                 } else {
                     artist_album_card_artwork_path(state, snapshot)
                 };
-                load_album_card_image(
-                    &artwork_path,
-                    192,
-                    frame_rule.as_ref().is_some_and(|rule| rule.grayscale_thumbnail),
-                )
+                load_album_card_image(&artwork_path, 192, frame_key == "frame_override")
             } else {
                 slint::Image::default()
             };
@@ -24275,8 +25420,8 @@ fn artist_overview_ui_model_with_show_all(
                 year: SharedString::from(snapshot.release_year.clone()),
                 has_artwork: artwork.size().width > 0,
                 artwork,
-                status_color: media_policy_color(&classification.color_name),
-                state_key: media_ui_status_label(&classification.ui_status_key).into(),
+                status_color: configured_media_color(state, &album_name_key, "album_name", 0),
+                state_key: media_ui_status_label(album_name_status_key(&album_name_key)).into(),
                 selected: album.selected
                     && !state
                         .embed_locked_album_paths
@@ -24298,17 +25443,34 @@ fn artist_overview_ui_model_with_show_all(
                 banner_background,
                 banner_frame,
                 banner_letters,
-                frame_condition: frame_rule.as_ref().map(|rule| rule.condition.as_str()).unwrap_or_default().into(),
-                frame_primary: frame_rule.as_ref().and_then(|rule| rule.colors.first()).map(|color| media_policy_color(color)).unwrap_or_default(),
-                frame_secondary: frame_rule.as_ref().and_then(|rule| rule.colors.get(1)).map(|color| media_policy_color(color)).unwrap_or_default(),
-                complete_frame: frame_color("complete", "#32DDA0"),
-                pending_frame: frame_color("in_process", "#EFA54E"),
-                attention_frame: frame_color("thumbnail", "#7C4DFF"),
+                frame_condition: frame_key.clone().into(),
+                frame_primary: configured_media_color(state, &frame_key, "album_frame", 0),
+                frame_secondary: state
+                    .config
+                    .media_classification
+                    .colors
+                    .get(&frame_key)
+                    .filter(|colors| colors.len() > 1)
+                    .map(|_| configured_media_color(state, &frame_key, "album_frame", 1))
+                    .unwrap_or_default(),
+                complete_frame: configured_media_color(state, "frame_complete", "album_frame", 0),
+                pending_frame: configured_media_color(
+                    state,
+                    "frame_cover_present",
+                    "album_frame",
+                    0,
+                ),
+                attention_frame: configured_media_color(
+                    state,
+                    "frame_mismatched",
+                    "album_frame",
+                    0,
+                ),
                 queue_locked: state
                     .embed_locked_album_paths
                     .contains(&snapshot.path.to_lowercase()),
                 queue_state: queue_state.into(),
-                overridden,
+                overridden: state.config.media_classification.sharing_enabled && overridden,
             }
         })
         .collect::<Vec<_>>();
@@ -24333,26 +25495,31 @@ fn artist_overview_legend_counts(
             counts.validating += 1;
         }
         match album.frame_condition.as_str() {
-            "opposing_override" => counts.grey_frames += 1,
-            "pending_artwork" => counts.blue_frames += 1,
-            "tracks_complete" => counts.green_frames += 1,
-            "bypassed" => counts.yellow_frames += 1,
-            "comp_embedding_issues" => counts.green_purple_frames += 1,
-            "processed_embedding_issues" => counts.orange_purple_frames += 1,
+            "frame_default" => counts.frame_default += 1,
+            "frame_override" => counts.frame_override += 1,
+            "frame_in_process_thumbnail" => counts.frame_in_process_thumbnail += 1,
+            "frame_comp_embedding" => counts.frame_comp_embedding += 1,
+            "frame_mismatched" => counts.frame_mismatched += 1,
+            "frame_cover_present" => counts.frame_cover_present += 1,
+            "frame_error" => counts.frame_error += 1,
+            "frame_complete" => counts.frame_complete += 1,
             _ => {}
         }
         for bullet_index in 0..album.bullets.row_count() {
             let Some(bullet) = album.bullets.row_data(bullet_index) else {
                 continue;
             };
-            match bullet.color {
-                color if color == media_policy_color("red") => counts.red_dots += 1,
-                color if color == media_policy_color("yellow") => counts.yellow_dots += 1,
-                color if color == media_policy_color("orange") => counts.orange_dots += 1,
-                color if color == media_policy_color("green") => counts.green_dots += 1,
-                color if color == media_policy_color("purple") => counts.purple_dots += 1,
-                color if color == media_policy_color("blue") => counts.blue_dots += 1,
-                color if color == media_policy_color("dark_grey") => counts.grey_dots += 1,
+            match bullet.key.as_str() {
+                "dot_default" => counts.dot_default += 1,
+                "dot_override" => counts.dot_override += 1,
+                "dot_in_process_thumbnail" => counts.dot_in_process_thumbnail += 1,
+                "dot_comp_embedding" => counts.dot_comp_embedding += 1,
+                "dot_mismatched" => counts.dot_mismatched += 1,
+                "dot_cover_present" => counts.dot_cover_present += 1,
+                "dot_animated_webp" => counts.dot_animated_webp += 1,
+                "dot_error" => counts.dot_error += 1,
+                "dot_complete_webp" => counts.dot_complete_webp += 1,
+                "dot_complete" => counts.dot_complete += 1,
                 _ => {}
             }
         }
@@ -24361,7 +25528,7 @@ fn artist_overview_legend_counts(
             "compiled" => counts.comp_pending += 1,
             "soundtrack" => counts.ost += 1,
             "various" => counts.various += 1,
-            "featuring" => counts.feat += 1,
+            "featured_on" => counts.feat += 1,
             "artist" => counts.artist += 1,
             _ => {}
         }
@@ -24369,107 +25536,164 @@ fn artist_overview_legend_counts(
     counts.in_process = counts.shown - counts.completed - counts.overridden - counts.validating;
     for track in tracks {
         match track.classification.as_str() {
-            "purple" => counts.track_purple += 1,
-            "green" => counts.track_green += 1,
-            "blue" => counts.track_blue += 1,
-            "dark_grey" => counts.track_grey += 1,
+            "comp_default" => counts.track_default += 1,
+            "comp_cover_present" => counts.track_cover_present += 1,
+            "comp_mismatched" => counts.track_mismatched += 1,
+            "comp_complete" => counts.track_complete += 1,
+            "comp_override" => counts.track_override += 1,
+            "comp_error" => counts.track_error += 1,
             _ => {}
         }
     }
+    // Preserve compact overview counters while the four-column Status Key uses
+    // definition keys, so custom colors never become evidence.
+    counts.red_dots = counts.dot_error;
+    counts.orange_dots = counts.dot_cover_present + counts.dot_in_process_thumbnail;
+    counts.green_dots = counts.dot_complete + counts.dot_complete_webp + counts.dot_comp_embedding;
+    counts.purple_dots = counts.dot_mismatched;
+    counts.blue_dots = counts.dot_animated_webp;
+    counts.grey_dots = counts.dot_override;
+    counts.blue_frames = counts.frame_cover_present;
+    counts.green_frames = counts.frame_complete;
+    counts.grey_frames = counts.frame_override;
+    counts.orange_purple_frames = counts.frame_in_process_thumbnail;
+    counts.green_purple_frames = counts.frame_comp_embedding;
+    counts.track_blue = counts.track_default;
+    counts.track_green = counts.track_complete;
+    counts.track_purple = counts.track_mismatched;
+    counts.track_grey = counts.track_override;
     counts
 }
 
-fn legend_color_label(color: &str) -> String {
-    color.split('_').map(|word| {
-        let mut letters = word.chars();
-        letters.next().map(|first| format!("{}{}", first.to_ascii_uppercase(), letters.as_str())).unwrap_or_default()
-    }).collect::<Vec<_>>().join(" ")
+fn media_legend_count(key: &str, counts: &UiArtistOverviewLegendCounts) -> i32 {
+    match key {
+        "dot_default" => counts.dot_default,
+        "dot_override" => counts.dot_override,
+        "dot_in_process_thumbnail" => counts.dot_in_process_thumbnail,
+        "dot_comp_embedding" => counts.dot_comp_embedding,
+        "dot_mismatched" => counts.dot_mismatched,
+        "dot_cover_present" => counts.dot_cover_present,
+        "dot_animated_webp" => counts.dot_animated_webp,
+        "dot_error" => counts.dot_error,
+        "dot_complete_webp" => counts.dot_complete_webp,
+        "dot_complete" => counts.dot_complete,
+        "frame_default" => counts.frame_default,
+        "frame_override" => counts.frame_override,
+        "frame_in_process_thumbnail" => counts.frame_in_process_thumbnail,
+        "frame_comp_embedding" => counts.frame_comp_embedding,
+        "frame_mismatched" => counts.frame_mismatched,
+        "frame_cover_present" => counts.frame_cover_present,
+        "frame_error" => counts.frame_error,
+        "frame_complete" => counts.frame_complete,
+        "comp_default" => counts.track_default,
+        "comp_cover_present" => counts.track_cover_present,
+        "comp_mismatched" => counts.track_mismatched,
+        "comp_complete" => counts.track_complete,
+        "comp_override" => counts.track_override,
+        "comp_error" => counts.track_error,
+        _ => 0,
+    }
+}
+
+fn settings_legend_rows(
+    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
+    group_id: &str,
+    light_theme: bool,
+    counts: &UiArtistOverviewLegendCounts,
+) -> Vec<UiStateLegendRule> {
+    let Some(group) = splined_core::media_classification_settings::contract()
+        .groups
+        .iter()
+        .find(|group| group.id == group_id)
+    else {
+        return Vec::new();
+    };
+    let mut definitions = group
+        .rows
+        .iter()
+        .filter(|definition| !definition.sharing_only || settings.sharing_enabled)
+        .filter(|definition| {
+            settings
+                .enabled
+                .get(&definition.key)
+                .copied()
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+    if group.rankable {
+        definitions.sort_by_key(|definition| {
+            if definition.kind == "override" {
+                u8::MAX
+            } else {
+                settings
+                    .ranks
+                    .get(&definition.key)
+                    .copied()
+                    .unwrap_or(u8::MAX - 1)
+            }
+        });
+    }
+    definitions
+        .into_iter()
+        .map(|definition| {
+            let colors = settings.display_colors(&definition.key, &group.disable_key, light_theme);
+            let primary =
+                theme_swatch_color(colors.first().map(String::as_str).unwrap_or("#454B52"));
+            let secondary = colors
+                .get(1)
+                .map(|color| theme_swatch_color(color))
+                .unwrap_or_default();
+            UiStateLegendRule {
+                label: (if group_id == "album_dot" {
+                    "●"
+                } else if group_id == "album_frame" {
+                    "FRAME"
+                } else {
+                    "TRACK"
+                })
+                .into(),
+                detail: definition.label.clone().into(),
+                primary,
+                secondary_label: (colors.len() > 1)
+                    .then_some(if group_id == "album_dot" {
+                        "●"
+                    } else {
+                        "FRAME"
+                    })
+                    .unwrap_or("")
+                    .into(),
+                secondary,
+                count: media_legend_count(&definition.key, counts),
+            }
+        })
+        .collect()
 }
 
 fn album_state_legend_rows(
+    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
+    light_theme: bool,
     counts: &UiArtistOverviewLegendCounts,
 ) -> (Vec<UiStateLegendRule>, Vec<UiStateLegendRule>) {
-    const FRAME_DISPLAY_ORDER: [&str; 6] = [
-        "pending_artwork",
-        "processed_embedding_issues",
-        "comp_embedding_issues",
-        "tracks_complete",
-        "bypassed",
-        "opposing_override",
-    ];
-    let policy = media_state_policy();
-    let mut dot_rules: Vec<_> = policy
-        .album
-        .status_dots
-        .into_iter()
-        .filter(|rule| !rule.auxiliary)
-        .collect();
-    dot_rules.sort_by_key(|rule| rule.condition != "opposing_override");
-    let dots = dot_rules
-        .into_iter()
-        .map(|rule| {
-            let count = match rule.condition.as_str() {
-                "opposing_override" => counts.grey_dots,
-                "incomplete_tracks" => counts.red_dots,
-                "missing_art" => counts.yellow_dots,
-                "embedding_issues" => counts.purple_dots,
-                "processed" => counts.orange_dots,
-                "tracks_complete" => counts.green_dots,
-                _ => 0,
-            };
-            UiStateLegendRule {
-                label: format!("●  {}", legend_color_label(&rule.color)).into(),
-                detail: rule.label.into(),
-                primary: media_policy_color(&rule.color),
-                count,
-                ..Default::default()
-            }
-        })
-        .collect();
-    let frames = FRAME_DISPLAY_ORDER
-        .into_iter()
-        .filter_map(|condition| {
-            policy.album.card_frames.iter().find(|rule| rule.condition == condition)
-        })
-        .map(|rule| {
-            let count = match rule.condition.as_str() {
-                "opposing_override" => counts.grey_frames,
-                "processed_embedding_issues" => counts.orange_purple_frames,
-                "comp_embedding_issues" => counts.green_purple_frames,
-                "tracks_complete" => counts.green_frames,
-                "bypassed" => counts.yellow_frames,
-                "pending_artwork" => counts.blue_frames,
-                _ => 0,
-            };
-            let (primary, secondary) = rule.label.split_once(" / ").unwrap_or((&rule.label, ""));
-            UiStateLegendRule {
-                label: primary.into(),
-                detail: rule.detail.as_str().into(),
-                primary: media_policy_color(&rule.colors[0]),
-                secondary_label: secondary.into(),
-                secondary: rule.colors.get(1).map(|color| media_policy_color(color)).unwrap_or_default(),
-                count,
-            }
-        })
-        .collect();
-    (dots, frames)
+    (
+        settings_legend_rows(settings, "album_dot", light_theme, counts),
+        settings_legend_rows(settings, "album_frame", light_theme, counts),
+    )
 }
 
-fn set_artist_state_legend(ui: &AppWindow, counts: &UiArtistOverviewLegendCounts) {
-    let (dots, frames) = album_state_legend_rows(counts);
-    let track_rules = comp_report_policy().classification.track_rows;
-    let tracks = [("blue", counts.track_blue), ("green", counts.track_green),
-        ("purple", counts.track_purple), ("dark_grey", counts.track_grey)]
-        .into_iter().filter_map(|(state, count)| {
-            let rule = track_rules.get(state)?;
-            Some(UiStateLegendRule {
-                label: legend_color_label(&rule.color).into(),
-                detail: rule.label.as_str().into(),
-                primary: media_policy_color(&rule.color),
-                count,
-                ..Default::default()
-            })
-        }).collect::<Vec<_>>();
+fn set_artist_state_legend(
+    ui: &AppWindow,
+    state: &ApplicationState,
+    counts: &UiArtistOverviewLegendCounts,
+) {
+    let light_theme = state.appearance_mode.eq_ignore_ascii_case("Light");
+    let (dots, frames) =
+        album_state_legend_rows(&state.config.media_classification, light_theme, counts);
+    let tracks = settings_legend_rows(
+        &state.config.media_classification,
+        "comp_track",
+        light_theme,
+        counts,
+    );
     ui.set_album_dot_legend(model(dots));
     ui.set_album_frame_legend(model(frames));
     ui.set_comp_track_legend(model(tracks));
@@ -24480,8 +25704,11 @@ fn set_artist_state_legend(ui: &AppWindow, counts: &UiArtistOverviewLegendCounts
 fn artist_overview_sort_group(state: &ApplicationState, album: &AlbumEntry) -> u8 {
     let category = state.library.catalog_album_category(album);
     // An incomplete Release ID does not erase an indexed Album category.
-    if matches!(category, AlbumLibraryGroup::Fallback | AlbumLibraryGroup::MiscCurated)
-        || (category == AlbumLibraryGroup::MiscUndefined && album.snapshot.album_mbid.trim().is_empty())
+    if matches!(
+        category,
+        AlbumLibraryGroup::Fallback | AlbumLibraryGroup::MiscCurated
+    ) || (category == AlbumLibraryGroup::MiscUndefined
+        && album.snapshot.album_mbid.trim().is_empty())
     {
         return 4;
     }
@@ -24579,7 +25806,9 @@ fn library_status_color(status: &str) -> Color {
         _ => "",
     };
     let hex = splined_core::media_state_policy::status_color(status_key);
-    if hex.is_empty() { return Color::default(); }
+    if hex.is_empty() {
+        return Color::default();
+    }
     let [red, green, blue] = rgb_from_hex(&hex);
     Color::from_rgb_u8(red, green, blue)
 }
@@ -24613,16 +25842,25 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
         .into_iter()
         .map(|track| {
             let status = presented_comp_track_status(
-                state, Path::new(&track.path), track.embedded_artwork_recorded, true, side,
-            ).to_ascii_lowercase();
-            let classification = if status == "green" && comp_track_is_presented_as_override(state, &track.path) {
-                resolve_track_state(&status, "green", true)
-            } else { status };
+                state,
+                Path::new(&track.path),
+                track.embedded_artwork_recorded,
+                true,
+                side,
+            )
+            .to_ascii_lowercase();
+            let path = Path::new(&track.path);
+            let classification = comp_track_presentation_key(
+                state,
+                path,
+                &status,
+                comp_report_thumbnail_error(path),
+            );
             UiCompilationTrackRow {
                 album_key: SharedString::from(track.album_key),
                 path: SharedString::from(track.path),
                 file_name: SharedString::from(track.file_name),
-                status_color: comp_track_name_color(&classification),
+                status_color: configured_media_color(state, &classification, "comp_track", 0),
                 classification: classification.into(),
                 completed: track.embedded_artwork_recorded,
                 selected: track.selected,
@@ -24851,7 +26089,10 @@ fn read_cached_embedded_front_metadata(
     invalidate_album: bool,
 ) -> Option<(u32, u32, u64)> {
     let Ok(metadata) = fs::metadata(track) else {
-        if let Ok(mut errors) = EMBEDDED_METADATA_ERRORS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+        if let Ok(mut errors) = EMBEDDED_METADATA_ERRORS
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+        {
             errors.insert(track.to_string_lossy().into_owned());
         }
         return None;
@@ -24907,16 +26148,16 @@ fn read_cached_embedded_front_metadata(
 /// file before emitting this event, so repeating that NAS read before painting
 /// green would make the report lag behind the completed operation.
 fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<ApplicationState>>) {
-    let completed = state
-        .lock()
-        .ok()
-        .and_then(|mut app| {
-            let completed = app.recent_completed_compilation_track.take()?;
-            if let Some(status) = app.comp_track_postgres_completion.get_mut(&completed.0.to_ascii_lowercase()) {
-                *status = PostgresCompCompletion::Recorded;
-            }
-            Some(completed)
-        });
+    let completed = state.lock().ok().and_then(|mut app| {
+        let completed = app.recent_completed_compilation_track.take()?;
+        if let Some(status) = app
+            .comp_track_postgres_completion
+            .get_mut(&completed.0.to_ascii_lowercase())
+        {
+            *status = PostgresCompCompletion::Recorded;
+        }
+        Some(completed)
+    });
     let Some((path, width, height)) = completed else {
         return;
     };
@@ -25042,7 +26283,10 @@ fn schedule_visible_compilation_track_checks(
                 && let Ok(mut cache) = cache.lock()
             {
                 cache.entry(path.clone()).or_insert((0, 0, None));
-                if let Ok(mut errors) = EMBEDDED_METADATA_ERRORS.get_or_init(|| Mutex::new(HashSet::new())).lock() {
+                if let Ok(mut errors) = EMBEDDED_METADATA_ERRORS
+                    .get_or_init(|| Mutex::new(HashSet::new()))
+                    .lock()
+                {
                     errors.insert(path.clone());
                 }
                 if let Some(album_path) = Path::new(&path).parent() {
@@ -25137,7 +26381,8 @@ fn select_pending_artist_compilation_report_tracks(
         .ok_or_else(|| "Open the current Artist's COMP report before launching it.".to_string())?;
     let artist = artist.to_string();
     let rows = artist_compilation_report_track_ui_rows(app);
-    let report_paths = rows.iter()
+    let report_paths = rows
+        .iter()
         .filter(|row| !compilation_report_track_is_excluded(row, app))
         .map(|row| row.path.as_str().to_ascii_lowercase())
         .collect::<HashSet<_>>();
@@ -25150,7 +26395,8 @@ fn select_pending_artist_compilation_report_tracks(
             "No COMP tracks remain after the swap."
         } else {
             "No COMP tracks are available in this report."
-        }.into();
+        }
+        .into();
         app.operation_tone = "green".into();
         return Ok(0);
     }
@@ -25554,7 +26800,8 @@ fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str
     if app.config.scan.postgres_coordination
         && presentation_writer.is_none()
         && current == "green"
-        && app.comp_track_postgres_completion.get(&path) == Some(&PostgresCompCompletion::RecordedSharedOnly)
+        && app.comp_track_postgres_completion.get(&path)
+            == Some(&PostgresCompCompletion::RecordedSharedOnly)
     {
         // The Windows inventory was pending. Its verified thumbnail and
         // PostgreSQL completion establish the opposing Green state on load.
@@ -25571,13 +26818,55 @@ fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str
     resolve_track_state(current, opposing, presentation_writer.is_some())
 }
 
-fn comp_track_name_color(classification: &str) -> Color {
-    comp_report_policy().classification.track_rows.get(classification)
-        .map(|rule| media_policy_color(&rule.color)).unwrap_or_default()
+fn comp_track_has_static_cover(app: &ApplicationState, path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    app.library.albums.iter().any(|album| {
+        album.snapshot.has_local_artwork
+            && album
+                .snapshot
+                .compilation_tracks
+                .iter()
+                .any(|track| track.path.eq_ignore_ascii_case(path.as_ref()))
+    })
+}
+
+fn comp_track_presentation_key(
+    app: &ApplicationState,
+    path: &Path,
+    status: &str,
+    error: bool,
+) -> String {
+    let status = status.to_ascii_lowercase();
+    let has_cover = comp_track_has_static_cover(app, path);
+    let override_applicable =
+        status == "green" && comp_track_is_presented_as_override(app, &path.to_string_lossy());
+    let mut applicable = Vec::with_capacity(5);
+    applicable.push(if has_cover {
+        "comp_cover_present"
+    } else {
+        "comp_default"
+    });
+    if status == "purple" {
+        applicable.push("comp_mismatched");
+    }
+    if status == "green" {
+        applicable.push("comp_complete");
+    }
+    if error || status == "error" {
+        applicable.push("comp_error");
+    }
+    if override_applicable {
+        applicable.push("comp_override");
+    }
+    configured_media_choice(app, &applicable, Some("comp_override"))
 }
 
 fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bool {
-    if app.comp_track_postgres_completion.get(&path.to_ascii_lowercase()) == Some(&PostgresCompCompletion::UnresolvedWrite) {
+    if app
+        .comp_track_postgres_completion
+        .get(&path.to_ascii_lowercase())
+        == Some(&PostgresCompCompletion::UnresolvedWrite)
+    {
         return false;
     }
     let row = UiCompilationReportRow {
@@ -25592,14 +26881,17 @@ fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bo
     row.overridden && !compilation_report_track_is_excluded(&row, app)
 }
 
-fn comp_track_presentation(app: &ApplicationState, path: &Path, status: &str) -> (Color, bool) {
-    let key = status.to_ascii_lowercase();
-    let classification = if key == "blue" {
-        key
-    } else {
-        comp_report_projected_state(app, &path.to_string_lossy(), &key)
-    };
-    (comp_track_name_color(&classification), classification == "dark_grey")
+fn comp_track_presentation(
+    app: &ApplicationState,
+    path: &Path,
+    status: &str,
+    error: bool,
+) -> (Color, bool) {
+    let classification = comp_track_presentation_key(app, path, status, error);
+    (
+        configured_media_color(app, &classification, "comp_track", 0),
+        classification == "comp_override",
+    )
 }
 
 fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilationReportRow> {
@@ -25622,7 +26914,8 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 app.compilation_report_checking,
                 side,
             );
-            let (name_color, overridden) = comp_track_presentation(app, &track.path, status);
+            let error = comp_report_thumbnail_error(&track.path);
+            let (name_color, overridden) = comp_track_presentation(app, &track.path, status, error);
             UiCompilationReportRow {
                 album_key: track.album_key.into(),
                 album_title: track.album_title.into(),
@@ -25635,7 +26928,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 path: track.path.to_string_lossy().into_owned().into(),
                 status: status.into(),
                 name_color,
-                error_color: comp_report_error_color(if comp_report_thumbnail_error(&track.path) { "Error" } else { status }),
+                error_color: comp_report_error_color(app, if error { "Error" } else { status }),
                 album_header: false,
                 expanded: false,
                 overridden,
@@ -25666,7 +26959,9 @@ fn fallback_album_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilat
                 false,
                 side,
             );
-            let (name_color, overridden) = comp_track_presentation(app, Path::new(&track.path), status);
+            let path = Path::new(&track.path);
+            let error = comp_report_thumbnail_error(path);
+            let (name_color, overridden) = comp_track_presentation(app, path, status, error);
             UiCompilationReportRow {
                 album_key: key.into(),
                 album_title: album.snapshot.title.clone().into(),
@@ -25678,7 +26973,7 @@ fn fallback_album_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilat
                     .into(),
                 status: status.into(),
                 name_color,
-                error_color: comp_report_error_color(if comp_report_thumbnail_error(Path::new(&track.path)) { "Error" } else { status }),
+                error_color: comp_report_error_color(app, if error { "Error" } else { status }),
                 album_header: false,
                 expanded: false,
                 overridden,
@@ -25690,14 +26985,17 @@ fn fallback_album_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilat
 fn compilation_report_swap_scope(app: &ApplicationState) -> Option<String> {
     let library = app.library.canonical_root.to_ascii_lowercase();
     if app.library.show_tracks {
-        return app.library.focused_album_key.as_deref()
+        return app
+            .library
+            .focused_album_key
+            .as_deref()
             .map(|key| format!("{library}|album:{}", key.to_ascii_lowercase()));
     }
     let artist = app.library.focused_artist.as_deref()?;
     (app.library.view == LibraryView::Artists
         && !app.compilation_report_artist.is_empty()
         && artist.eq_ignore_ascii_case(&app.compilation_report_artist))
-        .then(|| format!("{library}|artist:{}", artist_projection_identity(artist)))
+    .then(|| format!("{library}|artist:{}", artist_projection_identity(artist)))
 }
 
 fn pending_compilation_report_swap(app: &ApplicationState) -> Option<&BTreeMap<String, String>> {
@@ -25716,7 +27014,10 @@ fn verified_compilation_override<'a>(
     row: &UiCompilationReportRow,
     events: &'a HashMap<String, String>,
 ) -> Option<(String, &'a str)> {
-    if !row.overridden || row.status.as_str() != "Green" || row.path.is_empty() {
+    // SWAP COMP consumes verified coordination evidence even when Settings
+    // hides OVERRIDE presentation. Sharing controls visibility, not records or
+    // the existing reversible coordination action.
+    if row.status.as_str() != "Green" || row.path.is_empty() {
         return None;
     }
     let path = row.path.to_ascii_lowercase();
@@ -25730,8 +27031,11 @@ fn compilation_report_track_is_swapped(
     events: &HashMap<String, String>,
 ) -> bool {
     swapped.is_some_and(|paths| {
-        verified_compilation_override(row, events)
-            .is_some_and(|(path, event)| paths.get(&path).is_some_and(|saved| saved.as_str() == event))
+        verified_compilation_override(row, events).is_some_and(|(path, event)| {
+            paths
+                .get(&path)
+                .is_some_and(|saved| saved.as_str() == event)
+        })
     })
 }
 
@@ -25745,7 +27049,9 @@ fn shared_compilation_report_swap_changes(
     let mut reversal = BTreeMap::new();
     for row in rows.iter().filter(|row| row.status.as_str() == "Green") {
         let path = row.path.to_ascii_lowercase();
-        let Some(event) = app.comp_track_report_events.get(&path) else { continue };
+        let Some(event) = app.comp_track_report_events.get(&path) else {
+            continue;
+        };
         if event.revision <= 0 || event.artwork_sha256.is_empty() {
             continue;
         }
@@ -25755,10 +27061,17 @@ fn shared_compilation_report_swap_changes(
             reversal.insert(path, (event.event_id.clone(), event.revision, false));
         }
     }
-    if reversal.is_empty() { changes } else { reversal }
+    if reversal.is_empty() {
+        changes
+    } else {
+        reversal
+    }
 }
 
-fn shared_compilation_report_preview(app: &ApplicationState, row: &UiCompilationReportRow) -> Option<bool> {
+fn shared_compilation_report_preview(
+    app: &ApplicationState,
+    row: &UiCompilationReportRow,
+) -> Option<bool> {
     pending_compilation_report_swap(app)?;
     let path = row.path.to_ascii_lowercase();
     let (id, revision, local) = app.compilation_report_swap_changes.get(&path)?;
@@ -25766,24 +27079,35 @@ fn shared_compilation_report_preview(app: &ApplicationState, row: &UiCompilation
     (id == &event.event_id && *revision == event.revision).then_some(*local)
 }
 
-fn compilation_report_track_is_excluded(row: &UiCompilationReportRow, app: &ApplicationState) -> bool {
+fn compilation_report_track_is_excluded(
+    row: &UiCompilationReportRow,
+    app: &ApplicationState,
+) -> bool {
     if let Some(local) = shared_compilation_report_preview(app, row) {
         return local;
     }
     let path = row.path.to_ascii_lowercase();
     if let Some(event) = app.comp_track_report_events.get(&path) {
-        return row.status.as_str() == "Green" && event.presentation_writer() == "windows"
-            && (event.report_swapped || active_compilation_report_swap(app)
-                .is_some_and(|saved| saved.get(&path) == Some(&event.event_id)));
+        return row.status.as_str() == "Green"
+            && event.presentation_writer() == "windows"
+            && (event.report_swapped
+                || active_compilation_report_swap(app)
+                    .is_some_and(|saved| saved.get(&path) == Some(&event.event_id)));
     }
-    compilation_report_track_is_swapped(row, active_compilation_report_swap(app), &app.comp_track_override_events)
+    compilation_report_track_is_swapped(
+        row,
+        active_compilation_report_swap(app),
+        &app.comp_track_override_events,
+    )
 }
 
 fn toggle_compilation_report_swap(app: &mut ApplicationState) {
     if app.operation_busy || app.phase != RunPhase::Idle {
         return;
     }
-    let Some(scope) = compilation_report_swap_scope(app) else { return };
+    let Some(scope) = compilation_report_swap_scope(app) else {
+        return;
+    };
     if pending_compilation_report_swap(app).is_some() {
         app.compilation_report_swap = None;
         app.compilation_report_swap_changes.clear();
@@ -25796,8 +27120,11 @@ fn toggle_compilation_report_swap(app: &mut ApplicationState) {
         };
         let changes = shared_compilation_report_swap_changes(app, &scope, &rows);
         if !changes.is_empty() {
-            let desired = changes.iter().filter(|(_, (_, _, local))| *local)
-                .map(|(path, (id, _, _))| (path.clone(), id.clone())).collect();
+            let desired = changes
+                .iter()
+                .filter(|(_, (_, _, local))| *local)
+                .map(|(path, (id, _, _))| (path.clone(), id.clone()))
+                .collect();
             app.compilation_report_swap = Some((scope, desired));
             app.compilation_report_swap_changes = changes;
             app.operation_status = "COMP status changed · use SAVE COMP to keep it".into();
@@ -25805,16 +27132,29 @@ fn toggle_compilation_report_swap(app: &mut ApplicationState) {
             return;
         }
         app.compilation_report_swap_changes.clear();
-        let verified = rows.iter()
-            .filter(|row| !app.comp_track_report_events.contains_key(&row.path.to_ascii_lowercase()))
+        let verified = rows
+            .iter()
+            .filter(|row| {
+                !app.comp_track_report_events
+                    .contains_key(&row.path.to_ascii_lowercase())
+            })
             .filter_map(|row| verified_compilation_override(row, &app.comp_track_override_events))
             .collect::<Vec<_>>();
         if verified.is_empty() {
             return;
         }
-        let mut desired = app.saved_compilation_report_swaps.get(&scope).cloned().unwrap_or_default();
-        let additions = verified.into_iter()
-            .filter(|(path, event)| desired.get(path).is_none_or(|saved| saved.as_str() != *event))
+        let mut desired = app
+            .saved_compilation_report_swaps
+            .get(&scope)
+            .cloned()
+            .unwrap_or_default();
+        let additions = verified
+            .into_iter()
+            .filter(|(path, event)| {
+                desired
+                    .get(path)
+                    .is_none_or(|saved| saved.as_str() != *event)
+            })
             .map(|(path, event)| (path, event.to_string()))
             .collect::<Vec<_>>();
         if additions.is_empty() {
@@ -25835,7 +27175,10 @@ fn save_compilation_report_swap(
     if app.operation_busy || app.phase != RunPhase::Idle {
         return Err("Finish the active operation before saving the COMP report.".into());
     }
-    let (Some(scope), Some(desired)) = (compilation_report_swap_scope(app), pending_compilation_report_swap(app)) else {
+    let (Some(scope), Some(desired)) = (
+        compilation_report_swap_scope(app),
+        pending_compilation_report_swap(app),
+    ) else {
         return Ok(());
     };
     persist_compilation_report_swap(app, scope, desired.clone(), write)
@@ -25862,7 +27205,9 @@ fn persist_compilation_report_swap(
     Ok(())
 }
 
-fn write_compilation_report_swap_preferences(reports: &splined_core::settings::CompReportSwaps) -> Result<(), String> {
+fn write_compilation_report_swap_preferences(
+    reports: &splined_core::settings::CompReportSwaps,
+) -> Result<(), String> {
     let mut preferences = splined_core::settings::load_ui_preferences()?;
     preferences.compilation_report_swaps = reports.clone();
     splined_core::settings::save_ui_preferences(&preferences)
@@ -25874,41 +27219,61 @@ fn select_fallback_compilation_report_tracks(
     include_bypassed: bool,
 ) -> Result<usize, SelectionResult> {
     let excluded = if app.library.show_tracks
-        && app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(album_key))
+        && app
+            .library
+            .focused_album_key
+            .as_deref()
+            .is_some_and(|key| key.eq_ignore_ascii_case(album_key))
     {
-        fallback_album_report_track_ui_rows(app).iter()
+        fallback_album_report_track_ui_rows(app)
+            .iter()
             .filter(|row| compilation_report_track_is_excluded(row, app))
             .map(|row| row.path.to_ascii_lowercase())
             .collect()
     } else {
         HashSet::new()
     };
-    app.library.select_pending_compilation_tracks_excluding(album_key, include_bypassed, &excluded)
+    app.library
+        .select_pending_compilation_tracks_excluding(album_key, include_bypassed, &excluded)
 }
 
-fn comp_report_error_color(status: &str) -> Color {
+fn comp_report_error_color(app: &ApplicationState, status: &str) -> Color {
     if status == "Error" {
-        media_policy_color(&comp_report_policy().classification.report_error_color)
+        configured_media_color(app, "comp_error", "comp_track", 0)
     } else {
         Color::default()
     }
 }
 
 fn comp_report_thumbnail_error(path: &Path) -> bool {
-    EMBEDDED_METADATA_ERRORS.get_or_init(|| Mutex::new(HashSet::new())).lock().ok()
+    EMBEDDED_METADATA_ERRORS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .ok()
         .is_some_and(|errors| errors.contains(path.to_string_lossy().as_ref()))
 }
 
 fn comp_track_pending_artwork(app: &ApplicationState, path: &Path) -> bool {
     !app.config.scan.postgres_coordination
-        || matches!(app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()),
-            Some(PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite))
+        || matches!(
+            app.comp_track_postgres_completion
+                .get(&path.to_string_lossy().to_ascii_lowercase()),
+            Some(PostgresCompCompletion::Pending | PostgresCompCompletion::UnresolvedWrite)
+        )
 }
 
 fn presented_comp_track_status(
-    app: &ApplicationState, path: &Path, completed: bool, checking: bool, side: u32,
+    app: &ApplicationState,
+    path: &Path,
+    completed: bool,
+    checking: bool,
+    side: u32,
 ) -> &'static str {
-    if app.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase()) == Some(&PostgresCompCompletion::UnresolvedWrite) {
+    if app
+        .comp_track_postgres_completion
+        .get(&path.to_string_lossy().to_ascii_lowercase())
+        == Some(&PostgresCompCompletion::UnresolvedWrite)
+    {
         return "Blue";
     }
     let status = compilation_report_track_status(path, completed, checking, side);
@@ -25927,7 +27292,10 @@ fn compilation_report_track_status(
     static VERIFIED: OnceLock<Mutex<HashMap<(PathBuf, u32), &'static str>>> = OnceLock::new();
     let verified = VERIFIED.get_or_init(|| Mutex::new(HashMap::new()));
     let key_for_size = (track.to_path_buf(), side);
-    let prior = verified.lock().ok().and_then(|states| states.get(&key_for_size).copied());
+    let prior = verified
+        .lock()
+        .ok()
+        .and_then(|states| states.get(&key_for_size).copied());
     if !completed {
         return prior.unwrap_or("Blue");
     }
@@ -25952,7 +27320,9 @@ fn compilation_report_track_status(
         return prior.unwrap_or("Error");
     }
     let condition = match recorded {
-        Some((width, height, _)) if width == side && height == side => "verified_complete_at_preferred_size",
+        Some((width, height, _)) if width == side && height == side => {
+            "verified_complete_at_preferred_size"
+        }
         _ => "embedding_issues",
     };
     let status = match track_state_for_condition(condition).as_str() {
@@ -25960,7 +27330,9 @@ fn compilation_report_track_status(
         "purple" => "Purple",
         _ => "Checking",
     };
-    if matches!(status, "Green" | "Purple") && let Ok(mut states) = verified.lock() {
+    if matches!(status, "Green" | "Purple")
+        && let Ok(mut states) = verified.lock()
+    {
         states.insert(key_for_size, status);
     }
     status
@@ -26036,7 +27408,11 @@ fn group_compilation_report_rows(
             }
             .into(),
             name_color: Color::default(),
-            error_color: comp_report_error_color(if errors > 0 { "Error" } else { "" }),
+            error_color: group
+                .iter()
+                .find(|row| row.status.as_str() == "Error")
+                .map(|row| row.error_color)
+                .unwrap_or_default(),
             album_header: true,
             expanded,
             overridden: false,
@@ -26048,13 +27424,15 @@ fn group_compilation_report_rows(
                 track.album_title = track.file_name.clone();
                 track.file_name = if track.overridden {
                     "COMP status · overridden in opposing app"
-                } else { match track.status.as_str() {
-                    "Green" => "COMP status · complete",
-                    "Purple" => "COMP status · thumbnail repair",
-                    "Checking" => "COMP status · checking thumbnail",
-                    "Error" => "COMP status · validation error",
-                    _ => "COMP status · needs artwork",
-                }}
+                } else {
+                    match track.status.as_str() {
+                        "Green" => "COMP status · complete",
+                        "Purple" => "COMP status · thumbnail repair",
+                        "Checking" => "COMP status · checking thumbnail",
+                        "Error" => "COMP status · validation error",
+                        _ => "COMP status · needs artwork",
+                    }
+                }
                 .into();
                 track
             }));
@@ -26211,22 +27589,40 @@ fn repair_compilation_thumb_from_embedded(
     Ok(true)
 }
 
-fn read_postgres_comp_repair_album(config: &Config, track: &Path) -> Result<Option<String>, String> {
+fn read_postgres_comp_repair_album(
+    config: &Config,
+    track: &Path,
+) -> Result<Option<String>, String> {
     let root = &config.library.music_library;
-    let Some(relative_album) = track.parent().and_then(|album| {
-        normalized_track_coordination_path(root, &album.to_string_lossy())
-    }) else { return Ok(None); };
-    let Some(relative_track) = normalized_track_coordination_path(root, &track.to_string_lossy()) else {
+    let Some(relative_album) = track
+        .parent()
+        .and_then(|album| normalized_track_coordination_path(root, &album.to_string_lossy()))
+    else {
         return Ok(None);
     };
-    let Some(url) = coordination_database_url(config)? else { return Ok(None); };
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+    let Some(relative_track) = normalized_track_coordination_path(root, &track.to_string_lossy())
+    else {
+        return Ok(None);
+    };
+    let Some(url) = coordination_database_url(config)? else {
+        return Ok(None);
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
         tokio::time::timeout(Duration::from_secs(4), async {
             let pool = connect_pool(&url).await?;
-            splined_core::override_coordination::recorded_comp_repair_album(&pool, &relative_album, &relative_track).await
-        }).await.map_err(|_| "Timed out checking PostgreSQL COMP repair completion".to_string())?
+            splined_core::override_coordination::recorded_comp_repair_album(
+                &pool,
+                &relative_album,
+                &relative_track,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| "Timed out checking PostgreSQL COMP repair completion".to_string())?
     })
 }
 
@@ -26258,10 +27654,14 @@ fn fallback_embedded_checks_by_artist(
 ) -> HashMap<String, AlbumEmbeddedCheck> {
     let Ok(cache) = EMBEDDED_METADATA_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock() else {
-            return HashMap::new();
-        };
-    let checked_tracks: Vec<_> = album.snapshot.compilation_tracks.iter()
+        .lock()
+    else {
+        return HashMap::new();
+    };
+    let checked_tracks: Vec<_> = album
+        .snapshot
+        .compilation_tracks
+        .iter()
         .filter(|track| track.embedded_artwork_recorded)
         .filter_map(|track| {
             let (size, modified, dimensions) = cache.get(&track.path)?;
@@ -26271,12 +27671,16 @@ fn fallback_embedded_checks_by_artist(
     drop(cache);
     let mut results: HashMap<String, AlbumEmbeddedCheck> = HashMap::new();
     for (track, dimensions) in checked_tracks {
-        for identity in splined_core::application::LibraryState::fallback_track_artist_identities(album, track) {
+        for identity in
+            splined_core::application::LibraryState::fallback_track_artist_identities(album, track)
+        {
             let result = results.entry(identity).or_default();
             result.tracks += 1;
             match dimensions {
                 None => result.missing += 1,
-                Some((width, height, _)) if width != side || height != side => result.wrong_size += 1,
+                Some((width, height, _)) if width != side || height != side => {
+                    result.wrong_size += 1
+                }
                 _ => {}
             }
         }
@@ -26292,17 +27696,26 @@ fn scoped_comp_embedded_check_from_cache(
     if paths.is_empty() {
         return None;
     }
-    let cache = EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().ok()?;
+    let cache = EMBEDDED_METADATA_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .ok()?;
     let mut result = AlbumEmbeddedCheck::default();
     for path in paths {
         let path = path.to_string_lossy();
-        if !snapshot.compilation_tracks.iter().any(|track| {
-            track.embedded_artwork_recorded && track.path.eq_ignore_ascii_case(&path)
-        }) {
+        if !snapshot
+            .compilation_tracks
+            .iter()
+            .any(|track| track.embedded_artwork_recorded && track.path.eq_ignore_ascii_case(&path))
+        {
             continue;
         }
-        let Some((size, modified, dimensions)) = cache.get(path.as_ref()) else { continue; };
-        if *size == 0 && *modified == 0 && dimensions.is_none() { continue; }
+        let Some((size, modified, dimensions)) = cache.get(path.as_ref()) else {
+            continue;
+        };
+        if *size == 0 && *modified == 0 && dimensions.is_none() {
+            continue;
+        }
         result.tracks += 1;
         match dimensions {
             None => result.missing += 1,
@@ -26380,7 +27793,11 @@ fn schedule_artist_album_embedded_checks(
         }
         let side = app.config.output.embedded_thumbnail_size;
         let focused_key = app.library.focused_album_key.as_deref();
-        let indices_by_key = app.library.albums.iter().enumerate()
+        let indices_by_key = app
+            .library
+            .albums
+            .iter()
+            .enumerate()
             .map(|(index, album)| (album.snapshot.album_key.as_str(), index))
             .collect::<HashMap<_, _>>();
         let mut indices = focused_key
@@ -26388,9 +27805,10 @@ fn schedule_artist_album_embedded_checks(
             .into_iter()
             .collect::<Vec<_>>();
         if artist_mode && app.library.focused_artist.is_some() {
-            indices.extend(app.library.artist_overview_album_indices(
-                &app.artist_overview_album_keys, true,
-            ));
+            indices.extend(
+                app.library
+                    .artist_overview_album_indices(&app.artist_overview_album_keys, true),
+            );
         }
         let mut authority_indices = indices.iter().copied().collect::<HashSet<_>>();
         if artist_mode
@@ -26409,13 +27827,17 @@ fn schedule_artist_album_embedded_checks(
         }
         if artist_mode && visible.iter().any(|(_, kind)| kind == "artist") {
             let indexed = &app.library.artist_classification_index.albums_by_artist;
-            indices.extend(visible.iter()
-                .filter(|(_, kind)| kind == "artist")
-                .filter_map(|(key, _)| indexed.get(&artist_projection_identity(key)))
-                .flat_map(|(_, albums)| albums.iter().copied()));
+            indices.extend(
+                visible
+                    .iter()
+                    .filter(|(_, kind)| kind == "artist")
+                    .filter_map(|(key, _)| indexed.get(&artist_projection_identity(key)))
+                    .flat_map(|(_, albums)| albums.iter().copied()),
+            );
         }
         let album_row_kind = if artist_mode { "album-child" } else { "album" };
-        let visible_albums = visible.iter()
+        let visible_albums = visible
+            .iter()
             .filter(|(_, kind)| kind == album_row_kind)
             .filter_map(|(key, _)| indices_by_key.get(key.as_str()).copied());
         if !artist_mode {
@@ -26426,9 +27848,14 @@ fn schedule_artist_album_embedded_checks(
         let targets = indices
             .into_iter()
             .filter(|index| seen.insert(*index))
-            .filter_map(|index| app.library.albums.get(index).map(|album| {
-                (album, app.config.scan.postgres_coordination && authority_indices.contains(&index))
-            }))
+            .filter_map(|index| {
+                app.library.albums.get(index).map(|album| {
+                    (
+                        album,
+                        app.config.scan.postgres_coordination && authority_indices.contains(&index),
+                    )
+                })
+            })
             // COMP has its own track-scoped completion ledger and validation.
             .filter(|(album, coordinated)| {
                 !app.library.is_curated_fallback(album)
@@ -26438,7 +27865,10 @@ fn schedule_artist_album_embedded_checks(
                     && (album.snapshot.has_local_artwork
                         || *coordinated
                         || Some(album.snapshot.album_key.as_str()) == focused_key)
-                    && !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive)
+                    && !matches!(
+                        album.state,
+                        AlbumState::Bypassed | AlbumState::TimeoutActive
+                    )
             })
             .map(|(album, coordinated)| Target {
                 cache_key: album_embedded_check_key(&album.snapshot.path, side),
@@ -26467,7 +27897,9 @@ fn schedule_artist_album_embedded_checks(
         targets
             .into_iter()
             .filter(|target| {
-                if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(target.cache_key.clone()) {
+                if let std::collections::hash_map::Entry::Vacant(entry) =
+                    cache.entry(target.cache_key.clone())
+                {
                     entry.insert(None);
                     true
                 } else {
@@ -26486,39 +27918,66 @@ fn schedule_artist_album_embedded_checks(
     std::thread::spawn(move || {
         let remote = authority_scope.as_ref().and_then(|(config, root, _)| {
             let scoped = pending.iter().filter(|target| target.coordinated);
-            let keys = scoped.clone().map(|target| target.album_key.to_lowercase()).collect::<Vec<_>>();
-            if keys.is_empty() { return None; }
+            let keys = scoped
+                .clone()
+                .map(|target| target.album_key.to_lowercase())
+                .collect::<Vec<_>>();
+            if keys.is_empty() {
+                return None;
+            }
             let url = coordination_database_url(config).ok()??;
-            let paths = scoped.filter_map(|target| {
-                normalized_track_coordination_path(root, &target.path)
-            }).collect::<Vec<_>>();
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+            let paths = scoped
+                .filter_map(|target| normalized_track_coordination_path(root, &target.path))
+                .collect::<Vec<_>>();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()?;
             runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(4), async {
                     let pool = connect_pool(&url).await?;
                     read_coordinated_catalog_albums(&pool, &keys, &paths).await
-                }).await.ok()?.ok()
+                })
+                .await
+                .ok()?
+                .ok()
             })
         });
         for Target {
-            cache_key, album_key, path, side, expected_tracks, local_cover_found, coordinated,
-        } in pending {
-            let evidence = remote.as_ref().filter(|_| coordinated).zip(authority_scope.as_ref()).and_then(
-                |(rows, (_, root, _))| {
+            cache_key,
+            album_key,
+            path,
+            side,
+            expected_tracks,
+            local_cover_found,
+            coordinated,
+        } in pending
+        {
+            let evidence = remote
+                .as_ref()
+                .filter(|_| coordinated)
+                .zip(authority_scope.as_ref())
+                .and_then(|(rows, (_, root, _))| {
                     let relative = normalized_track_coordination_path(root, &path);
-                    coordinated_catalog_album(rows, &album_key, relative.as_deref())
-                        .filter(|album| album.track_count > 0 && album.track_count as usize == expected_tracks)
-                },
-            );
-            let pg_validated = evidence.is_some_and(|album| album.validation == "verified"
-                && (0..=album.track_count).contains(&album.embedded_tracks));
+                    coordinated_catalog_album(rows, &album_key, relative.as_deref()).filter(
+                        |album| {
+                            album.track_count > 0 && album.track_count as usize == expected_tracks
+                        },
+                    )
+                });
+            let pg_validated = evidence.is_some_and(|album| {
+                album.validation == "verified"
+                    && (0..=album.track_count).contains(&album.embedded_tracks)
+            });
             let cover = authority_scope.as_ref().and_then(|(config, _, _)| {
-                let opposing_cover = evidence.and_then(|album| album.writer.as_deref()) == Some("webgui");
+                let opposing_cover =
+                    evidence.and_then(|album| album.writer.as_deref()) == Some("webgui");
                 if local_cover_found || !(pg_validated || opposing_cover) {
                     return None;
                 }
                 let cover = current_local_album_artwork_file(
-                    Path::new(&path), &[config.output.file_name.as_str()],
+                    Path::new(&path),
+                    &[config.output.file_name.as_str()],
                 )?;
                 let info = inspect_image(&cover).ok()?;
                 Some((cover, info))
@@ -26536,14 +27995,19 @@ fn schedule_artist_album_embedded_checks(
                 if let Some((cover, info)) = cover {
                     let snapshot = &mut album.snapshot;
                     snapshot.cover_path = cover.to_string_lossy().into_owned();
-                    snapshot.cover_name = cover.file_name().and_then(|name| name.to_str()).unwrap_or_default().into();
+                    snapshot.cover_name = cover
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or_default()
+                        .into();
                     snapshot.cover_format = format!("{:?}", info.format).to_ascii_uppercase();
                     snapshot.cover_width = i64::from(info.width);
                     snapshot.cover_height = i64::from(info.height);
                     snapshot.has_local_artwork = true;
                 }
                 if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    app.album_override_writers.insert(album_key.to_ascii_lowercase(), writer.into());
+                    app.album_override_writers
+                        .insert(album_key.to_ascii_lowercase(), writer.into());
                 }
             }
             // PostgreSQL's count was verified at WebGUI's preferred size.
@@ -27009,7 +28473,9 @@ fn status_filter_color(filter: StatusFilter) -> Color {
         StatusFilter::ArtistComplete => "albumsComplete",
     };
     let color = media_status_color(key);
-    if color.is_empty() { return Color::default(); }
+    if color.is_empty() {
+        return Color::default();
+    }
     let [red, green, blue] = rgb_from_hex(&color);
     Color::from_rgb_u8(red, green, blue)
 }
@@ -27559,8 +29025,7 @@ mod tests {
         choose_musicbrainz_artist_match, circular_artist_art_png,
         clear_rendered_preview_for_adjustment, compilation_artwork_context,
         compilation_report_track_status, compilation_thumb_repair_plan,
-        current_embedded_thumbnail_infos,
-        current_local_album_artwork_file, decode_webp_animation,
+        current_embedded_thumbnail_infos, current_local_album_artwork_file, decode_webp_animation,
         defer_thumbnail_requests_while_indexing, disable_embedded_thumbnail_preview,
         edit_existing_cover, embedded_artwork_footer, embedded_artwork_size_comparison,
         embedded_thumbnail_owner_key, embedded_thumbnail_ready, ensure_webp_album_still,
@@ -27570,8 +29035,8 @@ mod tests {
         load_scaled_image, local_album_art_file, local_artist_art_candidates,
         local_artist_art_file, local_artist_art_for_albums,
         local_artist_thumbnail_source_at_target, logical_dimension, match_artist_overview_album,
-        merge_artist_art_candidates, model, musicbrainz_existing_preview_path,
-        musicbrainz_failed_url, musicbrainz_ui_rows_equal,
+        merge_artist_art_candidates, migrate_legacy_media_presentation, model,
+        musicbrainz_existing_preview_path, musicbrainz_failed_url, musicbrainz_ui_rows_equal,
         musicbrainz_visible_deduplicated_results, navidrome_artist_for_lookup,
         navidrome_thumbnail_cache_root, normalize_backup_schedule, normalize_status_bar_intensity,
         normalize_status_bar_position, normalize_status_bar_size, overview_artist_name,
@@ -27648,6 +29113,7 @@ mod tests {
             }],
             preview_size: 64,
             embed_locked_keys: HashSet::new(),
+            status_colors: HashMap::new(),
         };
 
         let decodes = super::IMAGE_FILE_DECODES.load(Ordering::Relaxed);
@@ -28556,25 +30022,26 @@ mod tests {
     }
 
     #[test]
-    fn album_status_key_leads_with_override_dots_and_pending_artwork_frames() {
+    fn album_status_key_uses_settings_order_colors_and_sharing_visibility() {
         let counts = super::UiArtistOverviewLegendCounts {
-            grey_dots: 3,
-            blue_dots: 9,
-            blue_frames: 2,
+            dot_override: 3,
+            dot_default: 9,
+            frame_default: 2,
             ..Default::default()
         };
-        let (dots, frames) = super::album_state_legend_rows(&counts);
-        assert_eq!(
-            dots.iter().map(|rule| rule.label.as_str()).collect::<Vec<_>>(),
-            ["●  Dark Grey", "●  Red", "●  Yellow", "●  Purple", "●  Orange", "●  Green"]
-        );
-        assert_eq!(dots[0].count, 3);
-        assert_eq!(
-            frames.iter().map(|rule| rule.label.as_str()).collect::<Vec<_>>(),
-            ["Blue", "Orange", "Green", "Green", "Yellow", "Dark Grey"]
-        );
-        assert_eq!(frames[0].detail, "Pending Artwork");
-        assert_eq!(frames[0].primary, super::media_policy_color("blue"));
+        let mut settings =
+            splined_core::media_classification_settings::MediaClassificationSettings::default();
+        let (dots, frames) = super::album_state_legend_rows(&settings, false, &counts);
+        assert_eq!(dots.len(), 9);
+        assert_eq!(frames.len(), 7);
+        assert!(dots.iter().all(|row| !row.detail.contains("OVERRIDE")));
+        settings.sharing_enabled = true;
+        let (dots, frames) = super::album_state_legend_rows(&settings, false, &counts);
+        assert_eq!(dots.len(), 10);
+        assert_eq!(frames.len(), 8);
+        assert_eq!(dots[1].count, 3);
+        assert_eq!(frames[0].detail, "DEFAULT: No cover art");
+        assert_eq!(frames[0].primary, super::theme_swatch_color("#21D8FF"));
         assert_eq!(frames[0].count, 2);
     }
 
@@ -28657,7 +30124,10 @@ mod tests {
         let mut tags = Vec::new();
         for (id, payload) in [
             (b"TPE1", b"\x03Artist One\x00Artist Two".as_slice()),
-            (b"TXXX", b"\x03MusicBrainz Recording Id\x00fixture-recording".as_slice()),
+            (
+                b"TXXX",
+                b"\x03MusicBrainz Recording Id\x00fixture-recording".as_slice(),
+            ),
         ] {
             tags.extend_from_slice(id);
             tags.extend_from_slice(&[0, 0, 0, payload.len() as u8, 0, 0]);
@@ -28673,7 +30143,9 @@ mod tests {
         }
         fs::write(&track, audio).unwrap();
         let mut original_art = std::io::Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(8, 8).write_to(&mut original_art, image::ImageFormat::Png).unwrap();
+        image::DynamicImage::new_rgb8(8, 8)
+            .write_to(&mut original_art, image::ImageFormat::Png)
+            .unwrap();
         super::replace_embedded_front(&track, original_art.get_ref()).unwrap();
         let original = fs::read(&track).unwrap();
         let original_file = temp.path().join("original.mp3");
@@ -28688,15 +30160,27 @@ mod tests {
         config.scan.cache_dir = cache.to_string_lossy().into_owned();
         let snapshot = super::media_snapshot(&config, false).unwrap();
         let db = rusqlite::Connection::open(snapshot.database_path).unwrap();
-        let canonical_track: String = db.query_row("SELECT path FROM tracks", [], |row| row.get(0)).unwrap();
+        let canonical_track: String = db
+            .query_row("SELECT path FROM tracks", [], |row| row.get(0))
+            .unwrap();
         let side = 300;
-        let repair = || super::repair_compilation_thumb_from_embedded(&config, &track, &cache, side, || {
-            panic!("standalone repair must use the SQLite completion ledger")
-        });
-        let outbox_count = || db.query_row("SELECT count(*) FROM comp_track_write_outbox", [], |row| row.get::<_, i64>(0)).unwrap();
+        let repair = || {
+            super::repair_compilation_thumb_from_embedded(&config, &track, &cache, side, || {
+                panic!("standalone repair must use the SQLite completion ledger")
+            })
+        };
+        let outbox_count = || {
+            db.query_row("SELECT count(*) FROM comp_track_write_outbox", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
 
         let missing = repair().unwrap_err();
-        assert!(missing.contains("without an authoritative completion record"), "{missing}");
+        assert!(
+            missing.contains("without an authoritative completion record"),
+            "{missing}"
+        );
         assert_eq!(fs::read(&track).unwrap(), original);
         assert_eq!(outbox_count(), 0);
 
@@ -28713,7 +30197,10 @@ mod tests {
              BEGIN INSERT INTO repair_child VALUES(1); END;",
         ).unwrap();
         let rejected = repair().unwrap_err();
-        assert!(rejected.contains("commit COMP repair transaction"), "{rejected}");
+        assert!(
+            rejected.contains("commit COMP repair transaction"),
+            "{rejected}"
+        );
         assert_eq!(fs::read(&track).unwrap(), original);
         assert_eq!(outbox_count(), 0);
         let rejected_evidence: (String, i64) = db.query_row(
@@ -28722,11 +30209,17 @@ mod tests {
             |row| Ok((row.get(0)?, row.get(1)?)),
         ).unwrap();
         assert_eq!(rejected_evidence, (original_digest.clone(), 0));
-        db.execute_batch("DROP TRIGGER reject_repair_commit").unwrap();
+        db.execute_batch("DROP TRIGGER reject_repair_commit")
+            .unwrap();
 
         assert!(repair().unwrap());
         splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
-        assert_eq!(super::embedded_front_metadata(&track).unwrap().map(|(w, h, _)| (w, h)), Some((side, side)));
+        assert_eq!(
+            super::embedded_front_metadata(&track)
+                .unwrap()
+                .map(|(w, h, _)| (w, h)),
+            Some((side, side))
+        );
         let digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
         assert_ne!(digest, original_digest);
         assert_eq!(outbox_count(), 1);
@@ -28737,25 +30230,47 @@ mod tests {
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?)),
         ).unwrap();
-        assert_eq!(evidence, (digest.clone(), digest.clone(), digest, "repair-comp-track".into(), "windows".into()));
+        assert_eq!(
+            evidence,
+            (
+                digest.clone(),
+                digest.clone(),
+                digest,
+                "repair-comp-track".into(),
+                "windows".into()
+            )
+        );
         assert!(!repair().unwrap());
         assert_eq!(outbox_count(), 1);
 
         // A PostgreSQL-owned completion has no Windows ledger row. It still
         // uses the normal Windows repair path and publishes to the PG catalog key.
-        db.execute_batch("DELETE FROM compilation_track_artwork;
+        db.execute_batch(
+            "DELETE FROM compilation_track_artwork;
                           DELETE FROM comp_track_write_outbox;
-                          DELETE FROM comp_track_write_state;").unwrap();
+                          DELETE FROM comp_track_write_state;",
+        )
+        .unwrap();
         fs::write(&track, &original).unwrap();
         let mut shared = config.clone();
         shared.scan.postgres_coordination = true;
-        let no_shared_record = super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || Ok(None)).unwrap_err();
-        assert!(no_shared_record.contains("No authoritative PostgreSQL completion record"), "{no_shared_record}");
+        let no_shared_record =
+            super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
+                Ok(None)
+            })
+            .unwrap_err();
+        assert!(
+            no_shared_record.contains("No authoritative PostgreSQL completion record"),
+            "{no_shared_record}"
+        );
         assert_eq!(fs::read(&track).unwrap(), original);
         assert_eq!(outbox_count(), 0);
-        assert!(super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
-            Ok(Some("postgres-fixture-album".into()))
-        }).unwrap());
+        assert!(
+            super::repair_compilation_thumb_from_embedded(&shared, &track, &cache, side, || {
+                Ok(Some("postgres-fixture-album".into()))
+            })
+            .unwrap()
+        );
         splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
         let shared_digest = super::embedded_front_sha256s(&track).unwrap().remove(0);
         let event = db.query_row(
@@ -28764,7 +30279,16 @@ mod tests {
             [],
             |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, String>(3)?, row.get::<_, i64>(4)?)),
         ).unwrap();
-        assert_eq!(event, ("postgres-fixture-album".into(), shared_digest, "repair-comp-track".into(), "windows".into(), 0));
+        assert_eq!(
+            event,
+            (
+                "postgres-fixture-album".into(),
+                shared_digest,
+                "repair-comp-track".into(),
+                "windows".into(),
+                0
+            )
+        );
         assert_eq!(outbox_count(), 1);
     }
 
@@ -28923,20 +30447,45 @@ mod tests {
 
         super::toggle_compilation_report_swap(&mut app);
         let swapped = super::active_compilation_report_swap(&app).unwrap();
-        assert_eq!(swapped.get("c:/music/comp/one.mp3").map(String::as_str), Some("original-write"));
+        assert_eq!(
+            swapped.get("c:/music/comp/one.mp3").map(String::as_str),
+            Some("original-write")
+        );
         let rows = super::artist_compilation_report_track_ui_rows(&app);
-        assert_eq!(rows.iter().filter(|row| super::compilation_report_track_is_swapped(
-            row, Some(swapped), &app.comp_track_override_events,
-        )).count(), 1);
-        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(2));
-        assert!(!app.library.selected_compilation_track_paths.contains("c:/music/comp/one.mp3"));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| super::compilation_report_track_is_swapped(
+                    row,
+                    Some(swapped),
+                    &app.comp_track_override_events,
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(
+            select_pending_artist_compilation_report_tracks(&mut app, false),
+            Ok(2)
+        );
+        assert!(
+            !app.library
+                .selected_compilation_track_paths
+                .contains("c:/music/comp/one.mp3")
+        );
         super::toggle_compilation_report_swap(&mut app);
         assert!(super::active_compilation_report_swap(&app).is_none());
-        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
-        assert_eq!(app.comp_track_override_writers["c:/music/comp/one.mp3"], "webgui");
+        assert_eq!(
+            select_pending_artist_compilation_report_tracks(&mut app, false),
+            Ok(3)
+        );
+        assert_eq!(
+            app.comp_track_override_writers["c:/music/comp/one.mp3"],
+            "webgui"
+        );
 
         super::toggle_compilation_report_swap(&mut app);
-        assert!(super::save_compilation_report_swap(&mut app, |_| Err("write failed".into())).is_err());
+        assert!(
+            super::save_compilation_report_swap(&mut app, |_| Err("write failed".into())).is_err()
+        );
         assert!(app.saved_compilation_report_swaps.is_empty());
         assert!(super::pending_compilation_report_swap(&app).is_some());
         let mut saved_toml = String::new();
@@ -28944,34 +30493,57 @@ mod tests {
             saved_toml = toml::to_string_pretty(&UiPreferences {
                 compilation_report_swaps: reports.clone(),
                 ..UiPreferences::default()
-            }).unwrap();
+            })
+            .unwrap();
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         super::close_artist_compilation_report(&mut app);
         app.saved_compilation_report_swaps = toml::from_str::<UiPreferences>(&saved_toml)
-            .unwrap().compilation_report_swaps;
+            .unwrap()
+            .compilation_report_swaps;
         app.compilation_report_artist = "98°".into();
         assert!(super::pending_compilation_report_swap(&app).is_none());
-        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(2));
+        assert_eq!(
+            select_pending_artist_compilation_report_tracks(&mut app, false),
+            Ok(2)
+        );
         app.comp_track_override_events
             .insert("c:/music/comp/one.mp3".into(), "new-write".into());
-        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
+        assert_eq!(
+            select_pending_artist_compilation_report_tracks(&mut app, false),
+            Ok(3)
+        );
         app.comp_track_override_events
             .insert("c:/music/comp/one.mp3".into(), "original-write".into());
         super::toggle_compilation_report_swap(&mut app);
         super::save_compilation_report_swap(&mut app, |reports| {
             assert!(reports.is_empty());
             Ok(())
-        }).unwrap();
-        assert_eq!(select_pending_artist_compilation_report_tracks(&mut app, false), Ok(3));
+        })
+        .unwrap();
+        assert_eq!(
+            select_pending_artist_compilation_report_tracks(&mut app, false),
+            Ok(3)
+        );
 
         app.library.show_tracks = true;
         app.library.focused_album_key = Some("comp".into());
         super::toggle_compilation_report_swap(&mut app);
-        assert_eq!(super::select_fallback_compilation_report_tracks(&mut app, "comp", false), Ok(2));
-        assert!(!app.library.selected_compilation_track_paths.contains("c:/music/comp/one.mp3"));
+        assert_eq!(
+            super::select_fallback_compilation_report_tracks(&mut app, "comp", false),
+            Ok(2)
+        );
+        assert!(
+            !app.library
+                .selected_compilation_track_paths
+                .contains("c:/music/comp/one.mp3")
+        );
         super::toggle_compilation_report_swap(&mut app);
-        assert_eq!(super::select_fallback_compilation_report_tracks(&mut app, "comp", false), Ok(3));
+        assert_eq!(
+            super::select_fallback_compilation_report_tracks(&mut app, "comp", false),
+            Ok(3)
+        );
         app.library.show_tracks = false;
         app.library.focused_album_key = None;
 
@@ -29306,16 +30878,23 @@ mod tests {
 
         let normal = artist_overview_ui_model(&app).row_data(0).unwrap();
         assert!(!normal.overridden);
-        assert!(normal.state_key.is_empty());
-        assert_eq!(normal.frame_condition, "pending_artwork");
-        assert_eq!(normal.bullets.row_count(), 0);
+        assert_eq!(normal.state_key, "Processed");
+        assert_eq!(normal.frame_condition, "frame_cover_present");
+        assert!((0..normal.bullets.row_count()).any(|index| {
+            normal
+                .bullets
+                .row_data(index)
+                .is_some_and(|bullet| bullet.key == "dot_cover_present")
+        }));
 
         app.library.albums[0].state = super::AlbumState::Incomplete;
         let incomplete = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(
-            incomplete.bullets.row_data(0).unwrap().tip,
-            "Incomplete / timed-out Album"
-        );
+        assert!((0..incomplete.bullets.row_count()).any(|index| {
+            incomplete
+                .bullets
+                .row_data(index)
+                .is_some_and(|bullet| bullet.key == "dot_error")
+        }));
         app.library.albums[0].state = super::AlbumState::New;
 
         let album_path = app.library.albums[0].snapshot.path.to_lowercase();
@@ -29348,6 +30927,18 @@ mod tests {
         app.embed_album_states
             .insert(album_path, "staged".to_string());
         app.library.albums[0].opposing_override = true;
+        let hidden_override = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert!(!hidden_override.overridden);
+        assert_eq!(hidden_override.banner_key, "artist");
+        assert!(!(0..hidden_override.bullets.row_count()).any(|index| {
+            hidden_override
+                .bullets
+                .row_data(index)
+                .is_some_and(|bullet| bullet.key == "dot_override")
+        }));
+        assert!(app.library.albums[0].opposing_override);
+
+        app.config.media_classification.sharing_enabled = true;
         let overridden_model = artist_overview_ui_model(&app);
         let overridden = overridden_model.row_data(0).unwrap();
         assert!(overridden.overridden);
@@ -29661,8 +31252,11 @@ mod tests {
 
         // Stale/provider metadata may label a shared release as a secondary
         // credit. Its explicit release type must still own the visible banner.
-        app.artist_overview_featured_album_keys
-            .extend(["va-old", "ost-old", "comp-new"].into_iter().map(str::to_string));
+        app.artist_overview_featured_album_keys.extend(
+            ["va-old", "ost-old", "comp-new"]
+                .into_iter()
+                .map(str::to_string),
+        );
 
         let cards = artist_overview_ui_model(&app);
         let actual = (0..cards.row_count())
@@ -29708,17 +31302,24 @@ mod tests {
         assert_eq!(banners["ost-old"], "soundtrack");
         assert_eq!(banners["va-old"], "various");
 
-        let comp_album = app.library.albums.iter_mut()
+        let comp_album = app
+            .library
+            .albums
+            .iter_mut()
             .find(|album| album.snapshot.album_key == "comp-new")
             .unwrap();
         let path = format!(r"{}\01.flac", comp_album.snapshot.path);
-        comp_album.snapshot.compilation_tracks.push(MediaTrackSnapshot {
-            path: path.clone(),
-            title: "COMP track".into(),
-            artist: "Mariah Carey".into(),
-            embedded_artwork_recorded: true,
-        });
-        let relative = super::normalized_track_coordination_path(&app.library.local_root, &path).unwrap();
+        comp_album
+            .snapshot
+            .compilation_tracks
+            .push(MediaTrackSnapshot {
+                path: path.clone(),
+                title: "COMP track".into(),
+                artist: "Mariah Carey".into(),
+                embedded_artwork_recorded: true,
+            });
+        let relative =
+            super::normalized_track_coordination_path(&app.library.local_root, &path).unwrap();
         let event = TrackWriteState {
             album_key: "comp-new".into(),
             relative_track_path: relative.clone(),
@@ -29730,13 +31331,29 @@ mod tests {
         };
         let mut previous = HashMap::new();
         assert!(apply_track_coordination_states(
-            &mut app, &HashMap::from([(relative.clone(), event.clone())]), &mut previous
+            &mut app,
+            &HashMap::from([(relative.clone(), event.clone())]),
+            &mut previous
         ));
-        assert_eq!(app.comp_track_override_writers[&path.to_ascii_lowercase()], "webgui");
+        assert_eq!(
+            app.comp_track_override_writers[&path.to_ascii_lowercase()],
+            "webgui"
+        );
         assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
-        let reversed = TrackWriteState { revision: 2, report_swapped: false, ..event };
-        assert!(apply_track_coordination_states(&mut app, &HashMap::from([(relative, reversed)]), &mut previous));
-        assert_eq!(app.comp_track_override_writers[&path.to_ascii_lowercase()], "windows");
+        let reversed = TrackWriteState {
+            revision: 2,
+            report_swapped: false,
+            ..event
+        };
+        assert!(apply_track_coordination_states(
+            &mut app,
+            &HashMap::from([(relative, reversed)]),
+            &mut previous
+        ));
+        assert_eq!(
+            app.comp_track_override_writers[&path.to_ascii_lowercase()],
+            "windows"
+        );
         assert_eq!(banners_for(&artist_overview_ui_model(&app)), banners);
         let cards = artist_overview_ui_model(&app);
         let summary = super::artist_state_overview_model(&app).unwrap();
@@ -29793,25 +31410,35 @@ mod tests {
         // A processed artist's three physical albums and one completed COMP
         // appearance must not acquire red dots merely because the COMP folder
         // has no Release ID/usable folder cover or remains globally incomplete.
-        let selected_inventory = app.library.albums.iter().filter(|album| {
-            ["artist-new", "artist-old", "new-new", "comp-new"]
-                .contains(&album.snapshot.album_key.as_str())
-        }).map(|album| {
-            let mut snapshot = album.snapshot.clone();
-            if snapshot.album_key == "artist-old" {
-                snapshot.album_mbid = "release-artist-old".into();
-            }
-            snapshot
-        }).collect();
-        app.library.replace_snapshot(MediaSnapshot {
-            artist_catalog: None,
-            schema_version: splined_core::media_database::SCHEMA_VERSION,
-            database_path: String::new(),
-            canonical_root: "/music".into(),
-            local_root: r"N:\media\music".into(),
-            albums: selected_inventory,
-        }).unwrap();
-        app.library.apply_album_category_override("comp-new", "fallback").unwrap();
+        let selected_inventory = app
+            .library
+            .albums
+            .iter()
+            .filter(|album| {
+                ["artist-new", "artist-old", "new-new", "comp-new"]
+                    .contains(&album.snapshot.album_key.as_str())
+            })
+            .map(|album| {
+                let mut snapshot = album.snapshot.clone();
+                if snapshot.album_key == "artist-old" {
+                    snapshot.album_mbid = "release-artist-old".into();
+                }
+                snapshot
+            })
+            .collect();
+        app.library
+            .replace_snapshot(MediaSnapshot {
+                artist_catalog: None,
+                schema_version: splined_core::media_database::SCHEMA_VERSION,
+                database_path: String::new(),
+                canonical_root: "/music".into(),
+                local_root: r"N:\media\music".into(),
+                albums: selected_inventory,
+            })
+            .unwrap();
+        app.library
+            .apply_album_category_override("comp-new", "fallback")
+            .unwrap();
         app.library.focused_artist = Some("Mariah Carey".into());
         app.library.artist_artwork_paths.insert(
             "mariah carey".into(),
@@ -29899,13 +31526,17 @@ mod tests {
                 }),
             );
         }
-        EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap()
+        EMBEDDED_METADATA_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
             .insert("comp-track.mp3".into(), (1, 1, Some((side, side, 1))));
         let cards = artist_overview_ui_model(&app);
         let counts = artist_overview_legend_counts(&cards, &[]);
         assert_eq!(counts.shown, 4);
         assert_eq!(counts.completed, 4);
-        assert_eq!(counts.green_frames, 4);
+        assert_eq!(counts.green_frames, 3);
+        assert_eq!(counts.frame_default, 1);
         assert_eq!(counts.green_dots, 4);
         assert_eq!(counts.red_dots, 0);
         assert_eq!(counts.orange_dots, 0);
@@ -30031,12 +31662,12 @@ mod tests {
         assert!((0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
-                .is_some_and(|bullet| bullet.tip == "Processed Album")
+                .is_some_and(|bullet| bullet.key == "dot_in_process_thumbnail")
         }));
         assert!((0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
-                .is_some_and(|bullet| bullet.tip.contains("Check Embedded"))
+                .is_some_and(|bullet| bullet.key == "dot_mismatched")
         }));
     }
 
@@ -30264,7 +31895,12 @@ mod tests {
         unrelated.album_key = "beta-complete".into();
         unrelated.artist = "Beta".into();
         unrelated.tagged_artist = "Beta".into();
-        unrelated.path = directory.path().join("Beta").join("Complete").to_string_lossy().into_owned();
+        unrelated.path = directory
+            .path()
+            .join("Beta")
+            .join("Complete")
+            .to_string_lossy()
+            .into_owned();
         unrelated.artist_mbid = "artist-beta".into();
         unrelated.album_mbid = "album-beta".into();
         snapshot.albums.push(unrelated);
@@ -30288,11 +31924,27 @@ mod tests {
         app.library.mark_album_classification_evidence(0);
         assert_eq!(super::refresh_artist_classification_statuses(&mut app), 1);
         let mut before = app.library.rows();
-        let mut va_row = before.iter().find(|row| row.kind == "album-child").unwrap().clone();
+        let mut va_row = before
+            .iter()
+            .find(|row| row.kind == "album-child")
+            .unwrap()
+            .clone();
         va_row.kind = "album".into();
         before.push(va_row);
         super::apply_library_row_statuses(&app, &mut before);
-        assert!(before.iter().filter(|row| row.primary != "Beta").all(|row| row.status == "incomplete"));
+        assert_eq!(
+            before
+                .iter()
+                .find(|row| row.kind == "artist" && row.primary == "Alpha")
+                .map(|row| row.status.as_str()),
+            Some("")
+        );
+        assert!(
+            before
+                .iter()
+                .filter(|row| row.key == "alpha-complete")
+                .all(|row| row.status == "processed")
+        );
         let key = album_embedded_check_key(
             &album_path.to_string_lossy(),
             app.config.output.embedded_thumbnail_size,
@@ -30308,16 +31960,37 @@ mod tests {
         app.library.mark_album_classification_evidence(0);
         assert_eq!(super::refresh_artist_classification_statuses(&mut app), 1);
         let mut after = app.library.rows();
-        let mut va_row = after.iter().find(|row| row.kind == "album-child").unwrap().clone();
+        let mut va_row = after
+            .iter()
+            .find(|row| row.kind == "album-child")
+            .unwrap()
+            .clone();
         va_row.kind = "album".into();
         after.push(va_row);
         super::apply_library_row_statuses(&app, &mut after);
-        assert!(after.iter().filter(|row| row.primary != "Beta").all(|row| row.status == "albumsComplete"));
+        assert_eq!(
+            after
+                .iter()
+                .find(|row| row.kind == "artist" && row.primary == "Alpha")
+                .map(|row| row.status.as_str()),
+            Some("albumsComplete")
+        );
+        assert!(
+            after
+                .iter()
+                .filter(|row| row.key == "alpha-complete")
+                .all(|row| row.status == "processed")
+        );
         assert_ne!(
             super::library_model_signature(&app, &before),
             super::library_model_signature(&app, &after),
         );
-        assert!(artist_overview_ui_model(&app).row_data(0).unwrap().fully_complete);
+        assert!(
+            artist_overview_ui_model(&app)
+                .row_data(0)
+                .unwrap()
+                .fully_complete
+        );
         app.library.set_status_filter(StatusFilter::ArtistComplete);
         let mut complete_rows = app.library.rows();
         assert!(complete_rows.iter().any(|row| row.primary == "Alpha"));
@@ -30326,14 +31999,19 @@ mod tests {
         assert_eq!(complete_model.row_data(0).unwrap().status, "albumsComplete");
 
         app.library.albums[0].state = super::AlbumState::Processed;
-        album_embedded_check_cache().lock().unwrap().insert(key.clone(), None);
+        album_embedded_check_cache()
+            .lock()
+            .unwrap()
+            .insert(key.clone(), None);
         app.library.mark_album_classification_evidence(0);
         assert_eq!(super::refresh_artist_classification_statuses(&mut app), 1);
         let mut hydrating_rows = app.library.rows();
         super::apply_library_row_statuses(&app, &mut hydrating_rows);
-        assert!(hydrating_rows.iter().any(|row| {
-            row.primary == "Alpha" && row.status == "albumsComplete"
-        }));
+        assert!(
+            hydrating_rows
+                .iter()
+                .any(|row| { row.primary == "Alpha" && row.status == "albumsComplete" })
+        );
 
         album_embedded_check_cache().lock().unwrap().insert(
             key.clone(),
@@ -30348,7 +32026,12 @@ mod tests {
         assert!(!app.library.rows().iter().any(|row| row.primary == "Alpha"));
         app.library.set_status_filter(StatusFilter::All);
         assert_eq!(
-            app.library.rows().iter().find(|row| row.primary == "Alpha").unwrap().status,
+            app.library
+                .rows()
+                .iter()
+                .find(|row| row.primary == "Alpha")
+                .unwrap()
+                .status,
             "partial",
         );
         album_embedded_check_cache().lock().unwrap().remove(&key);
@@ -30411,9 +32094,7 @@ mod tests {
     #[test]
     fn va_ost_album_overview_keeps_artist_profile_out_of_album_mode() {
         let source = include_str!("../ui/app.slint");
-        assert!(
-            source.contains("root.overview-mode == \"Album\" ? \"V/A OST Album Overview\"")
-        );
+        assert!(source.contains("root.overview-mode == \"Album\" ? \"V/A OST Album Overview\""));
         assert!(source.contains("if root.overview-mode == \"Artist\": artist-header"));
         assert!(source.contains("if root.overview-mode == \"Artist\": VerticalLayout"));
         assert!(source.contains("if root.overview-mode != \"Album\": NeonAction"));
@@ -30734,12 +32415,7 @@ mod tests {
             Some(alan_art)
         );
         assert_eq!(
-            local_artist_art_for_albums(
-                &albums,
-                "Benj Pasek",
-                "",
-                &cache_dir.join("artist-art"),
-            ),
+            local_artist_art_for_albums(&albums, "Benj Pasek", "", &cache_dir.join("artist-art"),),
             None
         );
         let air_candidates =
@@ -30857,8 +32533,7 @@ mod tests {
             release_year: String::new(),
             cover_path: String::new(),
         }];
-        let package =
-            super::saved_artist_package_for_albums(&albums, "Akon", artist_id, &managed);
+        let package = super::saved_artist_package_for_albums(&albums, "Akon", artist_id, &managed);
         assert_eq!(package.portrait, Some(portrait));
         assert_eq!(package.banner, Some(banner));
         let candidates = super::local_artist_art_candidates(
@@ -30941,12 +32616,7 @@ mod tests {
             .save(&folder_banner)
             .unwrap();
         assert_eq!(
-            super::local_artist_banner_for_albums(
-                &untagged_albums,
-                "AC/DC",
-                "",
-                &managed,
-            ),
+            super::local_artist_banner_for_albums(&untagged_albums, "AC/DC", "", &managed,),
             Some(folder_banner)
         );
 
@@ -31168,12 +32838,18 @@ mod tests {
     #[test]
     fn coordinated_catalog_album_matches_exact_relative_folder_across_indexers() {
         let row = |key: &str, path: &str| super::CoordinatedCatalogAlbum {
-            key: key.into(), path: path.into(), track_count: 1,
-            embedded_tracks: 1, validation: "verified".into(), writer: None,
+            key: key.into(),
+            path: path.into(),
+            track_count: 1,
+            embedded_tracks: 1,
+            validation: "verified".into(),
+            writer: None,
         };
         let relative = super::normalized_track_coordination_path(
-            r"N:\Music", r"N:\Music\Fallback\Billboard 1994",
-        ).unwrap();
+            r"N:\Music",
+            r"N:\Music\Fallback\Billboard 1994",
+        )
+        .unwrap();
         let albums = [
             row("webgui-key", "/library/Fallback/Billboard 1994"),
             row("same-title", "/library/Other/Billboard 1994"),
@@ -31184,19 +32860,24 @@ mod tests {
                 .map(|album| album.key.as_str()),
             Some("webgui-key"),
         );
-        assert!(super::coordinated_catalog_album(
-            &albums[1..], "windows-key", Some(&relative),
-        ).is_none());
+        assert!(
+            super::coordinated_catalog_album(&albums[1..], "windows-key", Some(&relative),)
+                .is_none()
+        );
         let ambiguous = [
             row("webgui-key", "/library/Fallback/Billboard 1994"),
             row("other-copy", "/archive/Fallback/Billboard 1994"),
         ];
-        assert!(super::coordinated_catalog_album(
-            &ambiguous, "windows-key", Some(&relative),
-        ).is_none());
-        assert!(super::normalized_track_coordination_path(
-            r"N:\Music", r"N:\Music\..\Other\Billboard 1994",
-        ).is_none());
+        assert!(
+            super::coordinated_catalog_album(&ambiguous, "windows-key", Some(&relative),).is_none()
+        );
+        assert!(
+            super::normalized_track_coordination_path(
+                r"N:\Music",
+                r"N:\Music\..\Other\Billboard 1994",
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -31211,27 +32892,50 @@ mod tests {
         };
         let path = std::path::Path::new(r"N:\Music\Fallback\Billboard 1994\unconfirmed.flac");
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
-        assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
+        assert_eq!(
+            super::presented_comp_track_status(&app, path, false, false, 1200),
+            "Blue"
+        );
         app.config.scan.postgres_coordination = true;
-        assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Checking");
-        app.comp_track_postgres_completion.insert(path.to_string_lossy().to_ascii_lowercase(), super::PostgresCompCompletion::Pending);
-        assert_eq!(super::presented_comp_track_status(&app, path, false, false, 1200), "Blue");
+        assert_eq!(
+            super::presented_comp_track_status(&app, path, false, false, 1200),
+            "Checking"
+        );
+        app.comp_track_postgres_completion.insert(
+            path.to_string_lossy().to_ascii_lowercase(),
+            super::PostgresCompCompletion::Pending,
+        );
+        assert_eq!(
+            super::presented_comp_track_status(&app, path, false, false, 1200),
+            "Blue"
+        );
     }
 
     #[test]
     fn unresolved_shared_comp_write_cannot_reuse_prior_green_or_swap() {
-        let mut app = ApplicationState::new(Config::default(), super::empty_snapshot(&Config::default())).unwrap();
+        let mut app =
+            ApplicationState::new(Config::default(), super::empty_snapshot(&Config::default()))
+                .unwrap();
         app.config.scan.postgres_coordination = true;
         let path = r"n:\music\fallback\recently changed.flac";
         let event = TrackWriteState {
-            album_key: "fallback".into(), relative_track_path: "fallback/recently changed.flac".into(),
-            writer: "webgui".into(), event_id: "verified-new-write".into(),
-            artwork_sha256: "digest".into(), revision: 2, report_swapped: true,
+            album_key: "fallback".into(),
+            relative_track_path: "fallback/recently changed.flac".into(),
+            writer: "webgui".into(),
+            event_id: "verified-new-write".into(),
+            artwork_sha256: "digest".into(),
+            revision: 2,
+            report_swapped: true,
         };
-        app.comp_track_postgres_completion.insert(path.into(), super::PostgresCompCompletion::Recorded);
-        app.comp_track_override_writers.insert(path.into(), "webgui".into());
+        app.comp_track_postgres_completion
+            .insert(path.into(), super::PostgresCompCompletion::Recorded);
+        app.comp_track_override_writers
+            .insert(path.into(), "webgui".into());
         super::apply_unresolved_shared_comp_write(&mut app, "fallback", path, &event);
-        assert_eq!(super::presented_comp_track_status(&app, std::path::Path::new(path), true, false, 1200), "Blue");
+        assert_eq!(
+            super::presented_comp_track_status(&app, std::path::Path::new(path), true, false, 1200),
+            "Blue"
+        );
         assert!(!super::comp_track_is_presented_as_override(&app, path));
         assert_eq!(app.comp_track_report_events[path], event);
     }
@@ -31250,14 +32954,27 @@ mod tests {
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.config.scan.postgres_coordination = true;
         let key = path.to_ascii_lowercase();
-        app.comp_track_postgres_completion.insert(key.clone(), super::PostgresCompCompletion::RecordedSharedOnly);
-        assert_eq!(super::comp_report_projected_state(&app, path, "green"), "dark_grey");
-        assert_eq!(super::comp_report_projected_state(&app, path, "purple"), "purple");
+        app.comp_track_postgres_completion.insert(
+            key.clone(),
+            super::PostgresCompCompletion::RecordedSharedOnly,
+        );
+        assert_eq!(
+            super::comp_report_projected_state(&app, path, "green"),
+            "dark_grey"
+        );
+        assert_eq!(
+            super::comp_report_projected_state(&app, path, "purple"),
+            "purple"
+        );
         assert!(super::comp_track_is_presented_as_override(&app, path));
         assert!(app.comp_track_report_events.is_empty());
         assert!(app.comp_track_override_events.is_empty());
-        app.comp_track_postgres_completion.insert(key, super::PostgresCompCompletion::Recorded);
-        assert_eq!(super::comp_report_projected_state(&app, path, "green"), "green");
+        app.comp_track_postgres_completion
+            .insert(key, super::PostgresCompCompletion::Recorded);
+        assert_eq!(
+            super::comp_report_projected_state(&app, path, "green"),
+            "green"
+        );
     }
 
     #[test]
@@ -31347,11 +33064,19 @@ mod tests {
         let event = swapped.values_mut().next().unwrap();
         event.report_swapped = true;
         event.revision += 1;
-        assert!(apply_track_coordination_states(&mut app, &swapped, &mut previous));
+        assert!(apply_track_coordination_states(
+            &mut app,
+            &swapped,
+            &mut previous
+        ));
         let path = track_path.to_string_lossy().to_ascii_lowercase();
         assert_eq!(app.comp_track_override_writers[&path], "webgui");
         assert_eq!(app.comp_track_report_events[&path].writer, "windows");
-        assert!(!apply_track_coordination_states(&mut app, &swapped, &mut previous));
+        assert!(!apply_track_coordination_states(
+            &mut app,
+            &swapped,
+            &mut previous
+        ));
     }
 
     #[test]
@@ -31529,7 +33254,10 @@ mod tests {
             vec!["wallstreet.mp3".to_string(), "donna.mp3".to_string()],
         );
         let side = app.config.output.embedded_thumbnail_size;
-        EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap()
+        EMBEDDED_METADATA_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap()
             .insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
         let scoped = super::fallback_embedded_checks_by_artist(&app.library.albums[0], side);
         let artist = &scoped[&super::artist_projection_identity("10cc")];
@@ -31545,9 +33273,11 @@ mod tests {
                 bullet.tip == "Checking Embedded Art against the thumbnail preference…"
             })
         }));
-        assert_eq!(card.frame_condition, "pending_artwork");
+        assert_eq!(card.frame_condition, "frame_default");
         assert!(!(0..card.bullets.row_count()).any(|index| {
-            card.bullets.row_data(index).is_some_and(|bullet| bullet.color == super::media_policy_color("red"))
+            card.bullets
+                .row_data(index)
+                .is_some_and(|bullet| bullet.key == "dot_error")
         }));
         assert!(!(0..card.bullets.row_count()).any(|index| {
             card.bullets
@@ -31573,13 +33303,16 @@ mod tests {
         assert!(card.fallback_complete);
         assert!(!card.fully_complete);
         {
-            let mut cache = EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+            let mut cache = EMBEDDED_METADATA_CACHE
+                .get_or_init(|| Mutex::new(HashMap::new()))
+                .lock()
+                .unwrap();
             for path in ["wallstreet.mp3", "donna.mp3"] {
                 cache.insert(path.into(), (1, 1, Some((side, side, 1))));
             }
         }
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(card.frame_condition, "tracks_complete");
+        assert_eq!(card.frame_condition, "frame_default");
         assert!(!(0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
@@ -31588,8 +33321,19 @@ mod tests {
         assert!((0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
-                .is_some_and(|bullet| bullet.tip == "Selected Artist's COMP tracks complete")
+                .is_some_and(|bullet| bullet.key == "dot_complete")
         }));
+        app.config
+            .media_classification
+            .move_rank("frame_complete", 1)
+            .unwrap();
+        assert_eq!(
+            artist_overview_ui_model(&app)
+                .row_data(0)
+                .unwrap()
+                .frame_condition,
+            "frame_complete"
+        );
         let mut cache = EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap();
         for path in ["wallstreet.mp3", "donna.mp3"] {
             cache.remove(path);
@@ -33416,6 +35160,31 @@ mod tests {
     }
 
     #[test]
+    fn legacy_banner_and_frame_customizations_migrate_into_config_v5() {
+        let mut config = Config::default();
+        let mut preferences = UiPreferences::default();
+        preferences.banner_theme_styles[1].name = "FEATURED".to_string();
+        preferences.banner_theme_styles[1].background = "#123456".to_string();
+        preferences.album_frame_theme_styles[1].color = "#ABCDEF".to_string();
+        preferences.banner_random_harmony = true;
+
+        migrate_legacy_media_presentation(&mut config, &preferences);
+
+        let banner = &config.media_classification.banners["featured_on"];
+        assert_eq!(banner.name, "FEATURED");
+        assert_eq!(banner.background, "#123456");
+        assert_eq!(
+            config.media_classification.colors["frame_cover_present"][0],
+            "#ABCDEF"
+        );
+        assert_eq!(
+            config.media_classification.colors["frame_in_process_thumbnail"][0],
+            "#ABCDEF"
+        );
+        assert!(config.media_classification.banner_random_harmony);
+    }
+
+    #[test]
     fn restored_interface_rehydrates_locked_filters_palette_and_pane_sizes() {
         let snapshot = MediaSnapshot {
             artist_catalog: None,
@@ -33541,7 +35310,10 @@ mod tests {
         assert_eq!(style.frame, "#D6A42A");
         assert_eq!(style.letters, "#D6A42A");
         assert!(super::set_banner_theme_color(
-            &mut style, "letters", "#3178B1".to_string(), false,
+            &mut style,
+            "letters",
+            "#3178B1".to_string(),
+            false,
         ));
         assert_eq!(style.frame, "#D6A42A");
         assert_eq!(style.letters, "#3178B1");
@@ -33578,10 +35350,10 @@ mod tests {
     }
 
     #[test]
-    fn enhancement_swatch_opens_an_anchored_color_picker() {
+    fn media_classification_swatch_targets_the_shared_oled_wheel() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{
-            Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+            Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         };
         use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
         use std::rc::Rc;
@@ -33601,7 +35373,13 @@ mod tests {
         let config = Config::default();
         let snapshot = super::empty_snapshot(&config);
         let mut fixture = ApplicationState::new(config, snapshot).unwrap();
-        fixture.banner_theme_styles[0].background = "#1122A2".into();
+        fixture
+            .config
+            .media_classification
+            .banners
+            .get_mut("compiled")
+            .unwrap()
+            .background = "#010203".into();
         let state = Arc::new(Mutex::new(fixture));
         let weak = ui.as_weak();
         let selection_state = state.clone();
@@ -33612,7 +35390,7 @@ mod tests {
         });
         ui.set_setup_required(false);
         ui.set_page_index(1);
-        ui.set_settings_section("Enhancement".into());
+        ui.set_settings_section("Media Classification".into());
         ui.set_appearance_mode("Dark".into());
         ui.show().unwrap();
 
@@ -33647,7 +35425,7 @@ mod tests {
             };
             draw(&mut pixels);
             capture("settings", &pixels);
-            let color = Rgb8Pixel { r: 17, g: 34, b: 162 };
+            let color = Rgb8Pixel { r: 1, g: 2, b: 3 };
             let (y, x) = pixels
                 .chunks_exact(width)
                 .enumerate()
@@ -33658,10 +35436,10 @@ mod tests {
                         .map(|x| (y, x))
                 })
                 .expect("the first banner swatch should be visible");
-            assert!(x > width / 2, "the banner palette should be right of the wheel");
             let click = |x, y| {
                 let position = LogicalPosition::new(x as f32, y as f32);
-                ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+                ui.window()
+                    .dispatch_event(WindowEvent::PointerMoved { position });
                 ui.window().dispatch_event(WindowEvent::PointerPressed {
                     position,
                     button: PointerEventButton::Left,
@@ -33671,34 +35449,11 @@ mod tests {
                     button: PointerEventButton::Left,
                 });
             };
-            let sample = (y + 124) * width + x + 10;
-            let below_swatch = pixels[sample];
             click(x + 18, y + 4);
             draw(&mut pixels);
-            capture("picker", &pixels);
+            capture("selected", &pixels);
             assert_eq!(ui.get_theme_color_target().as_str(), "compiled.background");
-            assert_eq!(ui.get_theme_selected_hex().as_str(), "#1122A2");
-            assert_ne!(
-                pixels[sample], below_swatch,
-                "the color picker should render below the clicked swatch"
-            );
-            assert!(
-                (y + 150..y + 180).any(|row| {
-                    pixels[row * width + x + 85..row * width + x + 215]
-                        .iter()
-                        .any(|pixel| pixel.r < 100 && pixel.g > 220 && pixel.b < 100)
-                }),
-                "the picker should show the hue strip beneath the color field"
-            );
-
-            ui.window().dispatch_event(WindowEvent::KeyPressed {
-                text: Key::Escape.into(),
-            });
-            draw(&mut pixels);
-            assert_eq!(
-                pixels[sample], below_swatch,
-                "Escape should dismiss the color picker"
-            );
+            assert_eq!(ui.get_theme_selected_hex().as_str(), "#010203");
         }
     }
 
@@ -33707,28 +35462,41 @@ mod tests {
         let config = Config::default();
         let snapshot = super::empty_snapshot(&config);
         let mut state = ApplicationState::new(config, snapshot).unwrap();
-        state.banner_random_harmony = true;
+        state.config.media_classification.banner_random_harmony = true;
+        state.config.media_classification.banner_sync_frame_letters = false;
         assert!(super::apply_theme_selected_color(
-            &mut state, "compiled.background", "#1122A2".into(), Some(200.0),
+            &mut state,
+            "compiled.background",
+            "#1122A2".into(),
+            Some(200.0),
         ));
-        let banner = &state.banner_theme_styles[0];
+        let banner = &state.config.media_classification.banners["compiled"];
         assert_eq!(banner.background, "#1122A2");
         assert_ne!(banner.frame, banner.letters);
         let frame = banner.frame.clone();
         assert!(super::apply_theme_selected_color(
-            &mut state, "compiled.background", "#123ABC".into(), None,
+            &mut state,
+            "compiled.background",
+            "#123ABC".into(),
+            None,
         ));
-        assert_eq!(state.banner_theme_styles[0].background, "#123ABC");
-        assert_eq!(state.banner_theme_styles[0].frame, frame);
+        assert_eq!(
+            state.config.media_classification.banners["compiled"].background,
+            "#123ABC"
+        );
+        assert_eq!(
+            state.config.media_classification.banners["compiled"].frame,
+            frame
+        );
 
-        state.banner_sync_frame_letters = true;
+        state.config.media_classification.banner_sync_frame_letters = true;
         assert!(super::apply_theme_selected_color(
             &mut state,
             "compiled.background",
             "#C9A832".into(),
             Some(48.0),
         ));
-        let synchronized = &state.banner_theme_styles[0];
+        let synchronized = &state.config.media_classification.banners["compiled"];
         assert_eq!(synchronized.frame, synchronized.letters);
     }
 

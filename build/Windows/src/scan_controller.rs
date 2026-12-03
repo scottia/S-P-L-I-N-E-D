@@ -853,7 +853,8 @@ fn run_target(
                 && event.get("mode").and_then(Value::as_str) == Some("write")
                 && event.get("action").and_then(Value::as_str) != Some("Bypassed");
             let path = album_completed_in_write_mode
-                .then(|| event.get("album_path").and_then(Value::as_str)).flatten();
+                .then(|| event.get("album_path").and_then(Value::as_str))
+                .flatten();
             let notice = path.map_or(ControllerNotice::StateChanged, |path| {
                 ControllerNotice::AlbumEvidenceChanged(path.to_owned())
             });

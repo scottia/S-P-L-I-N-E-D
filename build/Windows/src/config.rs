@@ -1,3 +1,4 @@
+use crate::media_classification_settings::MediaClassificationSettings;
 use crate::musicbrainz::MusicBrainzConfig;
 use crate::portable::{app_layout, display_path, state_root};
 use crate::source_policy::SourcePolicyConfig;
@@ -392,6 +393,9 @@ pub struct Config {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub history: HistoryConfig,
+    /// Presentation-only media classification settings shared by Windows and WebGUI.
+    #[serde(default)]
+    pub media_classification: MediaClassificationSettings,
 }
 
 fn default_config_version() -> u32 {
@@ -574,6 +578,7 @@ impl Default for Config {
             source_policies,
             logging: LoggingConfig::default(),
             history: HistoryConfig::default(),
+            media_classification: MediaClassificationSettings::default(),
         }
     }
 }
@@ -665,6 +670,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         .is_some_and(|policy| policy.contains_key("strict_override"));
     let mut config: Config = toml::from_str(text)
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
+    config.media_classification = config.media_classification.normalized();
 
     if config.config_version != CURRENT_CONFIG_VERSION {
         return Err(format!(
