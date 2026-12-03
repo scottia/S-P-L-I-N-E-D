@@ -145,7 +145,7 @@ class Runtime:
                         result[table][key] = ""
         return result
 
-    def save_settings(self, cfg):
+    def save_settings(self, cfg, *, publish_classification=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
         cfg = deepcopy(cfg)
@@ -176,6 +176,8 @@ class Runtime:
                         "Wait for active artwork work to finish before changing settings"
                     )
                 try:
+                    if publish_classification is not None:
+                        cfg["media_classification"] = publish_classification()
                     self.config_file.parent.mkdir(parents=True, exist_ok=True)
                     descriptor, temporary = tempfile.mkstemp(
                         prefix=".splined-config-",

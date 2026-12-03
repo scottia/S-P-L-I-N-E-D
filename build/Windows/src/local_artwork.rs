@@ -1009,9 +1009,8 @@ mod tests {
         write_image(&source, 96, 80, ImageFormat::WebP);
         let different = prepared_image(&source, StaticFormat::Webp);
         let still_before = fs::read(album.join("cover.jpg")).unwrap();
-        let error = install_prepared_canonical_artwork(
-            &album, "cover", &webp_path, &different
-        ).expect_err("existing cover.webp is immutable");
+        let error = install_prepared_canonical_artwork(&album, "cover", &webp_path, &different)
+            .expect_err("existing cover.webp is immutable");
         assert!(error.contains("immutable"));
         assert_eq!(fs::read(&webp_path).unwrap(), webp_bytes);
         assert_eq!(fs::read(album.join("cover.jpg")).unwrap(), still_before);

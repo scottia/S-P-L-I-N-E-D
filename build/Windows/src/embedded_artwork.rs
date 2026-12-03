@@ -108,7 +108,11 @@ pub(crate) fn replace_embedded_front_with_finalizer(
         track_path,
         "compilation embedded artwork",
         move |staged| {
-            if staged.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) {
+            if staged
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
+            {
                 let mime = match picture.mime_type() {
                     Some(MimeType::Png) => "image/png",
                     _ => "image/jpeg",
@@ -196,7 +200,8 @@ mod tests {
         tag.extend_from_slice(&frame(b"TPE1", b"\x03Sammy Hagar\x00Taj Mahal"));
         tag.extend_from_slice(&frame(b"TPE2", b"\x03Sammy Hagar\x00Sammy Hagar & Friends"));
         tag.extend_from_slice(&frame(
-            b"TXXX", b"\x03MusicBrainz Artist Id\x00aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+            b"TXXX",
+            b"\x03MusicBrainz Artist Id\x00aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
         ));
         let mut original = b"ID3\x04\x00\x00".to_vec();
         original.extend_from_slice(&encode_synchsafe(tag.len()).unwrap());
@@ -216,7 +221,8 @@ mod tests {
         // merely a mocked or internal byte-stream helper.
         let mut encoded = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(1, 1)
-            .write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
         replace_embedded_front(&path, &encoded.into_inner()).unwrap();
         crate::artwork_integrity::verify_only_front_artwork(&baseline, &path).unwrap();
         assert!(std::fs::read(&path).unwrap().ends_with(&audio));

@@ -24,6 +24,7 @@ from interaction.aispline import validated_enhanced_results
 from webgui.comp_report_policy import (
     artist_names_compatible,
     comp_report_policy,
+    focused_artist_name,
     pinned_comp_report_batch,
 )
 
@@ -1397,10 +1398,11 @@ def _manual_track_authority(
     selected_artist: str = "",
 ) -> core.Track:
     """Build a session-only authority view; never alter the file's tags."""
+    artist = str(track.artist or "")
     return core.Track(
         track.path,
         str(track.title or ""),
-        str(selected_artist or track.artist or ""),
+        focused_artist_name(artist, selected_artist) if selected_artist else artist,
         getattr(track, "album", None),
         getattr(track, "album_artist", None),
         getattr(track, "album_mbid", None),
@@ -1594,6 +1596,10 @@ def run_manual_compilation_album(
             "release_id": "",
             "recording_id": recording_ids[0] if recording_ids else "",
         }
+        indexed_artist_ids = set(artist_ids)
+        if selected_artist_authority:
+            indexed_artist_ids.add(selected_artist_authority)
+        artist_discovery_ids = "; ".join(sorted(indexed_artist_ids))
         friendly = {
             "artist": str(track.artist or ""),
             "album": "",
@@ -1638,10 +1644,12 @@ def run_manual_compilation_album(
                 release_artwork_error = str(
                     state.pop("mb_release_artwork_error", "") or ""
                 )
+                discovery_artist_ids = artist_discovery_ids or authority["artist_id"]
                 cache_key = (
                     str(track.artist or "").strip().casefold(),
                     str(track.title or "").strip().casefold(),
-                    authority["artist_id"],
+                    selected_artist_name.casefold(),
+                    discovery_artist_ids,
                     authority["recording_id"],
                 )
                 discovery_cache = state.setdefault("mb_discovery_results", {})
@@ -1670,12 +1678,17 @@ def run_manual_compilation_album(
                 )
                 if not discovery_results and options is not None:
                     if musicbrainz_results_first:
+                        discovery_track = _manual_track_authority(
+                            authority_track,
+                            artist_id=discovery_artist_ids,
+                            recording_id=authority["recording_id"],
+                        )
                         discovery_identity = (
                             core.compilation_resolve_interactive_identity(
                                 http,
                                 config_file,
                                 cfg,
-                                authority_track,
+                                discovery_track,
                                 options,
                             )
                         )
@@ -1701,6 +1714,26 @@ def run_manual_compilation_album(
                         state.get("mb_options_error")
                         or "Invalid MusicBrainz options"
                     )
+                if not discovery_existing_rows and discovery_results and discovery_identity:
+                    resolved_artist = discovery_identity.focused_artist_mbid
+                    best = discovery_results[0]
+                    if resolved_artist and (
+                        resolved_artist != authority["artist_id"]
+                        or best.recording_mbid != authority["recording_id"]
+                    ):
+                        resolved_track = _manual_track_authority(
+                            authority_track,
+                            artist_id=resolved_artist,
+                            recording_id=best.recording_mbid,
+                            selected_artist=selected_artist_name,
+                        )
+                        discovery_existing_rows = _manual_emit_existing_artwork(
+                            core.compilation_local_artwork_rows(
+                                config_file, cfg, resolved_track,
+                                current_album_path=album.path, release_mbid="",
+                            ),
+                            cache,
+                        )
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
@@ -1824,6 +1857,7 @@ def run_manual_compilation_album(
                             key: changes.get(key, authority[key])
                             for key in ("artist_id", "release_id", "recording_id")
                         }
+                        artist_discovery_ids = ""
                         if any(
                             len(core.compilation_mbids(value)) != 1
                             for value in (
@@ -1898,6 +1932,8 @@ def run_manual_compilation_album(
                         )
                     )
                     focused_artist_id = authority["artist_id"]
+                    if discovery_identity and discovery_identity.focused_artist_mbid:
+                        focused_artist_id = discovery_identity.focused_artist_mbid
                     authority.update(
                         artist_id=(
                             focused_artist_id
@@ -1907,6 +1943,7 @@ def run_manual_compilation_album(
                         recording_id=discovered_item.recording_mbid,
                         release_id=discovered_item.release_mbid,
                     )
+                    artist_discovery_ids = ""
                     authority_edit_pending = True
                     candidate_recording_ids = core.compilation_mbids(
                         discovered_item.recording_mbid

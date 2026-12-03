@@ -177,6 +177,21 @@ def indexed_track_credit_values(
     return tuple(dict.fromkeys(value for value in values if value))
 
 
+def indexed_comp_track_matches_artist(credits: tuple[str, ...], artist: str) -> bool:
+    """Match an already selected Artist using Windows' indexed COMP credit rules."""
+    selected = artist.strip().casefold()
+    if not selected:
+        return False
+    for credit in credits:
+        tagged = credit.replace(ARTIST_CREDIT_SEPARATOR, "\0")
+        if artist_names_compatible(tagged, artist):
+            return True
+        readable = re.split(r" & | feat\. | featuring | ft\. | with |[\0;]", tagged, flags=re.I)
+        if any(part.strip().casefold() == selected for part in readable):
+            return True
+    return False
+
+
 _CATALOG_OWNER_SEPARATOR = re.compile(r" (?:feat\.?|ft\.?|featuring|&) ", re.IGNORECASE | re.ASCII)
 _CATALOG_OWNER_FEATURE = re.compile(r" (?:feat\.?|ft\.?|featuring) ", re.IGNORECASE | re.ASCII)
 _CATALOG_MBID = re.compile(
@@ -3783,14 +3798,14 @@ class Catalog:
             if (
                 str(row["album_key"]) in appearance_ids
                 or str(row["artist_key"]) in alias_ids
-                or any(
-                    artist_names_compatible(credit, name)
-                    for credit in indexed_track_credit_values(
+                or indexed_comp_track_matches_artist(
+                    indexed_track_credit_values(
                         str(row["artist_name"] or ""),
                         str(row["title"] or ""),
                         str(row["track_path"] or ""),
                         self.artist_separator_regex,
-                    )
+                    ),
+                    name,
                 )
             ):
                 matching.add(str(row["album_key"]))
@@ -3864,12 +3879,11 @@ class Catalog:
                 or expected.endswith("/" + row_path)
                 for expected in expected_paths if expected
             )
-            if not (any(
-                    artist_names_compatible(credit, name)
-                    for credit in credits
-                )
-                    or not credits and row["artist_key"] in alias_ids
-                    or appearance_match):
+            if not (
+                appearance_match
+                or (not credits and row["artist_key"] in alias_ids)
+                or indexed_comp_track_matches_artist(credits, name)
+            ):
                 continue
             folder, track_path = Path(row["album_path"]), Path(row["track_path"])
             if verify_tracks and (

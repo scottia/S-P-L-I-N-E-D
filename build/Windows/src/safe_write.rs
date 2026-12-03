@@ -413,7 +413,13 @@ where
     F: FnOnce() -> Result<(), String>,
 {
     transform_existing_file_with_staging(
-        path, label, mutate, validate, is_remote_path(path), trace, finalize,
+        path,
+        label,
+        mutate,
+        validate,
+        is_remote_path(path),
+        trace,
+        finalize,
     )
 }
 

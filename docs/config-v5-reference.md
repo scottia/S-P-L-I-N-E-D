@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media State](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media Classification Settings](../schema/media-classification-settings.json), [Media State](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [source policies](source-policies-range-types.md), `STATE-POLICY-001..004`, `LIFE-007..009`, and `GUARD-001..004`.
 
 This is the permanent field and behavior reference opened by **Settings HELP**
 in the SPLINED WebGUI. Browser Settings is the normal editor; Config v5 is its
@@ -58,10 +58,13 @@ mounts.
 - **Library & Files**: Music Library, optional Scan Mode target, persistent and
   temporary caches, V/A / OST Artist Images, provider credentials, ignored
   folders, and the PostgreSQL/runtime storage summary.
+- **Media Classification**: shared status colors, enabled presentation rows,
+  ranks, mixed frames, blinking dots, WebP options, configurable Album Card
+  banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
+  Key. This section appears above Artwork.
 - **Artwork & Embedding**: fixed filename stems and formats, preservation,
-  square artwork, embedded thumbnail preference, and optional sample images.
-- **Enhancement**: theme palette, adjustment presets, resolution range, and
-  bounded enlargement policy.
+  square artwork, embedded thumbnail preference, optional sample images,
+  Enhancement Defaults/presets, and Resolution Range.
 - **Artwork Sources**: provider order, exclusions, and selected-provider policy.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
@@ -72,9 +75,9 @@ mounts.
   [Artist COMP report policy](comp-report-policy.md), whose coordination path
   can maintain a separate Windows local mirror. Config v5 stores settings
   and policy-routing choices; these two policies have their own delivery.
-- **Backup & Recovery**: secret-free settings/reference export and catalog
-  maintenance controls. Safe Settings JSON and the Shared Settings Contract
-  both include the active media-state and COMP report policies.
+- **Backup & Recovery**: versioned portable `.SPL` IMPORT/EXPORT for compatible
+  Config v5 preferences, the separate existing backup/restore workflow, and
+  catalog maintenance controls.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
   diagnostic level, retention, and bounded WebGUI events.
 - **Catalog Maintenance**: explicit PostgreSQL catalog refresh or deliberate
@@ -87,6 +90,19 @@ mounts.
 | `config_version` | `5` | Operational schema version |
 | `mode` | `"read"` | `read` evaluates; `write` may install artwork |
 | `verbosity` | `"info"` | Runtime-log threshold: `none`, `debug`, `info`, `warning`, or `error`; `none` takes effect after restart, without removing PostgreSQL WebGUI events or native operational status |
+
+## `[media_classification]`
+
+This Config v5 table is the presentation authority described in
+[Media Classification and Shared Settings](media-classification-settings.md).
+It stores `version`, `sharing_enabled`, banner behavior, per-surface Disable
+Color flags, per-row Enable values, contiguous ranks for rankable rows, one or
+two `#RRGGBB` colors per row, explicit WebP options, and banner names/colors.
+
+Rank 1 is highest. DOTS, BANNERS, and OVERRIDE never receive ranks. Sharing
+OFF hides every OVERRIDE control and presentation without modifying existing
+coordination evidence or saved preferences. Colors never establish processing
+state.
 
 ## `[library]`
 
@@ -430,18 +446,26 @@ cache/staged-artwork, external Artist Art, and music volumes. Retired terminal
 backup commands are not part of the WebGUI. A SQLite snapshot is not a
 PostgreSQL backup. See the [server deployment guide](webgui-docker-deployment.md).
 On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
-independent directories, schedules, and retention limits for Settings `.spl`,
+independent directories, schedules, and retention limits for Settings archives,
 restorable SQLite Database Backups, secret-free Diagnostic `.json`, and
 authoritative SQLite Database Snapshots used by read-only WebGUI
 reconciliation. These are interface preferences, not a second Config v5
 authority. Both SQLite artifact types use SQLite's online backup API; the
 authoritative snapshot is separately schema/library-root/quick-check/digest
-validated and never includes backup-only image tables. The `.spl` export may
-be password protected. On Windows, opening an associated
-unprotected `.spl` automatically imports only its Config v5 settings before
-startup. Password-protected archives and settings-import failures open the
-guided restore surface with the archive preselected; remaining categories are
-restored only when explicitly selected.
+validated and never includes backup-only image tables.
+
+Portable **IMPORT SETTINGS** / **EXPORT SETTINGS** is a separate versioned,
+non-JSON `.SPL` TOML transfer. It includes compatible Config v5 user
+preferences for Media Classification, banners, themes, artwork, embedding,
+enhancements, and sources. It excludes credentials, authentication material,
+database connections, endpoints, configuration locations, and client-specific
+paths. Both clients validate size, header/version, TOML shape, allowed sections,
+and values before activation.
+
+The existing backup/restore archive workflow remains separate and may include
+explicitly selected Config v5, interface, credential, or recovery categories,
+with optional password protection. Its associated-file and guided restore
+behavior is unchanged.
 
 ## `[aisplined]`
 

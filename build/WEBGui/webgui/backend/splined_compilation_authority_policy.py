@@ -1634,6 +1634,21 @@ def resolve_interactive_identity_matches(
                 "Recording Artist ID does not match the local Artist ID"
             )
             recording_status = "invalid"
+            # A featured Artist may be absent from this Recording's direct
+            # credit. Windows also checks its Work for an independently
+            # verified Recording credited to the focused Artist.
+            work_candidates, work_error = _interactive_work_candidates(
+                core,
+                http,
+                headers,
+                options,
+                str(recording.get("id") or tagged_recording_mbid),
+                focused_artist_mbid,
+                _related_work_mbids(recording),
+            )
+            candidates.extend(work_candidates)
+            if work_error and not work_candidates:
+                warnings.append(work_error)
         else:
             exact_valid = True
             recording_status = "valid"

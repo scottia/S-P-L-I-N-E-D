@@ -178,14 +178,23 @@ pub fn album_card_frame_conditions() -> Vec<String> {
 }
 
 pub fn resolve_track_state(current: &str, opposing: &str, opposing_changed: bool) -> String {
-    policy().classification.opposing_transitions.into_iter()
-        .find(|rule| rule.current == current && rule.opposing == opposing
-            && (!rule.requires_opposing_change || opposing_changed))
+    policy()
+        .classification
+        .opposing_transitions
+        .into_iter()
+        .find(|rule| {
+            rule.current == current
+                && rule.opposing == opposing
+                && (!rule.requires_opposing_change || opposing_changed)
+        })
         .map_or_else(|| current.to_owned(), |rule| rule.result)
 }
 
 pub fn track_state_for_condition(condition: &str) -> String {
-    policy().classification.track_rows.into_iter()
+    policy()
+        .classification
+        .track_rows
+        .into_iter()
         .find(|(_, rule)| rule.condition == condition)
         .map_or_else(String::new, |(state, _)| state)
 }
@@ -525,7 +534,9 @@ fn parse_policy(text: &str) -> Result<CompReportPolicy, String> {
         .map_err(|error| format!("invalid repository COMP classification: {error}"))?;
     if value.classification != expected {
         let mut previous = expected.clone();
-        previous.opposing_transitions.retain(|rule| !(rule.current == "blue" && rule.opposing == "green"));
+        previous
+            .opposing_transitions
+            .retain(|rule| !(rule.current == "blue" && rule.opposing == "green"));
         if value.classification != previous {
             return Err("COMP classification differs from owner policy".to_string());
         }

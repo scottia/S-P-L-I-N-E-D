@@ -88,7 +88,10 @@ pub fn default_banner_theme_styles() -> Vec<BannerThemeStyle> {
 pub const BANNER_NAME_MAX_CHARS: usize = 12;
 
 pub fn normalized_banner_name(name: &str) -> String {
-    name.to_uppercase().chars().take(BANNER_NAME_MAX_CHARS).collect()
+    name.to_uppercase()
+        .chars()
+        .take(BANNER_NAME_MAX_CHARS)
+        .collect()
 }
 
 pub fn normalize_banner_theme_styles(saved: &[BannerThemeStyle]) -> Vec<BannerThemeStyle> {
