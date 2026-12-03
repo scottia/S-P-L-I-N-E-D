@@ -267,9 +267,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         for kind, error in (
             ("current", None),
             ("unrecognized compatible", None),
+            ("configurable ranking", None),
             ("incompatible schema", "unsupported schema_version"),
             ("incompatible identity", "unsupported media-state policy_id"),
-            ("invalid ranking", "name-color ranking"),
         ):
             with self.subTest(kind=kind):
                 if kind != "current":
@@ -279,7 +279,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         edited["schema_version"] = 2
                     elif kind == "incompatible identity":
                         edited["policy_id"] = "splined-media-state-v3"
-                    elif kind == "invalid ranking":
+                    elif kind == "configurable ranking":
                         edited["artist"]["ranked_states"].reverse()
                     with closing(self.db.connect()) as db, db:
                         db.raw.execute(
