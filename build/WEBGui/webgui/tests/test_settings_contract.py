@@ -21,7 +21,11 @@ class SettingsContractTests(unittest.TestCase):
         self.assertEqual(self.contract["config_version"], 5)
         section_ids = [section["id"] for section in self.contract["sections"]]
         self.assertEqual(len(section_ids), len(set(section_ids)))
-        self.assertIn("enhancement", section_ids)
+        self.assertNotIn("enhancement", section_ids)
+        self.assertLess(
+            section_ids.index("media-classification"),
+            section_ids.index("artwork"),
+        )
         self.assertIn("catalog", section_ids)
 
     def test_webgui_exposes_native_upscale_policy_without_sqlite_controls(self) -> None:
@@ -108,7 +112,11 @@ class SettingsContractTests(unittest.TestCase):
             library_paths.index("scan.cache_dir"),
             library_paths.index("scan.temporary_cache_dir"),
         )
-        self.assertEqual(sections["enhancement"]["icon"], "✦")
+        artwork_paths = [field["path"] for field in sections["artwork"]["fields"]]
+        self.assertLess(
+            artwork_paths.index("output.upscale_picture_percent"),
+            artwork_paths.index("output.file_name"),
+        )
         self.assertEqual(
             fields["verbosity"]["choices"],
             ["none", "info", "debug", "warning", "error"],
@@ -143,7 +151,7 @@ class SettingsContractTests(unittest.TestCase):
             "Album Card Frames",
             "Artwork Search Order",
             "Source Provider Credentials",
-            "Restore Selected Settings File",
+            "Restore Selected Safe JSON",
             "WebGUI Events",
             "SPLINED File Storage",
             "Update Selected Source Policy",
