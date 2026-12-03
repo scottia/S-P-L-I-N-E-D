@@ -6,7 +6,8 @@ use futures_util::{StreamExt, stream};
 use image::AnimationDecoder;
 use sha2::{Digest, Sha256};
 use slint::{
-    Color, ComponentHandle, Model, ModelRc, ModelTracker, SharedString, Timer, TimerMode, VecModel,
+    Color, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, Timer,
+    TimerMode, VecModel,
 };
 use splined_core::application::{
     AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState, ApplicationState,
@@ -125,6 +126,8 @@ static ARTIST_ALBUM_EVIDENCE_CHANGES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 static CATALOG_INDEX_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DEFERRED_THUMBNAIL_REQUESTS: OnceLock<Mutex<BTreeSet<(String, String)>>> = OnceLock::new();
+static VISIBLE_THUMBNAIL_WORK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PENDING_VISIBLE_THUMBNAILS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 const NAVIDROME_ARTIST_DOWNLOAD_LIMIT: usize = 4;
 const NAVIDROME_ALBUM_DOWNLOAD_LIMIT: usize = 6;
 
@@ -1152,6 +1155,7 @@ impl MaximizeGuard {
 
 struct LibraryUiModel {
     rows: Vec<LibraryRow>,
+    notify: ModelNotify,
     preview_size: u32,
     embed_locked_keys: HashSet<String>,
     status_colors: HashMap<String, Color>,
@@ -1171,7 +1175,7 @@ impl Model for LibraryUiModel {
         // decoding here multiply across every delegate and can block input on
         // a network library. `library-thumbnail-needed` owns bounded hydration
         // and republishes the row after `preload_scaled_image` fills the cache.
-        let artwork = cached_library_thumbnail(&row.artwork_path, self.preview_size);
+        let artwork = cached_library_thumbnail(&row.artwork_path, self.preview_size, true);
         let icon = match row.kind.as_str() {
             "artist" => "◉",
             "folder" => "▰",
@@ -1208,7 +1212,11 @@ impl Model for LibraryUiModel {
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
-        &()
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
     }
 }
 
@@ -1512,25 +1520,55 @@ fn publish_library_thumbnail_paths(
     verified_artists: Vec<String>,
     inventory_revision: u64,
 ) {
-    let changed = state.lock().ok().is_some_and(|mut app| {
-        let mut changed = false;
-        if app.library.artist_inventory_revision == inventory_revision {
-            for artist in verified_artists {
-                changed |= app.library.set_artist_art_presence(&artist, true);
-            }
-        }
-        apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids) || changed
-    });
-    if !changed {
-        return;
-    }
     let Some(ui) = weak.upgrade() else {
         return;
     };
     let Ok(mut app) = state.lock() else {
         return;
     };
-    sync_media_filter_ui(&ui, &mut app);
+    if app.library.artist_inventory_revision != inventory_revision {
+        return;
+    }
+    let ready_paths = artist_paths
+        .iter()
+        .chain(&album_paths)
+        .map(|(_, path)| path.to_string_lossy().into_owned())
+        .collect::<HashSet<_>>();
+    let mut evidence_changed = false;
+    for artist in verified_artists {
+        evidence_changed |= app.library.set_artist_art_presence(&artist, true);
+    }
+    if apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids)
+        || evidence_changed
+    {
+        sync_media_filter_ui(&ui, &mut app);
+    }
+    // A matching indexed path can already be in the model while its pixels
+    // are still cold. Notify those rows even if the path and status match.
+    let rows = ui.get_library_rows();
+    if let Some(rows) = rows.as_any().downcast_ref::<LibraryUiModel>() {
+        for (index, row) in rows.rows.iter().enumerate() {
+            if ready_paths.contains(&row.artwork_path) {
+                rows.notify.row_changed(index);
+            }
+        }
+    }
+}
+
+fn refine_artist_overview_cards(
+    weak: &slint::Weak<AppWindow>,
+    state: &Arc<Mutex<ApplicationState>>,
+    revision: u64,
+) {
+    if let Some(ui) = weak.upgrade()
+        && let Ok(app) = state.lock()
+        && app.library.artist_inventory_revision == revision
+        && app.library.view == LibraryView::Artists
+        && !app.library.show_tracks
+        && app.library.focused_artist.is_some()
+    {
+        ui.set_artist_overview_albums(artist_overview_ui_model(&app));
+    }
 }
 
 fn logical_dimension(value: f32, minimum: u32) -> u32 {
@@ -1907,12 +1945,15 @@ fn refresh_navidrome_thumbnails(
         indexed_appearances,
         inventory_revision,
     )) = state.lock().ok().map(|mut app| {
-        let local_artists = app
-            .library
-            .artist_state_album_index_map()
-            .into_keys()
-            .map(|name| (artist_projection_identity(&name), name))
-            .collect::<HashMap<_, _>>();
+        let local_artists = if full_refresh {
+            app.library
+                .artist_state_album_index_map()
+                .into_keys()
+                .map(|name| (artist_projection_identity(&name), name))
+                .collect::<HashMap<_, _>>()
+        } else {
+            HashMap::new()
+        };
         let lookup_override = requested_artist
             .as_ref()
             .and_then(|artist| app.artist_lookup_overrides.get(artist).cloned());
@@ -1978,90 +2019,73 @@ fn refresh_navidrome_thumbnails(
         }
         return;
     };
-    if !needs_refresh {
-        // Provider/biography hydration may be cached for the session, but local
-        // artist.* and banner.* files are mutable cross-client authority. Re-
-        // resolve them on every Artist selection so a WebGUI or external write
-        // immediately replaces an older Navidrome/provider portrait.
-        if let Some(artist) = requested_artist.as_deref() {
-            let saved = saved_artist_package_for_albums(
-                &albums,
-                artist,
-                &indexed_artist_mbid,
-                &configured_shared_artist_art_dir(&config),
-            );
-            let portrait = saved
-                .portrait
-                .as_deref()
-                .or(saved.banner.as_deref())
-                .and_then(|source| {
-                    let cache =
-                        navidrome_thumbnail_cache_root(&config).join("artist-overview-sources");
-                    artist_portrait_for_overview(source, &cache, artist)
-                        .ok()
-                        .or_else(|| Some(source.to_path_buf()))
-                });
-            let banner = saved.banner.as_deref().and_then(|source| {
-                let cache = navidrome_thumbnail_cache_root(&config).join("artist-banners");
-                artist_banner_for_overview(source, &cache, artist)
-                    .ok()
-                    .or_else(|| Some(source.to_path_buf()))
-            });
-            if let Ok(mut app) = state.lock()
-                && overview_artist_name(&app).is_some_and(|current| {
-                    artist_projection_identity(&current) == artist_projection_identity(artist)
-                })
-            {
-                if let Some(present) = saved.presence {
-                    app.library.set_artist_art_presence(artist, present);
-                }
-                if let Some(source) = saved.portrait.as_deref().or(saved.banner.as_deref()) {
-                    let cache = navidrome_thumbnail_cache_root(&config).join("artists");
-                    if let Ok(thumbnail) = cached_circular_artist_thumbnail(source, &cache, artist)
-                    {
-                        app.library.set_artist_artwork_path(artist, &thumbnail);
-                    }
-                }
-                if let Some(path) = portrait {
-                    app.artist_overview_portrait_path = path.to_string_lossy().into_owned();
-                }
-                if let Some(path) = banner {
-                    let value = path.to_string_lossy().into_owned();
-                    app.artist_overview_banner_path = value.clone();
-                    if let Some(cached) = app.artist_overview_cache.get_mut(artist) {
-                        cached.banner_path = value;
-                        cached.banner_uses_artist_art = false;
-                    }
-                }
-            }
-        }
-        if full_refresh {
-            FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
-        } else {
-            refresh_weak(&weak, state);
-        }
-        return;
-    }
-    if !full_refresh {
-        refresh_weak(&weak, state);
-    }
     let state = Arc::clone(state);
     std::thread::spawn(move || {
         let refresh_started = Instant::now();
         let local_started = Instant::now();
-        let stored_profile = requested_artist.as_deref().and_then(|artist| {
-            let musicbrainz_id = lookup_override
-                .as_ref()
-                .map(|hint| hint.musicbrainz_id.as_str())
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(indexed_artist_mbid.as_str());
-            match load_artist_art_profile(&config, artist, musicbrainz_id) {
-                Ok(profile) => profile,
-                Err(error) => {
-                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
-                        log.record(format!(
-                            "artist-profile-sqlite-read-failed artist={artist} error={error}"
-                        ));
+        // Resolve and decode the indexed Artist's covers before any provider calls.
+        // Profiles, related artists and remotely sourced thumbnails can arrive later.
+        let mut local_album_paths = Vec::new();
+        if let Some(artist) = requested_artist.as_deref() {
+            for album in albums.iter().filter(|album| {
+                album.artist.trim().eq_ignore_ascii_case(artist)
+                    || indexed_appearances
+                        .album_keys
+                        .contains(&album.album_key.to_ascii_lowercase())
+            }) {
+                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision {
+                    return;
+                }
+                if let Some(path) = local_album_art_file(album, &config.output.file_name) {
+                    preload_scaled_image(&path.to_string_lossy(), 64);
+                    local_album_paths.push((album.album_key.clone(), path));
+                }
+            }
+            if !local_album_paths.is_empty() {
+                let paths = local_album_paths.clone();
+                let cover_state = Arc::clone(&state);
+                let cover_weak = weak.clone();
+                let artist = artist.to_owned();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
+                        || cover_state.lock().map_or(true, |app| {
+                            !overview_artist_name(&app)
+                                .is_some_and(|current| current.trim().eq_ignore_ascii_case(&artist))
+                        })
+                    {
+                        return;
+                    }
+                    publish_library_thumbnail_paths(
+                        &cover_state,
+                        &cover_weak,
+                        Vec::new(),
+                        paths,
+                        Vec::new(),
+                        Vec::new(),
+                        inventory_revision,
+                    );
+                    refine_artist_overview_cards(&cover_weak, &cover_state, inventory_revision);
+                });
+            }
+        }
+        let stored_profile = requested_artist
+            .as_deref()
+            .filter(|_| needs_refresh)
+            .and_then(|artist| {
+                let musicbrainz_id = lookup_override
+                    .as_ref()
+                    .map(|hint| hint.musicbrainz_id.as_str())
+                    .filter(|value| !value.trim().is_empty())
+                    .unwrap_or(indexed_artist_mbid.as_str());
+                match load_artist_art_profile(&config, artist, musicbrainz_id) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                            log.record(format!(
+                                "artist-profile-sqlite-read-failed artist={artist} error={error}"
+                            ));
+                        }
+                        None
                     }
                     None
                 }
@@ -2200,7 +2224,12 @@ fn refresh_navidrome_thumbnails(
                         app.artist_overview_portrait_path = path.to_string_lossy().into_owned();
                     }
                     if let Some(path) = banner {
-                        app.artist_overview_banner_path = path.to_string_lossy().into_owned();
+                        let value = path.to_string_lossy().into_owned();
+                        app.artist_overview_banner_path = value.clone();
+                        if let Some(cached) = app.artist_overview_cache.get_mut(&artist) {
+                            cached.banner_path = value;
+                            cached.banner_uses_artist_art = false;
+                        }
                     }
                     app.artist_overview_album_keys.extend(album_keys);
                     app.artist_overview_featured_album_keys
@@ -2209,6 +2238,13 @@ fn refresh_navidrome_thumbnails(
                 refresh_weak(&weak_local, &state_local);
             });
         }
+        if !needs_refresh {
+            return;
+        }
+        let local_album_keys = local_album_paths
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect::<HashSet<_>>();
         let requested_for_local = requested_artist.clone();
         let result = (|| -> Result<ThumbnailRefreshResult, String> {
             let credential_path =
@@ -2652,6 +2688,9 @@ fn refresh_navidrome_thumbnails(
                         })
                     })
                     .filter_map(|album| {
+                        if local_album_keys.contains(&album.album_key) {
+                            return None;
+                        }
                         if let Some(local) = local_album_art_file(album, &config.output.file_name) {
                             album_paths.push((album.album_key.clone(), local));
                             return None;
@@ -2801,6 +2840,14 @@ fn refresh_visible_navidrome_thumbnails(
     if defer_thumbnail_requests_while_indexing(&requests) {
         return;
     }
+    if VISIBLE_THUMBNAIL_WORK_ACTIVE.load(Ordering::Acquire) {
+        // Keep the most recent viewport while one background batch is working.
+        // Newly selected Artist covers have their own focused hydration.
+        if let Ok(mut pending) = PENDING_VISIBLE_THUMBNAILS.lock() {
+            *pending = requests;
+        }
+        return;
+    }
     let Some((
         config,
         artist_names,
@@ -2831,20 +2878,21 @@ fn refresh_visible_navidrome_thumbnails(
             if !app.thumbnail_hydration_attempts.insert(request_key.clone()) {
                 continue;
             }
-            hydration_request_keys.push(request_key);
             if let Some(album) = app
                 .library
                 .albums
                 .iter()
                 .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
             {
-                if app.library.view == LibraryView::Artists
+                if app.artist_overview_hydrating
+                    && app.library.view == LibraryView::Artists
                     && app.library.focused_artist.as_ref().is_some_and(|artist| {
                         album.snapshot.artist.trim().eq_ignore_ascii_case(artist)
                     })
                 {
                     // The focused-artist hydrator supplies its complete card
                     // strip and richer overview in one bounded request.
+                    app.thumbnail_hydration_attempts.remove(&request_key);
                     continue;
                 }
                 album_targets.push(ThumbnailAlbumTarget {
@@ -2857,6 +2905,9 @@ fn refresh_visible_navidrome_thumbnails(
                     release_year: album.snapshot.release_year.clone(),
                     cover_path: album.snapshot.cover_path.clone(),
                 });
+                hydration_request_keys.push(request_key);
+            } else {
+                app.thumbnail_hydration_attempts.remove(&request_key);
             }
         }
         let artist_targets = artist_names
@@ -2882,6 +2933,7 @@ fn refresh_visible_navidrome_thumbnails(
     if artist_names.is_empty() && album_targets.is_empty() {
         return;
     }
+    VISIBLE_THUMBNAIL_WORK_ACTIVE.store(true, Ordering::Release);
     let state = Arc::clone(state);
     std::thread::spawn(move || {
         let hydration_started = Instant::now();
@@ -2923,17 +2975,17 @@ fn refresh_visible_navidrome_thumbnails(
                             .any(|(key, _)| key.eq_ignore_ascii_case(&album.album_key))
                     })
                     .collect::<Vec<_>>();
+                for (_, path) in artist_paths.iter().chain(album_paths.iter()) {
+                    preload_scaled_image(&path.to_string_lossy(), 64);
+                }
                 if missing_artist_names.is_empty() && missing_album_targets.is_empty() {
-                    for (_, path) in artist_paths.iter().chain(album_paths.iter()) {
-                        preload_scaled_image(&path.to_string_lossy(), 64);
-                    }
                     return Ok((artist_paths, album_paths, Vec::new(), verified_artists));
                 }
                 // Local artwork must not disappear merely because Navidrome
                 // is slow, offline, or still serving an older thumbnail.
                 if !artist_paths.is_empty() || !album_paths.is_empty() || !verified_artists.is_empty() {
-                    let local_artists = artist_paths.clone();
-                    let local_albums = album_paths.clone();
+                    let local_artists = std::mem::take(&mut artist_paths);
+                    let local_albums = std::mem::take(&mut album_paths);
                     let local_state = Arc::clone(&state);
                     let local_weak = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -3057,25 +3109,38 @@ fn refresh_visible_navidrome_thumbnails(
                     Ok((artist_paths, album_paths, artist_ids, Vec::new()))
                 })
             })();
-        let _ = slint::invoke_from_event_loop(move || match result {
-            Ok((artist_paths, album_paths, artist_ids, verified_artists)) => {
-                publish_library_thumbnail_paths(
-                    &state,
-                    &weak,
-                    artist_paths,
-                    album_paths,
-                    artist_ids,
-                    verified_artists,
-                    inventory_revision,
-                )
-            }
-            Err(error) => {
-                if let Ok(mut app) = state.lock() {
-                    for request_key in hydration_request_keys {
-                        app.thumbnail_hydration_attempts.remove(&request_key);
+        let _ = slint::invoke_from_event_loop(move || {
+            VISIBLE_THUMBNAIL_WORK_ACTIVE.store(false, Ordering::Release);
+            match result {
+                Ok((artist_paths, album_paths, artist_ids, verified_artists)) => {
+                    publish_library_thumbnail_paths(
+                        &state,
+                        &weak,
+                        artist_paths,
+                        album_paths,
+                        artist_ids,
+                        verified_artists,
+                        inventory_revision,
+                    )
+                }
+                Err(error) => {
+                    if let Ok(mut app) = state.lock()
+                        && app.library.artist_inventory_revision == inventory_revision
+                    {
+                        for request_key in hydration_request_keys {
+                            app.thumbnail_hydration_attempts.remove(&request_key);
+                        }
+                        app.push_log(format!("Lazy Navidrome thumbnails unavailable: {error}"));
                     }
                     app.push_log(format!("Lazy Navidrome thumbnails unavailable: {error}"));
                 }
+            }
+            let pending = PENDING_VISIBLE_THUMBNAILS
+                .lock()
+                .map(|mut entries| std::mem::take(&mut *entries))
+                .unwrap_or_default();
+            if !pending.is_empty() {
+                refresh_visible_navidrome_thumbnails(&state, weak, pending);
             }
         });
     });
@@ -16876,6 +16941,13 @@ fn bind_callbacks(
                 let (hue, _, _) = rgb_to_hsv(selected_rgb);
                 let selected = hex_from_rgb(selected_rgb);
                 apply_theme_selected_color(&mut app, &target, selected, Some(hue));
+                if dragging
+                    && ui.get_page_index() == 1
+                    && ui.get_settings_section() == "Media Classification"
+                {
+                    sync_media_classification_ui(&ui, &app);
+                    return;
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -16901,6 +16973,13 @@ fn bind_callbacks(
                     _ => return,
                 }
                 app.media_classification_dirty = true;
+                if let Some(ui) = weak.upgrade()
+                    && ui.get_page_index() == 1
+                    && ui.get_settings_section() == "Media Classification"
+                {
+                    sync_media_classification_ui(&ui, &app);
+                    return;
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -19359,21 +19438,21 @@ fn change_filter_level(app: &mut ApplicationState, name: &str, target: i32) -> b
     true
 }
 
-fn sync_enhancement_menu_rows(
-    existing: ModelRc<UiAdjustmentRow>,
-    rows: Vec<UiAdjustmentRow>,
-) -> bool {
+fn sync_ui_rows<T: Clone + PartialEq + 'static>(
+    existing: ModelRc<T>,
+    rows: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
     if existing.row_count() != rows.len() {
-        return false;
+        replace(model(rows));
+        return;
     }
-    // Replacing the model destroys the active TouchArea and releases a mouse
-    // drag after its first value change. Keep the row instances alive.
+    // Retain active row delegates and their keyboard or pointer focus.
     for (index, row) in rows.into_iter().enumerate() {
         if existing.row_data(index).as_ref() != Some(&row) {
             existing.set_row_data(index, row);
         }
     }
-    true
 }
 
 fn active_tint_source(app: &ApplicationState) -> Option<&str> {
@@ -23224,212 +23303,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_default_adjustment_preset(preset_rows[0].clone());
     ui.set_custom_adjustment_presets(model(preset_rows[1..].to_vec()));
     ui.set_adjustment_preset_rows(model(preset_rows));
-    ui.set_theme_banner_sync_frame_letters(state.banner_sync_frame_letters);
-    ui.set_theme_banner_random_harmony(state.banner_random_harmony);
-    ui.set_theme_wheel_hue_shift(i32::from(state.wheel_hue_shift_degrees));
-    ui.set_theme_wheel_brightness(i32::from(state.wheel_brightness_percent));
-    ui.set_theme_wheel_image(theme_wheel_image(
-        state.wheel_hue_shift_degrees,
-        state.wheel_brightness_percent,
-    ));
-    ui.set_theme_banner_rows(model(
-        splined_core::media_classification_settings::contract().groups[0]
-            .rows.iter()
-            .filter(|definition| !definition.sharing_only || state.config.media_classification.sharing_enabled)
-            .filter_map(|definition| state.config.media_classification.banners.get(&definition.key)
-                .map(|style| UiBannerThemeRow {
-                    key: definition.key.clone().into(),
-                    name: style.name.clone().into(),
-                    background: theme_swatch_color(&style.background),
-                    frame: theme_swatch_color(&style.frame),
-                    letters: theme_swatch_color(&style.letters),
-                    at_baseline: splined_core::media_classification_settings::MediaClassificationSettings::default()
-                        .banners.get(&definition.key).is_some_and(|baseline| baseline == style),
-                }))
-            .collect(),
-    ));
-    ui.set_theme_frame_rows(model(
-        state
-            .album_frame_theme_styles
-            .iter()
-            .map(|frame| UiAlbumFrameThemeRow {
-                key: frame.key.clone().into(),
-                name: frame.name.clone().into(),
-                color: theme_swatch_color(&frame.color),
-                at_baseline: state
-                    .album_frame_theme_baseline_styles
-                    .iter()
-                    .any(|baseline| baseline.key == frame.key && baseline == frame),
-            })
-            .collect(),
-    ));
-    let media_settings = &state.config.media_classification;
-    ui.set_media_classification_saving(state.media_classification_saving);
-    ui.set_media_classification_sharing(media_settings.sharing_enabled);
-    ui.set_media_disable_artist_name(
-        media_settings
-            .disabled
-            .get("artist_name")
-            .copied()
-            .unwrap_or(false),
-    );
-    ui.set_media_disable_album_name(
-        media_settings
-            .disabled
-            .get("album_name")
-            .copied()
-            .unwrap_or(false),
-    );
-    ui.set_media_disable_album_frame(
-        media_settings
-            .disabled
-            .get("album_frame")
-            .copied()
-            .unwrap_or(false),
-    );
-    ui.set_media_disable_album_dot(
-        media_settings
-            .disabled
-            .get("album_dot")
-            .copied()
-            .unwrap_or(false),
-    );
-    ui.set_media_disable_comp_track(
-        media_settings
-            .disabled
-            .get("comp_track")
-            .copied()
-            .unwrap_or(false),
-    );
-    let mut media_rows = Vec::new();
-    for group in splined_core::media_classification_settings::contract()
-        .groups
-        .iter()
-        .skip(1)
-    {
-        let group_disabled = media_settings
-            .disabled
-            .get(&group.disable_key)
-            .copied()
-            .unwrap_or(false);
-        let mut definitions = group
-            .rows
-            .iter()
-            .filter(|definition| !definition.sharing_only || media_settings.sharing_enabled)
-            .collect::<Vec<_>>();
-        if group.rankable {
-            let override_position = definitions
-                .iter()
-                .position(|definition| definition.kind == "override");
-            let override_row = override_position.map(|index| definitions.remove(index));
-            definitions.sort_by_key(|definition| {
-                media_settings
-                    .ranks
-                    .get(&definition.key)
-                    .copied()
-                    .unwrap_or(u8::MAX)
-            });
-            if let Some((position, definition)) = override_position.zip(override_row) {
-                definitions.insert(position.min(definitions.len()), definition);
-            }
-        }
-        let paired_colors = group.id == "album_frame" || group.id == "album_dot";
-        let group_len = definitions.len();
-        for (index, definition) in definitions.into_iter().enumerate() {
-            let colors = media_settings
-                .colors
-                .get(&definition.key)
-                .cloned()
-                .unwrap_or_default();
-            media_rows.push(UiMediaClassificationRow {
-                key: definition.key.clone().into(),
-                group: group.id.clone().into(),
-                group_label: group.label.clone().into(),
-                definition_label: group.definition_label.clone().into(),
-                disable_label: group.disable_label.clone().into(),
-                group_start: index == 0,
-                group_end: index + 1 == group_len,
-                label: definition.label.clone().into(),
-                rank: if group.id == "album_dot" {
-                    group
-                        .rows
-                        .iter()
-                        .position(|entry| entry.key == definition.key)
-                        .unwrap_or(index) as i32
-                        + 1
-                } else {
-                    i32::from(
-                        media_settings
-                            .ranks
-                            .get(&definition.key)
-                            .copied()
-                            .unwrap_or_default(),
-                    )
-                },
-                rankable: group.rankable && definition.kind != "override",
-                enabled: media_settings
-                    .enabled
-                    .get(&definition.key)
-                    .copied()
-                    .unwrap_or(true),
-                primary: theme_swatch_color(
-                    colors.first().map(String::as_str).unwrap_or("#454B52"),
-                ),
-                secondary: theme_swatch_color(
-                    colors.get(1).map(String::as_str).unwrap_or("#454B52"),
-                ),
-                has_secondary: colors.len() > 1,
-                paired_colors,
-                blinking: definition.blinking,
-                webp_supported: !definition.webp_key.is_empty(),
-                webp_enabled: !definition.webp_key.is_empty()
-                    && media_settings
-                        .webp
-                        .get(&definition.webp_key)
-                        .copied()
-                        .unwrap_or(false),
-                color_disabled: group_disabled,
-            });
-        }
-    }
-    ui.set_media_classification_rows(model(media_rows));
-    let color_target = ui.get_theme_color_target().to_string();
-    let selected_hex = theme_target_hex(&state, &color_target).unwrap_or("#3478FF");
-    let rgb = rgb_from_hex(selected_hex);
-    let (hue, saturation, value) = rgb_to_hsv(rgb);
-    if saturation > 0.0 {
-        ui.set_theme_picker_hue(hue);
-    }
-    ui.set_theme_picker_saturation(saturation);
-    ui.set_theme_picker_value(value);
-    let [red, green, blue] = hsv_to_rgb(ui.get_theme_picker_hue(), 1.0, 1.0);
-    ui.set_theme_picker_hue_color(Color::from_rgb_u8(red, green, blue));
-    ui.set_theme_selected_rgb(model(
-        rgb.map(|value| SharedString::from(value.to_string()))
-            .to_vec(),
-    ));
-    ui.set_theme_selected_color(theme_swatch_color(selected_hex));
-    ui.set_theme_selected_hex(selected_hex.into());
-    ui.set_theme_selected_label(theme_target_label(&state, &color_target).into());
-    ui.set_theme_preview_album(theme_preview_album_row(&state, &color_target));
-    let preview_frame = color_target
-        .strip_prefix("frame.")
-        .and_then(|key| {
-            state
-                .album_frame_theme_styles
-                .iter()
-                .find(|frame| frame.key == key)
-        })
-        .or_else(|| {
-            state
-                .album_frame_theme_styles
-                .iter()
-                .find(|frame| frame.key == "complete")
-        });
-    if let Some(frame) = preview_frame {
-        ui.set_theme_preview_frame_color(themed_color(&frame.color, &state.appearance_mode, false));
-        ui.set_theme_preview_frame_label(frame.name.clone().into());
-    }
+    sync_media_classification_ui(ui, &state);
     let adjustment_rows = vec![
         adjustment_row(&state, "Picture", adjustment.picture_percent, "%"),
         adjustment_row(&state, "Sharpen", adjustment.sharpen_percent, "%"),
@@ -23448,9 +23322,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         row.minimum = 0;
         row.value = row.value.max(0);
     }
-    if !sync_enhancement_menu_rows(ui.get_settings_enhancement_rows(), settings_rows.clone()) {
-        ui.set_settings_enhancement_rows(model(settings_rows));
-    }
+    sync_ui_rows(ui.get_settings_enhancement_rows(), settings_rows, |rows| {
+        ui.set_settings_enhancement_rows(rows);
+    });
     ui.set_detail_adjustment_rows(model(adjustment_rows[0..3].to_vec()));
     ui.set_light_adjustment_rows(model(vec![
         adjustment_rows[3].clone(),
@@ -23477,9 +23351,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             primary: false,
         })
         .collect::<Vec<_>>();
-    if !sync_enhancement_menu_rows(ui.get_filter_menu_rows(), filter_menu_rows.clone()) {
-        ui.set_filter_menu_rows(model(filter_menu_rows));
-    }
+    sync_ui_rows(ui.get_filter_menu_rows(), filter_menu_rows, |rows| {
+        ui.set_filter_menu_rows(rows);
+    });
     let mut advanced_menu_rows = vec![UiAdjustmentRow {
         name: "Default".into(),
         value: filter_levels[13],
@@ -23498,9 +23372,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         row.maximum = span;
         row
     }));
-    if !sync_enhancement_menu_rows(ui.get_advanced_menu_rows(), advanced_menu_rows.clone()) {
-        ui.set_advanced_menu_rows(model(advanced_menu_rows));
-    }
+    sync_ui_rows(ui.get_advanced_menu_rows(), advanced_menu_rows, |rows| {
+        ui.set_advanced_menu_rows(rows);
+    });
     let tint_palette_ready =
         active_tint_source(&state).is_some_and(|source| source == state.tint_palette_source);
     let tint_hex = state.adjustments.tint_color.trim_start_matches('#');
@@ -24140,6 +24014,214 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_run_failed(state.run_failed as i32);
 }
 
+fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
+    ui.set_theme_banner_sync_frame_letters(state.banner_sync_frame_letters);
+    ui.set_theme_banner_random_harmony(state.banner_random_harmony);
+    ui.set_theme_wheel_hue_shift(i32::from(state.wheel_hue_shift_degrees));
+    ui.set_theme_wheel_brightness(i32::from(state.wheel_brightness_percent));
+    ui.set_theme_wheel_image(theme_wheel_image(
+        state.wheel_hue_shift_degrees,
+        state.wheel_brightness_percent,
+    ));
+    let baseline =
+        splined_core::media_classification_settings::MediaClassificationSettings::default();
+    let banners = splined_core::media_classification_settings::contract().groups[0]
+        .rows
+        .iter()
+        .filter(|definition| {
+            !definition.sharing_only || state.config.media_classification.sharing_enabled
+        })
+        .filter_map(|definition| {
+            state
+                .config
+                .media_classification
+                .banners
+                .get(&definition.key)
+                .map(|style| UiBannerThemeRow {
+                    key: definition.key.clone().into(),
+                    name: style.name.clone().into(),
+                    background: theme_swatch_color(&style.background),
+                    frame: theme_swatch_color(&style.frame),
+                    letters: theme_swatch_color(&style.letters),
+                    at_baseline: baseline
+                        .banners
+                        .get(&definition.key)
+                        .is_some_and(|baseline| baseline == style),
+                })
+        })
+        .collect::<Vec<_>>();
+    sync_ui_rows(ui.get_theme_banner_rows(), banners, |rows| {
+        ui.set_theme_banner_rows(rows)
+    });
+    ui.set_theme_frame_rows(model(
+        state
+            .album_frame_theme_styles
+            .iter()
+            .map(|frame| UiAlbumFrameThemeRow {
+                key: frame.key.clone().into(),
+                name: frame.name.clone().into(),
+                color: theme_swatch_color(&frame.color),
+                at_baseline: state
+                    .album_frame_theme_baseline_styles
+                    .iter()
+                    .any(|baseline| baseline.key == frame.key && baseline == frame),
+            })
+            .collect(),
+    ));
+    let media_settings = &state.config.media_classification;
+    ui.set_media_classification_saving(state.media_classification_saving);
+    ui.set_media_classification_sharing(media_settings.sharing_enabled);
+    ui.set_media_disable_artist_name(
+        media_settings
+            .disabled
+            .get("artist_name")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_name(
+        media_settings
+            .disabled
+            .get("album_name")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_frame(
+        media_settings
+            .disabled
+            .get("album_frame")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_album_dot(
+        media_settings
+            .disabled
+            .get("album_dot")
+            .copied()
+            .unwrap_or(false),
+    );
+    ui.set_media_disable_comp_track(
+        media_settings
+            .disabled
+            .get("comp_track")
+            .copied()
+            .unwrap_or(false),
+    );
+    let mut media_rows = Vec::new();
+    for group in splined_core::media_classification_settings::contract()
+        .groups
+        .iter()
+        .skip(1)
+    {
+        let group_disabled = media_settings
+            .disabled
+            .get(&group.disable_key)
+            .copied()
+            .unwrap_or(false);
+        let mut definitions = group
+            .rows
+            .iter()
+            .filter(|definition| !definition.sharing_only || media_settings.sharing_enabled)
+            .collect::<Vec<_>>();
+        definitions.sort_by_key(|definition| {
+            let rank = if group.rankable {
+                media_settings
+                    .ranks
+                    .get(&definition.key)
+                    .copied()
+                    .unwrap_or(u8::MAX)
+            } else {
+                0
+            };
+            (definition.kind != "override", rank)
+        });
+        let group_len = definitions.len();
+        for (index, definition) in definitions.into_iter().enumerate() {
+            let colors = media_settings
+                .colors
+                .get(&definition.key)
+                .cloned()
+                .unwrap_or_default();
+            media_rows.push(UiMediaClassificationRow {
+                key: definition.key.clone().into(),
+                group: group.id.clone().into(),
+                group_label: group.label.clone().into(),
+                definition_label: group.definition_label.clone().into(),
+                disable_label: group.disable_label.clone().into(),
+                group_start: index == 0,
+                group_end: index + 1 == group_len,
+                label: definition.label.clone().into(),
+                rank: if definition.kind == "override" {
+                    0
+                } else if group.id == "album_dot" {
+                    group
+                        .rows
+                        .iter()
+                        .position(|entry| entry.key == definition.key)
+                        .unwrap_or(index) as i32
+                        + 1
+                } else {
+                    i32::from(
+                        media_settings
+                            .ranks
+                            .get(&definition.key)
+                            .copied()
+                            .unwrap_or_default(),
+                    )
+                },
+                rankable: group.rankable && definition.kind != "override",
+                enabled: media_settings
+                    .enabled
+                    .get(&definition.key)
+                    .copied()
+                    .unwrap_or(true),
+                primary: theme_swatch_color(
+                    colors.first().map(String::as_str).unwrap_or("#454B52"),
+                ),
+                secondary: theme_swatch_color(
+                    colors.get(1).map(String::as_str).unwrap_or("#454B52"),
+                ),
+                has_secondary: colors.len() > 1,
+                blinking: definition.blinking,
+                webp_supported: !definition.webp_key.is_empty(),
+                webp_enabled: !definition.webp_key.is_empty()
+                    && media_settings
+                        .webp
+                        .get(&definition.webp_key)
+                        .copied()
+                        .unwrap_or(false),
+                color_disabled: group_disabled,
+            });
+        }
+    }
+    sync_ui_rows(ui.get_media_classification_rows(), media_rows, |rows| {
+        ui.set_media_classification_rows(rows)
+    });
+    let color_target = ui.get_theme_color_target().to_string();
+    let selected_hex = theme_target_hex(state, &color_target).unwrap_or("#3478FF");
+    let rgb = rgb_from_hex(selected_hex);
+    let (hue, saturation, value) = rgb_to_hsv(rgb);
+    if saturation > 0.0 {
+        ui.set_theme_picker_hue(hue);
+    }
+    ui.set_theme_picker_saturation(saturation);
+    ui.set_theme_picker_value(value);
+    let [red, green, blue] = hsv_to_rgb(ui.get_theme_picker_hue(), 1.0, 1.0);
+    ui.set_theme_picker_hue_color(Color::from_rgb_u8(red, green, blue));
+    ui.set_theme_selected_rgb(model(
+        rgb.map(|value| SharedString::from(value.to_string()))
+            .to_vec(),
+    ));
+    ui.set_theme_selected_color(theme_swatch_color(selected_hex));
+    ui.set_theme_selected_hex(selected_hex.into());
+    ui.set_theme_selected_label(theme_target_label(state, &color_target).into());
+    let previous_preview = ui.get_theme_preview_album();
+    ui.set_theme_preview_album(theme_preview_album_row(
+        state,
+        &color_target,
+        &previous_preview,
+    ));
+}
+
 fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow]) {
     if !rows
         .iter()
@@ -24215,6 +24297,7 @@ fn library_ui_model_from_rows(
 ) -> ModelRc<UiLibraryRow> {
     Rc::new(LibraryUiModel {
         rows,
+        notify: ModelNotify::default(),
         preview_size: 64,
         embed_locked_keys: state
             .library
@@ -24812,22 +24895,22 @@ fn theme_swatch_color(hex: &str) -> Color {
     Color::from_rgb_u8(red, green, blue)
 }
 
-fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAlbumRow {
+fn theme_preview_album_row(
+    state: &ApplicationState,
+    target: &str,
+    previous: &UiArtistAlbumRow,
+) -> UiArtistAlbumRow {
+    let settings = &state.config.media_classification;
     let banner_key = target
         .split_once('.')
         .map(|(key, _)| key)
-        .filter(|key| *key != "frame")
-        .unwrap_or("artist");
-    let banner = state
-        .banner_theme_styles
-        .iter()
-        .find(|style| style.key == banner_key)
-        .or_else(|| {
-            state
-                .banner_theme_styles
-                .iter()
-                .find(|style| style.key == "artist")
-        });
+        .into_iter()
+        .chain([previous.banner_key.as_str(), "compiled"])
+        .find(|key| {
+            settings.banners.contains_key(*key) && (*key != "override" || settings.sharing_enabled)
+        })
+        .unwrap_or("compiled");
+    let banner = settings.banners.get(banner_key);
     let banner_color = |part: &str, fallback: &str, background: bool| {
         let hex = banner
             .map(|style| match part {
@@ -24838,19 +24921,26 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
             .unwrap_or(fallback);
         themed_color(hex, &state.appearance_mode, background)
     };
-    let frame_color = |key: &str, fallback: &str| {
-        themed_color(
-            state
-                .album_frame_theme_styles
-                .iter()
-                .find(|style| style.key == key)
-                .map(|style| style.color.as_str())
-                .unwrap_or(fallback),
-            &state.appearance_mode,
-            false,
-        )
-    };
-    let selected_frame = target.strip_prefix("frame.").unwrap_or("complete");
+    let selected_frame = target
+        .strip_prefix("classification.")
+        .and_then(|component| component.split_once('.').map(|(key, _)| key))
+        .into_iter()
+        .chain([previous.frame_condition.as_str(), "frame_complete"])
+        .find(|key| {
+            key.starts_with("frame_") && (*key != "frame_override" || settings.sharing_enabled)
+        })
+        .unwrap_or("frame_complete");
+    let colors = settings.display_colors(
+        selected_frame,
+        "album_frame",
+        state.appearance_mode.eq_ignore_ascii_case("Light"),
+    );
+    let frame_primary = colors
+        .first()
+        .map_or(Color::default(), |color| theme_swatch_color(color));
+    let frame_secondary = colors
+        .get(1)
+        .map_or(Color::default(), |color| theme_swatch_color(color));
     let banner_display = banner
         .map(|style| style.name.as_str())
         .unwrap_or("ARTIST")
@@ -24866,20 +24956,15 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
         year: "2026".into(),
         artwork: slint::Image::default(),
         has_artwork: false,
-        status_color: frame_color(selected_frame, "#32DDA0"),
-        state_key: if selected_frame == "complete" {
-            "Albums Complete"
-        } else {
-            "Processed"
-        }
-        .into(),
+        status_color: frame_primary,
+        state_key: SharedString::default(),
         selected: false,
         bullets: model(Vec::<UiAlbumStatusBullet>::new()),
-        check_embedded: selected_frame == "thumbnail",
+        check_embedded: false,
         validating: false,
         comp_loading: false,
-        processed: selected_frame == "in_process",
-        fully_complete: selected_frame == "complete",
+        processed: false,
+        fully_complete: false,
         fallback: false,
         fallback_complete: false,
         featured: banner_key == "featured_on",
@@ -24891,12 +24976,12 @@ fn theme_preview_album_row(state: &ApplicationState, target: &str) -> UiArtistAl
         banner_background: banner_color("background", "#006B3C", true),
         banner_frame: banner_color("frame", "#D9AD43", false),
         banner_letters: banner_color("letters", "#D9AD43", false),
-        frame_condition: SharedString::default(),
-        frame_primary: frame_color(selected_frame, "#32DDA0"),
-        frame_secondary: Color::default(),
-        complete_frame: frame_color("complete", "#32DDA0"),
-        pending_frame: frame_color("in_process", "#EFA54E"),
-        attention_frame: frame_color("thumbnail", "#7C4DFF"),
+        frame_condition: selected_frame.into(),
+        frame_primary,
+        frame_secondary,
+        complete_frame: Color::default(),
+        pending_frame: Color::default(),
+        attention_frame: Color::default(),
         queue_locked: false,
         queue_state: SharedString::default(),
         overridden: false,
@@ -25688,7 +25773,15 @@ fn artist_overview_ui_model_with_show_all(
                 .get(&snapshot.path.to_lowercase())
                 .cloned()
                 .unwrap_or_default();
-            let artwork = if include_artwork {
+            let artwork = if include_artwork && artist_mode && state.artist_overview_hydrating {
+                let path = state
+                    .library
+                    .album_artwork_paths
+                    .get(&snapshot.album_key.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or(&snapshot.cover_path);
+                cached_album_thumbnail(path, 64, true, frame_key == "frame_override")
+            } else if include_artwork {
                 let artwork_path = if single_album_mode && !artist_mode {
                     album_overview_static_artwork_path(state)
                 } else {
@@ -28820,14 +28913,16 @@ fn grayscale_rgba(pixels: &mut [u8]) {
 }
 
 fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) -> slint::Image {
-    if !grayscale {
-        return load_scaled_image(path, maximum_dimension);
-    }
     if path.trim().is_empty() {
         return slint::Image::default();
     }
     let maximum_dimension = maximum_dimension.max(1);
-    let cache_key = format!("{path}\u{1f}{maximum_dimension}\u{1f}grayscale");
+    let source_key = format!("{path}\u{1f}{maximum_dimension}");
+    let cache_key = if grayscale {
+        format!("{source_key}\u{1f}round-grayscale")
+    } else {
+        format!("{source_key}\u{1f}round")
+    };
     let Ok(metadata) = std::fs::metadata(path) else {
         IMAGE_CACHE.with(|cache| cache.borrow_mut().remove(&cache_key));
         return slint::Image::default();
@@ -28842,17 +28937,20 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
     }) {
         return image;
     }
-    let Some(decoded) = decode_scaled_pixels(path, Some(maximum_dimension)) else {
+    let decoded = raw_image_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| {
+            cache
+                .get(&source_key)
+                .filter(|entry| entry.identity == identity)
+                .cloned()
+        })
+        .or_else(|| decode_scaled_pixels(path, Some(maximum_dimension)));
+    let Some(decoded) = decoded else {
         return slint::Image::default();
     };
-    let mut pixels = decoded.pixels.as_ref().to_vec();
-    grayscale_rgba(&mut pixels);
-    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        &pixels,
-        decoded.width,
-        decoded.height,
-    );
-    let image = slint::Image::from_rgba8(buffer);
+    let image = circular_album_thumbnail(&decoded, grayscale);
     cache_slint_image(
         cache_key,
         maximum_dimension,
@@ -28862,6 +28960,33 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
         },
     );
     image
+}
+
+// The Windows software renderer clips child images to a rectangular region
+// even when the Slint container has a border radius. Mask only presentation
+// pixels, after the same centered cover crop the thumbnail frame uses.
+fn circular_album_thumbnail(source: &CachedPixels, grayscale: bool) -> slint::Image {
+    let side = source.width.min(source.height);
+    let left = (source.width - side) / 2;
+    let top = (source.height - side) / 2;
+    let center = (side as f32 - 1.0) / 2.0;
+    let edge = side as f32 / 2.0 + 0.5;
+    let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+    for y in 0..side {
+        for x in 0..side {
+            let offset = (((top + y) * source.width + left + x) * 4) as usize;
+            let [r, g, b, alpha] = source.pixels[offset..offset + 4].try_into().unwrap();
+            let distance = (x as f32 - center).hypot(y as f32 - center);
+            let coverage = (edge - distance).clamp(0.0, 1.0);
+            pixels.extend_from_slice(&[r, g, b, (f32::from(alpha) * coverage).round() as u8]);
+        }
+    }
+    if grayscale {
+        grayscale_rgba(&mut pixels);
+    }
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+        &pixels, side, side,
+    ))
 }
 
 fn load_cached_preview_image(path: &str, fallback_path: &str) -> slint::Image {
@@ -28954,12 +29079,28 @@ fn cached_scaled_image(path: &str, maximum_dimension: u32) -> Option<slint::Imag
 /// Return a library-row thumbnail from process memory without touching its
 /// backing file. File identity is established by the explicit thumbnail
 /// hydration/invalidation path before publication, never by Slint row access.
-fn cached_library_thumbnail(path: &str, maximum_dimension: u32) -> slint::Image {
+fn cached_library_thumbnail(path: &str, maximum_dimension: u32, round_album: bool) -> slint::Image {
+    cached_album_thumbnail(path, maximum_dimension, round_album, false)
+}
+
+fn cached_album_thumbnail(
+    path: &str,
+    maximum_dimension: u32,
+    round_album: bool,
+    grayscale: bool,
+) -> slint::Image {
     if path.trim().is_empty() {
         return slint::Image::default();
     }
     let maximum_dimension = maximum_dimension.max(1);
-    let cache_key = format!("{path}\u{1f}{maximum_dimension}");
+    let source_key = format!("{path}\u{1f}{maximum_dimension}");
+    let cache_key = if grayscale {
+        format!("{source_key}\u{1f}round-grayscale")
+    } else if round_album {
+        format!("{source_key}\u{1f}round")
+    } else {
+        source_key.clone()
+    };
     if let Some(image) = IMAGE_CACHE.with(|cache| {
         cache
             .borrow()
@@ -28972,16 +29113,19 @@ fn cached_library_thumbnail(path: &str, maximum_dimension: u32) -> slint::Image 
     let Some(cached_pixels) = raw_image_cache()
         .lock()
         .ok()
-        .and_then(|cache| cache.get(&cache_key).cloned())
+        .and_then(|cache| cache.get(&source_key).cloned())
     else {
         return slint::Image::default();
     };
-    let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
-        cached_pixels.pixels.as_ref(),
-        cached_pixels.width,
-        cached_pixels.height,
-    );
-    let image = slint::Image::from_rgba8(buffer);
+    let image = if round_album {
+        circular_album_thumbnail(&cached_pixels, grayscale)
+    } else {
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            cached_pixels.pixels.as_ref(),
+            cached_pixels.width,
+            cached_pixels.height,
+        ))
+    };
     cache_slint_image(
         cache_key,
         maximum_dimension,
@@ -29406,6 +29550,7 @@ mod tests {
                 album_count: 1,
             }],
             preview_size: 64,
+            notify: slint::ModelNotify::default(),
             embed_locked_keys: HashSet::new(),
             status_colors: HashMap::new(),
         };
@@ -29422,6 +29567,8 @@ mod tests {
         assert!(preload_scaled_image(&artwork.to_string_lossy(), 64));
         let warm = slint::Model::row_data(&model, 0).unwrap();
         assert!(warm.has_artwork);
+        let pixels = warm.artwork.to_rgba8().unwrap();
+        assert_eq!(pixels.as_slice().first().unwrap().a, 0);
     }
 
     #[test]
@@ -30152,6 +30299,37 @@ mod tests {
         let mut artist_album = json!({"action": "use"});
         add_embedded_thumbnail_decision(&app, &mut artist_album);
         assert!(artist_album.get("use_upscaled_preview").is_none());
+    }
+
+    #[test]
+    fn album_thumbnail_cards_and_library_rows_use_round_presentation_pixels() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cover.png");
+        let mut source = image::RgbaImage::from_pixel(32, 24, image::Rgba([210, 30, 80, 255]));
+        source.put_pixel(16, 12, image::Rgba([80, 150, 220, 255]));
+        source.save(&path).unwrap();
+        let path_str = path.to_str().unwrap();
+        let card = super::load_album_card_image(path_str, 24, false);
+        let overridden = super::load_album_card_image(path_str, 24, true);
+        super::preload_scaled_image(path_str, 64);
+        std::fs::remove_file(&path).unwrap();
+        let row = super::cached_library_thumbnail(path_str, 64, true);
+        let square = super::cached_library_thumbnail(path_str, 64, false);
+        for image in [card, overridden.clone(), row] {
+            let pixels = image.to_rgba8().unwrap();
+            assert_eq!(pixels.width(), pixels.height());
+            assert_eq!(pixels.as_slice().first().unwrap().a, 0);
+            assert_eq!(pixels.as_slice().last().unwrap().a, 0);
+            let center = (pixels.width() / 2 * (pixels.height() + 1)) as usize;
+            assert_eq!(pixels.as_slice()[center].a, 255);
+        }
+        let gray = overridden.to_rgba8().unwrap();
+        let gray_pixel = gray.as_slice()[(gray.width() / 2 * (gray.height() + 1)) as usize];
+        assert_eq!(gray_pixel.r, gray_pixel.g);
+        assert_eq!(gray_pixel.g, gray_pixel.b);
+        let square = square.to_rgba8().unwrap();
+        assert_eq!((square.width(), square.height()), (32, 24));
+        assert_eq!(square.as_slice().first().unwrap().a, 255);
     }
 
     #[test]
@@ -35697,6 +35875,30 @@ mod tests {
         ui.set_settings_section("Media Classification".into());
         ui.set_appearance_mode("Dark".into());
         ui.show().unwrap();
+
+        {
+            let mut fixture = state.lock().unwrap();
+            fixture.config.media_classification.sharing_enabled = true;
+            super::sync_media_classification_ui(&ui, &fixture);
+            let rows = ui.get_media_classification_rows();
+            let overrides = rows
+                .iter()
+                .filter(|row| row.key.ends_with("_override"))
+                .collect::<Vec<_>>();
+            assert_eq!(overrides.len(), 4);
+            assert!(
+                overrides
+                    .iter()
+                    .all(|row| row.group_start && !row.rankable && row.rank == 0)
+            );
+            fixture.config.media_classification.sharing_enabled = false;
+            super::sync_media_classification_ui(&ui, &fixture);
+            assert!(
+                ui.get_media_classification_rows()
+                    .iter()
+                    .all(|row| !row.key.ends_with("_override"))
+            );
+        }
 
         for (width, height) in [(1460usize, 900usize), (1000, 780)] {
             ui.set_theme_color_target("compiled.frame".into());

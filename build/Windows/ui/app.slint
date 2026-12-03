@@ -7,7 +7,7 @@ export struct UiArtistAlbumRow { key: string, title: string, display-title: stri
 export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
 export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
 export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
-export struct UiMediaClassificationRow { key: string, group: string, group-label: string, definition-label: string, disable-label: string, group-start: bool, group-end: bool, label: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, paired-colors: bool, blinking: bool, webp-supported: bool, webp-enabled: bool, color-disabled: bool }
+export struct UiMediaClassificationRow { key: string, group: string, group-label: string, definition-label: string, disable-label: string, group-start: bool, group-end: bool, label: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, blinking: bool, webp-supported: bool, webp-enabled: bool, color-disabled: bool }
 export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int, red-dots: int, yellow-dots: int, orange-dots: int, green-dots: int, purple-dots: int, blue-dots: int, grey-dots: int, blue-frames: int, green-frames: int, yellow-frames: int, grey-frames: int, orange-purple-frames: int, green-purple-frames: int, comp-pending: int, comp-complete: int, feat: int, ost: int, various: int, artist: int, track-blue: int, track-green: int, track-purple: int, track-grey: int, dot-default: int, dot-override: int, dot-in-process-thumbnail: int, dot-comp-embedding: int, dot-mismatched: int, dot-cover-present: int, dot-animated-webp: int, dot-error: int, dot-complete-webp: int, dot-complete: int, frame-default: int, frame-override: int, frame-in-process-thumbnail: int, frame-comp-embedding: int, frame-mismatched: int, frame-cover-present: int, frame-error: int, frame-complete: int, track-default: int, track-cover-present: int, track-mismatched: int, track-complete: int, track-override: int, track-error: int }
 export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
 export struct UiBiographyWord { text: string, x: float, width: float }
@@ -1753,8 +1753,6 @@ export component AppWindow inherits Window {
     private property <length> theme-picker-height: 225px * AppTheme.ui-scale;
 
     in property <color> theme-selected-color: #3478ff;
-    in property <color> theme-preview-frame-color: #32dda0;
-    in property <string> theme-preview-frame-label: "Complete";
     in property <UiArtistAlbumRow> theme-preview-album;
     in property <string> theme-selected-hex: "#3478FF";
     in property <image> theme-wheel-image;
@@ -3983,24 +3981,37 @@ export component AppWindow inherits Window {
                          }
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: 3px * AppTheme.ui-scale; padding-right: 6px * AppTheme.ui-scale;
-                                Heading { text: "Album Card Banner Customization"; height: 26px * AppTheme.ui-scale; }
-                                HorizontalLayout { height: 26px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
-                                    NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
-                                    NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
-                                }
-                                 HorizontalLayout { height: 17px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
-                                     Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                     Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                     for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                     Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                 }
-                                for style in root.theme-banner-rows: VerticalLayout {
-                                    if style.key != "override" || root.media-classification-sharing: HorizontalLayout { height: 31px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
-                                        LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
-                                        SettingsColorSwatch { width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
-                                        SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
-                                        SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
-                                        NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                Rectangle {
+                                    min-height: 245px * AppTheme.ui-scale;
+                                    background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
+                                    HorizontalLayout { padding: 9px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
+                                        VerticalLayout { horizontal-stretch: 1; max-width: 510px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
+                                        Heading { text: "Album Card Banner Customization"; height: 26px * AppTheme.ui-scale; }
+                                        HorizontalLayout { height: 26px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                            NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
+                                            NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
+                                        }
+                                         HorizontalLayout { height: 17px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                             Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                             Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                             for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                             Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                         }
+                                        for style in root.theme-banner-rows: VerticalLayout {
+                                            if style.key != "override" || root.media-classification-sharing: HorizontalLayout { height: 31px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
+                                                SettingsColorSwatch { width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
+                                                SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
+                                                SettingsColorSwatch { width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
+                                                NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                            }
+                                        }
+                                        }
+                                        VerticalLayout { width: 165px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
+                                            Text { text: "Sample Album Card"; color: AppTheme.foreground; font-weight: 800; height: 24px * AppTheme.ui-scale; }
+                                            ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; height: 190px * AppTheme.ui-scale; }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
                                     }
                                 }
                                 for row in root.media-classification-rows: VerticalLayout {
@@ -4011,30 +4022,27 @@ export component AppWindow inherits Window {
                                         font-size: 15px * AppTheme.ui-scale * AppTheme.font-scale;
                                     }
                                     if row.group-start: VerticalLayout {
-                                        padding-top: 6px * AppTheme.ui-scale;
+                                        padding-top: 8px * AppTheme.ui-scale;
+                                        Rectangle { height: 1px * AppTheme.ui-scale; background: AppTheme.border; }
                                         spacing: 3px * AppTheme.ui-scale;
                                         Text { text: row.group-label; color: AppTheme.foreground; font-weight: 800; wrap: word-wrap; font-size: 14px * AppTheme.ui-scale * AppTheme.font-scale; }
                                         HorizontalLayout { spacing: 6px * AppTheme.ui-scale;
                                             Text { text: "Enable"; width: 42px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                            Text { text: row.definition-label; horizontal-stretch: 1; color: AppTheme.secondary-foreground; wrap: word-wrap; font-size: 10px * AppTheme.ui-scale; }
                                             Text { text: row.group == "album_dot" ? "Fixed" : "Rank"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
-                                            Text { text: "Color"; width: (row.paired-colors ? 86px : 40px) * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                            Text { text: "Color"; width: 86px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                             Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
+                                            Text { text: row.definition-label; horizontal-stretch: 1; color: AppTheme.secondary-foreground; wrap: word-wrap; font-size: 10px * AppTheme.ui-scale; }
                                         }
                                     }
-                                    HorizontalLayout { min-height: 28px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                    HorizontalLayout { min-height: 31px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                         NeonAction { label: row.enabled ? "☑" : "☐"; width: 42px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 12px * AppTheme.ui-scale; tone: row.enabled ? "active" : "default"; clicked => root.media-classification-enabled-changed(row.key, !row.enabled); }
-                                        VerticalLayout { horizontal-stretch: 1; spacing: 1px * AppTheme.ui-scale;
-                                            Text { text: row.label; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; wrap: word-wrap; }
-                                            if row.webp-supported: NeonAction { label: (row.webp-enabled ? "☑ " : "☐ ") + "WebP"; width: 57px * AppTheme.ui-scale; height: 20px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.media-classification-webp-changed(row.key, !row.webp-enabled); }
-                                        }
                                         if row.rankable: HorizontalLayout { width: 64px * AppTheme.ui-scale; spacing: 2px * AppTheme.ui-scale;
                                             NeonAction { label: "↑"; width: 19px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.media-classification-rank-moved(row.key, -1); }
                                             Text { text: "↕" + row.rank; width: 22px * AppTheme.ui-scale; color: AppTheme.cyan; vertical-alignment: center; horizontal-alignment: center; }
                                             NeonAction { label: "↓"; width: 19px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.media-classification-rank-moved(row.key, 1); }
                                         }
-                                        if !row.rankable: Text { text: row.group == "album_dot" ? "" + row.rank : "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
-                                        VerticalLayout { width: (row.paired-colors ? 86px : 40px) * AppTheme.ui-scale;
+                                        if !row.rankable: Text { text: row.rank > 0 ? "" + row.rank : "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
+                                        VerticalLayout { width: 86px * AppTheme.ui-scale;
                                             HorizontalLayout { spacing: 6px * AppTheme.ui-scale;
                                                 SettingsColorSwatch { enabled: !row.color-disabled; width: 40px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label: row.label + " color 1"; swatch: row.primary; selected: root.theme-color-target == "classification." + row.key + ".0"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".0"); } }
                                                 if row.has-secondary: SettingsColorSwatch { enabled: !row.color-disabled; width: 40px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label: row.label + " color 2"; swatch: row.secondary; selected: root.theme-color-target == "classification." + row.key + ".1"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".1"); } }
@@ -4042,15 +4050,19 @@ export component AppWindow inherits Window {
                                             if row.blinking: Text { text: "Blinking"; color: AppTheme.blue; font-size: 9px * AppTheme.ui-scale; }
                                         }
                                         NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.media-classification-reset(row.key); }
+                                        VerticalLayout { horizontal-stretch: 1; spacing: 1px * AppTheme.ui-scale;
+                                            Text { text: row.label; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; wrap: word-wrap; }
+                                            if row.webp-supported: NeonAction { label: (row.webp-enabled ? "☑ " : "☐ ") + "WebP"; width: 57px * AppTheme.ui-scale; height: 20px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.media-classification-webp-changed(row.key, !row.webp-enabled); }
+                                        }
                                     }
                                     if row.group-end: HorizontalLayout { min-height: 28px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                         NeonAction { label: row.color-disabled ? "☑" : "☐"; width: 42px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 12px * AppTheme.ui-scale; tone: row.color-disabled ? "active" : "default"; clicked => root.media-classification-disable-changed(row.group, !row.color-disabled); }
-                                        Text { text: row.disable-label; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
                                         Text { text: "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
-                                        HorizontalLayout { width: (row.paired-colors ? 86px : 40px) * AppTheme.ui-scale;
+                                        HorizontalLayout { width: 86px * AppTheme.ui-scale;
                                             Rectangle { width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; border-radius: 3px; background: AppTheme.light ? #5f6670 : #454b52; }
                                         }
                                         Rectangle { width: 62px * AppTheme.ui-scale; }
+                                        Text { text: row.disable-label; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; wrap: word-wrap; }
                                     }
                                 }
                             }

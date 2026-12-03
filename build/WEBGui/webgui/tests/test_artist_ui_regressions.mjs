@@ -28,6 +28,44 @@ test("the Media Classification section mounts one shared color editor", () => {
   assert.equal((settings.match(/renderGraphicalEnhancement\(fields,/g) || []).length, 1);
 });
 
+test("connection tests report progress, provider rejection, and transport errors inline", async () => {
+  let testConnection, completeTest;
+  const actions = {};
+  const context = load(between(operationsSource, "function connectionTestResult", "async function renderMediaStatePolicyEditor"), {
+    node: () => ({dataset: {}, setAttribute(name, value) { this[name] = value; }}),
+    actionButton(label, action, host) {
+      assert.equal(label, "Test Connection");
+      assert.equal(host, actions);
+      testConnection = action;
+    },
+    post(path) {
+      assert.equal(path, "/api/credentials/navidrome/test");
+      return new Promise((resolve, reject) => { completeTest = {resolve, reject}; });
+    },
+  });
+  const result = context.connectionTestResult("navidrome", actions);
+  assert.equal(result.role, "status");
+
+  const testSuccess = testConnection();
+  assert.equal(result.dataset.tone, "pending");
+  completeTest.resolve({ok: true, message: "Connected"});
+  await testSuccess;
+  assert.equal(result.textContent, "Connected");
+  assert.equal(result.dataset.tone, "ready");
+
+  const testRejected = testConnection();
+  completeTest.resolve({ok: false, message: "Credentials rejected"});
+  await testRejected;
+  assert.equal(result.textContent, "Credentials rejected");
+  assert.equal(result.dataset.tone, "error");
+
+  const testOffline = testConnection();
+  completeTest.reject(new Error("Provider did not respond"));
+  await testOffline;
+  assert.equal(result.textContent, "Provider did not respond");
+  assert.equal(result.dataset.tone, "error");
+});
+
 test("WebGUI biography uses bright copy and a complete five-line collapsed guard", () => {
   assert.match(cssSource, /\.hero-copy \.artist-biography\{[^}]*color:#fff!important[^}]*font-weight:700/);
   assert.match(cssSource, /html:not\(\[data-theme=light\]\) \.hero-copy \.artist-biography\{color:#fff;font-weight:700\}/);
