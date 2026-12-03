@@ -157,6 +157,11 @@ html[data-theme=light] .filter-chip.media-status .filter-dot,html[data-theme=lig
 .library-row.library-category.expanded{border-color:var(--cyan);background:var(--selected)}
 .album-row-shell{display:grid;grid-template-columns:minmax(0,1fr) 28px;align-items:center;gap:2px}
 .album-row-shell>.library-row{min-width:0}
+.fallback-library-category{margin:8px 5px 2px;color:var(--text);font-size:var(--ui-font-sm);font-weight:800}
+.fallback-album-shell{grid-template-columns:minmax(0,1fr) 28px 28px}
+.fallback-album-toggle{height:30px;padding:0;border:1px solid transparent;border-radius:4px;background:transparent;color:var(--cyan);font-size:20px;font-weight:900;line-height:1}
+.fallback-album-toggle[aria-expanded=true]{color:var(--pink)}
+.fallback-album-toggle:hover,.fallback-album-toggle:focus-visible{border-color:var(--cyan);background:var(--selected)}
 .album-category-button{width:26px;height:30px;padding:0;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--cyan);font-weight:850;line-height:1}
 .album-category-button:hover,.album-category-button:focus-visible{border-color:var(--cyan);background:var(--selected)}
 .album-category-button.overridden{border-color:var(--green);color:var(--green)}
@@ -211,9 +216,12 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .album-key-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;min-width:635px}
 .album-key-column h4{margin:0 0 5px;color:#b9c5cd;font-size:13px;text-transform:uppercase}
 .album-key-entry{min-height:41px}
-.album-key-row{display:grid;grid-template-columns:minmax(0,1fr) 32px;align-items:center;gap:4px;font-size:13px;line-height:17px}
+.album-key-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(24px,max-content);align-items:start;gap:4px;font-size:13px;line-height:17px}
 .album-key-label{display:flex;align-items:center;gap:5px;min-width:0}
-.album-key-label strong{font-size:12px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.album-key-label strong{font-size:12px;min-width:0;overflow-wrap:anywhere}
+.album-key-separator{color:#d0d8db;white-space:pre}
+.album-key-banner-sample{position:relative;flex:none;width:10px;height:15px;border:1px solid;border-radius:2px}
+.album-key-banner-sample::after{content:"";position:absolute;left:2px;right:2px;top:3px;bottom:3px;border-block:1px solid currentColor}
 .album-key-swatches{display:flex;gap:3px;flex:none}.album-key-swatch{width:9px;height:9px;border-radius:50%}
 .album-key-entry>small{display:block;font-size:10px;line-height:14px;color:#d0d8db}
 .album-key-row b{text-align:right}
@@ -269,7 +277,8 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .fallback-track.error{border-color:var(--comp-report-error-color);border-style:dashed}
 .fallback-track.error .fallback-track-status{color:var(--comp-report-error-color)}
 .fallback-report .fallback-track .fallback-track-file,.fallback-library-track .fallback-library-file,.fallback-library-track .fallback-library-status{color:var(--comp-track-name-color)}
-.fallback-track:hover,.fallback-track.selected{background:#263b4b}
+.fallback-track:not(.indexed-comp-track):hover,.fallback-track.selected{background:#263b4b}
+.indexed-comp-track{cursor:auto;border-color:var(--comp-track-name-color,var(--line))}
 .fallback-inline-thumb{position:absolute;right:2px;top:2px;width:20px;height:20px;object-fit:cover;border-radius:2px}
 .fallback-library-track{min-height:25px!important;padding-left:22px!important;gap:5px!important;color:var(--muted)!important}
 .fallback-library-status{color:currentColor;font-size:10px;flex:none}
@@ -467,6 +476,9 @@ html:not([data-theme=light]) .hero-copy .artist-biography{color:#fff;font-weight
 .hero.album-overview .hero-main,.hero.album-overview .similar-heading,.hero.album-overview .similar-artists,.hero.album-overview .top-genres,.hero.album-overview .top-songs{display:none}
 .hero.album-overview .hero-details{margin-top:12px}
 .hero.album-overview .hero-lower{margin-top:4px}
+.hero.album-overview .overview-content{display:flex;flex-direction:column}
+.hero.album-overview .album-status-key,.hero.fallback-overview .album-status-key{position:relative;inset:auto;margin-bottom:8px}
+.hero.album-overview .overview-actions{display:flex;align-self:flex-start;width:min(512px,calc(100% - 20px));margin-bottom:8px}
 
 /* Each Selected Artwork value is anchored directly under its heading. */
 .art-metadata:not(.comparison){grid-template-columns:minmax(0,.85fr) minmax(0,1fr) minmax(0,1.15fr) minmax(0,.9fr);gap:0;margin:6px 0 4px}

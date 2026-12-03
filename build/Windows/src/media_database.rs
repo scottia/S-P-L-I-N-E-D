@@ -6907,6 +6907,36 @@ fn insert_album(transaction: &Transaction<'_>, row: &AlbumRow, now: &str) -> Res
     Ok(())
 }
 
+/// Read filenames from one indexed Album without loading its audio or tags.
+pub fn indexed_album_track_filenames(db_path: &Path, album_key: &str) -> Result<Vec<String>, String> {
+    let connection = open_read_only_connection(db_path)?;
+    let mut statement = connection
+        .prepare(
+            "SELECT tracks.path, albums.path FROM tracks JOIN albums USING (album_key) \
+             WHERE tracks.album_key=? ORDER BY tracks.path COLLATE NOCASE, tracks.path",
+        )
+        .map_err(db_error("prepare Album report tracks"))?;
+    let rows = statement
+        .query_map([album_key], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(db_error("query Album report tracks"))?;
+    let mut files = Vec::new();
+    for row in rows {
+        let (path, folder) = row.map_err(db_error("read Album report tracks"))?;
+        let path = path.replace('\\', "/");
+        let folder = folder.replace('\\', "/");
+        let prefix = format!("{}/", folder.trim_end_matches('/').to_lowercase());
+        if !folder.is_empty() && path.to_lowercase().starts_with(&prefix)
+            && !path.split('/').any(|part| part == "..")
+            && let Some(file) = path.rsplit('/').next().filter(|name| !name.is_empty())
+        {
+            files.push(file.to_owned());
+        }
+    }
+    Ok(files)
+}
+
 /// Join verified COMP records by exact indexed Track path and physical Album
 /// ancestors. The legacy LIKE join compared each record to every COMP Album.
 fn load_compilation_track_snapshots(
@@ -8025,6 +8055,26 @@ mod tests {
         bytes.extend_from_slice(&body);
         bytes.extend_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
         fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn indexed_album_track_filenames_use_only_the_requested_album() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.sqlite");
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE albums (album_key TEXT PRIMARY KEY, path TEXT);
+             CREATE TABLE tracks (album_key TEXT, path TEXT);
+             INSERT INTO albums VALUES ('va', '/music/Mixes'), ('other', '/music/Other');
+             INSERT INTO tracks VALUES ('va', '/music/Mixes/02.mp3'),
+                 ('va', '/music/Mixes/01.mp3'), ('va', '/music/Elsewhere/ignored.mp3'),
+                 ('va', '/music/Mixes/../escape.mp3'), ('other', '/music/Other/03.mp3');",
+        ).unwrap();
+        assert_eq!(
+            super::indexed_album_track_filenames(&path, "va").unwrap(),
+            ["01.mp3", "02.mp3"],
+        );
+        assert!(super::indexed_album_track_filenames(&path, "missing").unwrap().is_empty());
     }
 
     #[test]

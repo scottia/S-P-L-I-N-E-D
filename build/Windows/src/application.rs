@@ -70,6 +70,10 @@ impl AlbumLibraryGroup {
         }
     }
 
+    fn is_fallback(self) -> bool {
+        matches!(self, Self::Fallback | Self::MiscCurated)
+    }
+
     fn category_key(self) -> &'static str {
         match self {
             Self::Artist => "artist",
@@ -747,7 +751,7 @@ impl LibraryState {
     }
 
     pub fn is_curated_fallback(&self, album: &AlbumEntry) -> bool {
-        self.album_library_group(album) == AlbumLibraryGroup::Fallback
+        self.album_library_group(album).is_fallback()
     }
 
     pub fn album_category_dialog(&self, album_key: &str) -> Option<(String, String)> {
@@ -1429,7 +1433,7 @@ impl LibraryState {
             .iter()
             .copied()
             .filter(|index| {
-                self.catalog_album_category(&self.albums[*index]) != AlbumLibraryGroup::Fallback
+                !self.catalog_album_category(&self.albums[*index]).is_fallback()
             })
             .collect()
     }
@@ -1681,12 +1685,11 @@ impl LibraryState {
                     group,
                     AlbumLibraryGroup::VariousArtists
                         | AlbumLibraryGroup::Soundtracks
-                        | AlbumLibraryGroup::MiscCurated
                         | AlbumLibraryGroup::MiscUndefined
                 ) {
                     return false;
                 }
-            } else if Self::is_fallback_album(album) {
+            } else if group.is_fallback() {
                 return false;
             }
         }
@@ -2157,10 +2160,9 @@ impl LibraryState {
                             "soundtracks" => {
                                 self.album_library_group(album) == AlbumLibraryGroup::Soundtracks
                             }
-                            _ => matches!(
-                                self.album_library_group(album),
-                                AlbumLibraryGroup::MiscCurated | AlbumLibraryGroup::MiscUndefined
-                            ),
+                            _ => {
+                                self.album_library_group(album) == AlbumLibraryGroup::MiscUndefined
+                            }
                         })
                         .collect::<Vec<_>>();
                     members.sort_by(|left, right| {
@@ -2201,50 +2203,11 @@ impl LibraryState {
                     if !expanded {
                         continue;
                     }
-                    if key == "misc-undefined" {
-                        let curated = members
-                            .iter()
-                            .copied()
-                            .filter(|album| {
-                                self.album_library_group(album) == AlbumLibraryGroup::MiscCurated
-                            })
-                            .collect::<Vec<_>>();
-                        if !curated.is_empty() {
-                            rows.push(LibraryRow {
-                                key: "subcategory:misc-curated".to_string(),
-                                primary: "Miscellaneous Curated".to_string(),
-                                secondary: format!("{} Albums", curated.len()),
-                                status: "All".to_string(),
-                                artwork_path: String::new(),
-                                kind: "album-subcategory".to_string(),
-                                depth: 1,
-                                expanded: true,
-                                selected: false,
-                                eligible: false,
-                                album_count: curated.len(),
-                            });
-                            rows.extend(
-                                curated
-                                    .into_iter()
-                                    .map(|album| self.album_row(album, "album", 2, false)),
-                            );
-                        }
-                        rows.extend(
-                            members
-                                .into_iter()
-                                .filter(|album| {
-                                    self.album_library_group(album)
-                                        == AlbumLibraryGroup::MiscUndefined
-                                })
-                                .map(|album| self.album_row(album, "album", 1, false)),
-                        );
-                    } else {
-                        rows.extend(
-                            members
-                                .into_iter()
-                                .map(|album| self.album_row(album, "album", 1, false)),
-                        );
-                    }
+                    rows.extend(
+                        members
+                            .into_iter()
+                            .map(|album| self.album_row(album, "album", 1, false)),
+                    );
                 }
                 rows
             }
@@ -2306,7 +2269,6 @@ impl LibraryState {
                     self.album_library_group(album),
                     AlbumLibraryGroup::VariousArtists
                         | AlbumLibraryGroup::Soundtracks
-                        | AlbumLibraryGroup::MiscCurated
                         | AlbumLibraryGroup::MiscUndefined
                 )
             })
@@ -2432,7 +2394,7 @@ impl LibraryState {
     pub fn fallback_album_rows(&self) -> Vec<LibraryRow> {
         let artists = self.artists();
         let mut seen = BTreeSet::new();
-        let mut rows =
+        let mut albums =
             self.albums
                 .iter()
                 .enumerate()
@@ -2459,20 +2421,48 @@ impl LibraryState {
                     // track performer into the Album file list; match WebGUI's
                     // canonical synthetic Album owner instead.
                     row.secondary = "Various Artists".to_string();
-                    row
+                    (self.album_library_group(album) == AlbumLibraryGroup::MiscCurated, row)
                 })
                 .collect::<Vec<_>>();
-        rows.sort_by(|left, right| {
-            left.primary
-                .to_ascii_lowercase()
-                .cmp(&right.primary.to_ascii_lowercase())
-                .then_with(|| {
-                    left.key
-                        .to_ascii_lowercase()
-                        .cmp(&right.key.to_ascii_lowercase())
-                })
+        albums.sort_by(|(left_misc, left), (right_misc, right)| {
+            right_misc.cmp(left_misc).then_with(|| {
+                left.primary
+                    .to_ascii_lowercase()
+                    .cmp(&right.primary.to_ascii_lowercase())
+                    .then_with(|| {
+                        left.key
+                            .to_ascii_lowercase()
+                            .cmp(&right.key.to_ascii_lowercase())
+                    })
+            })
         });
+        let misc_count = albums.partition_point(|(misc, _)| *misc);
+        let mut rows: Vec<_> = albums.into_iter().map(|(_, row)| row).collect();
+        if misc_count > 0 {
+            let regular_count = rows.len() - misc_count;
+            if regular_count > 0 {
+                rows.insert(misc_count, Self::fallback_category_row(AlbumLibraryGroup::Fallback, regular_count));
+            }
+            rows.insert(0, Self::fallback_category_row(AlbumLibraryGroup::MiscCurated, misc_count));
+        }
         rows
+    }
+
+    fn fallback_category_row(group: AlbumLibraryGroup, album_count: usize) -> LibraryRow {
+        let units = if album_count == 1 { "Album" } else { "Albums" };
+        LibraryRow {
+            key: format!("subcategory:{}", group.category_key()),
+            primary: group.category_label().to_string(),
+            secondary: format!("{album_count} {units}"),
+            status: "All".to_string(),
+            artwork_path: String::new(),
+            kind: "album-subcategory".to_string(),
+            depth: 0,
+            expanded: false,
+            selected: false,
+            eligible: false,
+            album_count,
+        }
     }
 
     pub fn set_view(&mut self, view: LibraryView) {
@@ -3966,6 +3956,13 @@ pub struct ArtistOverviewCacheEntry {
 }
 
 #[derive(Debug, Clone)]
+pub struct AlbumOverviewTrackReport {
+    pub album_key: String,
+    pub inventory_revision: u64,
+    pub tracks: Option<Result<Vec<String>, String>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
     pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
@@ -4193,6 +4190,7 @@ pub struct ApplicationState {
     pub intro_dismissed: bool,
     pub completion_dialog_visible: bool,
     pub completion_message: String,
+    pub album_overview_track_report: Option<AlbumOverviewTrackReport>,
     pub compilation_report_artist: String,
     pub compilation_report_summary: String,
     pub compilation_report_checking: bool,
@@ -4472,6 +4470,7 @@ impl ApplicationState {
             intro_dismissed: false,
             completion_dialog_visible: false,
             completion_message: String::new(),
+            album_overview_track_report: None,
             compilation_report_artist: String::new(),
             compilation_report_summary: String::new(),
             compilation_report_checking: false,
@@ -6868,6 +6867,48 @@ mod tests {
                 .apply_album_category_override("billboard", "unsupported")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn miscellaneous_curated_uses_fallback_and_undefined_stays_in_va_ost() {
+        let mut apple = album("apple", "Various Artists", "Apple Compilation", "unprocessed");
+        apple.album_mbid.clear();
+        apple.path = r"C:\Music\Various Artists\Apple".into();
+        let mut other = album("other", "Various Artists", "Uncategorized", "unprocessed");
+        other.path = r"C:\Music\Various Artists\Other".into();
+        let mut regular = album("regular", "Various Artists", "A Regular Compilation", "unprocessed");
+        regular.path = r"C:\Music\Comp\Regular".into();
+        let mut config = Config::default();
+        config.library.music_library = r"C:\Music".into();
+        config.library.various_artist_path = r"C:\Music\Various Artists".into();
+        config.library.curated_compilations_path = r"C:\Music\Comp".into();
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: None,
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: "splined.db".into(),
+            canonical_root: "/music".into(),
+            local_root: config.library.music_library.clone(),
+            albums: vec![regular, other, apple],
+        }).unwrap();
+        state.configure_library_categories(&config);
+        state.apply_album_category_override("apple", "misc-curated").unwrap();
+        state.apply_album_category_override("other", "misc-undefined").unwrap();
+
+        state.set_top_level_view(LibraryView::Albums);
+        assert_eq!(state.va_ost_album_inventory_count(), 1);
+        assert!(state.toggle_library_category("category:misc-undefined"));
+        let rows = state.rows();
+        assert!(rows.iter().any(|row| row.key == "other"));
+        assert!(!rows.iter().any(|row| row.key == "apple"));
+
+        state.show_tracks = true;
+        assert_eq!(state.fallback_album_inventory_count(), 2);
+        let rows = state.fallback_album_rows();
+        assert_eq!(
+            rows.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(),
+            ["subcategory:misc-curated", "apple", "subcategory:fallback", "regular"],
+        );
+        assert_eq!(rows[1].kind, "fallback-album");
     }
 
     fn application_state() -> ApplicationState {

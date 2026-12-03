@@ -58,6 +58,7 @@ AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wav", ".
 LOGGER = logging.getLogger("uvicorn.error")
 DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"
 ARTIST_CREDIT_SEPARATOR = "\x1f"
+FALLBACK_LIBRARY_GROUPS = frozenset({"fallback", "misc-curated"})
 ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 12
 
@@ -643,6 +644,7 @@ class Catalog:
             {
                 "generation": generation,
                 "credit_evidence": ARTIST_CREDIT_EVIDENCE_VERSION,
+                "fallback_groups": sorted(FALLBACK_LIBRARY_GROUPS),
                 "separator": self.artist_separator_regex,
                 "separator_blocked": self.artist_separator_blocked,
                 "categories": sorted(categories),
@@ -827,6 +829,9 @@ class Catalog:
         # An Album outside those roots is an Artist Album. Operator exceptions
         # are handled above by the durable per-Album override.
         return "artist"
+
+    def is_fallback_album(self, row) -> bool:
+        return self.album_library_group(row) in FALLBACK_LIBRARY_GROUPS
 
     def reload_category_overrides(self) -> dict[str, str]:
         """Load the small operator exception map once, outside Album list loops."""
@@ -1968,7 +1973,7 @@ class Catalog:
                 projection["track_credits"].setdefault(album_key, {}).setdefault(
                     track_path, []
                 ).append([credit, position, paired_mbid, explicit])
-                if group == "fallback":
+                if group in FALLBACK_LIBRARY_GROUPS:
                     if identity not in recorded:
                         projection["comp_track_states"].setdefault(album_key, []).append(
                             bool(row["comp_complete"])
@@ -3317,14 +3322,14 @@ class Catalog:
         items = []
         for row in rows:
             group = self.album_library_group(row)
-            if requested_view == "fallback" and group != "fallback":
+            if requested_view == "fallback" and group not in FALLBACK_LIBRARY_GROUPS:
                 continue
             if requested_view == "legacy-albums" and not str(
                 row["musicbrainz_albumid"] or ""
             ).strip():
                 continue
             if requested_view in {"albums", "va-ost"} and group not in {
-                "various-artists", "soundtracks", "misc-curated", "misc-undefined"
+                "various-artists", "soundtracks", "misc-undefined"
             }:
                 continue
             album_key = str(row["album_key"])
@@ -3385,7 +3390,7 @@ class Catalog:
                     "misc-undefined": "Miscellaneous Undefined",
                     "fallback": "Curated Compilations",
                 }.get(group, "Artist"),
-                "fallback": group == "fallback",
+                "fallback": group in FALLBACK_LIBRARY_GROUPS,
                 "override_writer": album_coordination.get("writer", ""),
                 "override_operation": album_coordination.get("operation", ""),
                 "override_revision": int(album_coordination.get("revision", 0) or 0),
@@ -3496,7 +3501,7 @@ class Catalog:
                 "category_override": row.get(
                     "art004_category_override", self.category_overrides.get(str(row["album_key"]), "")
                 ) or "",
-                "fallback": library_group == "fallback",
+                "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
                 "year": row["release_year"] or "",
                 "soundtrack": bool(row["musicbrainz_albumid"]) and (
                     any(part.casefold() in {"[soundtracks]", "soundtracks"} for part in folder.parts)
@@ -3553,7 +3558,7 @@ class Catalog:
                 "WHERE albums.album_key=?", (album_id,),
             ).fetchone()
             track_rows = db.execute(
-                "SELECT title,path FROM tracks WHERE album_key=? ORDER BY path", (album_id,),
+                "SELECT title,artist_name,path FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE", (album_id,),
             ).fetchall()
             track_titles = [item["title"] for item in track_rows[:12]]
         if row is None:
@@ -3604,7 +3609,7 @@ class Catalog:
             "album_mbid": row["musicbrainz_albumid"] or "", "year": row["release_year"] or "",
             "library_group": library_group,
             "category_override": self.category_overrides.get(album_id, ""),
-            "fallback": library_group == "fallback",
+            "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
             "embedded": int(row["embedded_tracks"] or 0) if "embedded_tracks" in row.keys() else 0,
             "embedded_validation": str(row["embedded_validation_status"] or "unknown")
                 if "embedded_validation_status" in row else "unknown",
@@ -3622,6 +3627,10 @@ class Catalog:
                 embedded_paths, self.comp_thumbnail_side
             ),
             "candidates": candidates, "track_titles": track_titles,
+            "overview_tracks": [
+                {"file": Path(item["path"]).name, "title": item["title"], "artist": item["artist_name"]}
+                for item in track_rows if relative_coordination_path(Path(item["path"]), folder)
+            ] if library_group in {"various-artists", "soundtracks", "misc-undefined"} else None,
             "override_writer": override.get("writer", ""),
             "override_operation": override.get("operation", ""),
             "override_revision": int(override.get("revision", 0) or 0),
@@ -3637,8 +3646,8 @@ class Catalog:
             ).fetchone()
             if album is None:
                 raise KeyError("Album not found")
-            if self.album_library_group(album) != "fallback":
-                raise ValueError("This Album is not inside the Curated Compilations path")
+            if not self.is_fallback_album(album):
+                raise ValueError("This Album is not in a Fallback compilation category")
             folder = Path(album["path"])
             if not inside(folder, self.music):
                 raise ValueError("Fallback Album is outside the configured music library")
@@ -3713,7 +3722,7 @@ class Catalog:
                 "WHERE albums.album_key=? AND tracks.track_key=?",
                 (album_id, track_key),
             ).fetchone()
-            if row is None or self.album_library_group(row) != "fallback":
+            if row is None or not self.is_fallback_album(row):
                 raise KeyError("Recorded COMP thumbnail not found")
             recorded = db.execute(
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
@@ -3793,7 +3802,7 @@ class Catalog:
             ).fetchall()
         matching = set()
         for row in rows:
-            if self.album_library_group(row) != "fallback":
+            if not self.is_fallback_album(row):
                 continue
             if (
                 str(row["album_key"]) in appearance_ids
@@ -3861,7 +3870,7 @@ class Catalog:
         seen: set[str] = set()
         appearance_paths = appearance.get("song_paths", {})
         for row in rows:
-            if self.album_library_group(row) != "fallback":
+            if not self.is_fallback_album(row):
                 continue
             credits = indexed_track_credit_values(
                 str(row["artist_name"] or ""),
@@ -3935,7 +3944,7 @@ class Catalog:
                 "FROM albums JOIN tracks ON tracks.album_key=albums.album_key "
                 "WHERE albums.album_key=? AND tracks.track_key=?", (album_id, track_key),
             ).fetchone()
-            if row is None or self.album_library_group(row) != "fallback":
+            if row is None or not self.is_fallback_album(row):
                 raise KeyError("COMP track not found")
             path, folder = Path(row["track_path"]), Path(row["album_path"])
             if not inside(folder, self.music) or not inside(path, folder) or not path.is_file():

@@ -3679,7 +3679,7 @@ class Services:
     def stage_album(self, payload):
         self.runtime.require_write()
         row = self.album_row(str(payload.get("album_id", "")))
-        if self.catalog.album_library_group(row) == "fallback":
+        if self.catalog.is_fallback_album(row):
             raise ValueError(
                 "Curated Compilations use the separate track-scoped EMBED Comp workflow"
             )
@@ -3787,7 +3787,7 @@ class Services:
                 "The staged Album is no longer indexed; restore it or remove this job"
             ) from error
         current_mbid = str(row["musicbrainz_albumid"] or "").strip()
-        if self.catalog.album_library_group(row) == "fallback":
+        if self.catalog.is_fallback_album(row):
             raise ValueError(
                 "The staged Album is now inside Curated Compilations; remove this "
                 "Album job and use track-scoped COMP work"

@@ -705,6 +705,7 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
   const node = (tag, className, text) => ({
     tag, className, text, style: {}, children: [],
     append(...children) { this.children.push(...children); },
+    setAttribute() {},
   });
   const host = node("div");
   const context = load(keySource, {
@@ -720,29 +721,41 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
   let [dots, frames, banners, tracks] = host.children[1].children;
   const labels = column => column.children.slice(1)
     .filter(entry => entry.className === "album-key-entry")
-    .map(entry => entry.children[0].children[0].children[1].text);
-  assert.deepEqual(labels(dots), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange", "Blue", "Red", "Green / Blue", "Green"]);
-  assert.deepEqual(labels(frames), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange / Blue", "Red", "Green"]);
-  assert.equal(frames.children[1].children[1].text, "No Cover Art present");
-  assert.equal(dots.children[2].children[0].children[0].children[0].children.length, 2);
-  assert.equal(frames.children[1].children[0].children[1].text, "1");
-  assert.equal(dots.children[1].children[0].children[1].text, "1");
+    .map(entry => entry.children[0].children[0].children[1].children.map(part => part.text).join(""));
+  assert.equal(host.children[0].children[0].text, "ALBUM STATUS KEY");
+  assert.deepEqual(labels(dots), ["DARK GREY / ORANGE", "CYAN", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE", "BLUE", "RED", "GREEN / BLUE", "GREEN"]);
+  assert.deepEqual(labels(frames), ["DARK GREY / ORANGE", "CYAN", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE / BLUE", "RED", "GREEN"]);
+  assert.equal(frames.children[2].children[1].text, "No Cover Art present");
+  assert.equal(dots.children[1].children[0].children[0].children[0].children.length, 2);
+  assert.equal(frames.children[2].children[0].children[1].text, "1");
+  assert.equal(dots.children[2].children[0].children[1].text, "1");
   assert.equal(banners.children[0].text, "BANNERS");
   assert.deepEqual(labels(banners), ["COMPILED", "FEATURED ON", "SOUNDTRACK", "VARIOUS", "ARTIST", "OVERRIDE"]);
-  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "Green", "Dark Grey", "Red"]);
+  assert.deepEqual(labels(tracks), ["DARK GREY", "CYAN", "ORANGE", "PURPLE", "GREEN", "RED"]);
 
   const settings = context.state.server.media_classification;
+  const mixedLabel = (column, index) => column.children[index].children[0].children[0].children[1].children;
+  for (const [column, index, condition] of [[dots, 3, "dot_in_process_thumbnail"], [dots, 4, "dot_comp_embedding"], [frames, 3, "frame_in_process_thumbnail"], [frames, 4, "frame_comp_embedding"], [frames, 6, "frame_cover_present"]]) {
+    const [first, , second] = mixedLabel(column, index);
+    assert.deepEqual([first.style.color, second.style.color], settings.colors[condition]);
+  }
+  settings.banners.compiled = {name: "New name", background: "#102030", frame: "#405060", letters: "#708090"};
   settings.ranks.comp_complete = 5;
   settings.ranks.comp_error = 4;
   settings.colors.comp_error = ["#123ABC"];
   settings.sharing_enabled = false;
   context.renderAlbumStatusKey([{}], {});
   [dots, frames, banners, tracks] = host.children[1].children;
-  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "#123ABC", "Green"]);
+  assert.deepEqual(labels(tracks), ["CYAN", "ORANGE", "PURPLE", "#123ABC", "GREEN"]);
   assert.equal(labels(dots).length, 9);
   assert.equal(labels(frames).length, 7);
   assert.equal(labels(banners).length, 5);
+  assert.equal(labels(banners)[0], "NEW NAME");
+  assert.deepEqual(banners.children[1].children[0].children[0].children[0].style, {
+    backgroundColor: "#102030", borderColor: "#405060", color: "#708090",
+  });
 });
+
 const albumBannerFunctions = between(
   appSource,
   "function opposingAlbumOverride",
@@ -2315,7 +2328,7 @@ test("COMP repair keeps full-Fallback and Artist membership validation independe
 });
 
 test("COMP report colors only validated artwork as complete or repairable", () => {
-  assert.match(appSource, /applyCompTrackPalette\(row, item\)/);
+  assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
   assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
   assert.match(appSource, /\["green", "purple"\]\.includes\(track\.status\) \? "Recorded" : "Blue"/);
 });
@@ -4117,6 +4130,50 @@ test("fresh Albums view selection establishes Artist context and remains respons
   assert.equal(state.editorMode, "album");
 });
 
+test("Miscellaneous Curated opens the same expanded COMP report as Fallback", async () => {
+  const state = {
+    libraryMode: "fallback", selectionRequest: 0, searchRequest: 0,
+    fallbackReportExpanded: false, candidates: [],
+  };
+  const requests = [], reportSelections = [];
+  const context = load(chooseAlbumFunction, {
+    state,
+    clearFocusCandidates() { state.fallbackTracks = []; }, resetFocusAdjustments() {},
+    renderSources() {}, renderCandidates() {}, renderWorkspace() {},
+    resetCandidateFilters() {}, markSelectedAlbum() {}, updateSourceCounts() {},
+    retainVerifiedCompTrack: track => track,
+    probeFallbackStatuses() { reportSelections.push(state.album.library_group); },
+    renderAll() {}, cancelActiveCompWork: async () => {}, auditEvent() {},
+    setStatus(message, tone) { assert.notEqual(tone, "error", message); },
+    api: async url => {
+      requests.push(url);
+      const group = url.split("?id=")[1];
+      return url.startsWith("/api/fallback/tracks")
+        ? [{key: "track-1", file: "01.mp3"}]
+        : {id: group, name: group, library_group: group, tracks: 1};
+    },
+  });
+  for (const group of ["fallback", "misc-curated"]) {
+    state.fallbackReportExpanded = false;
+    await context.chooseAlbum(group);
+    assert.equal(state.editorMode, "fallback");
+    assert.equal(state.fallbackReportExpanded, true);
+    assert.equal(state.fallbackTracks[0].file, "01.mp3");
+    await context.chooseAlbum(group, true);
+    assert.equal(state.album, null);
+    assert.equal(state.fallbackTracks.length, 0);
+  }
+  await context.chooseAlbum("misc-undefined");
+  assert.equal(state.editorMode, "album");
+  assert.equal(state.fallbackTracks.length, 0);
+  assert.deepEqual(reportSelections, ["fallback", "misc-curated"]);
+  assert.deepEqual(requests, [
+    "/api/album?id=fallback", "/api/fallback/tracks?id=fallback",
+    "/api/album?id=misc-curated", "/api/fallback/tracks?id=misc-curated",
+    "/api/album?id=misc-undefined",
+  ]);
+});
+
 test("late Artist metadata cannot replace an already scoped COMP report", async () => {
   let resolveMetadata;
   const metadataReady = new Promise(resolve => { resolveMetadata = resolve; });
@@ -4317,7 +4374,10 @@ test("only actual staged Albums receive transient presentation and opposing Dark
 test("Artist file-list membership and center-card presentation stay separate", () => {
   assert.match(appSource, /state\.albumLibraryMatches[\s\S]*?\.filter\(artistFileListAlbum\)/);
   assert.match(appSource, /state\.artist\.albums[\s\S]*\.filter\(artistFileListAlbum\)/);
-  assert.match(appSource, /return String\(album\?\.library_group \|\| ""\) !== "fallback"/);
+  const context = load(between(appSource, "function artistFileListAlbum", "function compareAlbumTitles"), {});
+  assert.equal(context.artistFileListAlbum({library_group: "fallback"}), false);
+  assert.equal(context.artistFileListAlbum({library_group: "misc-curated"}), false);
+  assert.equal(context.artistFileListAlbum({library_group: "misc-undefined"}), true);
   assert.match(appSource, /albumPresentationGroup\(left, artist\) - albumPresentationGroup\(right, artist\)/);
   assert.match(appSource, /parseInt\(right\.year, 10\)[\s\S]*parseInt\(left\.year, 10\)/);
   assert.match(appSource, /group === "soundtracks" \|\| album\.soundtrack/);
@@ -4341,9 +4401,30 @@ test("WebGUI renders native-parity overview sections and artwork footer", () => 
   assert.match(appSource, /function renderCompReportButtonState\(\)/);
   assert.match(appSource, /state\.libraryMode === "artists" && !!state\.artist/);
   assert.match(appSource, /selectFallbackTrack\(item\.key, state\.fallbackPreviewMode, !state\.fallbackPreviewMode\)/);
-  assert.match(appSource, /selectArtistCompTrack\(group\.id, track\.key, !state\.compPreviewMode\)/);
+  assert.match(appSource, /selectArtistCompTrack\(id, track\.key, !state\.compPreviewMode\)/);
   assert.match(appSource, /node\("div", "musicbrainz-release-actions"\)/);
   assert.match(appSource, /"STOP PROCESS"/);
+});
+
+test("V/A OST uses the shared COMP report for indexed tracks before the album actions", () => {
+  const report = {children: [], append(item) { this.children.push(item); }};
+  const state = {fallbackReportExpanded: true};
+  const context = load(renderArtistCompReportFunction, {
+    state, $: () => report, clear: target => { target.children = []; },
+    classificationColor: () => "#EFA54E", renderHero() {},
+    node: (tag, className, text) => ({
+      tag, className, text, dataset: {}, style: {setProperty() {}}, children: [],
+      append(...items) { this.children.push(...items); },
+      setAttribute(key, value) { this[key] = value; }, addEventListener() {},
+    }),
+  });
+  context.renderIndexedAlbumCompReport({id: "other", name: "V/A release", overview_tracks: [{file: "01.flac"}]});
+  const group = report.children.find(row => row.className === "fallback-report-album");
+  assert.equal(group["aria-expanded"], "true");
+  const track = report.children.find(row => row.className.includes("indexed-comp-track"));
+  assert.equal(track.children[1].text, "01.flac");
+  assert.equal(track.children[2].text, "Indexed");
+  assert.ok(indexSource.indexOf('id="fallbackReport"') < indexSource.indexOf('id="embedAllAlbums"'));
 });
 
 test("Fallback file-list tracks use the same COMP status palette as report tracks", () => {
