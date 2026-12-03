@@ -2908,6 +2908,7 @@ impl LibraryState {
         if !self.is_curated_fallback(album) {
             return false;
         }
+        self.selection_epoch = self.selection_epoch.wrapping_add(1);
         if self
             .focused_album_key
             .as_ref()

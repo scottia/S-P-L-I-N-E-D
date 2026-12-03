@@ -1186,6 +1186,7 @@ impl Model for LibraryUiModel {
         };
         Some(UiLibraryRow {
             key: SharedString::from(row.key.clone()),
+            track_album_key: SharedString::default(),
             primary: SharedString::from(row.primary.clone()),
             secondary: SharedString::from(row.secondary.clone()),
             status_color: self
@@ -1549,6 +1550,7 @@ fn publish_library_thumbnail_paths(
     }
     if apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids)
         || evidence_changed
+        || (app.library.show_tracks && !ready_paths.is_empty())
     {
         sync_media_filter_ui(&ui, &mut app);
     }
@@ -7515,23 +7517,28 @@ fn hydrate_fallback_album(
     weak: slint::Weak<AppWindow>,
     (album_key, album_path, cached): FallbackTrackHydration,
 ) {
+    let Ok(selection_epoch) = state.lock().map(|app| app.library.selection_epoch) else {
+        return;
+    };
     let state = Arc::clone(state);
     std::thread::spawn(move || {
         let result = fallback_tracks_from_folder(Path::new(&album_path), &cached);
         let _ = slint::invoke_from_event_loop(move || {
             let mut authority_scope = None;
-            match result {
-                Ok(tracks) => {
-                    if let Ok(mut app) = state.lock()
-                        && (app.library.show_tracks
-                            || (app.library.view == LibraryView::Artists
-                                && app.library.focused_artist.is_some()))
-                        && app
-                            .library
-                            .focused_album_key
-                            .as_deref()
-                            .is_some_and(|key| key.eq_ignore_ascii_case(&album_key))
-                    {
+            {
+                let Ok(mut app) = state.lock() else {
+                    return;
+                };
+                if app.library.selection_epoch != selection_epoch
+                    || !focused_album_entry(&app).is_some_and(|album| {
+                        album.snapshot.album_key.eq_ignore_ascii_case(&album_key)
+                            && album.snapshot.path.eq_ignore_ascii_case(&album_path)
+                    })
+                {
+                    return;
+                }
+                match result {
+                    Ok(tracks) => {
                         replace_fallback_tracks_and_invalidate(&mut app, &album_key, tracks);
                         let rows = app.library.compilation_track_rows();
                         app.operation_status = format!(
@@ -7550,14 +7557,17 @@ fn hydrate_fallback_album(
                                     completed: track.embedded_artwork_recorded,
                                 })
                                 .collect::<Vec<_>>();
-                            authority_scope = Some((tracks, app.library.selection_epoch));
+                            authority_scope = Some(tracks);
                         }
                     }
+                    Err(error) => {
+                        drop(app);
+                        record_action_result(&state, Err(error));
+                    }
                 }
-                Err(error) => record_action_result(&state, Err(error)),
             }
             refresh_weak(&weak, &state);
-            if let Some((tracks, selection_epoch)) = authority_scope {
+            if let Some(tracks) = authority_scope {
                 std::thread::spawn(move || {
                     refresh_comp_report_authority(&state, &tracks, selection_epoch);
                     let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
@@ -12825,6 +12835,14 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let controller = Arc::clone(&controller);
         ui.on_compilation_track_activated(move |album_key, track_path, include_bypassed| {
+            if !state.lock().is_ok_and(|app| {
+                app.library
+                    .focused_album_key
+                    .as_deref()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(album_key.as_str()))
+            }) {
+                return;
+            }
             activate_and_run_compilation_track(
                 &state,
                 &weak,
@@ -15230,25 +15248,8 @@ fn bind_callbacks(
                     started.elapsed().as_millis()
                 ));
             }
-            if let Some((album_key, album_path, cached)) = hydration {
-                let weak = weak.clone();
-                let state = Arc::clone(&state);
-                std::thread::spawn(move || {
-                    let result = fallback_tracks_from_folder(Path::new(&album_path), &cached);
-                    let _ = slint::invoke_from_event_loop(move || {
-                        match result {
-                            Ok(tracks) => {
-                                if let Ok(mut app) = state.lock() {
-                                    replace_fallback_tracks_and_invalidate(
-                                        &mut app, &album_key, tracks,
-                                    );
-                                }
-                            }
-                            Err(error) => record_action_result(&state, Err(error)),
-                        }
-                        refresh_weak(&weak, &state);
-                    });
-                });
+            if let Some(request) = hydration {
+                hydrate_fallback_album(&state, weak.clone(), request);
             }
         });
     }
@@ -22594,7 +22595,7 @@ fn refresh_media_filter_weak(
     ui.invoke_restore_media_filter_focus(focus_field.into());
 }
 
-fn sync_media_filter_ui(ui: &AppWindow, state: &mut ApplicationState) {
+fn sync_media_filter_ui(ui: &AppWindow, state: &mut ApplicationState) -> Vec<UiCompilationTrackRow> {
     let start = Instant::now();
     let classified = refresh_artist_classification_statuses(state);
     if classified != 0
@@ -22624,25 +22625,100 @@ fn sync_media_filter_ui(ui: &AppWindow, state: &mut ApplicationState) {
     ui.set_artist_inventory_count(state.library.artist_inventory_count() as i32);
     ui.set_album_inventory_count(state.library.va_ost_album_inventory_count() as i32);
     ui.set_fallback_inventory_count(state.library.fallback_album_inventory_count() as i32);
-    let model_signature = library_model_signature(state, &library_rows);
-    if ui.get_library_model_signature().as_str() != model_signature {
-        ui.set_library_rows(if state.media_selector_expanded {
-            library_ui_model_from_rows(state, library_rows)
+    let compilation_tracks = compilation_track_ui_rows(state);
+    if state.library.show_tracks {
+        let rows = if state.media_selector_expanded {
+            fallback_file_list_rows(state, library_rows, &compilation_tracks)
         } else {
-            model(Vec::new())
-        });
-        ui.set_library_model_signature(model_signature.into());
-        ui.set_library_scroll_y(if reset_category_scroll || reset_short_scroll {
-            0.0
-        } else {
-            previous_scroll_y.min(0.0)
-        });
+            Vec::new()
+        };
+        sync_fallback_file_list(ui.get_library_rows(), rows, |rows| ui.set_library_rows(rows));
+        ui.set_library_model_signature(SharedString::default());
+    } else {
+        let model_signature = library_model_signature(state, &library_rows);
+        if ui.get_library_model_signature().as_str() != model_signature {
+            ui.set_library_rows(if state.media_selector_expanded {
+                library_ui_model_from_rows(state, library_rows)
+            } else {
+                model(Vec::new())
+            });
+            ui.set_library_model_signature(model_signature.into());
+            ui.set_library_scroll_y(if reset_category_scroll || reset_short_scroll {
+                0.0
+            } else {
+                previous_scroll_y.min(0.0)
+            });
+        }
     }
     let (status_filter_rows, artist_unprocessed_count, artist_album_count) =
         artist_state_summary(state);
     ui.set_status_filter_rows(model(status_filter_rows));
     ui.set_artist_state_unprocessed_count(artist_unprocessed_count);
     ui.set_artist_state_album_count(artist_album_count);
+    compilation_tracks
+}
+
+fn fallback_file_list_rows(
+    state: &ApplicationState,
+    albums: Vec<LibraryRow>,
+    tracks: &[UiCompilationTrackRow],
+) -> Vec<UiLibraryRow> {
+    let mut rows = Vec::with_capacity(albums.len() + tracks.len());
+    for album in library_ui_model_from_rows(state, albums).iter() {
+        let expanded = album.expanded;
+        let album_key = album.key.clone();
+        rows.push(album);
+        if expanded {
+            rows.extend(tracks.iter().filter(|track| track.album_key == album_key).map(|track| {
+                UiLibraryRow {
+                    key: track.path.clone(),
+                    track_album_key: track.album_key.clone(),
+                    primary: track.file_name.clone(),
+                    status_color: track.status_color,
+                    kind: "compilation-track".into(),
+                    ..Default::default()
+                }
+            }));
+        }
+    }
+    rows
+}
+
+fn sync_fallback_file_list(
+    current: ModelRc<UiLibraryRow>,
+    rows: Vec<UiLibraryRow>,
+    replace: impl FnOnce(ModelRc<UiLibraryRow>),
+) {
+    let Some(current_rows) = current.as_any().downcast_ref::<VecModel<UiLibraryRow>>() else {
+        replace(model(rows));
+        return;
+    };
+    let same_row = |left: &UiLibraryRow, right: &UiLibraryRow| {
+        left.kind == right.kind
+            && left.key == right.key
+            && left.track_album_key == right.track_album_key
+    };
+    let previous = current_rows.iter().collect::<Vec<_>>();
+    let prefix = previous
+        .iter()
+        .zip(&rows)
+        .take_while(|(a, b)| same_row(a, b))
+        .count();
+    let suffix = previous[prefix..]
+        .iter()
+        .rev()
+        .zip(rows[prefix..].iter().rev())
+        .take_while(|(a, b)| same_row(a, b))
+        .count();
+    // Change only the range affected by expansion or filtering. Status and
+    // image refreshes keep the existing rows and the ListView's viewport.
+    for index in (prefix..previous.len() - suffix).rev() {
+        current_rows.remove(index);
+    }
+    for (offset, row) in rows[prefix..rows.len() - suffix].iter().enumerate() {
+        current_rows.insert(prefix + offset, row.clone());
+    }
+    sync_ui_rows(current, rows, replace);
 }
 
 fn library_model_signature(state: &ApplicationState, rows: &[LibraryRow]) -> String {
@@ -22812,7 +22888,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         Vec::new()
     };
-    sync_media_filter_ui(ui, &mut state);
+    let compilation_tracks = sync_media_filter_ui(ui, &mut state);
     let single_album_mode = state.library.focused_album_key.is_some()
         && (state.library.show_tracks || state.library.view == LibraryView::Albums);
     let overview_mode = if artist_overview_active {
@@ -23055,7 +23131,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_overview_top_songs_loading(state.artist_overview_top_songs_loading);
     ui.set_artist_overview_show_all(state.artist_overview_show_all);
     let overview_albums = artist_overview_ui_model(&state);
-    let compilation_tracks = compilation_track_ui_rows(&state);
     let mut overview_legend = artist_overview_legend_counts(&overview_albums, &compilation_tracks);
     ui.set_artist_overview_albums(overview_albums);
     ui.set_overview_album_key(
@@ -23068,7 +23143,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     ui.set_library_view_label(SharedString::from(state.library.view.label()));
     ui.set_media_status_scope_label(SharedString::from(state.library.state_scope_label()));
-    ui.set_compilation_track_rows(model(compilation_tracks));
+    sync_ui_rows(ui.get_compilation_track_rows(), compilation_tracks, |rows| {
+        ui.set_compilation_track_rows(rows);
+    });
     let report_preview_active = (artist_report_visible || fallback_report_visible)
         && state.compilation_report_preview_mode;
     ui.set_compilation_report_visible(report_visible);
@@ -23149,7 +23226,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         state.compilation_report_summary.clone()
     };
-    ui.set_compilation_report_rows(model(report_rows));
+    sync_ui_rows(ui.get_compilation_report_rows(), report_rows, |rows| {
+        ui.set_compilation_report_rows(rows);
+    });
     ui.set_compilation_report_summary(fallback_report_summary.into());
     let count_tracks = &report_tracks;
     ui.set_compilation_report_album_count(
@@ -35200,6 +35279,79 @@ mod tests {
             let read = super::read_selected_artwork_tracks(&request.source, || true).unwrap();
             assert_eq!(read.infos().len(), 1);
         }
+    }
+
+    #[test]
+    fn fallback_file_list_keeps_album_rows_when_switching_from_the_last_comp() {
+        use super::{UiCompilationTrackRow, fallback_file_list_rows, model, sync_fallback_file_list};
+        let config = Config::default();
+        let app = ApplicationState::new(config.clone(), super::empty_snapshot(&config)).unwrap();
+        let album_rows = |expanded_key: &str| {
+            [
+                ("billboard-2025", "Billboard Hot 100 Singles of 2025"),
+                ("other", "Other Compilation"),
+                ("uk", "UK Compilation"),
+            ]
+            .into_iter()
+            .map(|(key, title)| splined_core::application::LibraryRow {
+                key: key.into(),
+                primary: title.into(),
+                secondary: "Various Artists".into(),
+                status: String::new(),
+                artwork_path: String::new(),
+                kind: "fallback-album".into(),
+                depth: 0,
+                expanded: key == expanded_key,
+                selected: false,
+                eligible: true,
+                album_count: 0,
+            })
+            .collect()
+        };
+        let tracks = |album_key: &str, count: usize| {
+            (1..=count)
+                .map(|number| UiCompilationTrackRow {
+                    album_key: album_key.into(),
+                    path: format!("{album_key}/{number:03}.mp3").into(),
+                    file_name: format!("{number:03}.mp3").into(),
+                    ..Default::default()
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut uk_tracks = tracks("uk", 150);
+        let current = model(fallback_file_list_rows(&app, album_rows("uk"), &uk_tracks));
+        assert_eq!(current.row_count(), 153);
+        assert_eq!(current.row_data(152).unwrap().key, "uk/150.mp3");
+
+        uk_tracks[0].status_color = Color::from_rgb_u8(33, 216, 255);
+        sync_fallback_file_list(
+            current.clone(),
+            fallback_file_list_rows(&app, album_rows("uk"), &uk_tracks),
+            |_| panic!("A background status update must keep the existing Fallback model"),
+        );
+        assert_eq!(current.row_data(3).unwrap().status_color, uk_tracks[0].status_color);
+
+        // The previously expanded album's results may still be present during
+        // the new album's read. Only the matching album can display them.
+        sync_fallback_file_list(
+            current.clone(),
+            fallback_file_list_rows(&app, album_rows("billboard-2025"), &uk_tracks),
+            |_| panic!("Switching albums must keep the existing Fallback model"),
+        );
+        assert_eq!(current.row_count(), 3);
+        assert!(current.row_data(0).unwrap().expanded);
+        assert!(!current.row_data(2).unwrap().expanded);
+
+        let billboard_tracks = tracks("billboard-2025", 100);
+        sync_fallback_file_list(
+            current.clone(),
+            fallback_file_list_rows(&app, album_rows("billboard-2025"), &billboard_tracks),
+            |_| panic!("Track hydration must keep the existing Fallback model"),
+        );
+        assert_eq!(current.row_count(), 103);
+        assert_eq!(current.row_data(100).unwrap().key, "billboard-2025/100.mp3");
+        assert_eq!(current.row_data(101).unwrap().key, "other");
+        assert_eq!(current.row_data(102).unwrap().key, "uk");
     }
 
     #[test]
