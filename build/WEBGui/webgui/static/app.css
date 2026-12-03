@@ -478,7 +478,7 @@ html:not([data-theme=light]) .hero-copy .artist-biography{color:#fff;font-weight
 .hero.album-overview .hero-lower{margin-top:4px}
 .hero.album-overview .overview-content{display:flex;flex-direction:column}
 .hero.album-overview .album-status-key,.hero.fallback-overview .album-status-key{position:relative;inset:auto;margin-bottom:8px}
-.hero.album-overview .overview-actions{display:flex;align-self:flex-start;width:min(512px,calc(100% - 20px));margin-bottom:8px}
+.hero.album-overview .overview-actions{display:flex;align-self:flex-start;width:min(512px,calc(100% - 20px));margin-top:auto;margin-bottom:8px}
 
 /* Each Selected Artwork value is anchored directly under its heading. */
 .art-metadata:not(.comparison){grid-template-columns:minmax(0,.85fr) minmax(0,1fr) minmax(0,1.15fr) minmax(0,.9fr);gap:0;margin:6px 0 4px}

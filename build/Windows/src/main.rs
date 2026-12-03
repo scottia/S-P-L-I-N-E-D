@@ -4577,13 +4577,44 @@ fn refresh_comp_report_authority(
     let Ok(app) = state.lock() else {
         return;
     };
-    let config = app.config.clone();
+    let Ok(Some(url)) = coordination_database_url(&app.config) else {
+        return;
+    };
+    drop(app);
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+        return;
+    };
+    runtime.block_on(async {
+        if let Ok(Ok(pool)) = tokio::time::timeout(Duration::from_secs(4), connect_pool(&url)).await {
+            refresh_comp_report_authority_with_pool(state, tracks, Some(selection_epoch), &pool).await;
+        }
+    });
+}
+
+async fn refresh_comp_report_authority_with_pool(
+    state: &Arc<Mutex<ApplicationState>>,
+    tracks: &[ArtistCompReportTrack],
+    selection_epoch: Option<u64>,
+    pool: &sqlx::PgPool,
+) -> bool {
+    let Ok(app) = state.lock() else {
+        return false;
+    };
     let root = if app.library.local_root.is_empty() {
         app.config.library.music_library.clone()
     } else {
         app.library.local_root.clone()
     };
+    let inventory_revision = app.library.artist_inventory_revision;
+    let database_path = app.library.database_path.clone();
+    let thumbnail_size = app.config.output.embedded_thumbnail_size;
     drop(app);
+    let current_inventory = |app: &ApplicationState| {
+        app.library.artist_inventory_revision == inventory_revision
+            && app.library.database_path == database_path
+            && app.config.output.embedded_thumbnail_size == thumbnail_size
+            && selection_epoch.is_none_or(|epoch| app.library.selection_epoch == epoch)
+    };
     let album_keys = tracks
         .iter()
         .map(|track| track.album_key.to_lowercase())
@@ -4591,7 +4622,7 @@ fn refresh_comp_report_authority(
         .into_iter()
         .collect::<Vec<_>>();
     if album_keys.is_empty() {
-        return;
+        return false;
     }
     let paths = tracks
         .iter()
@@ -4601,18 +4632,8 @@ fn refresh_comp_report_authority(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let Ok(Some(url)) = coordination_database_url(&config) else {
-        return;
-    };
-    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    else {
-        return;
-    };
-    let authority = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(4), async {
-        let pool = connect_pool(&url).await?;
-        let albums = read_coordinated_catalog_albums(&pool, &album_keys, &paths).await?;
+    let authority = tokio::time::timeout(Duration::from_secs(4), async {
+        let albums = read_coordinated_catalog_albums(pool, &album_keys, &paths).await?;
         let remote_keys = albums.iter().map(|album| album.key.clone()).collect::<Vec<_>>();
         let mut snapshot = pool.begin().await.map_err(|error| error.to_string())?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
@@ -4632,7 +4653,7 @@ fn refresh_comp_report_authority(
         ).bind(remote_keys.iter().map(|key| key.to_lowercase()).collect::<Vec<_>>())
             .fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
         Ok::<_, String>((albums, ledger, events))
-    }).await });
+    }).await;
     let Ok(Ok((albums, ledger, events))) = authority else {
         if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
             log.record(format!(
@@ -4640,7 +4661,7 @@ fn refresh_comp_report_authority(
                 tracks.len()
             ));
         }
-        return;
+        return false;
     };
     let mut digests = HashMap::<_, Vec<_>>::new();
     for (album, folder, path, digest) in ledger {
@@ -4683,9 +4704,9 @@ fn refresh_comp_report_authority(
     for track in tracks {
         if !state
             .lock()
-            .is_ok_and(|app| app.library.selection_epoch == selection_epoch)
+            .is_ok_and(|app| current_inventory(&app))
         {
-            return;
+            return false;
         }
         let path = track.path.to_string_lossy();
         let album_path = track.album_path.to_string_lossy();
@@ -4720,10 +4741,10 @@ fn refresh_comp_report_authority(
                     })
                 });
             let Ok(mut app) = state.lock() else {
-                return;
+                return false;
             };
-            if app.library.selection_epoch != selection_epoch {
-                return;
+            if !current_inventory(&app) {
+                return false;
             }
             if let Some(event) = unresolved.filter(|event| {
                 app.comp_track_report_events
@@ -4751,10 +4772,10 @@ fn refresh_comp_report_authority(
                     .is_ok_and(|hashes| hashes.iter().any(|hash| hash.eq_ignore_ascii_case(digest)))
             });
         let Ok(mut app) = state.lock() else {
-            return;
+            return false;
         };
-        if app.library.selection_epoch != selection_epoch {
-            return;
+        if !current_inventory(&app) {
+            return false;
         }
         if event.is_some_and(|event| {
             app.comp_track_report_events
@@ -4827,6 +4848,7 @@ fn refresh_comp_report_authority(
             tracks.len()
         ));
     }
+    true
 }
 
 fn apply_unresolved_shared_comp_write(
@@ -5071,6 +5093,88 @@ fn coordination_retry_delay(consecutive_failures: u32) -> Duration {
     Duration::from_secs(seconds.min(30))
 }
 
+fn queue_shared_comp_album_refreshes(
+    app: &ApplicationState,
+    states: &HashMap<String, TrackWriteState>,
+    observed: &HashMap<String, TrackWriteState>,
+    pending: &mut HashMap<String, i64>,
+    root: &str,
+) {
+    let mut changed = states.iter()
+        .filter(|(path, event)| event.writer == "webgui" && observed.get(*path) != Some(*event))
+        .peekable();
+    if changed.peek().is_none() {
+        return;
+    }
+    let mut albums = HashMap::<String, Option<&str>>::new();
+    for album in app.library.albums.iter().filter(|album| app.library.is_curated_fallback(album)) {
+        if let Some(folder) = normalized_track_coordination_path(root, &album.snapshot.path) {
+            albums.entry(folder)
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(album.snapshot.album_key.as_str()));
+        }
+    }
+    for (relative_path, event) in changed {
+        let mut path = relative_path.as_str();
+        while let Some((folder, _)) = path.rsplit_once('/') {
+            if let Some(owner) = albums.get(folder) {
+                if let Some(key) = owner {
+                    pending.entry((*key).to_owned())
+                        .and_modify(|revision| *revision = (*revision).max(event.revision))
+                        .or_insert(event.revision);
+                }
+                break;
+            }
+            path = folder;
+        }
+    }
+}
+
+fn shared_comp_album_scope(
+    state: &Arc<Mutex<ApplicationState>>,
+    album_key: &str,
+) -> Vec<ArtistCompReportTrack> {
+    let Some((snapshot, inventory_revision)) = state.lock().ok().and_then(|app| {
+        app.library.albums.iter().find(|album| {
+            album.snapshot.album_key == album_key && app.library.is_curated_fallback(album)
+        }).map(|album| (album.snapshot.clone(), app.library.artist_inventory_revision))
+    }) else {
+        return Vec::new();
+    };
+    let album_path = PathBuf::from(&snapshot.path);
+    let tracks = if snapshot.compilation_tracks.is_empty()
+        || snapshot.compilation_tracks.len() < snapshot.track_count.max(0) as usize
+    {
+        let Ok(tracks) = fallback_tracks_from_folder(&album_path, &snapshot.compilation_tracks)
+        else {
+            return Vec::new();
+        };
+        let Ok(mut app) = state.lock() else {
+            return Vec::new();
+        };
+        if app.library.artist_inventory_revision != inventory_revision {
+            return Vec::new();
+        }
+        if !app.library.albums.iter().any(|album| {
+            album.snapshot.album_key == album_key && album.snapshot.path == snapshot.path
+                && app.library.is_curated_fallback(album)
+        }) {
+            return Vec::new();
+        }
+        replace_fallback_tracks_and_invalidate(&mut app, album_key, tracks.clone());
+        tracks
+    } else {
+        snapshot.compilation_tracks
+    };
+    tracks.into_iter().map(|track| ArtistCompReportTrack {
+        album_key: album_key.to_string(),
+        album_title: snapshot.title.clone(),
+        album_path: album_path.clone(),
+        path: PathBuf::from(track.path),
+        completed: track.embedded_artwork_recorded,
+    }).collect()
+}
+
 fn start_album_coordination_worker(
     ui: &AppWindow,
     state: Arc<Mutex<ApplicationState>>,
@@ -5125,6 +5229,10 @@ fn start_album_coordination_worker(
         }
         let mut known_states = HashMap::new();
         let mut known_track_states = HashMap::new();
+        let mut observed_track_states = HashMap::new();
+        let mut observed_inventory_revision = None;
+        let mut pending_comp_albums = HashMap::new();
+        let mut next_comp_refresh = Instant::now();
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -5231,11 +5339,23 @@ fn start_album_coordination_worker(
                             .ok()
                             .and_then(|states| {
                                 worker_state.lock().ok().map(|mut app| {
-                                    apply_track_coordination_states(
+                                    let revision = app.library.artist_inventory_revision;
+                                    if observed_inventory_revision != Some(revision) {
+                                        observed_track_states.clear();
+                                        pending_comp_albums.clear();
+                                        observed_inventory_revision = Some(revision);
+                                    }
+                                    queue_shared_comp_album_refreshes(
+                                        &app, &states, &observed_track_states,
+                                        &mut pending_comp_albums, &coordination_root,
+                                    );
+                                    let changed = apply_track_coordination_states(
                                         &mut app,
                                         &states,
                                         &mut known_track_states,
-                                    )
+                                    );
+                                    observed_track_states = states;
+                                    changed
                                 })
                             })
                             .unwrap_or_default();
@@ -5245,6 +5365,31 @@ fn start_album_coordination_worker(
                             let _ = slint::invoke_from_event_loop(move || {
                                 refresh_weak(&target_weak, &refresh_state)
                             });
+                        }
+                    }
+                    if track_synchronization.is_ok() && Instant::now() >= next_comp_refresh
+                        && let Some((album_key, _)) = pending_comp_albums.iter()
+                            .max_by_key(|(_, revision)| *revision)
+                    {
+                        let album_key = album_key.clone();
+                        let tracks = shared_comp_album_scope(&worker_state, &album_key);
+                        if tracks.is_empty() {
+                            // No usable indexed album or readable folder yet.
+                            // A subsequent event or explicit refresh can retry.
+                            pending_comp_albums.remove(&album_key);
+                            next_comp_refresh = Instant::now() + Duration::from_secs(1);
+                        } else if refresh_comp_report_authority_with_pool(
+                            &worker_state, &tracks, None, connected,
+                        ).await {
+                            pending_comp_albums.remove(&album_key);
+                            next_comp_refresh = Instant::now() + Duration::from_secs(2);
+                            let target_weak = weak.clone();
+                            let refresh_state = Arc::clone(&worker_state);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                refresh_weak(&target_weak, &refresh_state)
+                            });
+                        } else {
+                            next_comp_refresh = Instant::now() + Duration::from_secs(30);
                         }
                     }
                     if album_synchronization.is_ok() && track_synchronization.is_ok() {
@@ -7384,15 +7529,11 @@ fn hydrate_fallback_album(
                     {
                         replace_fallback_tracks_and_invalidate(&mut app, &album_key, tracks);
                         let rows = app.library.compilation_track_rows();
-                        let pending = rows
-                            .iter()
-                            .filter(|row| !row.embedded_artwork_recorded)
-                            .count();
                         app.operation_status = format!(
-                            "COMP ready · {} tracks · {pending} pending · use LAUNCH COMP or select a track",
+                            "COMP ready · {} tracks · see COMP Report for status",
                             rows.len()
                         );
-                        app.operation_tone = if pending > 0 { "cyan" } else { "green" }.into();
+                        app.operation_tone = "cyan".into();
                         if app.library.show_tracks {
                             let tracks = rows
                                 .into_iter()
@@ -14066,6 +14207,9 @@ fn bind_callbacks(
 
         let state_for_toggle = Arc::clone(&state);
         let weak_for_toggle = ui.as_weak();
+        let filter_weak = ui.as_weak();
+        let filter_state = Arc::clone(&state);
+        ui.on_compilation_report_filter_changed(move || refresh_weak(&filter_weak, &filter_state));
         ui.on_compilation_report_album_toggled(move |album_key| {
             if let Ok(mut app) = state_for_toggle.lock()
                 && (app.library.focused_artist.as_deref()
@@ -22958,8 +23102,16 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     }
     set_artist_state_legend(ui, &state, &overview_legend);
     ui.set_artist_overview_legend_counts(overview_legend);
-    let report_rows =
-        group_compilation_report_rows(&report_tracks, &state.compilation_report_collapsed_albums);
+    let filter_scope = if report_visible { ui.get_overview_scroll_key() } else { SharedString::default() };
+    if ui.get_compilation_report_filter_scope() != filter_scope {
+        ui.set_compilation_report_pending_scope(SharedString::default());
+        ui.set_compilation_report_filter_scope(filter_scope.clone());
+    }
+    let report_rows = if !filter_scope.is_empty() && ui.get_compilation_report_pending_scope() == filter_scope {
+        pending_compilation_report_rows(&report_tracks)
+    } else {
+        group_compilation_report_rows(&report_tracks, &state.compilation_report_collapsed_albums)
+    };
     let fallback_report_summary = if fallback_report_visible {
         format!(
             "{} tracks · {} green · {} thumb check · {} need artwork",
@@ -24293,6 +24445,10 @@ fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow])
             let artist = (row.kind == "album-child")
                 .then(|| state.library.focused_artist.as_deref())
                 .flatten();
+            if state.config.media_classification.disabled.get("album_name") == Some(&true) {
+                row.status.clear();
+                continue;
+            }
             let applicable = album_file_list_name_rules(state, album, artist);
             row.status = album_name_status_key(&configured_media_choice(
                 state,
@@ -27826,6 +27982,23 @@ fn compilation_report_track_status(
         states.insert(key_for_size, status);
     }
     status
+}
+
+fn pending_compilation_report_rows(tracks: &[UiCompilationReportRow]) -> Vec<UiCompilationReportRow> {
+    let pending_albums = tracks.iter()
+        .filter(|row| row.status == "Blue")
+        .map(|row| row.album_key.clone())
+        .collect::<HashSet<_>>();
+    group_compilation_report_rows(tracks, &HashSet::new())
+        .into_iter()
+        .filter(|row| {
+            if row.album_header {
+                pending_albums.contains(&row.album_key)
+            } else {
+                row.status == "Blue"
+            }
+        })
+        .collect()
 }
 
 fn group_compilation_report_rows(
@@ -32556,6 +32729,30 @@ mod tests {
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "incomplete");
 
+        let relative = "alpha/complete/1-1 track.mp3".to_string();
+        let event = super::TrackWriteState {
+            album_key: "remote-comp-key".into(),
+            relative_track_path: relative.clone(),
+            writer: "webgui".into(),
+            event_id: "write-1".into(),
+            artwork_sha256: "digest".into(),
+            revision: 12,
+            report_swapped: false,
+        };
+        let events = HashMap::from([(relative, event)]);
+        let mut pending_albums = HashMap::new();
+        super::queue_shared_comp_album_refreshes(
+            &app, &events, &HashMap::new(), &mut pending_albums,
+            &directory.path().to_string_lossy(),
+        );
+        assert_eq!(pending_albums.get(&key), Some(&12));
+        pending_albums.clear();
+        super::queue_shared_comp_album_refreshes(
+            &app, &events, &events, &mut pending_albums,
+            &directory.path().to_string_lossy(),
+        );
+        assert!(pending_albums.is_empty());
+
         let side = app.config.output.embedded_thumbnail_size;
         app.config.media_classification.sharing_enabled = true;
         app.config.media_classification.enabled.insert("comp_cover_present".into(), false);
@@ -32596,6 +32793,10 @@ mod tests {
         let pending = report.last().unwrap();
         assert_eq!(pending.album_title.as_str(), "1-100 Track.mp3");
         assert_eq!(pending.file_name.as_str(), "COMP status · needs artwork");
+        let pending_rows = super::pending_compilation_report_rows(&tracks);
+        assert_eq!(pending_rows.len(), 2);
+        assert!(pending_rows[0].album_header);
+        assert_eq!(pending_rows[1].path, pending.path);
         assert_eq!(pending.name_color, super::configured_media_color(&app, "comp_default", "comp_track", 0));
         let complete = report.iter().find(|row| row.file_name.as_str() == "COMP status · complete").unwrap();
         assert_eq!(complete.name_color, super::configured_media_color(&app, "comp_complete", "comp_track", 0));

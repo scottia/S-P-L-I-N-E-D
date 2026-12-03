@@ -487,10 +487,14 @@ still embeds the chosen cover.
 Selecting a Fallback Album opens its COMP Report. The Album's **+ / −**
 control expands or collapses its tracks in the file list. Its card and
 file-list thumbnail show the saved static folder cover when available.
-Selecting a track previews its own embedded artwork in **Selected Artwork**. A released
-**V/A OST** Album opens the standard Album Overview with **EMBED Album**.
+Selecting a track previews its own embedded artwork in **Selected Artwork**.
+A released **V/A OST** Album opens the standard Album Overview. **EMBED Album**
+at the bottom opens the embedding workspace and can use the saved folder cover
+when no prepared artwork is available.
 
 - Select a track to review its own candidates and MusicBrainz result.
+- Select the blue count to show only tracks that need artwork. Select
+  **Show all tracks** to restore the full report.
 - **LAUNCH COMP** processes pending blue tracks in sequence.
 - **EMBED Comp** writes only the selected track's prepared thumbnail.
 - **REPAIR COMP** resizes readable, completed thumbnails that do not match the
@@ -504,7 +508,9 @@ Selecting a track previews its own embedded artwork in **Selected Artwork**. A r
 Windows prepares the selected Artist's indexed COMP report in the background
 while leaving the report closed. Opening **COMP Report** reuses that prepared
 scope and validates only recorded tracks instead of rereading every Album
-folder. A successful COMP write publishes its already-verified dimensions to
+folder. When artwork state is shared, background refresh checks affected
+Fallback Albums and updates the file list without a selection.
+A successful COMP write publishes its already-verified dimensions to
 the visible report immediately; it does not wait for a complete report reload.
 MusicBrainz alternatives and matching **Existing** artwork remain available
 when one selected release has no usable cover.

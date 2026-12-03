@@ -69,6 +69,7 @@ const state = {
   candidates: [], selectedPortrait: null, selectedBanner: null, selectedCover: null, reviewCleared: false,
   upscalePreview: null, renderedPreview: {}, compThumbnailPreview: null, pendingCompWrite: null,
   fallbackTracks: [], fallbackTrack: null, fallbackPreviewOnly: false, fallbackRun: false, fallbackTrackRequest: 0, fallbackStatusRequest: 0,
+  compPendingOnly: false,
   fallbackPreviewMode: false, fallbackReportExpanded: true, fallbackHelpExpanded: false,
   compAlbums: [], compGroups: [], compReportVisible: false, compReportLoading: false, compPreviewMode: false, compCollapsed: new Set(),
   compTrack: null, compTrackRequest: 0, compStatusRequest: 0, compReportRequest: 0, compRunIndex: -1,
@@ -358,6 +359,7 @@ function clearFocusCandidates() {
   state.fallbackPreviewMode = false; state.fallbackReportExpanded = true; state.fallbackHelpExpanded = false;
   state.compGroups = []; state.compReportVisible = false; state.compReportLoading = false; state.compPreviewMode = false;
   state.compReportSwap = null;
+  state.compPendingOnly = false;
   state.compCollapsed.clear(); state.compTrack = null; state.compRunIndex = -1;
   ++state.compTrackRequest; ++state.compStatusRequest; ++state.compReportRequest;
   state.sourceDiagnostics = [];
@@ -1227,7 +1229,9 @@ function albumFileListName(album, artist = null) {
     const tracks = state.album?.id === album.id ? state.fallbackTracks || [] : [];
     const cached = state.fallbackAlbumNameEvidence?.get(album.id);
     const evidence = tracks.length ? fallbackAlbumNameEvidence(album, tracks)
-      : cached?.trackCount === Number(album.tracks) ? cached : null;
+      : cached?.trackCount === Number(album.tracks)
+        ? (cached.tracks ? fallbackAlbumNameEvidence(album, cached.tracks) : cached)
+        : null;
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.complete) conditions.push("tracks_complete");
     if (evidence?.overridden) conditions.push("opposing_override");
@@ -1255,8 +1259,9 @@ function albumFileListName(album, artist = null) {
 function applyAlbumFileListName(button, album, artist = null) {
   const name = albumFileListName(album, artist);
   button.dataset.mediaStatus = name.ui_status_key;
-  button.style.setProperty("--status-color", name.hex || "var(--muted)");
-  button.style.setProperty("--status-color-light", name.hex || "var(--muted)");
+  const color = !activeMediaClassification().disabled?.album_name && name.key && name.hex || "var(--text)";
+  button.style.setProperty("--status-color", color);
+  button.style.setProperty("--status-color-light", color);
   button.classList.toggle("opposing-override", name.key === "album_name_override");
 }
 
@@ -2031,15 +2036,18 @@ function compTrackStatusCounts(tracks) {
   return {...counts, checkErrors: counts["check-error"], overridden: counts.dark_grey};
 }
 
-function compPendingCount(report, pending) {
-  if (!pending) return node("span", "comp-count-blue", "0 blue");
-  const count = node("button", "comp-count-blue comp-pending-count", pending + " blue");
+function compPendingCount(report, pending, render) {
+  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "0 blue");
+  const filtered = state.compPendingOnly;
+  const count = node("button", "comp-count-blue comp-pending-count",
+    pending + " blue" + (filtered ? " · Show all tracks" : ""));
   count.type = "button";
-  count.title = "Find the first track that needs artwork";
+  count.title = filtered ? "Show all COMP tracks" : "Show only tracks that need artwork";
+  count.setAttribute("aria-pressed", String(filtered));
   count.addEventListener("click", () => {
-    const group = report.querySelector(".fallback-report-album[data-comp-pending]");
-    if (group?.getAttribute("aria-expanded") === "false") group.click();
-    report.querySelector(".fallback-track.pending")?.focus();
+    state.compPendingOnly = !filtered;
+    render();
+    report.querySelector(".comp-pending-count")?.focus({preventScroll: true});
   });
   return count;
 }
@@ -2132,7 +2140,7 @@ function renderFallbackOverview() {
     node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
     node("span", "comp-count-green", `${green} green`),
     node("span", "comp-count-purple", `${purple} purple`),
-    compPendingCount(report, blue),
+    compPendingCount(report, blue, renderHero),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
   if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
@@ -2165,10 +2173,7 @@ async function probeFallbackStatuses() {
       if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
       else applyCompTrackStatus(batch[index], {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
     });
-    state.fallbackAlbumNameEvidence.set(albumId, {
-      ...fallbackAlbumNameEvidence(state.album, targets),
-      trackCount: Number(state.album.tracks),
-    });
+    state.fallbackAlbumNameEvidence.set(albumId, {tracks: targets, trackCount: Number(state.album.tracks)});
     renderLibrary(); renderHero();
   }
   if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
@@ -2253,7 +2258,7 @@ function renderArtistCompReport() {
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
     node("span", "comp-count-green", `${green} green`),
     node("span", "comp-count-purple", `${purple} purple`),
-    compPendingCount(report, blue),
+    compPendingCount(report, blue, renderArtistCompReport),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
   if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
@@ -2274,8 +2279,10 @@ function appendCompReportGroups(report, groups, options) {
   columns.append(node("span", "", "ALBUM"), node("span", "", "TRACK FILE"));
   report.append(columns);
   for (const group of groups) {
-    const collapsed = options.isCollapsed(group.id), total = group.tracks.length;
+    const collapsed = !state.compPendingOnly && options.isCollapsed(group.id);
+    const total = group.tracks.length;
     const {blue: pending, checkErrors: errors, checking} = compTrackStatusCounts(group.tracks);
+    if (state.compPendingOnly && !pending) continue;
     const recorded = total - pending - errors;
     const count = total + (total === 1 ? " track" : " tracks");
     const albumRow = node("button", "fallback-report-album"); albumRow.type = "button";
@@ -2286,11 +2293,13 @@ function appendCompReportGroups(report, groups, options) {
       node("strong", "", group.name),
       node("span", "fallback-report-album-counts", count + " · " + recorded + " recorded, " + pending + " need artwork"
         + (checking ? ", " + checking + " checking" : "") + (errors ? ", " + errors + " errors" : "")));
+    albumRow.disabled = state.compPendingOnly;
     albumRow.addEventListener("click", () => options.toggle(group.id));
     report.append(albumRow);
     if (!total) report.append(node("p", "empty-copy", "No indexed audio tracks in this album."));
     if (collapsed) continue;
     for (const track of [...group.tracks].sort(compareCompTrackFiles)) {
+      if (state.compPendingOnly && displayedCompTrackStatus(track) !== "blue") continue;
       const selected = options.selected?.(track, group.id);
       const row = node("button", "fallback-track" + (selected ? " selected" : ""));
       row.type = "button";
@@ -2315,6 +2324,7 @@ function closeArtistCompReport() {
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
   state.compReportLoading = false; state.compReportVisible = false; state.compTrack = null;
+  state.compPendingOnly = false;
   state.compReportSwap = null;
   state.upscalePreview = null; state.candidates = state.artist?.local_candidates || [];
   renderHero(); renderCandidates(); renderReview();

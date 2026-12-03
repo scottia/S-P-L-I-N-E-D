@@ -3516,6 +3516,58 @@ test("new COMP coordination refreshes only the affected open Artist track", asyn
   assert.equal(probes, 0);
 });
 
+test("shared COMP changes verify an unopened Fallback album and repaint the file list", async () => {
+  const path = "Various Artists/COMP/01.flac";
+  const state = {
+    libraryMode: "fallback",
+    listRequest: 4,
+    editorMode: "fallback",
+    album: null,
+    albumsIndex: [{id: "comp", name: "COMP", tracks: 1, fallback: true}],
+    fallbackAlbumNameEvidence: new Map(),
+    compTrackOverrides: new Map([[path.toLowerCase(), {album_key: "comp", revision: 4}]]),
+  };
+  const calls = [];
+  let renders = 0;
+  const context = load(opposingThumbnailFunctions, {
+    state, encodeURIComponent,
+    api: async request => {
+      calls.push(request);
+      if (request.endsWith("/tracks?id=comp"))
+        return [{key: "track-1", coordination_path: path, completed: true, status: "checking"}];
+      return {completed: true, status: "green"};
+    },
+    renderLibrary() { renders++; },
+    auditEvent() { assert.fail("verification should succeed"); },
+  });
+  context.queueFallbackNameRefresh([path.toLowerCase()], new Map());
+  await context.refreshNextFallbackName();
+  assert.equal(state.album, null);
+  assert.deepEqual(calls, ["/api/fallback/tracks?id=comp", "/api/fallback/track-status?id=comp&key=track-1"]);
+  assert.equal(state.fallbackAlbumNameEvidence.get("comp").tracks[0].status, "green");
+  assert.equal(renders, 1);
+  await context.refreshNextFallbackName();
+  assert.equal(calls.length, 2);
+});
+
+test("unclassified and disabled album names use the normal foreground", () => {
+  const style = new Map();
+  const button = {dataset: {}, style: {setProperty: (key, color) => style.set(key, color)},
+    classList: {toggle() {}}};
+  const context = load(between(appSource, "function applyAlbumFileListName", "function albumRow"), {
+    albumFileListName: () => ({key: "", hex: "", ui_status_key: ""}),
+  });
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "var(--text)");
+  assert.equal(style.get("--status-color-light"), "var(--text)");
+  context.albumFileListName = () => ({key: "album_name_override", hex: "#123456", ui_status_key: "overridden"});
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "#123456");
+  context.state.server.media_classification.disabled.album_name = true;
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "var(--text)");
+});
+
 test("targeted COMP status refresh retains verified Green during temporary pending projection", async () => {
   const state = {
     editorMode: "artist", compReportVisible: true,
@@ -4472,13 +4524,12 @@ test("V/A OST and Fallback file list use natural album and track numbers", () =>
     ["1-02 Track", "1-10 Track", "1-11 Track", "1-100 Track"]);
 });
 
-test("the COMP pending count, row label, color, and focus use the same track", () => {
+test("the COMP pending filter displays the counted pending track and restores all rows", () => {
   let focused = false;
   const report = {
     children: [], append(...items) { this.children.push(...items); },
     querySelector(selector) {
-      if (selector.includes("data-comp-pending")) return this.children.find(item => "compPending" in item.dataset);
-      return this.children.find(item => item.classes.has("pending"));
+      return this.children.find(item => item.className.includes(selector.slice(1)));
     }
   };
   const context = load(renderArtistCompReportFunction, {
@@ -4502,16 +4553,26 @@ test("the COMP pending count, row label, color, and focus use the same track", (
     const {green, blue, overridden} = context.compTrackStatusCounts(tracks);
     assert.deepEqual([green, blue, overridden], [99 - opposing, 1, opposing]);
     context.state.server.media_classification.enabled.comp_cover_present = false;
-    context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
-      isCollapsed: () => false, toggle() {}, activate() {},
-    });
+    const render = () => {
+      report.children.length = 0;
+      report.append(context.compPendingCount(report, blue, render));
+      context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
+        isCollapsed: () => false, toggle() {}, activate() {},
+      });
+    };
+    render();
     const row = report.children.find(item => item.classes.has("pending"));
     assert.equal(row.children[1].text, pendingFile);
     assert.match(row.children[2].text, /pending artwork/i);
     const complete = report.children.find(item => item.classes.has("complete"));
     assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
-    context.compPendingCount(report, blue).click();
+    report.querySelector(".comp-pending-count").click();
     assert.equal(focused, true);
+    assert.equal(report.querySelector(".comp-pending-count").getAttribute("aria-pressed"), "true");
+    assert.deepEqual(report.children.filter(item => item.className === "fallback-track")
+      .map(item => item.children[1].text), [pendingFile]);
+    report.querySelector(".comp-pending-count").click();
+    assert.equal(report.children.filter(item => item.className === "fallback-track").length, 100);
   }
 });
 

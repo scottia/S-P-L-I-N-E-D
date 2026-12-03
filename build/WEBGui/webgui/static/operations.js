@@ -1304,6 +1304,78 @@ async function refreshVisibleCompTrackStatuses(targets) {
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   renderLibrary(); renderHero(); renderCandidates(); renderReview();
 }
+// Retain scoped verification work when the album is not open. Reuse the
+// existing heartbeat and process at most one Fallback album per poll.
+const pendingFallbackNameRefresh = new Map();
+
+function queueFallbackNameRefresh(paths, previousEvents) {
+  for (const path of [...paths].reverse()) {
+    const event = state.compTrackOverrides.get(path) || previousEvents.get(path);
+    const albumKey = String(event?.album_key || "").toLowerCase();
+    if (!albumKey) continue;
+    if (!pendingFallbackNameRefresh.has(albumKey)) pendingFallbackNameRefresh.set(albumKey, new Set());
+    pendingFallbackNameRefresh.get(albumKey).add(path);
+  }
+}
+
+async function refreshNextFallbackName() {
+  if (state.libraryMode !== "fallback") return;
+  const albums = new Map((state.albumsIndex || []).map(album => [String(album.id).toLowerCase(), album]));
+  const entry = [...pendingFallbackNameRefresh].find(([key]) => albums.has(key));
+  if (!entry) return;
+  const [key, changedPaths] = entry;
+  const album = albums.get(key);
+  pendingFallbackNameRefresh.delete(key);
+  const request = state.listRequest;
+  const stillVisible = () => state.libraryMode === "fallback" && request === state.listRequest
+    && state.albumsIndex?.some(item => item.id === album.id && Number(item.tracks) === Number(album.tracks));
+  let retry = false;
+  try {
+    const openTracks = state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks;
+    if (openTracks?.length) {
+      state.fallbackAlbumNameEvidence.set(album.id, {tracks: openTracks, trackCount: Number(album.tracks)});
+      renderLibrary();
+      return;
+    }
+    const indexed = await api("/api/fallback/tracks?id=" + encodeURIComponent(album.id));
+    if (!stillVisible()) { retry = true; return; }
+    const tracks = indexed.map(retainVerifiedCompTrack);
+    // A confirmed pending track already rules out album-wide completion. For
+    // a cold partial album, only validate changed tracks. Once the ledger
+    // covers the entire album, verify every as-yet unverified recorded image.
+    const completeInventory = indexed.length > 0 && indexed.every(track => track.completed);
+    const targets = tracks.filter((track, index) =>
+      changedPaths.has(normalizedCoordinationPath(track.coordination_path))
+        || (completeInventory && indexed[index].completed && normalizedCompTrackStatus(track) === "checking"));
+    for (let offset = 0; offset < targets.length; offset += 3) {
+      const batch = targets.slice(offset, offset + 3);
+      const results = await Promise.allSettled(batch.map(track =>
+        api("/api/fallback/track-status?id=" + encodeURIComponent(album.id)
+          + "&key=" + encodeURIComponent(track.key))));
+      if (!stillVisible()) { retry = true; return; }
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
+        else {
+          retry = true;
+          changedPaths.add(normalizedCoordinationPath(batch[index].coordination_path));
+        }
+      });
+    }
+    if (!stillVisible() || (state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks?.length))
+      return;
+    state.fallbackAlbumNameEvidence.set(album.id, {tracks, trackCount: Number(album.tracks)});
+    renderLibrary();
+  } catch (error) {
+    auditEvent("shared-comp-album-refresh", "coordination", {
+      severity: "warning", request_status: "failed", error: error.message,
+      details: {album_id: album.id},
+    });
+    retry = true;
+  } finally {
+    if (retry && !pendingFallbackNameRefresh.has(key)) pendingFallbackNameRefresh.set(key, changedPaths);
+  }
+}
+
 async function refreshOpenCompReportAfterCoordination(changedPaths = []) {
   const changed = new Set((changedPaths || []).map(normalizedCoordinationPath));
   // The coordination map already owns the grey override presentation. Paint
@@ -1395,7 +1467,7 @@ function completedEmbedStatusMessage(job) {
 function sharedStateInteractiveWorkActive() {
   return !!state.launchActive || !!state.writePending || !!state.libraryLoading
     || (state.jobs || []).some(job => ["scan", "comp", "embed-album", "index", "index-probe"].includes(job.kind)
-      && ["queued", "running", "waiting"].includes(job.state));
+      && job.state === "running");
 }
 async function pollJobs(requestFollowUp = true) {
   if (!state.server?.authenticated || state.server?.setup_required || !state.libraryReady) return;
@@ -1437,13 +1509,17 @@ async function pollSharedState() {
         renderIndexProgress();
       }
       const changedOverrides = applyAlbumCoordination(albumCoordination);
+      const priorTrackOverrides = state.compTrackOverrides;
       const changedTrackOverrides = applyCompTrackCoordination(compTrackCoordination);
+      if (changedTrackOverrides.length && typeof queueFallbackNameRefresh === "function")
+        queueFallbackNameRefresh(changedTrackOverrides, priorTrackOverrides);
       if (changedOverrides.length) {
         await refreshOpposingAlbumThumbnails(changedOverrides);
         renderLibrary(); renderHero(); renderReview();
       }
       if (changedTrackOverrides.length)
         await refreshOpenCompReportAfterCoordination(changedTrackOverrides);
+      if (typeof refreshNextFallbackName === "function") await refreshNextFallbackName();
       if (rejected.length) throw rejected[0].reason;
     } catch (error) {
       failed = true;

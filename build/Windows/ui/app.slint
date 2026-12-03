@@ -414,7 +414,7 @@ component LibraryItem inherits Rectangle {
             Text {
                 text: root.item.primary;
                 color: root.item.status-color == transparent
-                    ? AppTheme.secondary-foreground : root.item.status-color;
+                    ? (root.item.kind == "album" || root.item.kind == "album-child" || root.item.kind == "fallback-album" ? AppTheme.foreground : AppTheme.secondary-foreground) : root.item.status-color;
                 font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale;
                 font-weight: !root.status-only-album-selection && (root.item.selected || root.item.expanded) ? 700 : 600;
                 overflow: elide;
@@ -1884,6 +1884,10 @@ export component AppWindow inherits Window {
     in property <int> compilation-report-green-count;
     in property <int> compilation-report-purple-count;
     in property <int> compilation-report-blue-count;
+    in property <string> compilation-report-filter-scope;
+    in-out property <string> compilation-report-pending-scope;
+    property <bool> compilation-report-pending-only: root.compilation-report-filter-scope != "" && root.compilation-report-pending-scope == root.compilation-report-filter-scope;
+    callback compilation-report-filter-changed();
     in property <int> compilation-report-override-count;
     in property <bool> compilation-report-needs-save;
     in property <bool> compilation-report-can-swap;
@@ -3203,7 +3207,18 @@ export component AppWindow inherits Window {
                                                                 Text { text: root.compilation-report-album-count + " Albums"; color: AppTheme.foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
                                                                 Text { text: root.compilation-report-green-count + " green"; color: AppTheme.green; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 Text { text: root.compilation-report-purple-count + " purple"; color: AppTheme.violet; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                                Text { text: root.compilation-report-blue-count + " blue"; color: AppTheme.blue; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                                                                if root.compilation-report-blue-count == 0 && !root.compilation-report-pending-only: Text { text: "0 blue"; color: AppTheme.blue; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                                                                if root.compilation-report-blue-count > 0 || root.compilation-report-pending-only: NeonAction {
+                                                                    label: root.compilation-report-blue-count + " blue" + (root.compilation-report-pending-only ? " · Show all tracks" : "");
+                                                                    accessible-role: button;
+                                                                    accessible-label: self.label;
+                                                                    height: (18px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "cyan";
+                                                                    accessible-description: root.compilation-report-pending-only ? "Show all COMP tracks" : "Show only tracks that need artwork";
+                                                                    clicked => {
+                                                                        root.compilation-report-pending-scope = root.compilation-report-pending-only ? "" : root.compilation-report-filter-scope;
+                                                                        root.compilation-report-filter-changed();
+                                                                    }
+                                                                }
                                                                 Text { text: root.compilation-report-override-count + " overridden"; color: root.media-state-dark-grey; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-checking-count > 0: Text { text: root.compilation-report-checking-count + " checking"; color: AppTheme.cyan; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-error-count > 0: Text { text: root.compilation-report-error-count + " errors"; color: AppTheme.danger; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
@@ -3230,7 +3245,7 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     TouchArea { mouse-cursor: pointer;
                                                                         clicked => {
-                                                                            if (track.album-header) { root.compilation-report-album-toggled(track.album-key); }
+                                                                            if (track.album-header) { if (!root.compilation-report-pending-only) { root.compilation-report-album-toggled(track.album-key); } }
                                                                             else {
                                                                                 if (root.confirm-compilation-repair) { root.confirm-compilation-repair-action(false); root.confirm-compilation-repair = false; }
                                                                                 if (root.compilation-report-artist-album) { root.compilation-track-activated(track.album-key, track.path, root.include-bypassed); }

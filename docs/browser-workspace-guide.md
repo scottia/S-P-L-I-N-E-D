@@ -141,9 +141,11 @@ An interactive scan that is waiting for an artwork decision keeps configuration 
 albums. Fallback and V/A OST sort file-list names numerically where titles
 contain numbers. Select a Fallback Album to open its COMP Report for the full
 Album. The **+ / −** control beside **Move Album** expands or collapses its
-track list. The blue count in the report jumps to the first track that needs
-artwork. A released **V/A OST** Album opens the standard Album Overview with
-**EMBED Album**.
+track list. Select the blue count to show only tracks that need artwork.
+Select **Show all tracks** to restore the full report. A released **V/A OST**
+Album opens the standard Album Overview. **EMBED Album** at the bottom
+stages the saved folder cover. **EMBED Batch** in Selected Artwork stages
+the artwork prepared there.
 
 In Artist Overview, **COMP Report** groups only that Artist's matching tracks
 from Fallback Albums. Artist selection loads the indexed COMP card summaries
@@ -154,7 +156,9 @@ single-track embedding controls.
 The Fallback Album thumbnail shows the saved static folder cover. Turn on
 existing artwork preview in COMP Report to see the selected track's embedded
 art in **Selected Artwork**. The Fallback file-list name and report use
-verified track evidence. The saved Media Classification settings supply the
+verified track evidence. When artwork state is shared, background refresh
+checks affected Fallback Albums and updates the file list without a selection.
+The saved Media Classification settings supply the
 colors. Reopen the report to retry a temporary validation failure.
 
 The COMP action row is **Upscale Preview**, **EMBED Comp**, and the disabled album-only **EMBED Batch** control. Current artwork can be enhanced, optionally upscaled, and written with **EMBED Comp** without opening MusicBrainz results. For COMP, Upscale Preview first applies the Windows Ideal policy to the full-resolution working image, reports the actual applied percentage rather than the configured ceiling, then prepares and displays the separate `output.embedded_thumbnail_size` square in memory with cyan **Embedded Thumb Ready** confirmation. No audio is changed by that preview. **EMBED Comp** writes that exact prepared JPEG to only the selected track and reopens it to verify the bytes and dimensions. **LAUNCH COMP** is the optional replacement-artwork route: each track first validates the tagged Artist ID, then the Recording ID and its Artist relationship. Exact Recording releases lead, related-Work recordings are restricted to that validated Artist, and lower-confidence title recovery is constrained by Artist ID. After an explicit release selection, candidate artwork is presented as compact cards with source, original dimensions, and quality/range status. Provider diagnostics remain in a separate expandable area. Advanced IDs edits Recording and Artist IDs only; the selected Release ID is session-scoped and is never assigned to the COMP Fallback Album. An unrelated or stale queued decision cannot replace the selected report track's thumb or retarget its actions. If artwork is written while authoritative IDs remain unresolved, the verified write is reported but no completion ledger is created and the track remains in the applicable pending functional state. Completion refreshes the same COMP Report. **CLOSE REPORT** returns to Artist Overview, and **REPAIR COMP** preserves original embedded images in the cache. Read mode disables COMP launch and write actions.
