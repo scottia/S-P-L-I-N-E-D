@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.
 
 SPLINED for Windows is one native Rust/Slint application. This guide covers
 installation, everyday artwork work, Settings, backup, updates, and support.
@@ -276,41 +276,35 @@ external tagger or filesystem operation changes the library.
 Open the circled **?** beside Albums for the complete in-app key. The practical
 summary is:
 
-- Album dots show missing identity/artwork, processing, bypass, Artist Art, or
-  embedded-thumbnail conditions.
-- Card frames distinguish validation, completion, and confirmed embedded-art
-  problems.
-- A restored processed Album whose embedded-thumbnail state has not been
-  checked in the current session remains orange **Processed**. Unknown saved
-  state is not an active operation and is never painted cyan. Cyan
-  **Validating** is shown only while Windows is actually checking that Album's
-  embedded thumbnails. A verified complete check becomes green; a verified
-  missing or wrong-size thumbnail uses the purple attention state.
-- A dark-grey override frame with a grayscale Album thumbnail means WebGUI performed the last
-  verified artwork write. For an otherwise unprocessed Album, this verified
-  write replaces the stale red Missing dot; all other independent status dots,
-  text and controls keep their normal meanings. The card uses the configurable
-  **OVERRIDE** banner while this state is active. The independent **Overridden**
-  count reports these cards, and Selected Artwork shows **WebGUI override**.
-- **ARTIST**, **FEATURING**, **SOUNDTRACK**, **VARIOUS**, and **COMPILED**
-  banners describe the Album's relationship to the selected Artist; they are
-  not completion states.
-- **OVERRIDE** is edited directly below ARTIST under Settings → Enhancement.
-  Reset restores its white frame, light-grey background, and red lettering.
-  It does not replace the Album's stored category and disappears when Windows
-  becomes the latest successful writer.
+- Album names, frames, dots, and COMP track rows present indexed/verified
+  functional evidence through the current Config v5 Media Classification
+  colors, enabled rows, and ranks. Colors never establish the evidence.
+- Album dots are non-rankable; all enabled applicable dots remain visible.
+  Configured mixed pairs blink. Frames use their independent ranked Settings
+  and may use configured mixed colors.
+- **ARTIST**, **FEATURED ON**, **SOUNDTRACK**, **VARIOUS**, and **COMPILED**
+  banners describe Album relationships and are non-rankable.
+- With sharing enabled, verified opposing-writer evidence may add the
+  configured **OVERRIDE** presentation. Sharing alone never creates an
+  override. Sharing OFF hides OVERRIDE controls, banners, classifications, and
+  Album Status Key entries without modifying the coordination row.
+- OVERRIDE is edited in **Settings → Media Classification**. Baseline Reset
+  restores its owner baseline; changing presentation never changes Album
+  category, SWAP/SAVE COMP data, or artwork-processing history.
 - Album cards are grouped **ARTIST**, **FEATURING**, **SOUNDTRACK**,
   **VARIOUS**, then **COMPILED**. Each group is newest-to-oldest; processing and
   override state do not change this order.
-- COMP track rows use blue for artwork still needed, purple for thumbnail
-  repair/validation trouble, and green for complete.
+- COMP track rows use current Settings. The baseline is Cyan rank 1, Orange 2,
+  Purple 3, Green 4, and Red 5; moving Green to rank 5 changes runtime
+  selection without recompilation.
 - Selecting an Artist paints ordinary Album state from the SQLite catalog and
   current cover evidence; it does not reopen a representative audio file from
   every Album. Full embedded-thumbnail validation remains tied to an explicit
   Album or bulk-processing action.
 - Artist Overview projects track-scoped COMP completion over the Album's raw
   database label. When every displayed COMP track for the selected Artist is
-  complete, its card and presented status are green **Complete** even if the
+  complete, its card and presented status use the configured Complete
+  presentation even if the
   folder-wide Album row remains `unprocessed` for unrelated tracks.
 
 More than one condition can be visible at once. For example, a completed COMP
@@ -553,8 +547,8 @@ Settings uses task-based sections:
 | Section | Owns |
 | --- | --- |
 | **Library & Files** | Library, SQLite, cache, log, credential, shared Artist Art, ignored folders, and Refresh DB |
-| **Artwork & Embedding** | Output preservation, file formats, square policy, embedded size, WebP preview, and samples |
-| **Enhancement** | Defaults, presets, palette, banner/frame styles, and resolution ranges |
+| **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
+| **Artwork & Embedding** | Output preservation, file formats, square policy, embedded size, WebP preview, samples, Enhancement Defaults/presets, and Resolution Range |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
 | **Connections** | Provider credential files and connection tests |
 | **Backup / Restore** | Independent Settings archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
@@ -570,10 +564,13 @@ is no separate Slint configuration authority and raw TOML is not the normal
 workflow. **Advanced** reveals specialist controls without changing their
 defaults merely by showing them.
 
-Enhancement Settings includes global defaults, named Custom A–D presets,
-resolution ranges, banner/frame palettes, the OLED chroma wheel, hue and
-brightness ranges, synchronized frame/lettering, and Random Harmony. These are
-preview/configuration tools; selecting or adjusting them does not write artwork.
+Media Classification includes Album Card Banner Customization, synchronized
+frame/lettering, Random Harmony, the five classification surfaces, and the
+live four-column Album Status Key. Artwork includes global enhancement
+defaults, named Custom A–D presets, and Resolution Range. Media Classification
+uses the relocated OLED Chroma Wheel plus hue/brightness controls for editable
+presentation swatches. These are preview/configuration tools; selecting or
+adjusting them does not write artwork.
 The Help menu opens current help and an About card with version, license,
 project, release, Store, and update links.
 
@@ -606,6 +603,14 @@ to the music library.
 
 ### Back up
 
+Portable **IMPORT SETTINGS** and **EXPORT SETTINGS** use the new versioned,
+non-JSON `.SPL` TOML format. They transfer compatible Config v5 preferences,
+including Media Classification, banners, themes, artwork, embedding,
+enhancements, and sources. They exclude credentials, authentication secrets,
+connection details, endpoints, configuration locations, and client-specific
+paths. Validation completes before activation.
+
+This portable transfer does not replace the existing backup/restore workflow.
 Windows keeps four backup types separate. Select **SAVE Backup Preferences**
 to persist only the selected paths, schedules, retention limits, and backup
 options; SAVE does not create an artifact.

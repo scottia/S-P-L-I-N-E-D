@@ -1521,6 +1521,7 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
                     "filename-featured",
                     "ordinary-title",
                     "comp",
+                    "comp-nested",
                 )
             }
             for folder in folders.values():
@@ -1567,6 +1568,7 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
                             "release-ordinary-title",
                         ),
                         ("comp", "various", "COMP Folder", str(folders["comp"]), 1, ""),
+                        ("comp-nested", "various", "Second COMP Folder", str(folders["comp-nested"]), 1, ""),
                     ],
                 )
                 db.executemany("INSERT INTO tracks VALUES (?,?,?,?,?)", [
@@ -1587,11 +1589,14 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
                         "Album Owner",
                     ),
                     ("comp-track", "comp", str(folders["comp"] / "song.mp3"), "COMP", "Album Owner feat. Target Artist"),
+                    ("nested-track", "comp-nested", str(folders["comp-nested"] / "song.mp3"), "Nested COMP", "Album Owner\x1fTarget Artist & Guest"),
+                    ("unrelated-track", "comp-nested", str(folders["comp-nested"] / "other.mp3"), "Other", "Target Artist Band & Guest"),
                 ])
                 db.commit()
 
             app = PreviewApp(root, database, root, credentials, cache=root / "cache")
             app.category_overrides["comp"] = "fallback"
+            app.category_overrides["comp-nested"] = "fallback"
             target_list_row = next(
                 item for item in app.artists("") if item["name"] == "Target Artist"
             )
@@ -1607,7 +1612,11 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             self.assertTrue(albums["featured"]["featured"])
             self.assertTrue(albums["filename-featured"]["featured"])
             self.assertFalse(albums["comp"]["featured"])
-            self.assertEqual([group["id"] for group in app.artist_comp_albums("target")], ["comp"])
+            self.assertEqual(
+                {group["id"]: [track["key"] for track in group["tracks"]]
+                 for group in app.artist_comp_albums("target")},
+                {"comp": ["comp-track"], "comp-nested": ["nested-track"]},
+            )
 
             with closing(connect(database)) as db:
                 db.execute(

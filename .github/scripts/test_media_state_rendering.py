@@ -1,78 +1,86 @@
-"""Enforce mode-independent Artist/Album name-color routing at source boundaries."""
+"""Enforce functional/presentation separation at both client boundaries."""
 import json
 import unittest
+from copy import deepcopy
 from pathlib import Path
+
+from validate_release_policy_contracts import validate_media_state_policy
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class MediaStateRenderingContracts(unittest.TestCase):
-    def test_canonical_policy_is_used_in_windows_and_webgui(self):
+    def test_functional_policy_and_settings_contract_ship_to_both_clients(self):
         rust = (ROOT / "build/Windows/src/media_state_policy.rs").read_text(encoding="utf-8")
         python = (ROOT / "build/WEBGui/webgui/media_state_policy.py").read_text(encoding="utf-8")
         manifest = (ROOT / "build/WEBGui/Dockerfile").read_text(encoding="utf-8")
         self.assertIn('include_str!("../../../schema/media-state-classification.json")', rust)
+        self.assertRegex(
+            (ROOT / "build/Windows/src/media_classification_settings.rs").read_text(encoding="utf-8"),
+            r'include_str!\s*\(\s*"(?:\.\./){3}schema/media-classification-settings\.json"\s*,?\s*\)',
+        )
         self.assertIn('source_root() / "schema" / "media-state-classification.json"', python)
-        self.assertIn('schema/media-state-classification.json', manifest)
+        self.assertIn(
+            "media-classification-settings.json",
+            (ROOT / "build/WEBGui/webgui/media_classification_settings.py").read_text(encoding="utf-8"),
+        )
+        self.assertIn("schema/media-state-classification.json", manifest)
+        self.assertIn("schema/media-classification-settings.json", manifest)
 
-        policy = json.loads((ROOT / "schema/media-state-classification.json").read_text(encoding="utf-8"))
-        self.assertEqual([r["color"] for r in policy["artist"]["ranked_states"]],
-                         ["red", "yellow", "purple", "green"])
-        self.assertEqual([r["color"] for r in policy["album"]["ranked_name_states"]],
-                         ["dark_grey", "red", "yellow", "purple", "orange", "green"])
-        self.assertEqual([r["color"] for r in policy["album"]["status_dots"]],
-                         ["dark_grey", "red", "yellow", "purple", "orange", "green", "blue"])
+    def test_rev3_defaults_are_the_presentation_authority(self):
+        contract = json.loads(
+            (ROOT / "schema/media-classification-settings.json").read_text(encoding="utf-8")
+        )
+        defaults = contract["defaults"]
+        self.assertEqual(contract["config_version"], 5)
+        self.assertEqual(set(contract["non_rankable_kinds"]), {"banner", "dot", "override"})
+        self.assertEqual(
+            [
+                defaults["ranks"][key]
+                for key in ("artist_default", "artist_missing_art", "artist_mismatched", "artist_complete")
+            ],
+            [1, 2, 3, 4],
+        )
+        self.assertEqual(
+            [
+                defaults["ranks"][key]
+                for key in ("comp_default", "comp_cover_present", "comp_mismatched", "comp_complete", "comp_error")
+            ],
+            [1, 2, 3, 4, 5],
+        )
+        sharing_only = [
+            row["key"]
+            for group in contract["groups"]
+            for row in group["rows"]
+            if row.get("sharing_only")
+        ]
+        self.assertEqual(
+            sharing_only,
+            ["override", "album_name_override", "frame_override", "dot_override", "comp_override"],
+        )
+        self.assertFalse(defaults["sharing_enabled"])
 
-    def test_owner_confirmed_name_priorities_and_unprocessed_separation(self):
-        policy = json.loads((ROOT / "schema/media-state-classification.json").read_text(encoding="utf-8"))
-        self.assertEqual(
-            [(rule["condition"], rule["color"]) for rule in policy["artist"]["ranked_states"]],
-            [
-                ("albums_remaining", "red"),
-                ("missing_artist_art", "yellow"),
-                ("embedding_issues", "purple"),
-                ("all_albums_complete_or_overridden", "green"),
-            ],
+    def test_media_state_validator_does_not_hard_code_presentation_order(self):
+        policy = json.loads(
+            (ROOT / "schema/media-state-classification.json").read_text(encoding="utf-8")
         )
-        self.assertEqual(
-            [(rule["condition"], rule["color"]) for rule in policy["album"]["ranked_name_states"]],
-            [
-                ("opposing_override", "dark_grey"),
-                ("incomplete_tracks", "red"),
-                ("missing_art", "yellow"),
-                ("embedding_issues", "purple"),
-                ("processed", "orange"),
-                ("tracks_complete", "green"),
-            ],
-        )
-        self.assertTrue(
-            {"white", "dark_grey", "orange", "gold", "blue"}.issubset(
-                set(policy["artist"]["forbidden_name_colors"])
-            )
-        )
-        self.assertTrue(
-            {"white", "blue"}.issubset(set(policy["album"]["forbidden_name_colors"]))
-        )
-        for scope, key in (("artist", "ranked_states"), ("album", "ranked_name_states")):
-            self.assertNotIn("white", [rule["color"] for rule in policy[scope][key]])
-            self.assertNotIn("default", [rule["condition"] for rule in policy[scope][key]])
-            self.assertNotIn("unprocessed", [rule["condition"] for rule in policy[scope][key]])
-        self.assertEqual(
-            [rule["color"] for rule in policy["album"]["status_dots"]],
-            ["dark_grey", "red", "yellow", "purple", "orange", "green", "blue"],
-        )
-        self.assertEqual(policy["album"]["status_dots"][-1]["condition"], "animated_webp")
-        self.assertTrue(policy["album"]["status_dots"][-1]["auxiliary"])
-        self.assertNotIn("unprocessed", policy["ui_status_colors"])
-        # This is a filter/legend palette entry, NOT an Artist/Album name category.
+        for scope, key in (
+            ("artist", "ranked_states"),
+            ("album", "ranked_name_states"),
+            ("album", "status_dots"),
+        ):
+            with self.subTest(scope=scope, rules=key):
+                candidate = deepcopy(policy)
+                candidate[scope][key].reverse()
+                result = validate_media_state_policy(candidate)
+                self.assertEqual(result[scope][key], list(reversed(policy[scope][key])))
 
     def test_no_theme_override_of_library_names(self):
         slint = (ROOT / "build/Windows/ui/app.slint").read_text(encoding="utf-8")
         css = (ROOT / "build/WEBGui/webgui/static/app.css").read_text(encoding="utf-8")
         self.assertRegex(
             slint,
-            r'text: root\.item\.primary;\s*color: root\.item\.kind == "artist"'
-            r' && root\.item\.status-color == transparent\s*'
+            r'text: root\.item\.primary;\s*color: root\.item\.status-color == transparent\s*'
             r'\? AppTheme\.secondary-foreground : root\.item\.status-color;',
         )
         self.assertNotIn('root.item.status == "Unprocessed" || root.item.status == "All"', slint)

@@ -45,130 +45,89 @@ Album-appearance and positioned track-credit associations. Its catalog
 presentation and search identities remain distinct from, and do not amend,
 the independent COMP matching policy.
 
-## Owner-confirmed exact classification priorities (November 20, 2026)
+## Owner-confirmed configurable Media Classification (December 2, 2026)
 
-**These requirements apply simultaneously to Windows and WebGUI, and to
-standalone/shared SQLite or optional PostgreSQL coordination.** The
-Artist FILE-LIST NAME, Album FILE-LIST NAME, multiple Album CARD
-status dots, and MEDIA FILTER counts are **four distinct surfaces**.
-A selected name color must never suppress another applicable Album dot.
+The owner-approved v3.0.39 Rev. 3
+[Media Classification Settings](media-classification-settings.md) specification
+supersedes the earlier November 20 fixed-color and fixed-rank presentation
+instructions. The same Config v5 presentation model applies to Windows and
+WebGUI in every supported database topology.
 
-| Surface | Priority from highest to lowest | Forbidden NAME colors | No matching category |
-| --- | --- | --- | --- |
-| **Artist FILE-LIST NAME** | **Red → Yellow → Purple → Green** | **White, Dark Grey, Orange, Gold, Blue** | No default classification |
-| **Album FILE-LIST NAME** | **Dark Grey → Red → Yellow → Purple → Orange → Green** | **White, Blue** | No default classification |
-| **Album CARD status dots** | **Dark Grey → Red → Yellow → Purple → Orange → Green → auxiliary Blue** | Not a single name selection; show **every applicable dot** in this order | None unless applicable evidence exists |
-| **MEDIA FILTER** | Numeric state counts including Unprocessed, Processed, Bypassed and Override where applicable | **Not NAME classifications** | Calculate from the relevant inventory |
+Media State, COMP, and Lifecycle remain authoritative for functional evidence
+and engineering behavior. Config v5 Media Classification is authoritative for
+enabled presentation conditions, user colors, and ranks. Rank 1 is highest.
+DOTS, BANNERS, and OVERRIDE are non-rankable. Never infer functional state from
+a displayed color.
 
-The owner's exact precedence means:
-
-- **Red** requires verified applicable Albums remaining to process for an
-  Artist, including COMP/Fallback. Red for Album names and dots requires
-  actual Incomplete/Error evidence. Unknown, undefined, loading or unmatched
-  evidence assigns no status color. Keep names visible and preserve verified
-  classifications during hydration. The raw `unprocessed` label alone does
-  not supply Red evidence.
-- **Yellow** denotes missing applicable `artist.*` or
-  `banner.*` Artist Art, or missing ordinary Album static
-  `cover.*` **excluding `cover.webp`**; it outranks Purple and
-  Green in Artists, and Purple/Orange/Green in Albums.
-- **Purple** denotes applicable Album/Track/COMP-track embedding
-  issues. For Album embedded thumbnails, missing, below-preferred-size
-  and above-preferred-size results all count as issues relative to
-  the configured preferred thumbnail size. Purple outranks Orange
-  and Green for an Album name and Green for an Artist name.
-- **Orange** is the Album processed-name state, below Purple and
-  above Green. It is **never an Artist NAME color**. **Gold** bypass
-  and **Dark Grey** opposing override remain excluded from Artist
-  NAME color even if displayed elsewhere in MEDIA FILTER or frames.
-- **Dark Grey** opposing-app override is the **highest-priority
-  Album NAME color**. Completed/overridden Album evidence may
-  independently contribute to an Artist aggregate's Green result;
-  it does not make an overridden Album NAME Green while Dark Grey
-  evidence applies.
-- **Green** requires verified relevant covers/tracks complete or
-  appropriately overridden and no higher-ranked deficiency. An
-  Artist aggregates applicable Albums/tracks/COMP evidence rather
-  than copying the name color of one Album.
-- **Blue** is an **auxiliary Album status dot** when animated
-  `cover.webp` exists, never a NAME color and never a replacement
-  for ordinary static cover art. All applicable Album dots remain
-  colored and visible in their prescribed order.
-
-The owner confirmed that no existing runtime implementation, prior
-PR, historical `main` note or filter-count calculation may silently
-override these requirements. Their policy approval is **complete**;
-remaining tests assess implementation conformance, not policy consent.
+The Rev. 3 baseline is Cyan/Yellow/Purple/Green for Artist names;
+Cyan/Yellow/Orange/Purple/Green/Red for Album names; seven ranked Album frames
+with supported mixed colors; ten non-ranked dots with supported blinking mixed
+pairs; and Cyan/Orange/Purple/Green/Red for COMP tracks, where COMP Green starts
+at rank 4. These are resettable Settings baselines, not hard-coded restrictions.
 
 ## Approved Artist FILE-LIST name classification
 
 The Artist name is an aggregate of applicable Artist Art, Album cover,
-track-embedding and COMP-track evidence. It is evaluated separately from
-the individual Album name colors and MEDIA FILTER counts.
+track-embedding and COMP-track evidence. Functional evidence is evaluated
+separately from Album presentation and filter counts, then projected through
+the current Media Classification Settings.
 
 | ID | Approved requirement |
 | --- | --- |
-| `ART-COLOR-001` | Artist names use an independent ranked aggregation of their applicable Artist/Album Art and Album/Track/COMP evidence—not a copied Album color, filter count or theme foreground color. |
-| `ART-COLOR-002` | **Red (applicable Albums remain to be processed, including COMP) > Yellow (missing Artist or Album Art) > Purple (embedding issues) > Green (all applicable covers/tracks complete or overridden without a higher-priority issue).** The first applicable ranked condition wins. Retain verified evidence during hydration. An unmatched name receives no classification. |
-| `ART-COLOR-003` | Artist NAME colors are **never White, Dark Grey, Orange, Gold or Blue**. The Orange processed-Album, Gold bypassed-Album, and Dark-Grey override indicators are not Artist-name classifications. |
-| `ART-COLOR-004` | Yellow includes missing applicable `artist.*` / `banner.*` or an associated ordinary Album `cover.*`; `cover.webp` alone does **not** fulfill the ordinary static cover requirement. |
-| `ART-COLOR-005` | Purple includes embedding issues in applicable Albums, tracks and COMP tracks; Red outranks Yellow/Purple/Green, Yellow outranks Purple/Green, Purple outranks Green. |
-| `ART-COLOR-006` | `Unprocessed` exists as a MEDIA FILTER **numeric count only**. A catalog row's internal processing label is not the Artist NAME category and never assigns White or independently forces Red. |
-
-**Artist name rank:** **Red → Yellow → Purple → Green**. Excluded:
-White, Dark Grey, Orange, Gold and Blue.
+| `ART-COLOR-001` | Artist names use independent applicable Artist/Album Art and Album/Track/COMP evidence—not a copied Album color, filter count, or theme foreground color. |
+| `ART-COLOR-002` | The Config v5 rows are Default, Missing Art, Mismatched Embedded Thumbnails, and Complete. The first enabled applicable condition by the current user rank wins. Retain verified evidence during hydration. |
+| `ART-COLOR-003` | Colors are configurable `#RRGGBB` Settings values. Disable Color neutralizes presentation only and preserves states, colors, enabled rows, and ranks. |
+| `ART-COLOR-004` | Missing-Art evidence includes applicable `artist.*` / `banner.*` or ordinary Album static `cover.*`; optional WebP treatment follows the explicit Settings option. |
+| `ART-COLOR-005` | Embedding issues use verified Album, track, and COMP evidence. Their presentation precedence is the saved Settings rank, not source order. |
+| `ART-COLOR-006` | Media-filter counts remain independent inventory values. They are never derived from the selected Artist presentation color. |
 
 ## Approved Album FILE-LIST name classification and dots
 
 Album FILE-LIST names are independent of the Artist aggregate and of the
-multiple dots shown on Album cards. The applicable Album, V/A OST and
-Fallback/Curated Compilation views use the same ranking.
+multiple dots shown on Album cards. Album, V/A OST, and Fallback/Curated
+Compilation views consume the same saved Config v5 Settings.
 
 | ID | Approved requirement |
 | --- | --- |
-| `ALB-COLOR-001` | Classify the Album NAME separately from the Artist NAME and separately from its multiple status dots. |
-| `ALB-COLOR-002` | **Dark Grey (opposing-app override) > Red (Incomplete/Error) > Yellow (missing Artist/Album Art) > Purple (embedding issues) > Orange (processed Album) > Green (complete)**. The first applicable condition wins. Retain verified evidence during hydration. An unmatched name receives no classification. |
-| `ALB-COLOR-003` | Album NAME colors are **never White or Blue**. Blue is solely the auxiliary animated-`cover.webp` status dot; that file alone does not satisfy an ordinary static cover requirement. |
-| `ALB-COLOR-004` | Purple embedding issues include missing, below-preferred-size or above-preferred-size embedded thumbnails, judged against the configured preferred embedded-art size using real track evidence. |
-| `ALB-COLOR-005` | Display **all applicable Album status dots at once** in the fixed priority order: Dark Grey, Red, Yellow, Purple, Orange, Green, then auxiliary Blue. A selected Album NAME color must not suppress another applicable dot. |
-| `ALB-COLOR-006` | Missing applicable Artist Art or static Album cover is Yellow evidence; an independent Incomplete/Error condition is Red evidence. Green requires verified completion with no higher-priority deficiency. The rendered NAME uses its classified color, not hard-coded CSS. |
+| `ALB-COLOR-001` | Classify the Album NAME separately from the Artist NAME, frame, and its independently applicable dots. |
+| `ALB-COLOR-002` | The ranked Settings rows are Default, Missing Art, Cover Present, Mismatched Embedded Thumbnails, Complete, and Error. The first enabled applicable condition by current rank wins. |
+| `ALB-COLOR-003` | Colors and optional WebP presentation are configurable. Animated `cover.webp` evidence remains distinct from ordinary static-cover evidence. |
+| `ALB-COLOR-004` | Embedded-thumbnail conditions use actual indexed/verified track evidence and the configured preferred embedded-art size; display colors do not establish the condition. |
+| `ALB-COLOR-005` | Display every enabled applicable Album status dot. Dots are non-rankable; mixed pairs and blinking behavior come from the Settings contract. |
+| `ALB-COLOR-006` | Missing art, incomplete/error, and completion remain distinct functional conditions. The rendered name, frame, and dots use current Settings rather than hard-coded CSS or source rankings. |
 
-**Album name rank:** **Dark Grey → Red → Yellow → Purple → Orange → Green**.
-**Status dots:** **Dark Grey → Red → Yellow → Purple → Orange → Green → Blue (animated WebP only)**.
-
-Red requires evidence of remaining applicable Albums for Artist names or
-actual Incomplete/Error for Album names and dots. COMP Report errors use a
-separate indication. Album Card Frames and COMP Track ROW names exclude Red.
+OVERRIDE is a non-rankable sharing-only condition. It is absent from Settings
+and status keys when sharing is off, and appears only with verified opposing-
+application coordination evidence when sharing is on.
 
 
-## Approved visuals that must not change during name-color corrections
+## Approved configurable visuals
 
 | ID | Accepted appearance |
 | --- | --- |
-| `VISUAL-001` | Album Card Frames use the conditions in `schema/media-state-classification.json`. Blue means Pending Artwork. Ordinary and COMP cards retain their applicable Green, mixed, Yellow and Dark Grey frames. Red is excluded from all frames. Dots and file-list name classifications are independent. |
-| `VISUAL-002` | Preserve the currently accepted **COMPILED, FEATURING, SOUNDTRACK, VARIOUS, ARTIST and OVERRIDE banners** and their styling. |
-| `VISUAL-003` | COMP Track ROW names use the unranked states in `schema/comp-report-policy.json`. **Blue** is Pending Artwork, **Green** certifies completion at the preferred size, **Purple** is missing or wrong-size embedded artwork, and **Dark Grey** is an opposing override. |
-| `VISUAL-004` | `cover.webp` creates an auxiliary **Blue Animated** Album indicator; it does not independently classify the Album NAME Blue. |
+| `VISUAL-001` | Album Card Frames use functional conditions from indexed evidence and configurable ranked presentation from Config v5, including mixed-color frames and Red error presentation. |
+| `VISUAL-002` | Preserve configurable **COMPILED, FEATURED ON, SOUNDTRACK, VARIOUS, ARTIST**, and sharing-only **OVERRIDE** banners. Banners are non-rankable. |
+| `VISUAL-003` | COMP Track rows retain COMP functional definitions while Config v5 owns enabled presentation, color, and rank. The baseline is Cyan 1, Orange 2, Purple 3, Green 4, Red 5; OVERRIDE is non-rankable. |
+| `VISUAL-004` | `cover.webp` remains independent evidence with explicit Settings options. Its baseline dot is Blue, but the color is configurable and cannot be used to infer the evidence. |
 
-A correction to Artist/Album name classification is **not** authorization
-to alter frames, dots, banners, COMP rows, or their counted states.
+All surfaces retain independent functional evidence. A presentation change
+does not edit catalog state, completion, coordination, or counted inventory.
 
 ## One canonical policy across every installation
 
 | ID | Approved requirement |
 | --- | --- |
-| `STATE-POLICY-001` | Standalone Windows SQLite, Shared / Network SQLite and WebGUI/PostgreSQL coordination implement the **same Artist/Album color and dot policy**. Shared SQLite mode determines SQLite storage and journaling only; optional PostgreSQL coordination is independent. Neither setting changes the approved classification rules. |
-| `STATE-POLICY-002` | `schema/media-state-classification.json` is the canonical checked-in contract. Windows may embed this **same** JSON for offline operation; it is **not** a different standalone policy. |
-| `STATE-POLICY-003` | Existing credential-directory files, PostgreSQL persisted revisions and applicable COMP mirrors are delivery/persistence mechanisms; they must not silently substitute different name rankings, forbidden colors or dot ordering. Windows media-state policy uses validated local JSON (or the embedded default if absent) until PostgreSQL authorization and policy validation succeed. The validated PostgreSQL media-state snapshot activates directly in memory without local media-state JSON mirroring. A PostgreSQL policy save activates only after a successful write returns a validated revision. Keep COMP policy delivery separate. Flag revision or behavior drift for deliberate reconciliation. |
-| `STATE-POLICY-004` | `Unprocessed` is a MEDIA FILTER count, **not** a name-color or dot category. Unmatched Artist and Album names have no default classification. |
+| `STATE-POLICY-001` | Standalone Windows, Shared/Network SQLite, and WebGUI/PostgreSQL consume the same Config v5 Media Classification presentation contract. Database topology does not create another color/rank authority. |
+| `STATE-POLICY-002` | `schema/media-state-classification.json` remains the functional policy/fallback contract. `schema/media-classification-settings.json` is the checked-in presentation inventory and Rev. 3 baseline. |
+| `STATE-POLICY-003` | Functional policy delivery and COMP mirroring remain independent. Existing revisions must not overwrite saved Config v5 presentation choices or infer functional state from display colors. |
+| `STATE-POLICY-004` | Media-filter counts remain inventory-derived. Enable, Disable Color, rank, Reset, themes, and sharing affect presentation only. |
 
 For descriptive delivery, compare the
 [Media State](media-state-classification-policy.md),
 [COMP](comp-report-policy.md), and [Lifecycle](lifecycle-policy.md) guides
 with their canonical files. The [validation ledger](SCHEMA-VALIDATION.md)
-records Draft #413's proposed reconciliation of the known PostgreSQL text
-discrepancy under `STATE-POLICY-001..003`. It leaves these approved rules
-and catalog authority intact.
+records prior PostgreSQL policy-delivery evidence. Rev. 3 changes presentation
+authority only and leaves catalog authority intact.
 
 ## Config v5, source policies and cross-client authority
 
@@ -222,9 +181,9 @@ protected JSON contract. COMP `publish_verified_artwork_write=true`,
 `publish_unresolved_identity_write=true` and
 `completion_requires_authoritative_ids=true` remain unchanged: valid artwork
 can be published while identity is unresolved, without a successful completion
-record or any audio MBID write. The media-state JSON continues to govern name
-and dot classification; a failed staged write cannot produce Green/completed
-status or verified-write coordination.
+record or any audio MBID write. Media State continues to govern functional
+evidence while Config v5 governs presentation; a failed staged write cannot
+produce completion or verified-write coordination regardless of its color.
 
 ## Shared Windows/WebGUI lifecycle contract — owner-directed review (November 23, 2026)
 
@@ -243,7 +202,7 @@ native differences, acceptance and deployment limitations.
 | `LIFE-003` | **Bounded background work.** Bound parallel discovery, thumbnail, polling, probe, search and coordination work; coalesce identical requests and supersede or cancel obsolete work using each client's mechanisms. | No overlapping duplicate requests or unbounded polling loops. Background activity becomes idle or backs off and cannot starve interactive work. Retries do not manufacture new processing or ownership events. |
 | `LIFE-004` | **Durable queue and decision integrity.** Represent eligible discovery, selection, staged, running, review, verification and terminal states according to each client's authoritative queue. Never treat a stale or invalid decision as valid. | Queued or staged work has a visible next state, explicit decision, or terminal outcome; it is not indefinitely stranded behind a hidden gate. Cancelling or changing context reconciles pending UI against authoritative durable work. A stale or duplicate action cannot skip extra Albums, bypass nonce/token validation where required, or publish an unverified result. |
 | `LIFE-005` | **Phase-accurate progress and completion.** Progress belongs to its active operation and reflects observed work; staging/ready, embedding, verification, successful completion, cancellation and failure remain distinct. | A late provider, index or coordination message cannot overwrite newer operation status. Only verified media/artwork outcomes appear completed or GREEN; staging alone never claims embedded completion. Where available, report current item, processed/total counts and final outcome without blocking the client. |
-| `LIFE-006` | **Evidence-preserving visual classification.** Preserve the owner-approved independent Artist NAME, Album NAME, Album CARD dot and COMP-track contracts while switching views or incrementally hydrating details. | Selection, focus and transient hydration preserve verified evidence. Red applies only when the defined Artist or Album condition is present. Unmatched evidence does not select a color. All independently applicable Album status dots and approved frame/banner semantics are retained. |
+| `LIFE-006` | **Evidence-preserving visual classification.** Preserve independent Artist NAME, Album NAME, frame, Album CARD dot, and COMP-track functional evidence while switching views or incrementally hydrating details. | Selection, focus, and transient hydration preserve verified evidence. Configured colors and ranks affect presentation only. All enabled independently applicable Album status dots and configured frame/banner semantics are retained. |
 | `LIFE-007` | **Deterministic search, COMP and thumbnail authority.** Keep Artist search typed to Artists, Album search typed to Albums, and selected COMP/Album decisions pinned through discovery, artwork preparation and verified write, respecting the canonical COMP policy and configured preferred embedded dimensions. | No stale lookup reopens a completed discovery phase or replaces an accepted selected result. Applicable COMP or Album writes derive their embedded square image at the current configured preferred side (1200 px is the default, not a fixed policy). No non-artwork media metadata mutation; preserve immutable source WebP and the artwork-only verification gate. |
 | `LIFE-008` | **Database ownership and validation provenance.** Maintain Windows SQLite authority for designated synchronized Artist/Album/Track fields and PostgreSQL ownership of WebGUI-only jobs, validation, audit and coordination; lifecycle progress or a refresh is not a transfer of authority. | No client silently rewrites the other client's protected catalog ownership fields to clear a notice or appear complete. Revalidation/completion notices derive only from the actual successfully validated work; cancelled, failed and unseen records are not claimed as verified. This JSON is a behavioral contract only: it is not database synchronization transport, schema migration or a new data owner. |
 | `LIFE-009` | **Shared acceptance without identical implementations.** Equivalent supported Windows and WebGUI workflows must meet the same outcome and failure-boundary acceptance criteria while retaining native UI, job/queue, database and cancellation implementations. | Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases. Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity. Reuse accepted evidence; do not rerun unrelated real-writer suites for a documentation-only change. |
@@ -278,7 +237,7 @@ These rules **supplement**, but do not alter, `ART-*`, `ART-COLOR-*`, `ALB-COLOR
 | `WEB-LIFE-003` | **Bounded asynchronous requests.** Coalesce identical calls; debounce applicable queries; cancel/supersede stale operations; limit concurrent requests and background retries, probes, thumbnails, and coordination polling. | No uncontrolled request fan-out, overlapping identical polls or permanent one-second loops; low-priority work becomes idle and cannot starve interactive work. |
 | `WEB-LIFE-004` | **Authoritative queue and decision lifecycle.** Album/COMP discovery, selection, staging, queued/running work, verification and terminal states must follow the applicable durable worker/nonce authority. | No hidden decision gate or stalled staged Album; a stale SKIP/review prompt reconciles to current durable state without reusing an invalid nonce, bypassing protection, or skipping more than one Album. |
 | `WEB-LIFE-005` | **Accurate status ownership and completion.** Only the current operation may own progress/status; staging/ready is distinct from successfully embedded and verified completion. | Late index or coordination responses cannot restore old busy text; each phase transitions to correct active/ready/verified/cancelled/failed state with available Album/track counts and current path. Green completion is never inferred from staging alone. |
-| `WEB-LIFE-006` | **Canonical Artist/Album presentation.** Preserve ART-COLOR, ALB-COLOR, VISUAL and STATE-POLICY precedence. Selection, focus and partial hydration must not discard valid indexed evidence or manufacture an unsupported classification. | Classification follows current verified evidence across navigation and rendering. Retain verified classification during transient loading. An unmatched state has no default color. Staged Album indicators preserve all independently applicable dots. |
+| `WEB-LIFE-006` | **Canonical Artist/Album presentation.** Preserve ART-COLOR, ALB-COLOR, VISUAL, and STATE-POLICY functional evidence while applying current Config v5 presentation. Selection, focus, and partial hydration must not discard valid indexed evidence or manufacture an unsupported classification. | Classification follows current verified evidence across navigation and rendering. Retain verified classification during transient loading. Enable/Disable Color/rank changes do not rewrite evidence. Staged Album indicators preserve all enabled independently applicable dots. |
 | `WEB-LIFE-007` | **Deterministic search and COMP stages.** Artist Search returns Artist results; Album Search returns Album results. MusicBrainz/COMP discovery, result choice, artwork preparation and writing are separate stages; respect pinned COMP policy and existing limits. | Current Artist/Album identity stays pinned; stale discovery cannot restart after accepted selection; COMP writes prepare and verify the configured preferred square thumbnail size (1200px is a default, not a fixed requirement), preserving all non-artwork metadata. |
 | `WEB-LIFE-008` | **Cross-client database authority.** WebGUI indexing, revalidation, coordination and background operations must preserve authoritative synchronized fields and distinguish verified local evidence from ownership changes. | No WebGUI-only lifecycle operation silently rewrites Windows-owned fields or claims validation without evidence; any unresolved cross-client authority conflict requires separate owner review before implementation. |
 | `WEB-LIFE-009` | **Focused lifecycle acceptance.** Every affected change must prove the relevant normal, slow, superseded, cancelled, restarted, recovered and terminal transition paths. | Attach focused tests/evidence to the behavior PR, including stale responses, double-clicks, selection color stability, queue nonce recovery, bounded polling and UI status. Reuse accepted evidence and avoid unrelated build-only reruns; a product PR may not automatically amend owner policy. |

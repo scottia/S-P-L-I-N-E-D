@@ -18,13 +18,10 @@ class CanonicalReleaseContractTests(unittest.TestCase):
     def test_current_canonical_contracts_are_valid(self) -> None:
         release_gate.check_all()
 
-    def test_policy_order_drift_is_rejected_by_actual_loader(self) -> None:
+    def test_functional_condition_drift_is_rejected_by_actual_loader(self) -> None:
         media = release_gate._read_json("media-state-classification.json")
-        media["artist"]["ranked_states"][0], media["artist"]["ranked_states"][1] = (
-            media["artist"]["ranked_states"][1],
-            media["artist"]["ranked_states"][0],
-        )
-        with self.assertRaisesRegex(ValueError, "ranking"):
+        media["artist"]["ranked_states"].pop()
+        with self.assertRaisesRegex(ValueError, "functional condition inventory"):
             release_gate.validate_media_state_policy(media)
 
     def test_comp_policy_bad_score_is_rejected(self) -> None:

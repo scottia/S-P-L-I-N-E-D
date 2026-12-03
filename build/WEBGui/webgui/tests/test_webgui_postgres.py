@@ -53,6 +53,7 @@ from webgui.coordination import (
 )
 from webgui.credentials import Credentials
 from webgui import comp_report_policy, media_state_policy as media_policy
+from webgui.media_classification_settings import shared_snapshot
 
 
 @unittest.skipUnless(
@@ -157,6 +158,58 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     "FROM comp_report_policy WHERE singleton"
                 ).fetchone(),
             )
+
+    def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            status = client.get("/api/status").json()
+            headers = {"X-Splined-CSRF": status["csrf"]}
+            saved = client.get("/api/settings").json()
+            local = saved["config"]["media_classification"]
+            local["colors"]["comp_complete"] = ["#126789"]
+            self.assertEqual(client.post("/api/settings", json=saved, headers=headers).status_code, 200)
+            self.assertIsNone(shared_snapshot(self.db))
+            policies = self._stored_shared_policies()
+
+            saved["config"]["media_classification"]["sharing_enabled"] = True
+            enabled = client.post("/api/settings", json=saved, headers=headers)
+            self.assertEqual(enabled.status_code, 200, enabled.text)
+            shared = enabled.json()
+            revision, peer_settings = shared_snapshot(self.db)
+            self.assertEqual(revision, shared["media_classification_revision"])
+            self.assertEqual(peer_settings["colors"]["comp_complete"], ["#126789"])
+            self.assertNotIn("media_classification_local", shared["config"])
+
+            peer_settings["colors"]["comp_complete"] = ["#427ABC"]
+            peer_settings["ranks"].update(comp_complete=5, comp_error=4)
+            peer_settings["enabled"]["comp_error"] = False
+            peer_settings["disabled"]["album_dot"] = True
+            peer_settings["webp"]["dot_cover_present"] = True
+            peer_settings["banners"]["compiled"]["name"] = "PEER BANNER"
+            updated_revision, peer_settings = shared_snapshot(self.db, peer_settings, revision)
+
+            for _ in range(60):
+                incoming = client.get("/api/status").json()
+                if incoming["media_classification_revision"] == updated_revision:
+                    break
+                time.sleep(.1)
+            self.assertEqual(incoming["media_classification"], peer_settings)
+
+            shared["config"]["media_classification"]["colors"]["comp_complete"] = ["#111111"]
+            stale = client.post("/api/settings", json=shared, headers=headers)
+            self.assertGreaterEqual(stale.status_code, 400)
+            self.assertEqual(shared_snapshot(self.db), (updated_revision, peer_settings))
+
+            live = client.get("/api/settings").json()
+            live["config"]["media_classification"]["sharing_enabled"] = False
+            disabled = client.post("/api/settings", json=live, headers=headers)
+            self.assertEqual(disabled.status_code, 200, disabled.text)
+            settings = disabled.json()["config"]["media_classification"]
+            self.assertEqual(settings["colors"]["comp_complete"], ["#126789"])
+            self.assertFalse(settings["sharing_enabled"])
+            self.assertIsNone(disabled.json()["media_classification_revision"])
+            self.assertEqual(shared_snapshot(self.db), (updated_revision, peer_settings))
+            self.assertEqual(self._stored_shared_policies(), policies)
 
     def test_startup_reconciles_persisted_media_state_once_and_preserves_comp(self):
         self._isolate_shared_policies()
@@ -267,9 +320,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         for kind, error in (
             ("current", None),
             ("unrecognized compatible", None),
+            ("configurable ranking", None),
             ("incompatible schema", "unsupported schema_version"),
             ("incompatible identity", "unsupported media-state policy_id"),
-            ("invalid ranking", "name-color ranking"),
         ):
             with self.subTest(kind=kind):
                 if kind != "current":
@@ -279,7 +332,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         edited["schema_version"] = 2
                     elif kind == "incompatible identity":
                         edited["policy_id"] = "splined-media-state-v3"
-                    elif kind == "invalid ranking":
+                    elif kind == "configurable ranking":
                         edited["artist"]["ranked_states"].reverse()
                     with closing(self.db.connect()) as db, db:
                         db.raw.execute(
@@ -2608,7 +2661,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 27)
+            self.assertEqual(status.json()["database_migration"]["current"], 28)
             self.assertTrue(status.json()["database_migration"]["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(

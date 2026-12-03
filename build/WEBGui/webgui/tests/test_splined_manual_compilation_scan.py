@@ -29,22 +29,24 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         )
 
     def test_webgui_comp_opens_release_results_before_artwork_provider_work(self) -> None:
+        primary_id = "00000000-1241-4162-836f-7b8e79deaa58"
+        featured_id = "b9a06530-1241-4162-836f-7b8e79deaa58"
         track = SimpleNamespace(
             path=Path("Because the Night.flac"),
-            artist="10,000 Maniacs",
+            artist="Primary Artist; 10,000 Maniacs",
             title="Because the Night",
             album="Billboard Hot 100 Singles of 1994",
             album_artist="Various Artists",
-            artist_mbid="b9a06530-1241-4162-836f-7b8e79deaa58",
+            artist_mbid=f"{primary_id}; {featured_id}",
             recording_mbid="2ee5c11c-9e1a-4812-844b-c06530e5e600",
         )
-        release = SimpleNamespace(release_mbid="release-id")
+        release = SimpleNamespace(release_mbid="release-id", recording_mbid=track.recording_mbid)
         identity = SimpleNamespace(
             candidates=(release,), error="", warnings=(),
             identity_status="valid", identity_message="Recording verified",
             recording_status="valid", artist_status="valid",
-            friendly_artist=track.artist, friendly_title=track.title,
-            focused_artist_mbid=track.artist_mbid, used_fuzzy_search=False,
+            friendly_artist="10,000 Maniacs", friendly_title=track.title,
+            focused_artist_mbid=featured_id, used_fuzzy_search=False,
         )
         with (
             mock.patch.object(
@@ -62,7 +64,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             mock.patch.object(
                 scan.core,
                 "compilation_mbids",
-                side_effect=lambda value: {value} if value else set(),
+                side_effect=lambda value: set(value.split("; ")) if value else set(),
                 create=True,
             ),
             mock.patch.object(scan.core, "ui_cancelled", return_value=False),
@@ -78,7 +80,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
                 "compilation_local_artwork_rows",
                 return_value=[],
                 create=True,
-            ),
+            ) as local_artwork,
             mock.patch.object(
                 scan, "_manual_choose_release", return_value=("exit-album", None, {})
             ) as choose_release,
@@ -100,17 +102,22 @@ class ManualCompilationDecisionTests(unittest.TestCase):
                 unresolved_items=[],
                 state={},
                 target_track_paths={str(track.path)},
+                selected_artist_name="10,000 Maniacs",
                 musicbrainz_results_first=True,
             )
 
         self.assertFalse(continued)
         resolve.assert_called_once()
+        self.assertEqual(resolve.call_args.args[3].artist, "10,000 Maniacs")
+        self.assertEqual(resolve.call_args.args[3].artist_mbid, track.artist_mbid)
+        self.assertEqual(local_artwork.call_count, 2)
+        self.assertEqual(local_artwork.call_args.args[2].artist_mbid, featured_id)
         choose_release.assert_called_once_with(
             [release],
             current_release_id="",
             inspected_resolutions={},
             authority={
-                "artist_id": track.artist_mbid,
+                "artist_id": primary_id,
                 "release_id": "",
                 "recording_id": track.recording_mbid,
             },
@@ -137,7 +144,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             artist_mbid="4bd95eea-b9f6-4d70-a36c-cfea77431553",
             recording_mbid="e1efc38f-1f86-4c2c-bd90-df1e0796f789",
         )
-        release = SimpleNamespace(release_mbid="release-id")
+        release = SimpleNamespace(release_mbid="release-id", recording_mbid=track.recording_mbid)
         identity = SimpleNamespace(
             candidates=(release,), error="", warnings=(), identity_status="valid",
             identity_message="Recording verified", recording_status="valid",

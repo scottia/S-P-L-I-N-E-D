@@ -107,7 +107,8 @@ pub fn read_album_index_tags_and_track_evidence(
         )
     })?;
     let album = album_index_from_tagged_file(&tagged_file);
-    let evidence = evidence_from_tagged_file_with(path, &tagged_file, read_catalog_values, true).ok();
+    let evidence =
+        evidence_from_tagged_file_with(path, &tagged_file, read_catalog_values, true).ok();
     Ok((album, evidence))
 }
 
@@ -272,7 +273,10 @@ fn read_tags_only(path: &Path) -> Result<TaggedFile, lofty::error::FileParseErro
 }
 
 #[cfg(test)]
-fn evidence_from_tagged_file(path: &Path, tagged_file: &TaggedFile) -> Result<LocalTrackEvidence, String> {
+fn evidence_from_tagged_file(
+    path: &Path,
+    tagged_file: &TaggedFile,
+) -> Result<LocalTrackEvidence, String> {
     evidence_from_tagged_file_with(path, tagged_file, read_all, false)
 }
 
@@ -290,7 +294,10 @@ fn evidence_from_tagged_file_with(
     } else {
         let title = read_required(tagged_file, &ItemKey::TrackTitle, "TITLE", path)?;
         let artist = artist_values(tagged_file, &ItemKey::TrackArtist).ok_or_else(|| {
-            format!("SPLINED scan requires ARTIST in actual file tags: {}", path.display())
+            format!(
+                "SPLINED scan requires ARTIST in actual file tags: {}",
+                path.display()
+            )
         })?;
         (title, artist)
     };
@@ -310,7 +317,8 @@ fn evidence_from_tagged_file_with(
         musicbrainz_track_id: read_optional(tagged_file, &ItemKey::MusicBrainzRecordingId),
         musicbrainz_artist_id: artist_values(tagged_file, &ItemKey::MusicBrainzArtistId),
         album_artist_mbids: catalog.then(|| {
-            read_catalog_values(tagged_file, &ItemKey::MusicBrainzReleaseArtistId).unwrap_or_default()
+            read_catalog_values(tagged_file, &ItemKey::MusicBrainzReleaseArtistId)
+                .unwrap_or_default()
         }),
         release_group_mbid: catalog.then(|| {
             read_optional(tagged_file, &ItemKey::MusicBrainzReleaseGroupId).unwrap_or_default()
@@ -349,7 +357,9 @@ fn album_index_from_id3(fields: Id3v2Fields) -> AlbumIndexTags {
         album_sort: fields.album_sort.unwrap_or_default(),
         musicbrainz_album_id: fields.musicbrainz_album_id.unwrap_or_default(),
         musicbrainz_release_group_id: fields.musicbrainz_release_group_id.unwrap_or_default(),
-        musicbrainz_album_artist_id: fields.catalog_album_artist_ids.iter()
+        musicbrainz_album_artist_id: fields
+            .catalog_album_artist_ids
+            .iter()
             .flat_map(|value| value.split('\0'))
             .map(str::trim)
             .find(|value| !value.is_empty())
@@ -360,12 +370,21 @@ fn album_index_from_id3(fields: Id3v2Fields) -> AlbumIndexTags {
     }
 }
 
-fn evidence_from_id3(path: &Path, fields: Id3v2Fields, catalog: bool) -> Result<LocalTrackEvidence, String> {
+fn evidence_from_id3(
+    path: &Path,
+    fields: Id3v2Fields,
+    catalog: bool,
+) -> Result<LocalTrackEvidence, String> {
     let (title, artist) = if catalog {
-        (fields.title.unwrap_or_default(), fields.artist.unwrap_or_default())
+        (
+            fields.title.unwrap_or_default(),
+            fields.artist.unwrap_or_default(),
+        )
     } else {
-        (required_id3_value(fields.title, "TITLE", path)?,
-         required_id3_value(fields.artist, "ARTIST", path)?)
+        (
+            required_id3_value(fields.title, "TITLE", path)?,
+            required_id3_value(fields.artist, "ARTIST", path)?,
+        )
     };
     Ok(LocalTrackEvidence {
         path: path.to_path_buf(),
@@ -381,7 +400,8 @@ fn evidence_from_id3(path: &Path, fields: Id3v2Fields, catalog: bool) -> Result<
             fields.musicbrainz_artist_id
         },
         album_artist_mbids: catalog.then(|| fields.catalog_album_artist_ids.join("\0")),
-        release_group_mbid: catalog.then(|| fields.musicbrainz_release_group_id.unwrap_or_default()),
+        release_group_mbid: catalog
+            .then(|| fields.musicbrainz_release_group_id.unwrap_or_default()),
         tag_source: "id3v2",
         compilation: fields.compilation,
     })
@@ -527,14 +547,18 @@ fn apply_user_text(fields: &mut Id3v2Fields, payload: &[u8]) {
         "musicbrainzalbumid" | "musicbrainzreleaseid" => fields.musicbrainz_album_id = value,
         "musicbrainzreleasegroupid" => fields.musicbrainz_release_group_id = value,
         "musicbrainzalbumartistid" | "musicbrainzreleaseartistid" => {
-            fields.catalog_album_artist_ids.extend(value.iter().cloned());
+            fields
+                .catalog_album_artist_ids
+                .extend(value.iter().cloned());
             fields.musicbrainz_album_artist_id = value
         }
         "musicbrainztrackid" | "musicbrainzrecordingid" => fields.musicbrainz_track_id = value,
         "musicbrainzartistid" => {
-            fields.catalog_track_artist_ids.extend(value.iter().cloned());
+            fields
+                .catalog_track_artist_ids
+                .extend(value.iter().cloned());
             fields.musicbrainz_artist_id = value;
-        },
+        }
         "compilation" => fields.compilation = value,
         _ => {}
     }
@@ -652,12 +676,17 @@ fn read_all(tagged_file: &TaggedFile, key: &ItemKey) -> Option<String> {
 }
 
 fn read_catalog_values(tagged_file: &TaggedFile, key: &ItemKey) -> Option<String> {
-    tagged_file.primary_tag().into_iter().chain(tagged_file.tags()).find_map(|tag| {
-        let values = tag.get_strings(*key)
-            .filter_map(|value| clean_value(Some(value)))
-            .collect::<Vec<_>>();
-        (!values.is_empty()).then(|| values.join("\0"))
-    })
+    tagged_file
+        .primary_tag()
+        .into_iter()
+        .chain(tagged_file.tags())
+        .find_map(|tag| {
+            let values = tag
+                .get_strings(*key)
+                .filter_map(|value| clean_value(Some(value)))
+                .collect::<Vec<_>>();
+            (!values.is_empty()).then(|| values.join("\0"))
+        })
 }
 
 fn clean_value(value: Option<&str>) -> Option<String> {

@@ -79,7 +79,10 @@ fn parse_mp3(bytes: &[u8]) -> Result<Mp3View, String> {
             }
             break;
         }
-        if !frame[..4].iter().all(|value| value.is_ascii_uppercase() || value.is_ascii_digit()) {
+        if !frame[..4]
+            .iter()
+            .all(|value| value.is_ascii_uppercase() || value.is_ascii_digit())
+        {
             return Err("Unsupported ID3 frame identifier".into());
         }
         let size = if bytes[3] == 4 {
@@ -131,8 +134,8 @@ pub fn write_mp3_front(path: &Path, image: &[u8], mime: &str) -> Result<(), Stri
     }
     front.extend_from_slice(&[0, 0]); // No compression/encryption or unsynchronization.
     front.extend_from_slice(&data);
-    let payload_len: usize = parsed.non_front_frames.iter().map(Vec::len).sum::<usize>()
-        + front.len() + 128;
+    let payload_len: usize =
+        parsed.non_front_frames.iter().map(Vec::len).sum::<usize>() + front.len() + 128;
     let mut updated = vec![b'I', b'D', b'3', version, 0, 0];
     updated.extend_from_slice(&encode_syncsafe(payload_len)?);
     for frame in parsed.non_front_frames {
@@ -141,7 +144,8 @@ pub fn write_mp3_front(path: &Path, image: &[u8], mime: &str) -> Result<(), Stri
     updated.extend_from_slice(&front);
     updated.resize(updated.len() + 128, 0); // ID3 padding is not a text tag.
     updated.extend_from_slice(&parsed.audio);
-    fs::write(path, updated).map_err(|error| format!("Unable to save staged front artwork: {error}"))
+    fs::write(path, updated)
+        .map_err(|error| format!("Unable to save staged front artwork: {error}"))
 }
 
 fn parse_flac(bytes: &[u8]) -> Result<(Vec<(u8, Vec<u8>)>, Vec<u8>), String> {
@@ -181,12 +185,24 @@ fn parse_flac(bytes: &[u8]) -> Result<(Vec<(u8, Vec<u8>)>, Vec<u8>), String> {
 /// Fail closed for any unverified audio container or non-front metadata change.
 /// Check *before* the recoverable staged-file installation operation.
 pub fn verify_only_front_artwork(original: &Path, staged: &Path) -> Result<(), String> {
-    let extension = original.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-    if extension != staged.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase() {
+    let extension = original
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if extension
+        != staged
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    {
         return Err("Staged audio container differs from the original".into());
     }
-    let before = fs::read(original).map_err(|error| format!("Unable to inspect original: {error}"))?;
-    let after = fs::read(staged).map_err(|error| format!("Unable to inspect staged audio: {error}"))?;
+    let before =
+        fs::read(original).map_err(|error| format!("Unable to inspect original: {error}"))?;
+    let after =
+        fs::read(staged).map_err(|error| format!("Unable to inspect staged audio: {error}"))?;
     let unchanged = match extension.as_str() {
         "mp3" => {
             let original = parse_mp3(&before)?;
@@ -200,7 +216,11 @@ pub fn verify_only_front_artwork(original: &Path, staged: &Path) -> Result<(), S
                 && original.audio == staged.audio
         }
         "flac" => parse_flac(&before)? == parse_flac(&after)?,
-        _ => return Err(format!("Artwork-only integrity is not verified for .{extension}; original preserved")),
+        _ => {
+            return Err(format!(
+                "Artwork-only integrity is not verified for .{extension}; original preserved"
+            ));
+        }
     };
     if unchanged {
         Ok(())
@@ -254,7 +274,10 @@ mod tests {
         fs::copy(&original, &staged).unwrap();
         write_mp3_front(&staged, b"artwork-only", "image/jpeg").unwrap();
         verify_only_front_artwork(&original, &staged).unwrap();
-        assert_eq!(parse_mp3(&fs::read(&staged).unwrap()).unwrap().version, Some([4, 0, 0]));
+        assert_eq!(
+            parse_mp3(&fs::read(&staged).unwrap()).unwrap().version,
+            Some([4, 0, 0])
+        );
     }
 
     #[test]
@@ -266,7 +289,10 @@ mod tests {
         fs::copy(&original, &staged).unwrap();
         write_mp3_front(&staged, b"artwork-only", "image/jpeg").unwrap();
         verify_only_front_artwork(&original, &staged).unwrap();
-        assert_eq!(parse_mp3(&fs::read(&staged).unwrap()).unwrap().version, Some([3, 0, 0]));
+        assert_eq!(
+            parse_mp3(&fs::read(&staged).unwrap()).unwrap().version,
+            Some([3, 0, 0])
+        );
     }
 
     #[test]
@@ -278,7 +304,10 @@ mod tests {
         fs::write(&original, &source).unwrap();
         fs::write(&staged, &source).unwrap();
         let mut changed = fs::read(&staged).unwrap();
-        let index = changed.windows(5).position(|part| part == b"Sammy").unwrap();
+        let index = changed
+            .windows(5)
+            .position(|part| part == b"Sammy")
+            .unwrap();
         changed[index] = b'T';
         fs::write(&staged, changed).unwrap();
         assert!(verify_only_front_artwork(&original, &staged).is_err());

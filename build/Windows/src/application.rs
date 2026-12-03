@@ -7,16 +7,16 @@
 use crate::config::{Config, Mode, configured_samples_dir, resolve_sources};
 use crate::inspect::inspect_image;
 use crate::media_database::{
-    IndexedArtistAppearances, MediaAlbumSnapshot, MediaSnapshot, MediaTrackSnapshot,
-    ArtistCatalogInventory, ArtistOwnerLabel, PositionedArtistTracks, artist_display_sort_key, artist_key, artist_projection_identity,
-    artist_search_matches, catalog_ordered_mbids,
-    indexed_artist_catalog_projection,
-    load_album_category_overrides,
+    ArtistCatalogInventory, ArtistOwnerLabel, IndexedArtistAppearances, MediaAlbumSnapshot,
+    MediaSnapshot, MediaTrackSnapshot, PositionedArtistTracks, artist_display_sort_key, artist_key,
+    artist_projection_identity, artist_search_matches, catalog_ordered_mbids,
+    indexed_artist_catalog_projection, load_album_category_overrides,
 };
 use crate::range::Range;
 use crate::settings::{
-    AdjustmentPreset, AlbumFrameThemeStyle, ArtistLookupOverride, BannerThemeStyle, CompReportSwaps,
-    default_adjustment_presets, default_album_frame_theme_styles, default_banner_theme_styles,
+    AdjustmentPreset, AlbumFrameThemeStyle, ArtistLookupOverride, BannerThemeStyle,
+    CompReportSwaps, default_adjustment_presets, default_album_frame_theme_styles,
+    default_banner_theme_styles,
 };
 use crate::source_policy::default_artist_art_search;
 use serde_json::{Value, json};
@@ -280,6 +280,7 @@ pub struct LibraryRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationTrackRow {
     pub album_key: String,
+    pub album_has_cover: bool,
     pub path: String,
     pub file_name: String,
     pub status: String,
@@ -428,9 +429,12 @@ impl LibraryState {
             ));
         }
         let mut pending_artist_inventory = snapshot.artist_catalog;
-        let category_overrides = pending_artist_inventory.as_mut()
+        let category_overrides = pending_artist_inventory
+            .as_mut()
             .map(|inventory| std::mem::take(&mut inventory.overrides))
-            .unwrap_or_else(|| load_album_category_overrides(&snapshot.database_path).unwrap_or_default());
+            .unwrap_or_else(|| {
+                load_album_category_overrides(&snapshot.database_path).unwrap_or_default()
+            });
         let mut albums = snapshot
             .albums
             .into_iter()
@@ -522,13 +526,25 @@ impl LibraryState {
 
     fn resolve_artist_catalog(&mut self) {
         self.classify_artist_catalog_albums();
-        let projection = self.pending_artist_inventory.take().map_or_else(
-            || indexed_artist_catalog_projection(&self.database_path, &self.artist_separator_regex),
-            |inventory| inventory.project(&self.artist_separator_regex),
-        ).unwrap_or_default();
+        let projection = self
+            .pending_artist_inventory
+            .take()
+            .map_or_else(
+                || {
+                    indexed_artist_catalog_projection(
+                        &self.database_path,
+                        &self.artist_separator_regex,
+                    )
+                },
+                |inventory| inventory.project(&self.artist_separator_regex),
+            )
+            .unwrap_or_default();
         self.artist_appearance_album_keys = projection.album_keys;
-        self.artist_appearance_musicbrainz_ids = projection.musicbrainz_ids.into_iter()
-            .map(|(name, mbid)| (name.trim().to_ascii_lowercase(), mbid)).collect();
+        self.artist_appearance_musicbrainz_ids = projection
+            .musicbrainz_ids
+            .into_iter()
+            .map(|(name, mbid)| (name.trim().to_ascii_lowercase(), mbid))
+            .collect();
         self.artist_credit_ids = projection.credit_ids_by_identity;
         self.artist_credit_labels = projection.credit_labels_by_identity;
         self.artist_paired_label_ids = projection.paired_label_ids;
@@ -541,22 +557,33 @@ impl LibraryState {
     }
 
     fn classify_artist_catalog_albums(&mut self) {
-        self.artist_catalog_categories = self.albums.iter().map(|album| (
-            album.snapshot.album_key.clone(), self.resolve_catalog_album_category(album),
-        )).collect();
+        self.artist_catalog_categories = self
+            .albums
+            .iter()
+            .map(|album| {
+                (
+                    album.snapshot.album_key.clone(),
+                    self.resolve_catalog_album_category(album),
+                )
+            })
+            .collect();
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
     }
 
     pub fn catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
-        self.artist_catalog_categories.get(&album.snapshot.album_key).copied()
+        self.artist_catalog_categories
+            .get(&album.snapshot.album_key)
+            .copied()
             .unwrap_or_else(|| self.resolve_catalog_album_category(album))
     }
 
     fn resolve_catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
-        if !self.category_paths_configured && !self.category_overrides.contains_key(
-            &album.snapshot.album_key.to_ascii_lowercase()
-        ) {
+        if !self.category_paths_configured
+            && !self
+                .category_overrides
+                .contains_key(&album.snapshot.album_key.to_ascii_lowercase())
+        {
             // A library-only snapshot has no configured category roots.
             AlbumLibraryGroup::Artist
         } else {
@@ -806,6 +833,7 @@ impl LibraryState {
                     })
                     .map(move |track| CompilationTrackRow {
                         album_key: album.snapshot.album_key.clone(),
+                        album_has_cover: album.snapshot.has_local_artwork,
                         path: track.path.clone(),
                         file_name: std::path::Path::new(&track.path)
                             .file_name()
@@ -923,10 +951,7 @@ impl LibraryState {
             {
                 return;
             }
-            let selected = crate::comp_report_policy::normalize_artist_name(
-                label,
-                &comp_policy,
-            );
+            let selected = crate::comp_report_policy::normalize_artist_name(label, &comp_policy);
             if !selected.is_empty() {
                 identities_by_selected_name
                     .entry(selected)
@@ -935,7 +960,10 @@ impl LibraryState {
             }
         };
         for (identity, ids) in &self.artist_credit_ids {
-            ids_by_name.entry(identity.clone()).or_default().extend(ids.iter().cloned());
+            ids_by_name
+                .entry(identity.clone())
+                .or_default()
+                .extend(ids.iter().cloned());
         }
         for (identity, labels) in &self.artist_credit_labels {
             for label in labels {
@@ -946,7 +974,9 @@ impl LibraryState {
             let (label, mbids) = self.artist_owner_label(album);
             let identity = artist_projection_identity(label);
             if !label.is_empty() && !Self::is_synthetic_album_artist(label) {
-                ids_by_name.entry(identity).or_default()
+                ids_by_name
+                    .entry(identity)
+                    .or_default()
                     .extend(catalog_ordered_mbids(mbids));
                 record_selected_name(label, &artist_projection_identity(label));
             }
@@ -959,14 +989,19 @@ impl LibraryState {
                 .map(|value| value.trim().to_ascii_lowercase())
                 .unwrap_or_default();
             if !artist.is_empty() && !mbid.is_empty() {
-                ids_by_name.entry(identity).or_default().extend(catalog_ordered_mbids(&mbid));
+                ids_by_name
+                    .entry(identity)
+                    .or_default()
+                    .extend(catalog_ordered_mbids(&mbid));
             }
             record_selected_name(artist, &artist_projection_identity(artist));
         }
 
         let mut by_mbid = HashMap::<String, Vec<String>>::new();
         for (identity, ids) in ids_by_name {
-            if ids.len() == 1 && let Some(mbid) = ids.into_iter().next() {
+            if ids.len() == 1
+                && let Some(mbid) = ids.into_iter().next()
+            {
                 by_mbid.entry(mbid).or_default().push(identity);
             }
         }
@@ -1055,14 +1090,19 @@ impl LibraryState {
     }
 
     fn artist_owner_label<'a>(&'a self, album: &'a AlbumEntry) -> (&'a str, &'a str) {
-        self.artist_owner_labels.get(&album.snapshot.album_key)
-            .map_or((&album.snapshot.artist, &album.snapshot.artist_mbid), |evidence| {
-                (&evidence.name, &evidence.mbid)
-            })
+        self.artist_owner_labels
+            .get(&album.snapshot.album_key)
+            .map_or(
+                (&album.snapshot.artist, &album.snapshot.artist_mbid),
+                |evidence| (&evidence.name, &evidence.mbid),
+            )
     }
 
     fn record_artist_display(
-        displays: &mut HashMap<String, ((bool, bool, usize, String, String, String, String), String)>,
+        displays: &mut HashMap<
+            String,
+            ((bool, bool, usize, String, String, String, String), String),
+        >,
         identity: String,
         candidate: &str,
         paired_credit: bool,
@@ -1095,7 +1135,10 @@ impl LibraryState {
         let mut result = HashMap::<String, HashSet<String>>::new();
         for (identity, labels) in &self.artist_credit_labels {
             let presentation = aliases.get(identity).unwrap_or(identity);
-            result.entry(presentation.clone()).or_default().extend(labels.iter().cloned());
+            result
+                .entry(presentation.clone())
+                .or_default()
+                .extend(labels.iter().cloned());
         }
         for name in self
             .albums
@@ -1111,7 +1154,10 @@ impl LibraryState {
                 .or_default()
                 .insert(name.to_string());
         }
-        let lookups = Arc::new(ArtistPresentationLookups { aliases, labels: result });
+        let lookups = Arc::new(ArtistPresentationLookups {
+            aliases,
+            labels: result,
+        });
         *self.artist_lookup_cache.borrow_mut() = Some(Arc::clone(&lookups));
         lookups
     }
@@ -1120,37 +1166,59 @@ impl LibraryState {
         if let Some(cached) = self.artist_projection_cache.borrow().as_ref() {
             return cached.clone();
         }
-        let album_indices = self.albums.iter().enumerate().map(|(index, album)| {
-            (album.snapshot.album_key.to_ascii_lowercase(), index)
-        }).collect::<HashMap<_, _>>();
-        let categories = self.albums.iter().map(|album| {
-            self.artist_catalog_categories.get(&album.snapshot.album_key).copied()
-                .unwrap_or_else(|| self.catalog_album_category(album))
-        }).collect::<Vec<_>>();
+        let album_indices = self
+            .albums
+            .iter()
+            .enumerate()
+            .map(|(index, album)| (album.snapshot.album_key.to_ascii_lowercase(), index))
+            .collect::<HashMap<_, _>>();
+        let categories = self
+            .albums
+            .iter()
+            .map(|album| {
+                self.artist_catalog_categories
+                    .get(&album.snapshot.album_key)
+                    .copied()
+                    .unwrap_or_else(|| self.catalog_album_category(album))
+            })
+            .collect::<Vec<_>>();
 
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
-        let owner_evidence = self.albums.iter().enumerate().filter_map(|(index, album)| {
-            let (owner, ids) = self.artist_owner_label(album);
-            if Self::is_synthetic_album_artist(owner) {
-                return None;
-            }
-            let durable_key = self.artist_owner_keys.get(&album.snapshot.album_key)
-                .cloned()
-                .unwrap_or_else(|| artist_key(owner, ids));
-            Some((index, Self::presentation_identity(aliases, owner), durable_key))
-        }).collect::<Vec<_>>();
+        let owner_evidence = self
+            .albums
+            .iter()
+            .enumerate()
+            .filter_map(|(index, album)| {
+                let (owner, ids) = self.artist_owner_label(album);
+                if Self::is_synthetic_album_artist(owner) {
+                    return None;
+                }
+                let durable_key = self
+                    .artist_owner_keys
+                    .get(&album.snapshot.album_key)
+                    .cloned()
+                    .unwrap_or_else(|| artist_key(owner, ids));
+                Some((
+                    index,
+                    Self::presentation_identity(aliases, owner),
+                    durable_key,
+                ))
+            })
+            .collect::<Vec<_>>();
 
         let mut eligible_owned_albums = HashMap::<(&str, String), BTreeSet<usize>>::new();
         let mut eligible_by_label = HashMap::<String, BTreeSet<usize>>::new();
         for (index, _, key) in &owner_evidence {
             if categories[*index] == AlbumLibraryGroup::Artist {
                 let label = crate::media_database::artist_search_literal(
-                    self.artist_owner_label(&self.albums[*index]).0
+                    self.artist_owner_label(&self.albums[*index]).0,
                 );
-                eligible_owned_albums.entry((key.as_str(), label.clone())).or_default().insert(*index);
-                eligible_by_label.entry(label)
-                    .or_default().insert(*index);
+                eligible_owned_albums
+                    .entry((key.as_str(), label.clone()))
+                    .or_default()
+                    .insert(*index);
+                eligible_by_label.entry(label).or_default().insert(*index);
             }
         }
 
@@ -1159,20 +1227,32 @@ impl LibraryState {
             let (label, ids) = self.artist_owner_label(&self.albums[*index]);
             let literal = crate::media_database::artist_search_literal(label);
             Self::record_artist_display(
-                &mut displays, identity.clone(), label, false,
+                &mut displays,
+                identity.clone(),
+                label,
+                false,
                 !catalog_ordered_mbids(ids).is_empty(),
-                eligible_owned_albums.get(&(key.as_str(), literal)).map_or(0, BTreeSet::len),
+                eligible_owned_albums
+                    .get(&(key.as_str(), literal))
+                    .map_or(0, BTreeSet::len),
                 key.clone(),
             );
         }
         for (identity, labels) in &self.artist_credit_labels {
             let group = aliases.get(identity).unwrap_or(identity);
             for label in labels {
-                let paired = self.artist_paired_label_ids.get(label)
-                    .filter(|ids| ids.len() == 1).and_then(BTreeSet::first);
+                let paired = self
+                    .artist_paired_label_ids
+                    .get(label)
+                    .filter(|ids| ids.len() == 1)
+                    .and_then(BTreeSet::first);
                 let literal = crate::media_database::artist_search_literal(label);
                 Self::record_artist_display(
-                    &mut displays, group.clone(), label, paired.is_some(), false,
+                    &mut displays,
+                    group.clone(),
+                    label,
+                    paired.is_some(),
+                    false,
                     eligible_by_label.get(&literal).map_or(0, BTreeSet::len),
                     paired.map_or_else(String::new, |id| artist_key(label, id)),
                 );
@@ -1208,20 +1288,30 @@ impl LibraryState {
                 associations.entry(group.clone()).or_default().insert(index);
             }
             if !indexed {
-                let paired = self.artist_appearance_musicbrainz_ids
+                let paired = self
+                    .artist_appearance_musicbrainz_ids
                     .get(&name.trim().to_ascii_lowercase());
                 Self::record_artist_display(
-                    &mut displays, group.clone(), name, paired.is_some(), false,
-                    eligible_by_label.get(&crate::media_database::artist_search_literal(name))
+                    &mut displays,
+                    group.clone(),
+                    name,
+                    paired.is_some(),
+                    false,
+                    eligible_by_label
+                        .get(&crate::media_database::artist_search_literal(name))
                         .map_or(0, BTreeSet::len),
                     paired.map_or_else(String::new, |id| artist_key(name, id)),
                 );
             }
         }
-        let values = associations.into_iter()
+        let values = associations
+            .into_iter()
             .filter(|(identity, _)| eligible.contains(identity))
-            .filter_map(|(identity, indices)| displays.remove(&identity)
-                .map(|(_, display)| (display, indices.into_iter().collect())))
+            .filter_map(|(identity, indices)| {
+                displays
+                    .remove(&identity)
+                    .map(|(_, display)| (display, indices.into_iter().collect()))
+            })
             .collect::<BTreeMap<_, _>>();
         *self.artist_projection_cache.borrow_mut() = Some(values.clone());
         values
@@ -1258,7 +1348,9 @@ impl LibraryState {
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let identity = Self::presentation_identity(aliases, artist);
-        let album_keys = self.artist_appearance_album_keys.iter()
+        let album_keys = self
+            .artist_appearance_album_keys
+            .iter()
             .filter(|(name, _)| Self::presentation_identity(aliases, name) == identity)
             .flat_map(|(_, keys)| keys.iter().map(String::as_str))
             .collect::<HashSet<_>>();
@@ -1270,9 +1362,15 @@ impl LibraryState {
             }
             result.album_keys.insert(entry.album_key.clone());
             if let Some(tracks) = self.artist_positioned_tracks.get(&entry.album_key) {
-                let paths = tracks.iter().filter(|(_, credits)| credits.iter().any(|credit| {
-                    Self::presentation_identity(aliases, &credit.name) == identity
-                })).map(|(path, _)| path.clone()).collect();
+                let paths = tracks
+                    .iter()
+                    .filter(|(_, credits)| {
+                        credits.iter().any(|credit| {
+                            Self::presentation_identity(aliases, &credit.name) == identity
+                        })
+                    })
+                    .map(|(path, _)| path.clone())
+                    .collect();
                 result.track_paths.insert(entry.album_key.clone(), paths);
             }
             let owner = self.artist_owner_label(album).0;
@@ -1285,21 +1383,41 @@ impl LibraryState {
         result
     }
 
-    fn artist_matches_typed_search(&self, artist: &str, lookups: &ArtistPresentationLookups) -> bool {
+    fn artist_matches_typed_search(
+        &self,
+        artist: &str,
+        lookups: &ArtistPresentationLookups,
+    ) -> bool {
         let query = self.artist_filter.trim();
         query.is_empty()
             || artist_search_matches(query, artist)
-            || lookups.labels.get(&Self::presentation_identity(&lookups.aliases, artist))
-                .is_some_and(|labels| labels.iter().any(|label| artist_search_matches(query, label)))
+            || lookups
+                .labels
+                .get(&Self::presentation_identity(&lookups.aliases, artist))
+                .is_some_and(|labels| {
+                    labels
+                        .iter()
+                        .any(|label| artist_search_matches(query, label))
+                })
     }
 
-    fn album_matches_text_filters(album: &AlbumEntry, artist: &str, text: &str, album_title: &str) -> bool {
+    fn album_matches_text_filters(
+        album: &AlbumEntry,
+        artist: &str,
+        text: &str,
+        album_title: &str,
+    ) -> bool {
         (text.is_empty()
             || artist.to_ascii_lowercase().contains(text)
             || album.snapshot.artist.to_ascii_lowercase().contains(text)
             || album.snapshot.title.to_ascii_lowercase().contains(text)
             || album.snapshot.path.to_ascii_lowercase().contains(text))
-            && (album_title.is_empty() || album.snapshot.title.to_ascii_lowercase().contains(album_title))
+            && (album_title.is_empty()
+                || album
+                    .snapshot
+                    .title
+                    .to_ascii_lowercase()
+                    .contains(album_title))
     }
 
     fn is_synthetic_album_artist(artist: &str) -> bool {
@@ -1310,7 +1428,9 @@ impl LibraryState {
         indices
             .iter()
             .copied()
-            .filter(|index| self.catalog_album_category(&self.albums[*index]) != AlbumLibraryGroup::Fallback)
+            .filter(|index| {
+                self.catalog_album_category(&self.albums[*index]) != AlbumLibraryGroup::Fallback
+            })
             .collect()
     }
 
@@ -1326,12 +1446,13 @@ impl LibraryState {
         let pending = artists
             .iter()
             .filter(|(artist, indices)| {
-                self.artist_matches_typed_search(artist, &lookups) && indices.iter().any(|index| {
-                    let album = &self.albums[*index];
-                    !self.is_curated_fallback(album)
-                        && album.eligible_by_default()
-                        && Self::album_matches_text_filters(album, artist, &text, &album_title)
-                })
+                self.artist_matches_typed_search(artist, &lookups)
+                    && indices.iter().any(|index| {
+                        let album = &self.albums[*index];
+                        !self.is_curated_fallback(album)
+                            && album.eligible_by_default()
+                            && Self::album_matches_text_filters(album, artist, &text, &album_title)
+                    })
             })
             .map(|(artist, _)| artist.clone())
             .collect::<Vec<_>>();
@@ -1454,12 +1575,22 @@ impl LibraryState {
         Self::artist_state(indices.iter().map(|index| &self.albums[*index])) == ArtistState::Partial
     }
 
-    fn album_matches_artist_filters(&self, album: &AlbumEntry, artist: &str, partial_timeout: bool) -> bool {
-        self.status_filters.iter().copied().any(|filter| match filter {
-            StatusFilter::ArtistComplete => self.artist_is_classified_complete(artist),
-            StatusFilter::PartialTimeout if partial_timeout => album.state != AlbumState::Processed,
-            _ => Self::album_matches_filter(album, filter),
-        })
+    fn album_matches_artist_filters(
+        &self,
+        album: &AlbumEntry,
+        artist: &str,
+        partial_timeout: bool,
+    ) -> bool {
+        self.status_filters
+            .iter()
+            .copied()
+            .any(|filter| match filter {
+                StatusFilter::ArtistComplete => self.artist_is_classified_complete(artist),
+                StatusFilter::PartialTimeout if partial_timeout => {
+                    album.state != AlbumState::Processed
+                }
+                _ => Self::album_matches_filter(album, filter),
+            })
     }
 
     fn album_matches_active_filter(&self, album: &AlbumEntry) -> bool {
@@ -1930,7 +2061,10 @@ impl LibraryState {
                 let mut rows = Vec::new();
                 let mut sorted = artists.iter().collect::<Vec<_>>();
                 sorted.sort_by_cached_key(|(artist, _)| {
-                    (artist_display_sort_key(artist), artist_projection_identity(artist))
+                    (
+                        artist_display_sort_key(artist),
+                        artist_projection_identity(artist),
+                    )
                 });
                 for (artist, indices) in sorted {
                     if !self.artist_matches_typed_search(artist, &lookups) {
@@ -1939,13 +2073,19 @@ impl LibraryState {
                     // COMP fallback folders are reviewed by track in the
                     // overview/report, not as Artist albums in the sidebar.
                     let artist_album_indices = self.artist_album_indices(indices);
-                    let partial_timeout = self.status_filters.contains(&StatusFilter::PartialTimeout)
-                        && self.artist_inventory_is_partial(&artist_album_indices);
+                    let partial_timeout =
+                        self.status_filters.contains(&StatusFilter::PartialTimeout)
+                            && self.artist_inventory_is_partial(&artist_album_indices);
                     let visible = artist_album_indices
                         .iter()
                         .copied()
                         .filter(|index| {
-                            Self::album_matches_text_filters(&self.albums[*index], artist, &text, &album_title) && self.album_matches_artist_filters(
+                            Self::album_matches_text_filters(
+                                &self.albums[*index],
+                                artist,
+                                &text,
+                                &album_title,
+                            ) && self.album_matches_artist_filters(
                                 &self.albums[*index],
                                 artist,
                                 partial_timeout,
@@ -1963,7 +2103,8 @@ impl LibraryState {
                         key: artist.clone(),
                         primary: artist.clone(),
                         secondary: format!("( {} Albums )", artist_album_indices.len()),
-                        status: self.artist_classification_statuses
+                        status: self
+                            .artist_classification_statuses
                             .get(&artist_projection_identity(artist))
                             .cloned()
                             .unwrap_or_default(),
@@ -2144,7 +2285,12 @@ impl LibraryState {
     }
 
     pub fn artist_inventory_count(&self) -> usize {
-        if let Some(count) = self.artist_projection_cache.borrow().as_ref().map(BTreeMap::len) {
+        if let Some(count) = self
+            .artist_projection_cache
+            .borrow()
+            .as_ref()
+            .map(BTreeMap::len)
+        {
             return count;
         }
         self.artists().len()
@@ -2286,42 +2432,45 @@ impl LibraryState {
     pub fn fallback_album_rows(&self) -> Vec<LibraryRow> {
         let artists = self.artists();
         let mut seen = BTreeSet::new();
-        let mut rows = self
-            .albums
-            .iter()
-            .enumerate()
-            .filter(|(index, album)| {
-                self.is_curated_fallback(album)
-                    && (self.album_visible(*index, &artists)
-                        || (self
-                            .completed_fallback_return_key
-                            .as_deref()
-                            .is_some_and(|key| {
-                                key.eq_ignore_ascii_case(&album.snapshot.album_key)
-                            })
-                            && self.focused_album_key.as_deref().is_some_and(|key| {
-                                key.eq_ignore_ascii_case(&album.snapshot.album_key)
-                            })))
-                    && seen.insert(album.snapshot.album_key.to_ascii_lowercase())
-            })
-            .map(|(_, album)| {
-                let expanded = self
-                    .focused_album_key
-                    .as_ref()
-                    .is_some_and(|focused| focused.eq_ignore_ascii_case(&album.snapshot.album_key));
-                let mut row = self.album_row(album, "fallback-album", 0, expanded);
-                // Fallback is Album-owned presentation. Do not leak the first
-                // track performer into the Album file list; match WebGUI's
-                // canonical synthetic Album owner instead.
-                row.secondary = "Various Artists".to_string();
-                row
-            })
-            .collect::<Vec<_>>();
+        let mut rows =
+            self.albums
+                .iter()
+                .enumerate()
+                .filter(|(index, album)| {
+                    self.is_curated_fallback(album)
+                        && (self.album_visible(*index, &artists)
+                            || (self
+                                .completed_fallback_return_key
+                                .as_deref()
+                                .is_some_and(|key| {
+                                    key.eq_ignore_ascii_case(&album.snapshot.album_key)
+                                })
+                                && self.focused_album_key.as_deref().is_some_and(|key| {
+                                    key.eq_ignore_ascii_case(&album.snapshot.album_key)
+                                })))
+                        && seen.insert(album.snapshot.album_key.to_ascii_lowercase())
+                })
+                .map(|(_, album)| {
+                    let expanded = self.focused_album_key.as_ref().is_some_and(|focused| {
+                        focused.eq_ignore_ascii_case(&album.snapshot.album_key)
+                    });
+                    let mut row = self.album_row(album, "fallback-album", 0, expanded);
+                    // Fallback is Album-owned presentation. Do not leak the first
+                    // track performer into the Album file list; match WebGUI's
+                    // canonical synthetic Album owner instead.
+                    row.secondary = "Various Artists".to_string();
+                    row
+                })
+                .collect::<Vec<_>>();
         rows.sort_by(|left, right| {
             left.primary
                 .to_ascii_lowercase()
                 .cmp(&right.primary.to_ascii_lowercase())
-                .then_with(|| left.key.to_ascii_lowercase().cmp(&right.key.to_ascii_lowercase()))
+                .then_with(|| {
+                    left.key
+                        .to_ascii_lowercase()
+                        .cmp(&right.key.to_ascii_lowercase())
+                })
         });
         rows
     }
@@ -2410,7 +2559,8 @@ impl LibraryState {
                 self.status_filters.remove(&StatusFilter::Unprocessed);
             }
         } else {
-            self.status_filters.extend([value, StatusFilter::Unprocessed]);
+            self.status_filters
+                .extend([value, StatusFilter::Unprocessed]);
         }
         self.status_filter = StatusFilter::All;
     }
@@ -2612,13 +2762,16 @@ impl LibraryState {
         let identity = artist_projection_identity(artist);
         let changed = self.artist_art_presence.insert(identity.clone(), present) != Some(present);
         if changed {
-            self.artist_classification_index.dirty_artists.insert(identity);
+            self.artist_classification_index
+                .dirty_artists
+                .insert(identity);
         }
         changed
     }
 
     pub fn mark_album_classification_evidence(&mut self, album_index: usize) {
-        self.artist_classification_index.dirty_album_paths
+        self.artist_classification_index
+            .dirty_album_paths
             .insert(self.albums[album_index].snapshot.path.to_lowercase());
     }
 
@@ -3110,7 +3263,11 @@ impl LibraryState {
         album_key: &str,
         include_bypassed: bool,
     ) -> Result<usize, SelectionResult> {
-        self.select_pending_compilation_tracks_excluding(album_key, include_bypassed, &HashSet::new())
+        self.select_pending_compilation_tracks_excluding(
+            album_key,
+            include_bypassed,
+            &HashSet::new(),
+        )
     }
 
     pub fn select_pending_compilation_tracks_excluding(
@@ -3445,24 +3602,28 @@ impl LibraryState {
         refreshed.artist_filter = artist_filter;
         refreshed.album_filter = album_filter;
         refreshed.show_tracks = show_tracks;
-        let refreshed_artist = focused_artist
-            .as_deref()
-            .and_then(|artist| {
-                let refreshed_groups = refreshed.artists();
-                let refreshed_aliases = &refreshed.artist_presentation_lookups().aliases;
-                let presentation = Self::presentation_identity(refreshed_aliases, artist);
-                refreshed_groups.keys().find(|candidate| {
+        let refreshed_artist = focused_artist.as_deref().and_then(|artist| {
+            let refreshed_groups = refreshed.artists();
+            let refreshed_aliases = &refreshed.artist_presentation_lookups().aliases;
+            let presentation = Self::presentation_identity(refreshed_aliases, artist);
+            refreshed_groups
+                .keys()
+                .find(|candidate| {
                     Self::presentation_identity(refreshed_aliases, candidate) == presentation
-                }).cloned()
+                })
+                .cloned()
                 .or_else(|| {
                     let key = focused_artist_anchor.as_deref()?;
-                    let index = refreshed.albums.iter().position(|album| {
-                        album.snapshot.album_key.eq_ignore_ascii_case(key)
-                    })?;
-                    refreshed_groups.iter().find(|(_, indices)| indices.contains(&index))
+                    let index = refreshed
+                        .albums
+                        .iter()
+                        .position(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))?;
+                    refreshed_groups
+                        .iter()
+                        .find(|(_, indices)| indices.contains(&index))
                         .map(|(name, _)| name.clone())
                 })
-            });
+        });
         refreshed.focused_artist = refreshed_artist.clone();
         refreshed.focused_album_key = focused_album_key;
         refreshed.completed_fallback_return_key = completed_fallback_return_key;
@@ -3531,7 +3692,9 @@ impl LibraryState {
                     || old.opposing_override != new.opposing_override
                     || old.snapshot != new.snapshot
                 {
-                    index.dirty_album_paths.insert(new.snapshot.path.to_lowercase());
+                    index
+                        .dirty_album_paths
+                        .insert(new.snapshot.path.to_lowercase());
                 }
             }
             refreshed.artist_classification_index = index;
@@ -3805,6 +3968,9 @@ pub struct ArtistOverviewCacheEntry {
 #[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
+    pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
+    pub media_classification_dirty: bool,
+    pub media_classification_saving: bool,
     pub library: LibraryState,
     pub sources: Vec<SourceState>,
     pub scan_scope: ScanScope,
@@ -4115,10 +4281,8 @@ impl ApplicationState {
             Mode::Read => LaunchMode::Read,
             Mode::Write => LaunchMode::LiveWrite,
         };
-        let mut library = LibraryState::from_snapshot_evidence(
-            snapshot,
-            &config.scan.artist_separator_regex,
-        )?;
+        let mut library =
+            LibraryState::from_snapshot_evidence(snapshot, &config.scan.artist_separator_regex)?;
         library.configure_library_categories(&config);
         library.resolve_artist_catalog();
         let sources = candidate_source_card_names(&config)
@@ -4292,6 +4456,9 @@ impl ApplicationState {
             album_frame_theme_baseline_styles: default_album_frame_theme_styles(),
             appearance_mode: "Default".to_string(),
             enhancement_settings_dirty: false,
+            shared_media_classification: None,
+            media_classification_dirty: false,
+            media_classification_saving: false,
             media_selector_expanded: true,
             candidate_filter_expanded: false,
             media_filter_locked: false,
@@ -5813,7 +5980,9 @@ impl ApplicationState {
                         for track in &mut album.snapshot.compilation_tracks {
                             if track.path.eq_ignore_ascii_case(&track_path) {
                                 track.embedded_artwork_recorded = true;
-                                self.library.artist_classification_index.dirty_album_paths
+                                self.library
+                                    .artist_classification_index
+                                    .dirty_album_paths
                                     .insert(album.snapshot.path.to_lowercase());
                             }
                         }
@@ -6773,7 +6942,10 @@ mod tests {
         state.set_artist_filter("BEYONCÉ");
         let rows = state.rows();
         assert_eq!(rows.iter().filter(|row| row.kind == "artist").count(), 1);
-        assert_eq!(rows.iter().filter(|row| row.kind == "album-child").count(), 2);
+        assert_eq!(
+            rows.iter().filter(|row| row.kind == "album-child").count(),
+            2
+        );
     }
 
     #[test]
@@ -7037,13 +7209,14 @@ mod tests {
         config.library.music_library = r"C:\Music".into();
         config.library.various_artist_path = r"C:\Music\Various Artists".into();
         config.library.soundtracks_path = r"C:\Music\Soundtracks".into();
-        config.library.curated_compilations_path =
-            r"C:\Music\Various Artists\Billboard".into();
+        config.library.curated_compilations_path = r"C:\Music\Various Artists\Billboard".into();
         state.configure_library_categories(&config);
 
         let rows = state.fallback_album_rows();
         assert_eq!(
-            rows.iter().map(|row| row.primary.as_str()).collect::<Vec<_>>(),
+            rows.iter()
+                .map(|row| row.primary.as_str())
+                .collect::<Vec<_>>(),
             vec!["alpha album", "Zulu Album"]
         );
         assert!(rows.iter().all(|row| row.secondary == "Various Artists"));
@@ -7690,7 +7863,9 @@ mod tests {
     fn artist_sidebar_excludes_comp_fallback_albums_but_keeps_artist_albums() {
         let mut state = library();
         for key in ["b", "c", "d", "e"] {
-            state.apply_album_category_override(key, "fallback").unwrap();
+            state
+                .apply_album_category_override(key, "fallback")
+                .unwrap();
         }
         state
             .albums

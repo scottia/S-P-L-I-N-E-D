@@ -41,28 +41,18 @@
       ]
     },
     {
+      "id": "media-classification",
+      "label": "Media Classification",
+      "icon": "◉",
+      "description": "Configure status colors, presentation conditions, rankings, banners, frames, dots, sharing, and portable settings transfer.",
+      "fields": [],
+      "runtimes": ["windows", "webgui"]
+    },
+    {
       "id": "artwork",
       "label": "Artwork & Embedding",
       "icon": "▣",
-      "description": "Set rules for saved cover and Artist Art files and embedded track thumbnails.",
-      "fields": [
-        {"path": "output.file_name", "label": "Default Filename Stems", "type": "statement", "display": "cover · artist · banner", "default": "cover", "runtimes": ["windows", "webgui"], "help": "SPLINED uses cover for album artwork, artist for portraits, and banner for artist banners. These required defaults are shown as information rather than an editable filename."},
-        {"path": "output.file_formats", "label": "Supported Image Formats", "type": "statement", "display": "JPEG · PNG · WebP", "default": ["jpeg", "png", "webp"], "runtimes": ["windows", "webgui"], "help": "These are the supported artwork formats. WebP remains a high-resolution/animated candidate source; a static presentation is created only after WRITE Cover or EMBED is selected."},
-        {"path": "output.preserve_file", "label": "Preserve Existing cover.* / artist.* / banner.*", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"], "help": "On keeps existing artwork under a numbered filename. Off enables canonical overwrite across JPG, JPEG, and PNG. cover.webp is always retained as source material, so it may coexist with one static cover."},
-        {"path": "webgui_ui.animate_webp_preview", "label": "Play Animated cover.webp Preview", "type": "boolean", "default": false, "runtimes": ["webgui"], "help": "Off shows the first still frame. On plays an animated WebP in Selected Artwork. Writing preserves the WebP source in both Preserve and Overwrite modes."},
-        {"path": "output.square", "label": "Square Artwork", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"]},
-        {"path": "output.square_mode", "label": "Square Mode", "type": "enum", "default": "crop", "choices": ["crop", "off"], "runtimes": ["windows", "webgui"]},
-        {"path": "output.square_round_to", "label": "Square Round-To", "type": "integer", "default": 16, "min": 0, "max": 4096, "runtimes": ["windows", "webgui"]},
-        {"path": "output.embedded_thumbnail_size", "label": "Embedded Thumbnail Preference", "type": "integer", "default": 1200, "min": 300, "max": 4000, "suffix": "px", "runtimes": ["windows", "webgui"], "help": "The saved cover retains full resolution; this sets the square image embedded in tracks."},
-        {"path": "samples.sample_write", "label": "Write Sample Cover Images", "type": "boolean", "default": false, "runtimes": ["windows", "webgui"], "help": "Off by default. When enabled, source cover samples are retained in their supported JPEG, PNG, or WebP format."},
-        {"path": "samples.sample_dir", "label": "Sample Cover Images Directory", "type": "path", "runtimes": ["windows", "webgui"], "help": "Required when Write Sample Cover Images is enabled."}
-      ]
-    },
-    {
-      "id": "enhancement",
-      "label": "Enhancement",
-      "icon": "✦",
-      "description": "Set candidate resolution goals and the default image-adjustment profile.",
+      "description": "Set Enhancement Defaults and Resolution Range before saved artwork and embedding controls.",
       "fields": [
         {"path": "range.min", "label": "Minimum", "type": "integer", "default": 1200, "min": 1, "runtimes": ["windows", "webgui"]},
         {"path": "range.ideal", "label": "Ideal", "type": "integer", "default": 1800, "min": 1, "runtimes": ["windows", "webgui"]},
@@ -83,7 +73,17 @@
         {"path": "output.upscale_hue_degrees", "label": "Hue", "type": "integer", "default": 0, "min": -180, "max": 180, "suffix": "°", "advanced": true, "runtimes": ["windows", "webgui"]},
         {"path": "output.upscale_darkness_percent", "label": "Darkness", "type": "integer", "default": 0, "min": 0, "max": 100, "suffix": "%", "advanced": true, "runtimes": ["windows", "webgui"]},
         {"path": "output.upscale_tint_percent", "label": "Tint", "type": "integer", "default": 0, "min": -100, "max": 100, "suffix": "%", "advanced": true, "runtimes": ["windows", "webgui"]},
-        {"path": "output.upscale_tint_color", "label": "Tint Color", "type": "color", "default": "#FFB36B", "advanced": true, "runtimes": ["windows", "webgui"]}
+        {"path": "output.upscale_tint_color", "label": "Tint Color", "type": "color", "default": "#FFB36B", "advanced": true, "runtimes": ["windows", "webgui"]},
+        {"path": "output.file_name", "label": "Default Filename Stems", "type": "statement", "display": "cover · artist · banner", "default": "cover", "runtimes": ["windows", "webgui"], "help": "SPLINED uses cover for album artwork, artist for portraits, and banner for artist banners. These required defaults are shown as information rather than an editable filename."},
+        {"path": "output.file_formats", "label": "Supported Image Formats", "type": "statement", "display": "JPEG · PNG · WebP", "default": ["jpeg", "png", "webp"], "runtimes": ["windows", "webgui"], "help": "These are the supported artwork formats. WebP remains a high-resolution/animated candidate source; a static presentation is created only after WRITE Cover or EMBED is selected."},
+        {"path": "output.preserve_file", "label": "Preserve Existing cover.* / artist.* / banner.*", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"], "help": "On keeps existing artwork under a numbered filename. Off enables canonical overwrite across JPG, JPEG, and PNG. cover.webp is always retained as source material, so it may coexist with one static cover."},
+        {"path": "webgui_ui.animate_webp_preview", "label": "Play Animated cover.webp Preview", "type": "boolean", "default": false, "runtimes": ["webgui"], "help": "Off shows the first still frame. On plays an animated WebP in Selected Artwork. Writing preserves the WebP source in both Preserve and Overwrite modes."},
+        {"path": "output.square", "label": "Square Artwork", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"]},
+        {"path": "output.square_mode", "label": "Square Mode", "type": "enum", "default": "crop", "choices": ["crop", "off"], "runtimes": ["windows", "webgui"]},
+        {"path": "output.square_round_to", "label": "Square Round-To", "type": "integer", "default": 16, "min": 0, "max": 4096, "runtimes": ["windows", "webgui"]},
+        {"path": "output.embedded_thumbnail_size", "label": "Embedded Thumbnail Preference", "type": "integer", "default": 1200, "min": 300, "max": 4000, "suffix": "px", "runtimes": ["windows", "webgui"], "help": "The saved cover retains full resolution; this sets the square image embedded in tracks."},
+        {"path": "samples.sample_write", "label": "Write Sample Cover Images", "type": "boolean", "default": false, "runtimes": ["windows", "webgui"], "help": "Off by default. When enabled, source cover samples are retained in their supported JPEG, PNG, or WebP format."},
+        {"path": "samples.sample_dir", "label": "Sample Cover Images Directory", "type": "path", "runtimes": ["windows", "webgui"], "help": "Required when Write Sample Cover Images is enabled."}
       ]
     },
     {

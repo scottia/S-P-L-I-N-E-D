@@ -50,6 +50,7 @@ async function sessionStatus() {
   state.compReportPolicy = status.comp_report_policy || null;
   applyMediaStatePolicyPalette();
   applyDatabaseMonitor(status.database_monitor);
+  scheduleSharedClassificationPoll();
   state.compRepairEnabled = !!status.comp_repair; return status;
 }
 function applyDatabaseMonitor(monitor = null) {
@@ -70,12 +71,51 @@ function applyDatabaseMonitor(monitor = null) {
 async function refreshDatabaseMonitor() {
   if (!["available", "broken"].includes(state.databaseMonitor?.health)) return;
   const status = await api("/api/status?refresh_database_monitor=1");
-  state.server = {...(state.server || {}), ...status};
+  applyPolledStatus(status);
   applyDatabaseMonitor(status.database_monitor);
 }
 let databaseMonitorTimer = null;
 let databaseMonitorPollMilliseconds = 0;
 let databaseMonitorClickBound = false;
+let sharedClassificationTimer = null;
+let sharedClassificationPolling = false;
+function scheduleSharedClassificationPoll() {
+  const enabled = state.server?.authenticated && state.server?.media_classification?.sharing_enabled;
+  if (!enabled && sharedClassificationTimer !== null) {
+    window.clearInterval(sharedClassificationTimer);
+    sharedClassificationTimer = null;
+  }
+  if (!enabled || sharedClassificationTimer !== null) return;
+  sharedClassificationTimer = window.setInterval(async () => {
+    if (sharedClassificationPolling) return;
+    sharedClassificationPolling = true;
+    try {
+      const status = await api("/api/settings/media-classification");
+      if (state.server?.media_classification?.sharing_enabled) applyPolledStatus(status);
+    } catch (_error) {
+      // Keep rendering the last validated preferences while the server is unavailable.
+    } finally {
+      sharedClassificationPolling = false;
+    }
+  }, 5000);
+}
+function applyPolledStatus(status) {
+  const revision = state.server?.media_classification_revision;
+  if (revision != null && status.media_classification_revision != null
+      && status.media_classification_revision < revision) {
+    const {media_classification, media_classification_revision, ...other} = status;
+    state.server = {...state.server, ...other};
+    return;
+  }
+  state.server = {...(state.server || {}), ...status};
+  scheduleSharedClassificationPoll();
+  if (status.media_classification_revision != null && revision !== status.media_classification_revision) {
+    renderAll();
+    $("dialogBody")?.querySelector(".settings-workspace")?.dispatchEvent(
+      new CustomEvent("shared-classification-changed", {detail: status})
+    );
+  }
+}
 function scheduleDatabaseMonitorPoll() {
   const pollMilliseconds = Number(state.databaseMonitor?.poll_seconds) * 1000;
   if (!Number.isFinite(pollMilliseconds) || pollMilliseconds <= 0) return;
@@ -89,7 +129,7 @@ function scheduleDatabaseMonitorPoll() {
   databaseMonitorTimer = window.setInterval(async () => {
     try {
       const status = await api("/api/status");
-      state.server = {...(state.server || {}), ...status};
+      applyPolledStatus(status);
       applyDatabaseMonitor(status.database_monitor);
     } catch (_error) {
       applyDatabaseMonitor({backend: "postgres", health: "broken", text: "Postgres", description: "Connection broken", color: "#ff5268"});
@@ -1835,14 +1875,37 @@ function enhancementPreviewFilter(values) {
   const saturation = Math.max(0, 1 + (picture + Math.abs(color) * .08 + Math.abs(tint) * .05) / 60);
   return `brightness(${bright}) contrast(${contrastValue}) saturate(${saturation}) hue-rotate(${hue + color * .25}deg)`;
 }
-function renderGraphicalEnhancement(host, draft, rerender) {
+function normalizeMediaClassification(value, mediaContract) {
+  const baseline = structuredClone(mediaContract?.defaults || {}), source = value && typeof value === "object" ? value : {};
+  const result = {...baseline, ...source};
+  for (const key of ["disabled", "enabled", "ranks", "colors", "webp", "banners"])
+    result[key] = {...(baseline[key] || {}), ...(source[key] || {})};
+  return result;
+}
+function moveClassificationRank(classification, group, key, target) {
+  const keys = group.rows.filter(row => row.kind === "classification").map(row => row.key)
+    .sort((left, right) => Number(classification.ranks[left]) - Number(classification.ranks[right]));
+  const current = keys.indexOf(key); if (current < 0) return;
+  keys.splice(current, 1); keys.splice(Math.max(0, Math.min(keys.length, target)), 0, key);
+  keys.forEach((item, index) => classification.ranks[item] = index + 1);
+}
+function renderGraphicalEnhancement(host, draft, rerender, mediaContract, selectedSwatch = "") {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
   setSettingValue(draft, "webgui_ui.enhancement", graphical);
   const baseline = GRAPHICAL_ENHANCEMENT_DEFAULTS;
+  const classification = normalizeMediaClassification(settingValue(draft, "media_classification", {}), mediaContract);
+  if (mediaContract) {
+    setSettingValue(draft, "media_classification", classification);
+    const legacyBanners = graphical.banner_styles;
+    for (const [key, banner] of Object.entries(classification.banners)) {
+      const legacy = legacyBanners[key === "featured_on" ? "featuring" : key];
+      if (legacy && !settingValue(draft, `media_classification.banners.${key}`, null)) Object.assign(banner, legacy);
+    }
+    graphical.banner_styles = classification.banners;
+    graphical.banner_sync_frame_letters = classification.banner_sync_frame_letters;
+    graphical.banner_random_harmony = classification.banner_random_harmony;
+  }
   const panel = node("section", "graphical-enhancement");
-  const heading = node("div", "graphical-heading");
-  heading.append(node("div", "", "Theme Enhancements"), node("small", "", "Choose a swatch, then click or drag on the OLED Chroma Wheel. Save Enhancement keeps the palette and processing defaults."));
-  panel.append(heading);
   const layout = node("div", "graphical-layout"), wheelColumn = node("div", "graphical-wheel-column"), paletteColumn = node("div", "graphical-palette-column"), previewColumn = node("div", "graphical-preview-column");
   const wheel = node("div", "theme-wheel"); wheel.tabIndex = 0; wheel.setAttribute("role", "slider"); wheel.setAttribute("aria-label", "OLED Chroma Wheel");
   const marker = node("span", "theme-wheel-marker"); wheel.append(marker);
@@ -1851,7 +1914,11 @@ function renderGraphicalEnhancement(host, draft, rerender) {
   const brightnessLabel = node("label", "graphical-range-label"), brightnessRange = node("input"); brightnessRange.type = "range"; brightnessRange.min = "30"; brightnessRange.max = "170"; brightnessRange.value = String(graphical.wheel_brightness_percent); brightnessLabel.append(node("span", "", `Brightness · ${brightnessRange.value}%`), brightnessRange);
   wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`);
   wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100)));
-  wheelColumn.append(node("h4", "", "OLED Chroma Wheel"), wheel, selectedLine, hueLabel, brightnessLabel);
+  const wheelSurface = node("div", "classification-wheel-surface");
+  wheelSurface.append(node("h4", "", "OLED Chroma Wheel"), wheel);
+  const wheelControls = node("div", "classification-wheel-controls");
+  wheelControls.append(selectedLine, hueLabel, brightnessLabel);
+  wheelColumn.append(wheelSurface, wheelControls);
 
   let selected = null, previewBannerKey = "compiled", previewFrameKey = "complete";
   const previewCard = node("div", "album-card windows-card graphical-album-card");
@@ -1860,6 +1927,9 @@ function renderGraphicalEnhancement(host, draft, rerender) {
   previewBody.append(previewPicture, node("strong", "", "Album Card"), node("span", "album-card-foot", "2026   ☆☆☆☆☆")); previewCard.append(previewBanner, previewBody);
   previewColumn.append(node("h4", "", "Album card preview"), previewCard, node("small", "", "Live banner and frame preview"));
 
+  function paintSwatch(control, value) {
+    control.style.setProperty("--swatch", value);
+  }
   function updatePreview() {
     const style = graphical.banner_styles[previewBannerKey], frame = graphical.frame_styles[previewFrameKey];
     previewBanner.textContent = style.name; previewBanner.style.setProperty("--banner-bg", style.background); previewBanner.style.setProperty("--banner-ink", style.letters); previewBanner.style.borderColor = style.frame;
@@ -1871,31 +1941,43 @@ function renderGraphicalEnhancement(host, draft, rerender) {
     selected.object[selected.key] = value.toUpperCase();
     if (selected.bannerKey && graphical.banner_sync_frame_letters && ["frame", "letters"].includes(selected.key)) {
       selected.object.frame = selected.object.letters = selected.object[selected.key];
-      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"][data-color-key="frame"], [data-banner-key="${selected.bannerKey}"][data-color-key="letters"]`).forEach(input => { input.value = selected.object[input.dataset.colorKey]; });
+      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"][data-color-key="frame"], [data-banner-key="${selected.bannerKey}"][data-color-key="letters"]`).forEach(input => paintSwatch(input, selected.object[input.dataset.colorKey]));
     }
+    paintSwatch(selected.input, selected.object[selected.key]);
     updatePreview();
   }
   function chooseColor(object, key, label, input, bannerKey = "", frameKey = "") {
     selected = {object, key, label, input, bannerKey, frameKey};
     if (bannerKey) previewBannerKey = bannerKey;
     if (frameKey) previewFrameKey = frameKey;
-    panel.querySelectorAll("input[type=color]").forEach(control => control.classList.toggle("active", control === input));
+    panel.querySelectorAll(".graphical-color-input").forEach(control => {
+      control.classList.toggle("active", control === input);
+      control.setAttribute("aria-pressed", String(control === input));
+    });
     updatePreview();
   }
-  function colorControl(object, key, label, bannerKey = "", frameKey = "") {
-    const input = node("input", "graphical-color-input"); input.type = "color"; input.value = object[key]; input.dataset.bannerKey = bannerKey; input.dataset.colorKey = key;
-    input.addEventListener("focus", () => chooseColor(object, key, label, input, bannerKey, frameKey));
+  function colorControl(object, key, label, bannerKey = "", frameKey = "", swatchKey = "") {
+    const input = node("button", "graphical-color-input");
+    input.type = "button"; input.dataset.bannerKey = bannerKey; input.dataset.colorKey = key;
+    input.dataset.swatchKey = swatchKey || `${bannerKey || frameKey}.${key}`;
+    input.title = label; input.setAttribute("aria-label", label);
+    paintSwatch(input, object[key]);
     input.addEventListener("click", () => chooseColor(object, key, label, input, bannerKey, frameKey));
-    input.addEventListener("input", () => { chooseColor(object, key, label, input, bannerKey, frameKey); setColor(input.value); });
     return input;
+  }
+  function classificationColorControl(colors, index, definition) {
+    const bridge = {};
+    Object.defineProperty(bridge, "color", {get: () => colors[index], set: value => colors[index] = value});
+    return colorControl(bridge, "color", `${definition.label} color ${index + 1}`, "", "", `${definition.key}.${index}`);
   }
   const controls = node("div", "graphical-controls");
   for (const [text, key] of [["Synchronize Banner Frame & Lettering", "banner_sync_frame_letters"], ["Random Harmony · Selected Banner", "banner_random_harmony"]]) {
-    const label = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!graphical[key]; input.addEventListener("change", () => graphical[key] = input.checked); label.append(input, node("span", "", text)); controls.append(label);
+    const label = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!graphical[key]; input.addEventListener("change", () => { graphical[key] = input.checked; if (mediaContract) classification[key] = input.checked; }); label.append(input, node("span", "", text)); controls.append(label);
   }
-  paletteColumn.append(node("h4", "", "Banners · Rename And Edit Each Color"), controls);
+  paletteColumn.append(node("h4", "", "Album Card Banner Customization"), controls);
   const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); paletteColumn.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
+    if (key === "override" && mediaContract && !classification.sharing_enabled) continue;
     const row = node("div", "palette-row"), name = node("input"); name.type = "text"; name.value = style.name;
     name.addEventListener("input", () => {
       const adjusted = normalizeBannerName(name.value);
@@ -1904,27 +1986,104 @@ function renderGraphicalEnhancement(host, draft, rerender) {
       if (previewBannerKey === key) updatePreview();
     });
     const background = colorControl(style, "background", `${style.name} background`, key), frame = colorControl(style, "frame", `${style.name} frame`, key), letters = colorControl(style, "letters", `${style.name} letters`, key);
-    const reset = node("button", "palette-reset", "○ Reset"); reset.type = "button"; reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.banner_styles[key])); name.value = style.name; background.value = style.background; frame.value = style.frame; letters.value = style.letters; updatePreview(); });
+    const bannerBaseline = mediaContract?.defaults?.banners?.[key] || baseline.banner_styles[key === "featured_on" ? "featuring" : key];
+    const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+      for (const control of [background, frame, letters]) {
+        const key = control.dataset.colorKey;
+        style[key] = bannerBaseline[key];
+        paintSwatch(control, style[key]);
+      }
+      updatePreview();
+    });
     row.append(name, background, frame, letters, reset); paletteColumn.append(row);
   }
-  paletteColumn.append(node("h4", "frame-heading", "Album Card Frames"));
-  for (const [key, style] of Object.entries(graphical.frame_styles)) {
-    const row = node("div", "frame-style-row"), color = colorControl(style, "color", style.name, "", key), reset = node("button", "palette-reset", "○ Reset"); reset.type = "button";
-    reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.frame_styles[key])); color.value = style.color; updatePreview(); });
-    row.append(node("span", "", style.name), color, reset); paletteColumn.append(row);
+  if (mediaContract) {
+    const sharing = node("label", "graphical-toggle media-sharing-toggle"), sharingInput = node("input"); sharingInput.type = "checkbox"; sharingInput.checked = !!classification.sharing_enabled;
+    sharingInput.addEventListener("change", () => { classification.sharing_enabled = sharingInput.checked; rerender(); });
+    sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
+    wheelControls.prepend(sharing);
+    for (const group of mediaContract.groups.filter(item => item.id !== "banner")) {
+      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Artist Album File-List Colored Ranking Classification"));
+      const section = node("section", "classification-group"), groupHeading = node("div", "classification-group-heading");
+      section.classList.toggle("classification-paired", ["album_frame", "album_dot"].includes(group.id));
+      const groupDisabled = () => !!classification.disabled[group.disable_key];
+      groupHeading.append(node("h4", "", group.label));
+      section.classList.toggle("classification-disabled", groupDisabled());
+      section.append(groupHeading);
+      const columnHeader = node("div", "classification-row classification-column-header");
+      for (const label of ["Enable", group.definition_label, group.rankable ? "Rank" : "Fixed", "Color", "Baseline"]) columnHeader.append(node("span", "", label));
+      section.append(columnHeader);
+      const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
+      const rankable = visible.filter(row => row.kind !== "override").sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255));
+      const ordered = group.rankable ? visible.map(row => row.kind === "override" ? row : rankable.shift()) : visible;
+      ordered.forEach(definition => {
+        const row = node("div", "classification-row"); row.draggable = group.rankable && definition.kind !== "override"; row.dataset.ruleKey = definition.key;
+        if (row.draggable) {
+          const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank, click to move down, or Shift+click to move up";
+          const insertionIndex = classification.ranks[definition.key] - 1;
+          drag.addEventListener("click", event => { moveClassificationRank(classification, group, definition.key, insertionIndex + (event.shiftKey ? -1 : 1)); rerender(); });
+          row.addEventListener("dragstart", event => event.dataTransfer.setData("text/plain", definition.key));
+          row.addEventListener("dragover", event => event.preventDefault());
+          row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), insertionIndex); rerender(); });
+          row.append(drag);
+        } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(group.rows.indexOf(definition) + 1) : "n/a"));
+        const label = node("div", "classification-label", definition.label);
+        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, label);
+        const colors = classification.colors[definition.key] || [];
+        const swatches = node("div", "classification-colors");
+        const colorControls = colors.map((_, colorIndex) => {
+          const control = classificationColorControl(colors, colorIndex, definition);
+          control.disabled = groupDisabled(); swatches.append(control);
+          return control;
+        });
+        if (definition.blinking) swatches.append(node("small", "classification-blink", "Blinking"));
+        row.append(swatches);
+        if (definition.webp_key) {
+          const webp = node("label", "classification-webp"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.webp[definition.webp_key]; input.addEventListener("change", () => classification.webp[definition.webp_key] = input.checked); webp.append(input, node("span", "", "WebP")); label.append(webp);
+        }
+        const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+          for (const [index, color] of mediaContract.defaults.colors[definition.key].entries()) {
+            colors[index] = color;
+            paintSwatch(colorControls[index], color);
+          }
+          updatePreview();
+        }); row.append(reset);
+        section.append(row);
+      });
+      if (group.disable_key) {
+        const row = node("div", "classification-row classification-disable-row");
+        const disable = node("input", "classification-enable");
+        disable.type = "checkbox"; disable.checked = groupDisabled();
+        disable.setAttribute("aria-label", group.disable_label);
+        disable.addEventListener("change", () => { classification.disabled[group.disable_key] = disable.checked; rerender(); });
+        row.append(disable, node("span", "classification-label", group.disable_label), node("span", "classification-fixed", "n/a"), node("span", "classification-colors classification-neutral"));
+        section.append(row);
+      }
+      paletteColumn.append(section);
+    }
+  } else {
+    paletteColumn.append(node("h4", "frame-heading", "Album Card Frames"));
+    for (const [key, style] of Object.entries(graphical.frame_styles)) {
+      const row = node("div", "frame-style-row"), color = colorControl(style, "color", style.name, "", key), reset = node("button", "palette-reset", "○ Reset"); reset.type = "button";
+      reset.addEventListener("click", () => { Object.assign(style, cloneGraphicalEnhancement(baseline.frame_styles[key])); paintSwatch(color, style.color); updatePreview(); });
+      row.append(node("span", "", style.name), color, reset); paletteColumn.append(row);
+    }
   }
-  layout.append(wheelColumn, paletteColumn, previewColumn); panel.append(layout);
-  chooseColor(graphical.banner_styles.compiled, "background", "COMPILED background", paletteColumn.querySelector('input[data-banner-key="compiled"][data-color-key="background"]'), "compiled");
+  const top = node("div", "classification-top");
+  top.append(wheelColumn, previewColumn);
+  layout.append(top, paletteColumn); panel.append(layout);
+  const swatches = [...paletteColumn.querySelectorAll(".graphical-color-input")];
+  (swatches.find(swatch => swatch.dataset.swatchKey === selectedSwatch && !swatch.disabled) || swatches[0])?.click();
   function wheelColor(event) {
     if (!selected) return;
     const box = wheel.getBoundingClientRect(), x = (event.clientX - box.left) / box.width * 2 - 1, y = (event.clientY - box.top) / box.height * 2 - 1;
     const saturation = Math.min(1, Math.hypot(x, y)), hue = (Math.atan2(y, x) * 180 / Math.PI + 360 + Number(graphical.wheel_hue_shift_degrees)) % 360;
     const light = Math.min(1, .3 + Number(graphical.wheel_brightness_percent) / 170 * .7), value = hsvToHex(hue, saturation, light);
-    setColor(value); selected.input.value = value;
+    setColor(value);
     marker.style.left = `${(x + 1) * 50}%`; marker.style.top = `${(y + 1) * 50}%`;
     if (selected.bannerKey && selected.key === "background" && graphical.banner_random_harmony) {
       selected.object.frame = hsvToHex(hue + 145, .62, .86); selected.object.letters = hsvToHex(hue + 42, .72, 1);
-      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"]`).forEach(input => input.value = selected.object[input.dataset.colorKey]);
+      panel.querySelectorAll(`[data-banner-key="${selected.bannerKey}"]`).forEach(input => paintSwatch(input, selected.object[input.dataset.colorKey]));
       updatePreview();
     }
   }
@@ -1935,6 +2094,7 @@ function renderGraphicalEnhancement(host, draft, rerender) {
   hueRange.addEventListener("input", () => { graphical.wheel_hue_shift_degrees = Number(hueRange.value); hueLabel.firstChild.textContent = `Hue Range · ${hueRange.value}°`; wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`); });
   brightnessRange.addEventListener("input", () => { graphical.wheel_brightness_percent = Number(brightnessRange.value); brightnessLabel.firstChild.textContent = `Brightness · ${brightnessRange.value}%`; wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100))); });
 
+  if (mediaContract) { host.append(panel); return; }
   const defaultsPanel = node("section", "enhancement-defaults-panel"); defaultsPanel.append(node("h4", "", "Enhancement Defaults"));
   const presetRows = node("div", "preset-rows");
   graphical.adjustment_presets.forEach((preset, index) => {
@@ -1954,6 +2114,24 @@ function renderGraphicalEnhancement(host, draft, rerender) {
     top.append(node("span", "", label), value); row.append(top, input); input.addEventListener("input", update); update(); sliders.append(row);
   });
   defaultsPanel.append(sliders); panel.append(defaultsPanel); host.append(panel);
+}
+function renderArtworkEnhancementPresets(host, draft, rerender) {
+  const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
+  setSettingValue(draft, "webgui_ui.enhancement", graphical);
+  const panel = node("section", "enhancement-defaults-panel");
+  panel.append(node("h4", "", "Enhancement Defaults"), node("p", "settings-subcopy", "Preset names and values remain portable with Config v5 Settings. Processing sliders below update the default enhancement profile."));
+  const presetRows = node("div", "preset-rows");
+  graphical.adjustment_presets.forEach((preset, index) => {
+    const row = node("div", "preset-row"), slot = node("span", "", index ? `Custom ${"ABCD"[index - 1]}` : "Default"), name = node("input");
+    name.value = preset.name; name.maxLength = 32; name.addEventListener("input", () => preset.name = name.value);
+    const summary = node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet");
+    const save = node("button", "operation-button", "Save Current"); save.type = "button";
+    save.addEventListener("click", () => { preset.values = enhancementValues(draft); preset.tint_color = settingValue(draft, "output.upscale_tint_color", "#FFB36B"); preset.saved = true; rerender(); });
+    const apply = node("button", "operation-button", "Apply"); apply.type = "button"; apply.disabled = !preset.saved;
+    apply.addEventListener("click", () => { applyEnhancementValues(draft, preset.values); setSettingValue(draft, "output.upscale_tint_color", preset.tint_color || "#FFB36B"); rerender(); });
+    row.append(slot, name, summary, save, apply); presetRows.append(row);
+  });
+  panel.append(presetRows); host.append(panel);
 }
 function settingsHelp(host, summary, detail) {
   const help = node("details", "settings-help"), heading = node("summary", "", "ⓘ  " + summary);
@@ -2255,19 +2433,35 @@ function renderCatalogMaintenance(host, advanced = false) {
 }
 function renderBackupSettings(host, saved, contract, onRestored, advanced = false) {
   const layout = node("div", "backup-layout"), backup = node("section", "backup-column"), restore = node("section", "backup-column");
-  backup.append(node("h4", "", "↑ Backup"), node("p", "settings-subcopy", "WebGUI exports its safe Config v5 settings, interface palette, and editable shared policy JSON. Provider secrets and PostgreSQL data are deliberately excluded."));
-  const contents = node("div", "archive-contents"); for (const label of ["Config V5 Settings", "Interface Settings", "Media State Classification Policy", "COMP Report Policy", "Shared UI Contract"]) contents.append(node("span", "", "●  " + label)); backup.append(contents);
-  const safe = node("button", "operation-button full-action", "Back Up Safe Settings JSON"); safe.type = "button"; safe.addEventListener("click", () => downloadJsonFile("splined-settings-safe.json", {config: saved.config, media_state_policy: state.mediaStatePolicy || contract.media_state_policy, comp_report_policy: state.compReportPolicy || contract.comp_report_policy}));
+  backup.append(node("h4", "", "↑ Export Settings"), node("p", "settings-subcopy", "Export compatible Config v5 preferences, including Media Classification, themes, artwork, embedding, enhancements, sources, and portable interface preferences. Credentials, authentication, PostgreSQL data, and client-specific paths are excluded."));
+  const contents = node("div", "archive-contents"); for (const label of ["Portable Config V5", "Media Classification & Banners", "Themes & Enhancements", "Artwork & Embedding", "Source Preferences"]) contents.append(node("span", "", "●  " + label)); backup.append(contents);
+  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "SPLINED-Settings-v3.0.39.SPL";
   const shared = node("button", "operation-button full-action", "Download Shared Settings Contract"); shared.type = "button"; shared.addEventListener("click", () => downloadJsonFile("splined-settings-ui.json", contract));
   const backupActions = node("div", "backup-actions"); backupActions.append(safe, shared); backup.append(backupActions);
   settingsHelp(backup, "Will this preserve sliders, panes, and banner colors?", "Banner colors, frame colors, enhancement presets, and other WebGUI settings are included. Browser pane sizes remain device-local. Provider credentials remain in the credential volume and are not downloaded.");
   backup.append(node("p", "settings-warning", "Back up PostgreSQL separately with a consistent pg_dump and retain the config, credentials, cache/staged-artwork, and Artist Art volumes."));
 
-  restore.append(node("h4", "", "↓ Restore"), node("p", "settings-subcopy", "Restore a safe settings JSON exported by this WebGUI. This does not replace PostgreSQL or provider credentials."));
-  const restoreActions = node("div", "backup-actions"), file = node("input"); file.type = "file"; file.accept = ".json,application/json"; file.className = "restore-file"; restoreActions.append(file);
-  const button = node("button", "operation-button full-action", "Restore Selected Settings File"); button.type = "button"; button.addEventListener("click", () => runAction(async () => {
-    if (!file.files?.length) throw new Error("Choose a safe settings JSON file first");
-    const value = JSON.parse(await file.files[0].text());
+  restore.append(node("h4", "", "↓ Import Settings"), node("p", "settings-subcopy", "Import a compatible Windows or WebGUI .SPL file. Portable Config v5 and interface preferences are applied while this client's local connection, path, authentication, and secret settings remain unchanged."));
+  const restoreActions = node("div", "backup-actions"), file = node("input"); file.type = "file"; file.accept = ".spl,.SPL,text/plain"; file.className = "restore-file"; restoreActions.append(file);
+  const button = node("button", "operation-button full-action", "IMPORT SETTINGS (.SPL)"); button.type = "button"; button.addEventListener("click", () => runAction(async () => {
+    if (!file.files?.length) throw new Error("Choose a compatible .SPL settings file first");
+    const response = await fetch("/api/settings/import", {method: "POST", headers: {"Content-Type": "text/plain; charset=utf-8", "X-SPLINED-CSRF": state.csrf}, body: await file.files[0].text()});
+    const restored = await response.json(); if (!response.ok) throw new Error(restored.error || "Unable to import settings");
+    applyGraphicalEnhancement(restored.config.webgui_ui?.enhancement);
+    setStatus("Portable Config v5 settings imported");
+    await onRestored(restored);
+  })); restoreActions.append(button); restore.append(restoreActions);
+  settingsHelp(restore, "What stays local?", "Database URLs, credentials, administrator authentication, music/cache/log folders, and other client-specific settings are never carried by this portable .SPL format. Existing recovery archives remain separate.");
+  backup.append(node("hr"), node("h4", "", "Existing WebGUI Recovery"), node("p", "settings-subcopy", "The established safe JSON backup remains available separately and retains editable functional policy snapshots."));
+  const recoveryExport = node("button", "operation-button full-action", "Back Up Safe Settings JSON"); recoveryExport.type = "button";
+  recoveryExport.addEventListener("click", () => downloadJsonFile("splined-settings-safe.json", {config: saved.config, media_state_policy: state.mediaStatePolicy || contract.media_state_policy, comp_report_policy: state.compReportPolicy || contract.comp_report_policy}));
+  backup.append(recoveryExport);
+  restore.append(node("hr"), node("h4", "", "Restore Existing Safe JSON"), node("p", "settings-subcopy", "This recovery path remains separate from cross-client portable Settings."));
+  const recoveryFile = node("input"); recoveryFile.type = "file"; recoveryFile.accept = ".json,application/json"; recoveryFile.className = "restore-file";
+  const recoveryRestore = node("button", "operation-button full-action", "Restore Selected Safe JSON"); recoveryRestore.type = "button";
+  recoveryRestore.addEventListener("click", () => runAction(async () => {
+    if (!recoveryFile.files?.length) throw new Error("Choose a safe settings JSON file first");
+    const value = JSON.parse(await recoveryFile.files[0].text());
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("The selected file is not a SPLINED settings object");
     const config = value.config && typeof value.config === "object" && !Array.isArray(value.config) ? value.config : value;
     const restored = await post("/api/settings", {config});
@@ -2275,14 +2469,12 @@ function renderBackupSettings(host, saved, contract, onRestored, advanced = fals
       state.mediaStatePolicy = await post("/api/settings/media-state-policy", {policy: value.media_state_policy});
       applyMediaStatePolicyPalette();
     }
-    if (value.comp_report_policy) {
-      state.compReportPolicy = await post("/api/settings/comp-report-policy", {policy: value.comp_report_policy});
-    }
+    if (value.comp_report_policy) state.compReportPolicy = await post("/api/settings/comp-report-policy", {policy: value.comp_report_policy});
     applyGraphicalEnhancement(restored.config.webgui_ui?.enhancement);
-    setStatus(value.media_state_policy || value.comp_report_policy ? "Safe WebGUI settings and shared policies restored" : "Safe WebGUI settings restored");
+    setStatus("Safe WebGUI recovery settings restored");
     await onRestored(restored);
-  })); restoreActions.append(button); restore.append(restoreActions);
-  settingsHelp(restore, "Can I restore a Windows .spl file here?", "No. Windows .spl archives can contain Windows-only SQLite and interface state. Use the WebGUI safe JSON here, and restore PostgreSQL with PostgreSQL tools.");
+  }));
+  restore.append(recoveryFile, recoveryRestore);
   renderCatalogMaintenance(restore, advanced);
   layout.append(backup, restore); host.append(layout);
 }
@@ -2358,6 +2550,20 @@ async function openSettings() {
   workspace.append(nav, content); body.append(workspace);
   let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [];
   const available = contract.sections.filter(section => (!section.runtimes || section.runtimes.includes("webgui")) && section.id !== "catalog");
+  workspace.addEventListener("shared-classification-changed", event => {
+    const status = event.detail;
+    if (!saved.config.media_classification?.sharing_enabled) return;
+    if (active === "media-classification" && JSON.stringify(draft.media_classification) !== JSON.stringify(saved.config.media_classification)) return;
+    saved.media_classification_revision = status.media_classification_revision;
+    saved.config.media_classification = status.media_classification;
+    if (active === "media-classification") {
+      const palette = content.querySelector(".graphical-palette-column");
+      const scrollTop = palette.scrollTop;
+      const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+      renderSection(active, false, selected);
+      content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
+    }
+  });
 
   function renderNav() {
     clear(nav); nav.append(node("div", "settings-nav-title", "SETTINGS SECTIONS"));
@@ -2375,7 +2581,16 @@ async function openSettings() {
     }
   }
   function addSpecialSection(section, fields) {
-    if (section.id === "enhancement") renderGraphicalEnhancement(fields, draft, () => renderSection(active, true));
+    if (section.id === "media-classification") {
+      renderGraphicalEnhancement(fields, draft, () => {
+        const palette = fields.querySelector(".graphical-palette-column");
+        const scrollTop = palette.scrollTop;
+        const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+        renderSection(active, true, selected);
+        content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
+      }, contract.media_classification, fields.dataset.selectedSwatch);
+    }
+    if (section.id === "artwork") renderArtworkEnhancementPresets(fields, draft, () => renderSection(active, true));
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
       renderBackupSettings(fields, saved, contract, async restored => { saved = restored; await sessionStatus(); renderAll(); renderSection("backup"); }, advanced);
@@ -2393,7 +2608,11 @@ async function openSettings() {
         setSettingValue(draft, "scan.artist_separator_profile", separator === DEFAULT_ARTIST_SEPARATOR_REGEX ? "Navidrome default" : (importedProfile && importedProfile !== "Navidrome default" ? importedProfile : "Custom Regex"));
       }
     }
-    saved = await post("/api/settings", {config: draft}); await sessionStatus();
+    saved = await post("/api/settings", {
+      config: draft,
+      save_media_classification: section.id === "media-classification",
+      media_classification_revision: saved.media_classification_revision,
+    }); await sessionStatus();
     applyGraphicalEnhancement(saved.config.webgui_ui?.enhancement);
     state.artworkRange = {...state.artworkRange, ...(saved.config.range || {})};
     state.sourceOrder = [...(saved.config.sources?.cover_sources || [])];
@@ -2406,7 +2625,7 @@ async function openSettings() {
       await requestLibraryChangeProbe();
     }
   }
-  function renderSection(id, preserveDraft = false) {
+  function renderSection(id, preserveDraft = false, selectedSwatch = "") {
     active = id; bindings = [];
     if (!preserveDraft) draft = structuredClone(saved.config);
     draft.library ||= {};
@@ -2422,15 +2641,16 @@ async function openSettings() {
       save.addEventListener("click", () => runAction(() => saveCurrentSection(section))); header.append(save);
     }
     content.append(header); const fields = node("div", `settings-fields settings-fields-${section.id}`); content.append(fields);
-    if (["enhancement", "sources"].includes(section.id)) addSpecialSection(section, fields);
+    if (selectedSwatch) fields.dataset.selectedSwatch = selectedSwatch;
+    addSpecialSection(section, fields);
     if (section.id === "library") settingsHelp(fields, "Which folders does SPLINED use?", "Music Library is the default scan root. Scan Mode may select a narrower server-visible folder. Persistent Cache, V/A / OST Artist Images, and Provider Credential directories must use persistent server-visible storage.");
     if (section.id === "artwork") settingsHelp(fields, "What is saved, and what is embedded?", "WRITE saves cover.*, artist.*, or banner.* files. EMBED Batch also stages a preference-sized square thumbnail for supported tracks; it does not shrink the saved full-resolution cover.");
     if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
-        : section.id === "artwork" ? (path.startsWith("output.") ? "Output Files" : path === "scan.shared_artist_art_dir" ? "V/A / OST Artist Images Directory" : "Sample Images")
-        : section.id === "enhancement" ? "Resolution Range" : "";
+        : section.id === "artwork" ? (path.startsWith("range.") ? "Resolution Range" : path.startsWith("output.upscale_") || path === "output.evaluate_final_image" ? "Enhancement Defaults" : path.startsWith("output.") ? "Artwork & Embedding" : path === "scan.shared_artist_art_dir" ? "V/A / OST Artist Images Directory" : "Sample Images")
+        : "";
       if (section.id === "connections") {
         void renderConnectionSettings(fields, credentialProvider);
         if (advanced) { void renderMediaStatePolicyEditor(fields); void renderCompReportPolicyEditor(fields); }
@@ -2498,7 +2718,6 @@ async function openSettings() {
       fields.append(update);
       settingsHelp(fields, "What does source policy change?", "Update keeps the selected provider policy in the unsaved Settings draft so you can edit another provider. Save Artwork Sources validates and persists the complete source order and all provider policies. Album-only providers cannot be enabled for Artist Art search. Optional dimensions remain unset until you type a value or use the number arrows; a blank field does not impose a limit.");
     }
-    if (!["enhancement", "sources", "runtime"].includes(section.id)) addSpecialSection(section, fields);
   }
   renderSection(active);
 }

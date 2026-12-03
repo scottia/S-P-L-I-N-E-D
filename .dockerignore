@@ -8,6 +8,7 @@
 !schema/
 !schema/media.sql
 !schema/settings-ui.json
+!schema/media-classification-settings.json
 !schema/media-state-classification.json
 !schema/comp-report-policy.json
 !schema/lifecycle-policy.json

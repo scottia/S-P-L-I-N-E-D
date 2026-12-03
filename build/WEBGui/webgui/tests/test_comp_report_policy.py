@@ -76,6 +76,44 @@ class CompReportPolicyTests(unittest.TestCase):
             100,
         )
 
+    def test_featured_artist_can_discover_a_verified_recording_of_the_tagged_work(self):
+        lead = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        guest = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        original = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        alternative = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        work = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        release = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        guest_credit = [{"artist": {"id": guest, "name": "Guest"}}]
+        original_result = {
+            "id": original, "artist-credit": [{"artist": {"id": lead, "name": "Lead"}}],
+            "relations": [{"work": {"id": work}}],
+        }
+        related = {"id": alternative, "title": "Track", "artist-credit": guest_credit}
+        responses = {
+            f"artist/{guest}": guest_credit[0]["artist"],
+            f"recording/{original}": original_result,
+            f"work/{work}": {"relations": [{"recording": related}]},
+            f"recording/{alternative}": {**related, "releases": [{
+                "id": release, "title": "Guest Album", "status": "Official",
+                "release-group": {"primary-type": "Album"}, "artist-credit": guest_credit,
+            }]},
+            "recording/": {"recordings": []},
+        }
+        core = SimpleNamespace(mb_headers=lambda *_args: ({}, "oauth"), MB_BASE="https://musicbrainz.test")
+        track = SimpleNamespace(artist="Guest", title="Track", artist_mbid=guest, recording_mbid=original)
+        with patch.object(authority, "_request_musicbrainz_entity", side_effect=lambda _http, url, *_: (
+            responses[url.removeprefix(core.MB_BASE + "/")], "",
+        )):
+            result = authority.resolve_interactive_identity_matches(
+                core, object(), Path("config.toml"), {}, track,
+                authority.MusicBrainzOptions(1, 0.001, 7.0),
+            )
+        self.assertEqual(result.artist_status, "valid")
+        self.assertEqual(result.recording_status, "invalid")
+        self.assertEqual([(item.recording_mbid, item.match_basis) for item in result.candidates], [
+            (alternative, "related-work"),
+        ])
+
     def test_batch_pins_policy_revision_until_context_exits(self) -> None:
         policy.activate_comp_report_policy(self.original, revision=7)
         replacement = json.loads(json.dumps(self.original))

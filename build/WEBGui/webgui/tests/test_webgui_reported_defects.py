@@ -107,10 +107,11 @@ class ReportedDefectTests(unittest.TestCase):
         dockerfile = (repository / "build" / "WEBGui" / "Dockerfile").read_text(encoding="utf-8")
 
         self.assertIn(
-            "COPY schema/media.sql schema/settings-ui.json schema/media-state-classification.json schema/comp-report-policy.json schema/lifecycle-policy.json /app/schema/",
+            "COPY schema/media.sql schema/settings-ui.json schema/media-classification-settings.json schema/media-state-classification.json schema/comp-report-policy.json schema/lifecycle-policy.json /app/schema/",
             dockerfile,
         )
         self.assertIn("!schema/settings-ui.json", dockerignore.splitlines())
+        self.assertIn("!schema/media-classification-settings.json", dockerignore.splitlines())
         self.assertIn("!schema/media-state-classification.json", dockerignore.splitlines())
         self.assertIn("!schema/comp-report-policy.json", dockerignore.splitlines())
         self.assertIn("!schema/lifecycle-policy.json", dockerignore.splitlines())
@@ -331,24 +332,25 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertNotIn(".opposing-override{filter:grayscale", styles)
-        self.assertIn("activeMediaStatePolicy().album?.card_frames", application)
-        self.assertIn("frameRule?.banner", application)
+        self.assertIn("const settings = activeMediaClassification();", application)
+        self.assertIn('rankedClassification(frameApplicable, "frame_override")', application)
+        self.assertIn("albumBannerStyle(kind)", application)
         self.assertIn("frameRule?.grayscale_thumbnail", application)
         self.assertNotIn("Validating embedded thumbnails", application)
-        self.assertIn('["COMP track rows", [', application)
+        self.assertIn('["comp_track", "COMP TRACK ROWS", true]', application)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
         self.assertIn(
-            'const stateKey = classifyMediaState("album", conditions).ui_status_key',
+            'const nameRule = classifyMediaState("album", conditions);',
             application,
         )
         self.assertIn('embeddedValidation === "checking"', application)
         self.assertIn('cardState.stateKey === "albumsComplete" ? "complete" : cardState.stateKey', application)
         self.assertIn(
-            '["incomplete_tracks", [incompleteEvidence, fallback ?',
+            'if (incompleteEvidence) conditions.push("incomplete_tracks");',
             application,
         )
         self.assertIn(
-            "for (const rule of activeMediaStatePolicy().album?.status_dots || [])",
+            "for (const [key, [applicable, detail]] of dotEvidence",
             application,
         )
 
