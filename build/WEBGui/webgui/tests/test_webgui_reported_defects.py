@@ -78,9 +78,7 @@ class ReportedDefectTests(unittest.TestCase):
                 self.assertTrue(catalog.album("apple")["fallback"])
                 other = catalog.album("other")
                 self.assertFalse(other["fallback"])
-                self.assertEqual(other["overview_tracks"], [
-                    {"file": "02.mp3", "title": "Second track", "artist": "Second artist"},
-                ])
+                self.assertNotIn("overview_tracks", other)
                 self.assertEqual([track["file"] for track in catalog.fallback_tracks("apple")], ["01.mp3"])
                 with self.assertRaisesRegex(ValueError, "Fallback compilation category"):
                     catalog.fallback_tracks("other")
@@ -573,7 +571,7 @@ class ReportedDefectTests(unittest.TestCase):
 
         self.assertIn("function normalizedCompTrackStatus(track)", application)
         self.assertIn(
-            'tracks.filter(track => normalizedCompTrackStatus(track) === "purple").length',
+            'const status = displayedCompTrackStatus(track);',
             application,
         )
         self.assertIn("async function refreshVisibleCompTrackStatuses(targets)", operations)

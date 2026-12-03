@@ -294,7 +294,7 @@ test("Artist search renders an existing list and accepts a server-resolved alias
     resetLibraryThumbnailLoading() {}, renderMediaStatusChips() {},
     mediaMatches: item => item.status !== "hidden", mediaStatusKey: () => "", selectedMedia: () => false,
     artistFileListAlbum: () => true, compareAlbumTitles: () => 0,
-    applyStatusPalette() {},
+    applyStatusPalette() {}, applyAlbumFileListName() {},
     renderLibrary() { context.renderLibraryContents(); },
     chooseArtist: async () => {}, setStatus() {},
     window: {setTimeout() { return 1; }, clearTimeout() {}},
@@ -378,7 +378,10 @@ function load(source, values) {
     + between(appSource, "function normalizedCoordinationPath", "function applyCompTrackCoordination")
     + (source.includes("let artistCompReportCache") ? "" : between(appSource, "let artistCompReportCache", "function requestArtistCompReport"))
     + between(appSource, "function activeMediaStatePolicy", "function mediaStatusColor")
-    + between(appSource, "function compareCompReportGroups", "function albumOverride"), context,
+    + between(appSource, "function compareCompReportGroups", "function albumOverride")
+    + between(appSource, "function compareMediaNames", "const ALBUM_CATEGORY_CHOICES")
+    + between(appSource, "function fallbackAlbumNameEvidence", "function albumFileListName")
+    + between(appSource, "function compTrackStatusCounts", "function renderFallbackOverview"), context,
   );
   Object.assign(context, {compReportTrackIsOverridden: () => false, compTrackOverride: () => null}, values);
   vm.runInContext(source, context);
@@ -619,7 +622,7 @@ test("opposing Album overrides use their own dark-grey filter and never inflate 
     ...album, missing_artist_art: true, list_status_key: "incomplete",
   }), "incomplete");
   assert.equal(context.mediaStatusColor("override"), "#6b737b");
-  assert.match(appSource, /applyStatusPalette\(button, overridden \? "overridden" : album\.list_status_key \|\| albumCardState\(album, state\.artist\)\.stateKey, "album"\)/);
+  assert.match(appSource, /applyAlbumFileListName\(button, album, child \? state\.artist : null\)/);
   assert.match(appSource, /item\.has_albums_remaining === true/);
   assert.match(appSource, /classifyMediaState\("artist", evidence\)\.ui_status_key/);
   assert.match(appSource, /artist\.missing_artist_art = missing/);
@@ -3631,6 +3634,47 @@ test("Selected Artwork embedded-size indication agrees with exact readback", () 
   assert.match(appSource, /embeddedResolutionStatusClass\(embedded, embeddedCount, resolution\)/);
 });
 
+test("Album file-list names apply saved ranks with Fallback-specific evidence", () => {
+  const state = {fallbackAlbumNameEvidence: new Map()};
+  const context = load(albumSummaryFunctions + between(
+    appSource, "function fallbackAlbumNameEvidence", "function albumRow",
+  ), {state});
+  const settings = state.server.media_classification;
+  const cover = {status: "processed", static_cover_found: true, cover_found: true, tracks: 2};
+  for (const library_group of ["artist", "various-artists", "soundtracks", "misc-undefined"]) {
+    const album = {...cover, library_group, embedded: 2, embedded_validation: "verified"};
+    assert.equal(context.albumFileListName(album).key, "album_name_cover_present");
+    settings.ranks.album_name_complete = 1;
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    settings.ranks.album_name_complete = 5;
+  }
+  for (const library_group of ["fallback", "misc-curated"]) {
+    const album = {...cover, id: library_group, library_group, status: "incomplete",
+      list_status_key: "incomplete", webp_found: true};
+    settings.webp.album_name_cover_present = true;
+    settings.webp.album_name_missing_art = true;
+    assert.equal(context.albumFileListName(album).key, "");
+    assert.equal(context.albumFileListName({...album, static_cover_found: false, webp_found: false}).key, "");
+    state.album = album;
+    state.fallbackTracks = [{status: "green"}, {status: "blue"}];
+    assert.equal(context.albumFileListName(album).key, "");
+    state.fallbackTracks[1].status = "check-error";
+    assert.equal(context.albumFileListName(album).key, "album_name_error");
+    state.fallbackTracks[1].status = "purple";
+    assert.equal(context.albumFileListName(album).key, "album_name_mismatched");
+    state.fallbackTracks[1].status = "green";
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    state.album = null;
+  }
+  settings.webp.album_name_cover_present = true;
+  settings.ranks.album_name_cover_present = 1;
+  settings.ranks.album_name_default = 2;
+  assert.equal(context.albumFileListName({id: "webp", library_group: "various-artists",
+    static_cover_found: false, webp_found: true}).key, "album_name_cover_present");
+  settings.disabled.album_name = true;
+  assert.equal(context.albumFileListName({...cover, library_group: "fallback"}).hex, "#454B52");
+});
+
 test("Album cards keep unknown validation separate from confirmed missing thumbnails", () => {
   const state = {graphicalEnhancement: {frame_styles: {
     complete: {color: "theme-complete"}, in_process: {color: "theme-process"},
@@ -4406,25 +4450,69 @@ test("WebGUI renders native-parity overview sections and artwork footer", () => 
   assert.match(appSource, /"STOP PROCESS"/);
 });
 
-test("V/A OST uses the shared COMP report for indexed tracks before the album actions", () => {
-  const report = {children: [], append(item) { this.children.push(item); }};
-  const state = {fallbackReportExpanded: true};
+test("released V/A OST albums retain EMBED Album and have no automatic COMP report", () => {
+  const report = {hidden: false};
   const context = load(renderArtistCompReportFunction, {
-    state, $: () => report, clear: target => { target.children = []; },
-    classificationColor: () => "#EFA54E", renderHero() {},
-    node: (tag, className, text) => ({
-      tag, className, text, dataset: {}, style: {setProperty() {}}, children: [],
-      append(...items) { this.children.push(...items); },
-      setAttribute(key, value) { this[key] = value; }, addEventListener() {},
-    }),
+    $: () => report, state: {editorMode: "album", libraryMode: "albums", compReportVisible: true,
+      compGroups: [{id: "prior", name: "Previous Artist COMP", tracks: [{file: "01.flac"}]}]},
   });
-  context.renderIndexedAlbumCompReport({id: "other", name: "V/A release", overview_tracks: [{file: "01.flac"}]});
-  const group = report.children.find(row => row.className === "fallback-report-album");
-  assert.equal(group["aria-expanded"], "true");
-  const track = report.children.find(row => row.className.includes("indexed-comp-track"));
-  assert.equal(track.children[1].text, "01.flac");
-  assert.equal(track.children[2].text, "Indexed");
-  assert.ok(indexSource.indexOf('id="fallbackReport"') < indexSource.indexOf('id="embedAllAlbums"'));
+  context.renderArtistCompReport();
+  assert.equal(report.hidden, true);
+  assert.match(appSource, /albumOverview \? "EMBED Album"/);
+  assert.doesNotMatch(appSource, /renderIndexedAlbumCompReport/);
+});
+
+test("V/A OST and Fallback file list use natural album and track numbers", () => {
+  const context = load("", {});
+  const albums = ["100% Pure Dance", "90s HITS", "100 R&B Classics", "18 Screamers"];
+  assert.deepEqual(albums.sort(context.compareMediaNames),
+    ["18 Screamers", "90s HITS", "100 R&B Classics", "100% Pure Dance"]);
+  const files = ["1-100 Track", "1-11 Track", "1-02 Track", "1-10 Track"];
+  assert.deepEqual(files.sort(context.compareMediaNames),
+    ["1-02 Track", "1-10 Track", "1-11 Track", "1-100 Track"]);
+});
+
+test("the COMP pending count, row label, color, and focus use the same track", () => {
+  let focused = false;
+  const report = {
+    children: [], append(...items) { this.children.push(...items); },
+    querySelector(selector) {
+      if (selector.includes("data-comp-pending")) return this.children.find(item => "compPending" in item.dataset);
+      return this.children.find(item => item.classes.has("pending"));
+    }
+  };
+  const context = load(renderArtistCompReportFunction, {
+    node: (tag, className, text) => ({
+      tag, className, text, dataset: {}, colors: new Map(), children: [], classes: new Set(),
+      get style() { return {setProperty: (key, value) => this.colors.set(key, value)}; },
+      get classList() { return {add: name => this.classes.add(name)}; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; },
+      addEventListener(key, callback) { this[key] = callback; },
+      focus() { focused = true; },
+    }),
+    compReportTrackIsOverridden: track => Boolean(track.opposing),
+  });
+  const pendingFile = "1-100 Pending.mp3";
+  const local = Array.from({length: 99}, (_, index) => ({file: (index + 1) + ".mp3", status: "green"}));
+  for (const opposing of [0, 94]) {
+    report.children.length = 0;
+    const tracks = [...local.map((track, index) => ({...track, opposing: index < opposing})),
+      {file: pendingFile, status: "blue"}];
+    const {green, blue, overridden} = context.compTrackStatusCounts(tracks);
+    assert.deepEqual([green, blue, overridden], [99 - opposing, 1, opposing]);
+    context.state.server.media_classification.enabled.comp_cover_present = false;
+    context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
+      isCollapsed: () => false, toggle() {}, activate() {},
+    });
+    const row = report.children.find(item => item.classes.has("pending"));
+    assert.equal(row.children[1].text, pendingFile);
+    assert.match(row.children[2].text, /pending artwork/i);
+    const complete = report.children.find(item => item.classes.has("complete"));
+    assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
+    context.compPendingCount(report, blue).click();
+    assert.equal(focused, true);
+  }
 });
 
 test("Fallback file-list tracks use the same COMP status palette as report tracks", () => {

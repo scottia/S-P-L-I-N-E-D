@@ -177,7 +177,7 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertNotIn("submitQueuedDecision(candidate.queueValue)", application)
         self.assertNotIn('node("button", "candidate-preview"', application)
         self.assertNotIn('node("button", "candidate-choose"', application)
-        self.assertIn("cover: group.cover || album.cover || null", application)
+        self.assertIn("comp_thumbnail: group.comp_thumbnail || album.comp_thumbnail", application)
         self.assertIn("fallback_complete", application)
         self.assertIn("album-key-entry", application)
         self.assertIn("renderedPreview", application)
@@ -338,12 +338,12 @@ class BrowserFallbackTests(unittest.TestCase):
                 {"one": 1, "two": 3, "three": 1},
             )
             summary_by_id = {group["id"]: group for group in summary}
-            for album_id, expected in zip(("one", "two", "three"), covers[:3]):
-                self.assertEqual(
-                    summary_by_id[album_id]["cover"],
-                    "/api/album/thumbnail?id=" + album_id,
-                )
-                self.assertEqual(app.album_thumbnail(album_id), expected)
+            for album_id in ("one", "two", "three"):
+                self.assertIsNone(summary_by_id[album_id]["cover"])
+                with self.assertRaises(KeyError):
+                    app.album_thumbnail(album_id)
+            self.assertEqual(summary_by_id["one"]["comp_thumbnail"], app.fallback_thumbnail_url("one", "first"))
+            self.assertIsNone(summary_by_id["three"]["comp_thumbnail"])
             with Image.open(BytesIO(app.fallback_thumbnail("one", "first"))) as thumbnail:
                 self.assertEqual(thumbnail.size, (1200, 1200))
             report_by_id = {group["id"]: group for group in report}
@@ -473,11 +473,14 @@ class BrowserFallbackTests(unittest.TestCase):
             fallback = app.albums("", True)
             self.assertEqual({item["id"] for item in fallback}, {"unidentified-comp", "unidentified-album"})
             projected = next(item for item in fallback if item["id"] == "unidentified-comp")
-            self.assertEqual(app.image_bytes(projected["cover"]), folder_cover.read_bytes())
-            self.assertNotIn("/api/fallback/thumbnail", projected["cover"])
+            self.assertIsNone(projected["cover"])
+            self.assertIsNone(projected["comp_thumbnail"])
+            self.assertFalse(projected["static_cover_found"])
+            with self.assertRaises(KeyError):
+                app.album_thumbnail("unidentified-comp")
             self.assertEqual([item["id"] for item in app.albums("", False)], ["soundtrack"])
 
-    def test_fallback_card_does_not_substitute_embedded_track_art_for_cover(self) -> None:
+    def test_fallback_card_uses_recorded_embedded_track_art_only(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)
             folder = root / "Billboard"
@@ -506,6 +509,7 @@ class BrowserFallbackTests(unittest.TestCase):
             app = PreviewApp(root, database, root, root)
             projected = app.albums("", True)[0]
             self.assertIsNone(projected["cover"])
+            self.assertEqual(projected["comp_thumbnail"], app.fallback_thumbnail_url("comp", "track"))
             body = app.fallback_thumbnail("comp", "track")
             with Image.open(BytesIO(body)) as opened:
                 self.assertEqual((opened.format, opened.size), ("PNG", (1200, 1200)))

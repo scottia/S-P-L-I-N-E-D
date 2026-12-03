@@ -972,7 +972,7 @@ async function focusQueuedAlbum(decision) {
   if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
   state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
-  state.fallbackTracks = tracks.map(retainVerifiedCompTrack); state.fallbackTrack = null; state.upscalePreview = null;
+  state.fallbackTracks = tracks.map(retainVerifiedCompTrack).sort(compareCompTrackFiles); state.fallbackTrack = null; state.upscalePreview = null;
   state.compReportSwap = null;
   state.compGroups = []; state.compReportVisible = false; state.compTrack = null;
   decision.previousCandidates = fallback ? [] : album.candidates || [];
@@ -1364,7 +1364,7 @@ async function refreshQueuedAlbumAfterSave(job = null) {
   }
   if (state.editorMode === "fallback") {
     const selectedKey = state.fallbackTrack?.key || "";
-    state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
+    state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
       await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
     } else {
@@ -2027,7 +2027,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
     wheelControls.prepend(sharing);
     for (const group of mediaContract.groups.filter(item => item.id !== "banner")) {
-      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Artist Album File-List Colored Ranking Classification"));
+      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Album File-List Colored Ranking Classification"));
       const section = node("section", "classification-group"), groupHeading = node("div", "classification-group-heading");
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
@@ -3040,7 +3040,7 @@ async function repairFallback() {
     renderHero();
   }
   if (state.editorMode !== "fallback" || state.album?.id !== albumId) return;
-  state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
+  state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
   await probeFallbackStatuses();
   setStatus(`COMP repair complete · ${repaired} green${failed ? ` · ${failed} failed · ${failures.join("; ")}` : ""}`, failed ? "error" : "ready");
 }

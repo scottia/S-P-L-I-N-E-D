@@ -10,7 +10,7 @@ use slint::{
     TimerMode, VecModel,
 };
 use splined_core::application::{
-    AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumOverviewTrackReport, AlbumState,
+    AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState,
     ApplicationState,
     ArtistOverviewCacheEntry, CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView,
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
@@ -439,7 +439,6 @@ struct ArtistCompReportTrack {
     album_key: String,
     album_title: String,
     album_path: PathBuf,
-    album_has_cover: bool,
     path: PathBuf,
     completed: bool,
 }
@@ -1198,7 +1197,13 @@ impl Model for LibraryUiModel {
                     row.status
                 ))
                 .copied()
-                .unwrap_or_else(|| library_status_color(&row.status)),
+                .unwrap_or_else(|| {
+                    if matches!(row.kind.as_str(), "album" | "album-child" | "fallback-album") {
+                        Color::default()
+                    } else {
+                        library_status_color(&row.status)
+                    }
+                }),
             has_artwork: artwork.size().width > 0,
             artwork,
             status: SharedString::from(row.status.clone()),
@@ -2867,6 +2872,12 @@ fn refresh_visible_navidrome_thumbnails(
             }
             let artist = kind.eq_ignore_ascii_case("artist");
             let normalized = key.to_ascii_lowercase();
+            if !artist && app.library.albums.iter().any(|album| {
+                album.snapshot.album_key.eq_ignore_ascii_case(key)
+                    && app.library.is_curated_fallback(album)
+            }) {
+                continue;
+            }
             let request_key = format!("{}:{normalized}", if artist { "artist" } else { "album" });
             let first_attempt = app.thumbnail_hydration_attempts.insert(request_key.clone());
             let known_path = if artist {
@@ -7372,7 +7383,6 @@ fn hydrate_fallback_album(
                                     album_key: album_key.clone(),
                                     album_title: String::new(),
                                     album_path: PathBuf::from(&album_path),
-                                    album_has_cover: track.album_has_cover,
                                     path: PathBuf::from(track.path),
                                     completed: track.embedded_artwork_recorded,
                                 })
@@ -22463,6 +22473,17 @@ fn library_model_signature(state: &ApplicationState, rows: &[LibraryRow]) -> Str
     state.media_selector_expanded.hash(&mut signature);
     state.library.show_tracks.hash(&mut signature);
     state.library.view.label().hash(&mut signature);
+    state.appearance_mode.hash(&mut signature);
+    let classification = &state.config.media_classification;
+    classification.disabled.get("album_name").hash(&mut signature);
+    classification.disabled.get("artist_name").hash(&mut signature);
+    for row in splined_core::media_classification_settings::contract().groups.iter()
+        .filter(|group| matches!(group.id.as_str(), "album_name" | "artist_name"))
+        .flat_map(|group| &group.rows)
+    {
+        classification.enabled.get(&row.key).hash(&mut signature);
+        classification.colors.get(&row.key).hash(&mut signature);
+    }
     for row in rows {
         row.key.hash(&mut signature);
         row.primary.hash(&mut signature);
@@ -22567,57 +22588,6 @@ fn focused_album_entry(app: &ApplicationState) -> Option<&AlbumEntry> {
         .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
 }
 
-fn focused_va_ost_album(app: &ApplicationState) -> Option<&AlbumEntry> {
-    if app.library.show_tracks || app.library.view != LibraryView::Albums {
-        return None;
-    }
-    focused_album_entry(app).filter(|album| !app.library.is_curated_fallback(album))
-}
-
-fn load_album_overview_track_report(
-    ui: &AppWindow,
-    shared: &Arc<Mutex<ApplicationState>>,
-    state: &mut ApplicationState,
-) {
-    let Some(album) = focused_va_ost_album(state) else {
-        state.album_overview_track_report = None;
-        return;
-    };
-    let key = album.snapshot.album_key.clone();
-    let revision = state.library.artist_inventory_revision;
-    if state.album_overview_track_report.as_ref().is_some_and(|report| {
-        report.album_key == key && report.inventory_revision == revision
-    }) {
-        return;
-    }
-    state.compilation_report_collapsed_albums.clear();
-    state.album_overview_track_report = Some(AlbumOverviewTrackReport {
-        album_key: key.clone(),
-        inventory_revision: revision,
-        tracks: None,
-    });
-    let path = PathBuf::from(&state.library.database_path);
-    let shared = Arc::clone(shared);
-    let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let tracks = splined_core::media_database::indexed_album_track_filenames(&path, &key);
-        let _ = slint::invoke_from_event_loop(move || {
-            let published = shared.lock().is_ok_and(|mut app| {
-                if let Some(report) = app.album_overview_track_report.as_mut()
-                    && report.album_key == key && report.inventory_revision == revision
-                {
-                    report.tracks = Some(tracks);
-                    return true;
-                }
-                false
-            });
-            if published {
-                refresh_weak(&weak, &shared);
-            }
-        });
-    });
-}
-
 fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
@@ -22626,13 +22596,45 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     {
         state.compilation_report_swap = None;
     }
-    load_album_overview_track_report(ui, shared, &mut state);
     sync_workspace_scroll_context(ui, &state);
 
-    sync_media_filter_ui(ui, &mut state);
     let artist_overview_active = !state.library.show_tracks
         && state.library.view == LibraryView::Artists
         && state.library.focused_artist.is_some();
+    let artist_report_visible = state.library.view == LibraryView::Artists
+        && !state.library.show_tracks
+        && state
+            .library
+            .focused_artist
+            .as_deref()
+            .is_some_and(|artist| {
+                !state.compilation_report_artist.is_empty()
+                    && artist.eq_ignore_ascii_case(&state.compilation_report_artist)
+            });
+    let fallback_report_visible = state.library.show_tracks
+        && state.library.focused_album_key.as_ref().is_some_and(|key| {
+            state.library.albums.iter().any(|album| {
+                album.snapshot.album_key.eq_ignore_ascii_case(key)
+                    && state.library.is_curated_fallback(album)
+            })
+        });
+    let artist_album_report = (artist_overview_active && !artist_report_visible)
+        .then(|| focused_album_entry(&state))
+        .flatten()
+        .filter(|album| state.library.is_curated_fallback(album));
+    let artist_album_report_visible = artist_album_report.is_some();
+    let report_visible =
+        artist_report_visible || fallback_report_visible || artist_album_report_visible;
+    let report_tracks = if fallback_report_visible {
+        fallback_album_report_track_ui_rows(&state)
+    } else if artist_report_visible {
+        artist_compilation_report_track_ui_rows(&state)
+    } else if let Some(album) = artist_album_report {
+        album_comp_report_track_ui_rows(&state, album, state.library.focused_artist.as_deref())
+    } else {
+        Vec::new()
+    };
+    sync_media_filter_ui(ui, &mut state);
     let single_album_mode = state.library.focused_album_key.is_some()
         && (state.library.show_tracks || state.library.view == LibraryView::Albums);
     let overview_mode = if artist_overview_active {
@@ -22889,36 +22891,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_library_view_label(SharedString::from(state.library.view.label()));
     ui.set_media_status_scope_label(SharedString::from(state.library.state_scope_label()));
     ui.set_compilation_track_rows(model(compilation_tracks));
-    let artist_report_visible = state.library.view == LibraryView::Artists
-        && !state.library.show_tracks
-        && state
-            .library
-            .focused_artist
-            .as_deref()
-            .is_some_and(|artist| {
-                !state.compilation_report_artist.is_empty()
-                    && artist.eq_ignore_ascii_case(&state.compilation_report_artist)
-            });
-    let fallback_report_visible = state.library.show_tracks
-        && state.library.focused_album_key.as_ref().is_some_and(|key| {
-            state.library.albums.iter().any(|album| {
-                album.snapshot.album_key.eq_ignore_ascii_case(key)
-                    && state.library.is_curated_fallback(album)
-            })
-        });
-    let artist_album_report = (artist_overview_active && !artist_report_visible)
-        .then(|| focused_album_entry(&state))
-        .flatten()
-        .filter(|album| state.library.is_curated_fallback(album));
-    let indexed_album = focused_va_ost_album(&state);
-    let report_visible = artist_report_visible
-        || fallback_report_visible
-        || artist_album_report.is_some()
-        || indexed_album.is_some();
     let report_preview_active = (artist_report_visible || fallback_report_visible)
         && state.compilation_report_preview_mode;
     ui.set_compilation_report_visible(report_visible);
-    ui.set_compilation_report_artist_album(artist_album_report.is_some());
+    ui.set_compilation_report_artist_album(artist_album_report_visible);
     ui.set_compilation_report_preview_mode(report_preview_active);
     ui.set_compilation_report_preview_track_path(
         if report_preview_active {
@@ -22928,32 +22904,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         }
         .into(),
     );
-    let indexed_filenames = state
-        .album_overview_track_report
-        .as_ref()
-        .and_then(|report| report.tracks.as_ref());
-    let report_message = if indexed_album.is_some() {
-        match indexed_filenames {
-            None => "Loading indexed tracks…",
-            Some(Ok(files)) if files.is_empty() => "No indexed audio tracks in this album.",
-            Some(Err(_)) => "The album track index could not be loaded.",
-            Some(Ok(_)) => "",
-        }
-    } else {
-        ""
-    };
-    ui.set_compilation_report_empty_message(report_message.into());
-    let mut report_tracks = if fallback_report_visible {
-        fallback_album_report_track_ui_rows(&state)
-    } else if artist_report_visible {
-        artist_compilation_report_track_ui_rows(&state)
-    } else if let Some(album) = artist_album_report {
-        album_comp_report_track_ui_rows(&state, album, state.library.focused_artist.as_deref())
-    } else if let (Some(album), Some(Ok(files))) = (indexed_album, indexed_filenames) {
-        indexed_album_comp_report_rows(&state, album, files)
-    } else {
-        Vec::new()
-    };
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
     let shared_changes = compilation_report_swap_scope(&state)
@@ -22973,25 +22923,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         !compilation_report_track_is_excluded(row, &state)
             && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
     }));
-    for row in &mut report_tracks {
-        if let Some(local) = shared_compilation_report_preview(&state, row) {
-            row.overridden = !local;
-        } else if compilation_report_track_is_excluded(row, &state) {
-            row.overridden = false;
-        }
-        if row.status == "Green" {
-            let path = Path::new(row.path.as_str());
-            let (name_color, overridden) = comp_track_presentation(
-                &state,
-                path,
-                row.album_has_cover,
-                row.status.as_str(),
-                comp_report_thumbnail_error(path),
-            );
-            row.name_color = name_color;
-            row.overridden = overridden;
-        }
-    }
     if report_visible {
         overview_legend.track_green = report_tracks
             .iter()
@@ -24328,7 +24259,7 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
 fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow]) {
     if !rows
         .iter()
-        .any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder"))
+        .any(|row| matches!(row.kind.as_str(), "album" | "album-child" | "folder" | "fallback-album"))
     {
         return;
     }
@@ -24339,38 +24270,13 @@ fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow])
         .map(|album| (album.snapshot.album_key.as_str(), album))
         .collect::<HashMap<_, _>>();
     for row in rows {
-        if matches!(row.kind.as_str(), "album" | "album-child" | "folder")
+        if matches!(row.kind.as_str(), "album" | "album-child" | "folder" | "fallback-album")
             && let Some(album) = albums.get(row.key.as_str())
         {
             let artist = (row.kind == "album-child")
                 .then(|| state.library.focused_artist.as_deref())
                 .flatten();
-            let conditions = album_policy_conditions(state, album, artist);
-            let applicable = [
-                (!album.snapshot.has_local_artwork).then_some("album_name_default"),
-                conditions
-                    .contains(&"missing_art")
-                    .then_some("album_name_missing_art"),
-                album
-                    .snapshot
-                    .has_local_artwork
-                    .then_some("album_name_cover_present"),
-                conditions
-                    .contains(&"embedding_issues")
-                    .then_some("album_name_mismatched"),
-                conditions
-                    .contains(&"tracks_complete")
-                    .then_some("album_name_complete"),
-                conditions
-                    .contains(&"opposing_override")
-                    .then_some("album_name_override"),
-                conditions
-                    .contains(&"incomplete_tracks")
-                    .then_some("album_name_error"),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+            let applicable = album_file_list_name_rules(state, album, artist);
             row.status = album_name_status_key(&configured_media_choice(
                 state,
                 &applicable,
@@ -24379,6 +24285,46 @@ fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow])
             .to_string();
         }
     }
+}
+
+fn album_file_list_name_rules(
+    state: &ApplicationState,
+    album: &AlbumEntry,
+    artist: Option<&str>,
+) -> Vec<&'static str> {
+    let fallback = state.library.is_curated_fallback(album);
+    let snapshot = &album.snapshot;
+    let (webp, webp_without_still) = canonical_webp_status(snapshot);
+    let static_cover = snapshot.has_local_artwork && !webp_without_still;
+    let settings = &state.config.media_classification;
+    let conditions = album_policy_conditions(state, album, artist);
+    let fallback_error = fallback
+        && (matches!(album.state, AlbumState::TimeoutActive)
+            || snapshot.status.eq_ignore_ascii_case("error")
+            || EMBEDDED_METADATA_ERRORS
+                .get()
+                .and_then(|cache| cache.lock().ok())
+                .is_some_and(|errors| {
+                    !errors.is_empty()
+                        && snapshot.compilation_tracks.iter().any(|track| errors.contains(&track.path))
+                }));
+    [
+        (!fallback && !static_cover).then_some("album_name_default"),
+        (!fallback && (conditions.contains(&"missing_art")
+            || album.state == AlbumState::Bypassed
+            || settings.webp.get("album_name_missing_art") == Some(&true) && !webp))
+            .then_some("album_name_missing_art"),
+        (!fallback && (static_cover
+            || settings.webp.get("album_name_cover_present") == Some(&true) && webp))
+            .then_some("album_name_cover_present"),
+        conditions.contains(&"embedding_issues").then_some("album_name_mismatched"),
+        conditions.contains(&"tracks_complete").then_some("album_name_complete"),
+        conditions.contains(&"opposing_override").then_some("album_name_override"),
+        (conditions.contains(&"incomplete_tracks") || fallback_error).then_some("album_name_error"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 fn album_name_status_key(key: &str) -> &'static str {
@@ -24446,14 +24392,15 @@ fn album_policy_conditions<'a>(
 ) -> Vec<&'static str> {
     let fallback = state.library.is_curated_fallback(album);
     let fallback_progress = artist
-        .and_then(|artist| {
-            splined_core::application::LibraryState::artist_fallback_track_progress(album, artist)
-        })
+        .and_then(|artist| LibraryState::artist_fallback_track_progress(album, artist))
         .or_else(|| {
-            fallback.then_some((
-                album.snapshot.compilation_completed_tracks.max(0) as usize,
-                album.snapshot.track_count.max(0) as usize,
-            ))
+            fallback.then(|| {
+                let tracks = &album.snapshot.compilation_tracks;
+                (
+                    tracks.iter().filter(|track| track.embedded_artwork_recorded).count(),
+                    tracks.len(),
+                )
+            })
         });
     let scoped_paths = if fallback && artist.is_some() {
         artist_fallback_embedded_track_paths(state, album)
@@ -24484,12 +24431,17 @@ fn album_policy_conditions<'a>(
                 .flatten()
         })
     };
-    let comp_override = fallback
-        && fallback_progress.is_some_and(|(done, total)| done > 0 && done == total)
-        && embedded_check.is_some_and(|check| !check.needs_attention())
-        && scoped_paths
-            .iter()
-            .any(|path| comp_track_is_presented_as_override(state, &path.to_string_lossy()));
+    let comp_complete = fallback_progress.is_some_and(|(done, total)| done > 0 && done == total)
+        && comp_album_thumbnails_verified(state, &scoped_paths, embedded_check);
+    let comp_override = fallback && comp_complete
+        && scoped_paths.iter().any(|path| {
+            comp_track_is_presented_as_override(state, &path.to_string_lossy())
+        });
+    let fallback_check = if fallback && !comp_complete {
+        embedded_check.filter(|check| check.needs_attention())
+    } else {
+        embedded_check
+    };
     album_policy_conditions_from_evidence(
         state,
         album,
@@ -24497,8 +24449,20 @@ fn album_policy_conditions<'a>(
         fallback,
         album_has_opposing_override(state, album) || comp_override,
         fallback_progress,
-        embedded_check,
+        fallback_check,
     )
+}
+
+fn comp_album_thumbnails_verified(
+    state: &ApplicationState,
+    paths: &[PathBuf],
+    embedded_check: Option<AlbumEmbeddedCheck>,
+) -> bool {
+    embedded_check.is_some_and(|check| check.tracks > 0 && !check.needs_attention())
+        && paths.iter().all(|path| {
+            state.comp_track_postgres_completion.get(&path.to_string_lossy().to_ascii_lowercase())
+                != Some(&PostgresCompCompletion::UnresolvedWrite)
+        })
 }
 
 fn album_policy_conditions_from_evidence(
@@ -25464,6 +25428,9 @@ fn album_overview_static_artwork_path(state: &ApplicationState) -> String {
     else {
         return String::new();
     };
+    if state.library.is_curated_fallback(album) {
+        return String::new();
+    }
     newest_local_artwork_file(
         Path::new(&album.snapshot.path),
         &["cover", state.config.output.file_name.trim()],
@@ -25561,7 +25528,8 @@ fn artist_overview_ui_model_with_show_all(
         .map(|album| {
             let snapshot = &album.snapshot;
             let fallback = state.library.is_curated_fallback(album);
-            let ordinary_override = album_has_opposing_override(state, album);
+            let ordinary_override = !fallback && album_has_opposing_override(state, album);
+            let has_cover = !fallback && snapshot.has_local_artwork;
             let group = artist_overview_sort_group(state, album);
             let separator_before = previous_group.is_some_and(|previous| previous != group);
             previous_group = Some(group);
@@ -25589,7 +25557,7 @@ fn artist_overview_ui_model_with_show_all(
             // A fallback album intentionally has no Release ID and does not
             // use its folder cover. Neither is an actionable red status for
             // the selected artist's track-scoped COMP workflow.
-            let missing_album_art = !fallback && !ordinary_override && !snapshot.has_local_artwork;
+            let missing_album_art = !fallback && !ordinary_override && !has_cover;
             let processed = album.state == splined_core::application::AlbumState::Processed;
             let (soundtrack, various_artists) = artist_overview_release_banners(snapshot);
             let side = state.config.output.embedded_thumbnail_size;
@@ -25617,16 +25585,17 @@ fn artist_overview_ui_model_with_show_all(
                 embedded_status.flatten()
             };
             let check_embedded = embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention);
-            let fully_complete = artist_overview_is_fully_complete(
-                fallback,
-                fallback_complete,
-                !matches!(
-                    album.state,
-                    AlbumState::Bypassed | AlbumState::TimeoutActive
-                ),
-                snapshot.has_local_artwork,
-                embedded_check,
-            );
+            let fully_complete = if fallback {
+                fallback_complete && comp_album_thumbnails_verified(state, &scoped_paths, embedded_check)
+            } else {
+                artist_overview_is_fully_complete(
+                    false,
+                    false,
+                    !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive),
+                    has_cover,
+                    embedded_check,
+                )
+            };
             let comp_override = fallback
                 && fully_complete
                 && !scoped_paths.is_empty()
@@ -25653,12 +25622,12 @@ fn artist_overview_ui_model_with_show_all(
                     AlbumState::Incomplete | AlbumState::TimeoutActive
                 );
             let frame_applicable = [
-                (!snapshot.has_local_artwork).then_some("frame_default"),
+                (!has_cover).then_some("frame_default"),
                 overridden.then_some("frame_override"),
                 (check_embedded && !fallback && processed).then_some("frame_in_process_thumbnail"),
                 (check_embedded && fallback).then_some("frame_comp_embedding"),
                 check_embedded.then_some("frame_mismatched"),
-                (snapshot.has_local_artwork && pending_artwork).then_some("frame_cover_present"),
+                (has_cover && pending_artwork).then_some("frame_cover_present"),
                 incomplete_for_frame.then_some("frame_error"),
                 fully_complete.then_some("frame_complete"),
             ]
@@ -25708,7 +25677,7 @@ fn artist_overview_ui_model_with_show_all(
             let validating = !fallback
                 && matches!(embedded_status, Some(None))
                 && processed
-                && snapshot.has_local_artwork;
+                && has_cover;
             let incomplete = !fallback
                 && !overridden
                 && !fully_complete
@@ -25716,12 +25685,12 @@ fn artist_overview_ui_model_with_show_all(
                     album.state,
                     AlbumState::Incomplete | AlbumState::TimeoutActive
                 );
-            let (has_webp, needs_still) = canonical_webp_status(snapshot);
+            let (has_webp, needs_still) = if fallback { (false, false) } else { canonical_webp_status(snapshot) };
             let mut bullets = Vec::new();
             let dot_rows = [
                 (
                     "dot_default",
-                    !snapshot.has_local_artwork,
+                    !fallback && !has_cover,
                     "No cover art",
                     false,
                 ),
@@ -25752,7 +25721,7 @@ fn artist_overview_ui_model_with_show_all(
                 (
                     "dot_cover_present",
                     !fully_complete
-                        && (snapshot.has_local_artwork
+                        && (has_cover
                             || state
                                 .config
                                 .media_classification
@@ -25840,8 +25809,8 @@ fn artist_overview_ui_model_with_show_all(
                 classification_conditions.push("processed");
             }
             let album_name_applicable = [
-                (!snapshot.has_local_artwork).then_some("album_name_default"),
-                ((!has_artist_art || missing_album_art || bypassed)
+                (!fallback && !has_cover).then_some("album_name_default"),
+                (!fallback && ((!has_artist_art || missing_album_art || bypassed)
                     || state
                         .config
                         .media_classification
@@ -25849,9 +25818,9 @@ fn artist_overview_ui_model_with_show_all(
                         .get("album_name_missing_art")
                         .copied()
                         .unwrap_or(false)
-                        && !has_webp)
+                        && !has_webp))
                     .then_some("album_name_missing_art"),
-                (snapshot.has_local_artwork
+                (has_cover
                     || state
                         .config
                         .media_classification
@@ -25876,7 +25845,9 @@ fn artist_overview_ui_model_with_show_all(
                 .get(&snapshot.path.to_lowercase())
                 .cloned()
                 .unwrap_or_default();
-            let artwork = if include_artwork && artist_mode && state.artist_overview_hydrating {
+            let artwork = if fallback {
+                slint::Image::default()
+            } else if include_artwork && artist_mode && state.artist_overview_hydrating {
                 let path = state
                     .library
                     .album_artwork_paths
@@ -26341,10 +26312,9 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
             let path = Path::new(&track.path);
             let classification = comp_track_presentation_key(
                 state,
-                path,
-                track.album_has_cover,
                 &status,
                 comp_report_thumbnail_error(path),
+                status == "green" && comp_track_is_presented_as_override(state, &track.path),
             );
             UiCompilationTrackRow {
                 album_key: SharedString::from(track.album_key),
@@ -26851,7 +26821,6 @@ fn artist_compilation_report_tracks(app: &ApplicationState) -> Vec<ArtistCompRep
                     album_key: album.snapshot.album_key.clone(),
                     album_title: album.snapshot.title.clone(),
                     album_path: PathBuf::from(&album.snapshot.path),
-                    album_has_cover: album.snapshot.has_local_artwork,
                     path: PathBuf::from(&track.path),
                     completed: track.embedded_artwork_recorded,
                 })
@@ -27311,32 +27280,25 @@ fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str
 
 fn comp_track_presentation_key(
     app: &ApplicationState,
-    path: &Path,
-    has_cover: bool,
     status: &str,
     error: bool,
+    overridden: bool,
 ) -> String {
-    let status = status.to_ascii_lowercase();
-    let override_applicable =
-        status == "green" && comp_track_is_presented_as_override(app, &path.to_string_lossy());
-    let mut applicable = Vec::with_capacity(5);
-    applicable.push(if has_cover {
-        "comp_cover_present"
-    } else {
-        "comp_default"
-    });
-    if status == "purple" {
-        applicable.push("comp_mismatched");
-    }
-    if status == "green" {
-        applicable.push("comp_complete");
-    }
-    if error || status == "error" {
-        applicable.push("comp_error");
-    }
-    if override_applicable {
-        applicable.push("comp_override");
-    }
+    let default_rule = match status {
+        "Green" | "green" => "comp_complete",
+        "Purple" | "purple" => "comp_mismatched",
+        "Error" | "error" => "comp_error",
+        "Checking" | "checking" => "",
+        _ => "comp_default",
+    };
+    let applicable = [
+        Some(default_rule).filter(|rule| !rule.is_empty()),
+        overridden.then_some("comp_override"),
+        error.then_some("comp_error"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>();
     configured_media_choice(app, &applicable, Some("comp_override"))
 }
 
@@ -27363,15 +27325,14 @@ fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bo
 fn comp_track_presentation(
     app: &ApplicationState,
     path: &Path,
-    has_cover: bool,
     status: &str,
     error: bool,
 ) -> (Color, bool) {
-    let classification = comp_track_presentation_key(app, path, has_cover, status, error);
-    (
-        configured_media_color(app, &classification, "comp_track", 0),
-        classification == "comp_override",
-    )
+    let overridden = status.eq_ignore_ascii_case("Green")
+        && app.config.media_classification.sharing_enabled
+        && comp_track_is_presented_as_override(app, &path.to_string_lossy());
+    let classification = comp_track_presentation_key(app, status, error, overridden);
+    (configured_media_color(app, &classification, "comp_track", 0), overridden)
 }
 
 fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilationReportRow> {
@@ -27396,11 +27357,10 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
             );
             let error = comp_report_thumbnail_error(&track.path);
             let (name_color, overridden) =
-                comp_track_presentation(app, &track.path, track.album_has_cover, status, error);
+                comp_track_presentation(app, &track.path, status, error);
             UiCompilationReportRow {
                 album_key: track.album_key.into(),
                 album_title: track.album_title.into(),
-                album_has_cover: track.album_has_cover,
                 file_name: track
                     .path
                     .file_name()
@@ -27455,11 +27415,10 @@ fn album_comp_report_track_ui_rows(
             let path = Path::new(&track.path);
             let error = comp_report_thumbnail_error(path);
             let (name_color, overridden) =
-                comp_track_presentation(app, path, album.snapshot.has_local_artwork, status, error);
+                comp_track_presentation(app, path, status, error);
             UiCompilationReportRow {
                 album_key: album.snapshot.album_key.clone().into(),
                 album_title: album.snapshot.title.clone().into(),
-                album_has_cover: album.snapshot.has_local_artwork,
                 path: track.path.clone().into(),
                 file_name: Path::new(&track.path)
                     .file_name()
@@ -27476,32 +27435,6 @@ fn album_comp_report_track_ui_rows(
         })
         .collect::<Vec<_>>()
 }
-fn indexed_album_comp_report_rows(
-    app: &ApplicationState,
-    album: &AlbumEntry,
-    files: &[String],
-) -> Vec<UiCompilationReportRow> {
-    let color_key = if album.snapshot.has_local_artwork {
-        "comp_cover_present"
-    } else {
-        "comp_default"
-    };
-    let name_color = configured_media_color(app, color_key, "comp_track", 0);
-    files
-        .iter()
-        .map(|file| UiCompilationReportRow {
-            album_key: album.snapshot.album_key.clone().into(),
-            album_title: album.snapshot.title.clone().into(),
-            album_has_cover: album.snapshot.has_local_artwork,
-            file_name: file.as_str().into(),
-            status: "Indexed".into(),
-            name_color,
-            ..Default::default()
-        })
-        .collect()
-}
-
-
 fn compilation_report_swap_scope(app: &ApplicationState) -> Option<String> {
     let library = app.library.canonical_root.to_ascii_lowercase();
     if app.library.show_tracks {
@@ -27871,7 +27804,6 @@ fn group_compilation_report_rows(
             end += 1;
         }
         let group = &tracks[start..end];
-        let indexed = group[0].status == "Indexed";
         let purple = group
             .iter()
             .filter(|row| row.status.as_str() == "Purple")
@@ -27892,16 +27824,13 @@ fn group_compilation_report_rows(
         rows.push(UiCompilationReportRow {
             album_key: album_key.clone(),
             album_title: group[0].album_title.clone(),
-            album_has_cover: group[0].album_has_cover,
             path: SharedString::default(),
-            file_name: if indexed {
-                format!("{} track{}", group.len(), if group.len() == 1 { "" } else { "s" })
-            } else { format!(
+            file_name: format!(
                 "{} track{} · {} recorded, {} need artwork{}{}{}",
                 group.len(),
                 if group.len() == 1 { "" } else { "s" },
                 group.len().saturating_sub(blue + errors),
-                blue + errors,
+                blue,
                 if purple > 0 {
                     format!(", {purple} thumb check")
                 } else {
@@ -27917,10 +27846,8 @@ fn group_compilation_report_rows(
                 } else {
                     String::new()
                 },
-            ) }.into(),
-            status: if indexed {
-                "Indexed"
-            } else if errors > 0 {
+            ).into(),
+            status: if errors > 0 {
                 "Error"
             } else if purple > 0 {
                 "Purple"
@@ -27943,7 +27870,12 @@ fn group_compilation_report_rows(
             overridden: false,
         });
         if expanded {
-            rows.extend(group.iter().cloned().map(|mut track| {
+            let mut sorted = group.iter().collect::<Vec<_>>();
+            sorted.sort_by(|left, right| {
+                splined_core::application::compare_media_names(left.file_name.as_str(), right.file_name.as_str())
+                    .then_with(|| splined_core::application::compare_media_names(left.path.as_str(), right.path.as_str()))
+            });
+            rows.extend(sorted.into_iter().cloned().map(|mut track| {
                 // Track rows mirror the WebGUI table: filename on the left,
                 // compact COMP status on the right.
                 track.album_title = track.file_name.clone();
@@ -27951,7 +27883,6 @@ fn group_compilation_report_rows(
                     "COMP status · overridden in opposing app"
                 } else {
                     match track.status.as_str() {
-                        "Indexed" => "Indexed",
                         "Green" => "COMP status · complete",
                         "Purple" => "COMP status · thumbnail repair",
                         "Checking" => "COMP status · checking thumbnail",
@@ -28226,19 +28157,27 @@ fn scoped_comp_embedded_check_from_cache(
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .ok()?;
+    if cache.is_empty() {
+        return None;
+    }
+    let recorded_paths = snapshot
+        .compilation_tracks
+        .iter()
+        .filter(|track| track.embedded_artwork_recorded)
+        .map(|track| track.path.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
+    if recorded_paths.is_empty() {
+        return None;
+    }
     let mut result = AlbumEmbeddedCheck::default();
     for path in paths {
         let path = path.to_string_lossy();
-        if !snapshot
-            .compilation_tracks
-            .iter()
-            .any(|track| track.embedded_artwork_recorded && track.path.eq_ignore_ascii_case(&path))
-        {
-            continue;
-        }
         let Some((size, modified, dimensions)) = cache.get(path.as_ref()) else {
             continue;
         };
+        if !recorded_paths.contains(&path.to_ascii_lowercase()) {
+            continue;
+        }
         if *size == 0 && *modified == 0 && dimensions.is_none() {
             continue;
         }
@@ -32509,6 +32448,126 @@ mod tests {
     }
 
     #[test]
+    fn album_file_list_colors_follow_saved_ranks_and_fallback_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let album_path = directory.path().join("Alpha").join("Complete");
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: directory.path().to_string_lossy().into_owned(),
+            local_root: directory.path().to_string_lossy().into_owned(),
+            albums: vec![MediaAlbumSnapshot {
+                album_key: "alpha-complete".to_string(),
+                artist: "Alpha".to_string(),
+                tagged_artist: "Alpha".to_string(),
+                title: "Complete".to_string(),
+                path: album_path.to_string_lossy().into_owned(),
+                representative_file: String::new(),
+                status: "processed".to_string(),
+                compilation: false,
+                compilation_track_art_eligible: false,
+                compilation_tracks: Vec::new(),
+                track_count: 1,
+                compilation_completed_tracks: 0,
+                release_year: "2026".to_string(),
+                artist_mbid: "artist-alpha".to_string(),
+                album_mbid: "album-complete".to_string(),
+                release_group_mbid: String::new(),
+                has_local_artwork: true,
+                local_artwork_files: Vec::new(),
+                cover_path: String::new(),
+                cover_name: "cover.jpg".to_string(),
+                cover_format: "jpeg".to_string(),
+                cover_width: 1600,
+                cover_height: 1600,
+                root_files: 1,
+                cover_files: 1,
+                processed_at: None,
+                timeout_until: None,
+                selected_source: Some("local".to_string()),
+            }],
+        };
+        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
+        let album = &app.library.albums[0].snapshot;
+        let key = album.album_key.clone();
+        let cover = std::path::Path::new(&album.path).join("cover.jpg");
+        let mut rows = ["album-child", "album", "fallback-album"].map(|kind| super::LibraryRow {
+            key: key.clone(),
+            kind: kind.into(),
+            primary: String::new(),
+            secondary: String::new(),
+            status: "incomplete".into(),
+            artwork_path: String::new(),
+            depth: 0,
+            expanded: false,
+            selected: false,
+            eligible: true,
+            album_count: 1,
+        });
+        super::apply_library_row_statuses(&app, &mut rows[..2]);
+        assert!(rows[..2].iter().all(|row| row.status == "processed"));
+        app.library.apply_album_category_override(&key, "fallback").unwrap();
+        app.library.albums[0].state = super::AlbumState::Incomplete;
+        app.library.set_album_artwork_path(&key, &cover);
+        for setting in ["album_name_cover_present", "album_name_missing_art"] {
+            app.config.media_classification.webp.insert(setting.into(), true);
+        }
+        super::apply_library_row_statuses(&app, &mut rows[2..]);
+        assert!(rows[2].status.is_empty());
+        app.library.albums[0].state = super::AlbumState::TimeoutActive;
+        super::apply_library_row_statuses(&app, &mut rows[2..]);
+        assert_eq!(rows[2].status, "incomplete");
+
+        let side = app.config.output.embedded_thumbnail_size;
+        app.config.media_classification.sharing_enabled = true;
+        app.config.media_classification.enabled.insert("comp_cover_present".into(), false);
+        let track_set = (1..=100)
+            .map(|number| super::MediaTrackSnapshot {
+                path: album_path.join(format!("1-{number} Track.mp3")).to_string_lossy().into_owned(),
+                title: format!("Track {number}"),
+                artist: "Alpha".into(),
+                embedded_artwork_recorded: number != 100,
+            })
+            .collect::<Vec<_>>();
+        {
+            let mut cache = EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+            for track in &track_set {
+                cache.insert(track.path.clone(), (1, 1, Some((side, side, 90_000))));
+            }
+        }
+        for track in &track_set[..94] {
+            app.comp_track_override_writers.insert(track.path.to_ascii_lowercase(), "webgui".into());
+        }
+        assert!(app.library.replace_fallback_tracks(&key, track_set.clone()));
+        app.library.focused_album_key = Some(key.clone());
+        let tracks = super::fallback_album_report_track_ui_rows(&app);
+        assert_eq!(tracks.iter().filter(|row| row.overridden).count(), 94);
+        assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Green" && !row.overridden).count(), 5);
+        assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Blue").count(), 1);
+        let report = group_compilation_report_rows(&tracks, &HashSet::new());
+        let pending = report.last().unwrap();
+        assert_eq!(pending.album_title.as_str(), "1-100 Track.mp3");
+        assert_eq!(pending.file_name.as_str(), "COMP status · needs artwork");
+        assert_eq!(pending.name_color, super::configured_media_color(&app, "comp_default", "comp_track", 0));
+        let complete = report.iter().find(|row| row.file_name.as_str() == "COMP status · complete").unwrap();
+        assert_eq!(complete.name_color, super::configured_media_color(&app, "comp_complete", "comp_track", 0));
+        assert_ne!(pending.name_color, complete.name_color);
+        let mut completed_set = track_set;
+        completed_set.last_mut().unwrap().embedded_artwork_recorded = true;
+        for track in &completed_set[94..] {
+            app.comp_track_override_writers.insert(track.path.to_ascii_lowercase(), "webgui".into());
+        }
+        assert!(app.library.replace_fallback_tracks(&key, completed_set));
+        super::apply_library_row_statuses(&app, &mut rows[2..]);
+        assert_eq!(rows[2].status, "overridden");
+        let model = super::library_ui_model_from_rows(&app, rows[2..].to_vec());
+        assert_eq!(model.row_data(0).unwrap().status_color,
+            super::configured_media_color(&app, "album_name_override", "album_name", 0));
+
+    }
+
+    #[test]
     fn canonical_artist_completion_refreshes_the_authoritative_filter_and_row() {
         let directory = tempfile::tempdir().unwrap();
         let album_path = directory.path().join("Alpha").join("Complete");
@@ -32750,25 +32809,10 @@ mod tests {
     }
 
     #[test]
-    fn va_ost_album_overview_uses_the_shared_comp_report() {
-        let tracks = [UiCompilationReportRow {
-            album_key: "va".into(),
-            album_title: "V/A Album".into(),
-            file_name: "01.flac".into(),
-            status: "Indexed".into(),
-            ..Default::default()
-        }];
-        let rows = group_compilation_report_rows(&tracks, &HashSet::new());
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].file_name.as_str(), "1 track");
-        assert!(rows[0].album_header && rows[0].expanded);
-        assert_eq!(rows[1].album_title.as_str(), "01.flac");
-        assert_eq!(rows[1].file_name.as_str(), "Indexed");
+    fn va_ost_album_overview_keeps_the_album_embed_action() {
         let source = include_str!("../ui/app.slint");
-        let report = source.find("if root.compilation-report-visible: Rectangle").unwrap();
-        let embed = source.find("root.overview-mode == \"Album\" ? \"EMBED Album\"").unwrap();
-        assert!(report < embed);
-        assert!(!source.contains("Compilation Validation and MusicBrainz Search Considerations"));
+        assert!(source.contains("root.overview-mode == \"Album\" ? \"EMBED Album\""));
+        assert!(!source.contains("compilation-report-indexed"));
     }
 
     #[test]

@@ -284,7 +284,6 @@ pub struct LibraryRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationTrackRow {
     pub album_key: String,
-    pub album_has_cover: bool,
     pub path: String,
     pub file_name: String,
     pub status: String,
@@ -406,6 +405,41 @@ pub struct LibraryState {
     curated_compilations_path: String,
     category_overrides: HashMap<String, String>,
     expanded_library_category: Option<String>,
+}
+
+/// The file-list order is shared with WebGUI. Compare digit runs numerically
+/// without converting them to an integer or relying on the system locale.
+pub fn compare_media_names(left: &str, right: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+
+    let left = left.to_lowercase();
+    let right = right.to_lowercase();
+    let (mut left, mut right) = (left.as_str(), right.as_str());
+    while !left.is_empty() && !right.is_empty() {
+        let left_numeric = left.as_bytes()[0].is_ascii_digit();
+        let right_numeric = right.as_bytes()[0].is_ascii_digit();
+        let run_len = |value: &str, numeric| {
+            value
+                .bytes()
+                .position(|byte| byte.is_ascii_digit() != numeric)
+                .unwrap_or(value.len())
+        };
+        let (left_run, left_rest) = left.split_at(run_len(left, left_numeric));
+        let (right_run, right_rest) = right.split_at(run_len(right, right_numeric));
+        let order = if left_numeric && right_numeric {
+            let left_digits = left_run.trim_start_matches('0');
+            let right_digits = right_run.trim_start_matches('0');
+            left_digits.len().cmp(&right_digits.len()).then(left_digits.cmp(right_digits))
+        } else {
+            left_run.encode_utf16().cmp(right_run.encode_utf16())
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+        left = left_rest;
+        right = right_rest;
+    }
+    left.is_empty().cmp(&right.is_empty()).reverse()
 }
 
 impl LibraryState {
@@ -810,7 +844,7 @@ impl LibraryState {
         let focused_artist = self.focused_artist.as_deref();
         let filter_to_artist =
             !self.show_tracks && self.view == LibraryView::Artists && focused_artist.is_some();
-        self.albums
+        let mut rows = self.albums
             .iter()
             .filter(|album| {
                 focused.is_some_and(|album_key| {
@@ -837,7 +871,6 @@ impl LibraryState {
                     })
                     .map(move |track| CompilationTrackRow {
                         album_key: album.snapshot.album_key.clone(),
-                        album_has_cover: album.snapshot.has_local_artwork,
                         path: track.path.clone(),
                         file_name: std::path::Path::new(&track.path)
                             .file_name()
@@ -855,7 +888,12 @@ impl LibraryState {
                             .contains(&track.path.to_ascii_lowercase()),
                     })
             })
-            .collect()
+            .collect::<Vec<_>>();
+        rows.sort_by(|left, right| {
+            compare_media_names(&left.file_name, &right.file_name)
+                .then_with(|| compare_media_names(&left.path, &right.path))
+        });
+        rows
     }
 
     pub fn artist_state<'a>(albums: impl IntoIterator<Item = &'a AlbumEntry>) -> ArtistState {
@@ -2166,22 +2204,8 @@ impl LibraryState {
                         })
                         .collect::<Vec<_>>();
                     members.sort_by(|left, right| {
-                        left.snapshot
-                            .title
-                            .to_ascii_lowercase()
-                            .cmp(&right.snapshot.title.to_ascii_lowercase())
-                            .then_with(|| {
-                                left.snapshot
-                                    .artist
-                                    .to_ascii_lowercase()
-                                    .cmp(&right.snapshot.artist.to_ascii_lowercase())
-                            })
-                            .then_with(|| {
-                                left.snapshot
-                                    .path
-                                    .to_ascii_lowercase()
-                                    .cmp(&right.snapshot.path.to_ascii_lowercase())
-                            })
+                        compare_media_names(&left.snapshot.title, &right.snapshot.title)
+                            .then_with(|| compare_media_names(&left.snapshot.album_key, &right.snapshot.album_key))
                     });
                     let expanded = self
                         .expanded_library_category
@@ -2374,11 +2398,14 @@ impl LibraryState {
                 album.snapshot.artist.clone()
             },
             status: album.state.label().to_string(),
-            artwork_path: self
-                .album_artwork_paths
-                .get(&album.snapshot.album_key.to_ascii_lowercase())
-                .cloned()
-                .unwrap_or_default(),
+            artwork_path: if self.is_curated_fallback(album) {
+                String::new()
+            } else {
+                self.album_artwork_paths
+                    .get(&album.snapshot.album_key.to_ascii_lowercase())
+                    .cloned()
+                    .unwrap_or_default()
+            },
             kind: kind.to_string(),
             depth,
             expanded,
@@ -2425,16 +2452,9 @@ impl LibraryState {
                 })
                 .collect::<Vec<_>>();
         albums.sort_by(|(left_misc, left), (right_misc, right)| {
-            right_misc.cmp(left_misc).then_with(|| {
-                left.primary
-                    .to_ascii_lowercase()
-                    .cmp(&right.primary.to_ascii_lowercase())
-                    .then_with(|| {
-                        left.key
-                            .to_ascii_lowercase()
-                            .cmp(&right.key.to_ascii_lowercase())
-                    })
-            })
+            right_misc.cmp(left_misc)
+                .then_with(|| compare_media_names(&left.primary, &right.primary))
+                .then_with(|| compare_media_names(&left.key, &right.key))
         });
         let misc_count = albums.partition_point(|(misc, _)| *misc);
         let mut rows: Vec<_> = albums.into_iter().map(|(_, row)| row).collect();
@@ -3956,13 +3976,6 @@ pub struct ArtistOverviewCacheEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct AlbumOverviewTrackReport {
-    pub album_key: String,
-    pub inventory_revision: u64,
-    pub tracks: Option<Result<Vec<String>, String>>,
-}
-
-#[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
     pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
@@ -4190,7 +4203,6 @@ pub struct ApplicationState {
     pub intro_dismissed: bool,
     pub completion_dialog_visible: bool,
     pub completion_message: String,
-    pub album_overview_track_report: Option<AlbumOverviewTrackReport>,
     pub compilation_report_artist: String,
     pub compilation_report_summary: String,
     pub compilation_report_checking: bool,
@@ -4470,7 +4482,6 @@ impl ApplicationState {
             intro_dismissed: false,
             completion_dialog_visible: false,
             completion_message: String::new(),
-            album_overview_track_report: None,
             compilation_report_artist: String::new(),
             compilation_report_summary: String::new(),
             compilation_report_checking: false,
@@ -6742,7 +6753,17 @@ mod tests {
     }
 
     #[test]
-    fn startup_uses_indexed_local_cover_for_release_and_fallback_cards() {
+    fn media_file_list_order_matches_webgui() {
+        let mut albums = ["100% Pure Dance", "90s HITS", "100 R&B Classics", "18 Screamers"];
+        albums.sort_by(|left, right| super::compare_media_names(left, right));
+        assert_eq!(albums, ["18 Screamers", "90s HITS", "100 R&B Classics", "100% Pure Dance"]);
+        let mut tracks = ["1-100 Track", "1-11 Track", "1-02 Track", "1-10 Track"];
+        tracks.sort_by(|left, right| super::compare_media_names(left, right));
+        assert_eq!(tracks, ["1-02 Track", "1-10 Track", "1-11 Track", "1-100 Track"]);
+    }
+
+    #[test]
+    fn fallback_rows_do_not_display_indexed_folder_art() {
         let mut release = album("release", "Alpha", "Release", "processed");
         release.album_mbid = "release-id".to_string();
         release.cover_path = r"C:\Music\Alpha\Release\cover.png".to_string();
@@ -6761,13 +6782,9 @@ mod tests {
             state.album_artwork_paths.get("release").map(String::as_str),
             Some(r"C:\Music\Alpha\Release\cover.png")
         );
-        assert_eq!(
-            state
-                .album_artwork_paths
-                .get("fallback")
-                .map(String::as_str),
-            Some(r"C:\Music\Alpha\Compilation\cover.jpg")
-        );
+        let rows = state.fallback_album_rows();
+        let row = rows.iter().find(|row| row.key == "fallback").unwrap();
+        assert!(row.artwork_path.is_empty());
     }
 
     #[test]
