@@ -60,7 +60,9 @@ Sections** is one workspace-wide state.
 - **Media Classification** appears above Artwork and owns configurable status
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
-  live Album Status Key.
+  live Album Status Key. The fixed Status DOT list puts the single Dark Grey
+  Override dot at position 2 when sharing is on. With sharing off, the nine
+  visible rows are numbered consecutively.
 - **Artwork & Embedding** shows fixed filename stems and formats, preservation,
   embedded size, optional sample output, Enhancement Defaults/presets,
   fitment, Resolution Range, and bounded enlargement.
@@ -158,6 +160,10 @@ existing artwork preview in COMP Report to see the selected track's embedded
 art in **Selected Artwork**. The Fallback file-list name and report use
 verified track evidence. When artwork state is shared, background refresh
 checks affected Fallback Albums and updates the file list without a selection.
+**DEFAULT COMP: No Embedded Art / Unprocessed** can color a Fallback album
+name when one or more tracks need artwork. Its baseline is Vivid Magenta.
+The corresponding COMP track-row rule has its own Cyan baseline. Folder
+artwork is independent of both rules.
 The saved Media Classification settings supply the
 colors. Reopen the report to retry a temporary validation failure.
 

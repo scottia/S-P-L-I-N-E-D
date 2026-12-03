@@ -488,6 +488,10 @@ Selecting a Fallback Album opens its COMP Report. The Album's **+ / −**
 control expands or collapses its tracks in the file list. Its card and
 file-list thumbnail show the saved static folder cover when available.
 Selecting a track previews its own embedded artwork in **Selected Artwork**.
+The file-list Album NAME can use **DEFAULT COMP: No Embedded Art /
+Unprocessed** when an applicable track needs artwork. Its Vivid Magenta
+baseline is separate from the Cyan baseline for pending COMP track rows.
+Folder artwork is independent of both rules.
 A released **V/A OST** Album opens the standard Album Overview. **EMBED Album**
 at the bottom opens the embedding workspace and can use the saved folder cover
 when no prepared artwork is available.
@@ -582,6 +586,9 @@ defaults, named Custom A–D presets, and Resolution Range. Media Classification
 uses the relocated OLED Chroma Wheel plus hue/brightness controls for editable
 presentation swatches. These are preview/configuration tools; selecting or
 adjusting them does not write artwork.
+The fixed Status DOT list puts the single Dark Grey Override dot at position 2
+when sharing is on. With sharing off, the nine visible rows are numbered
+consecutively.
 The Help menu opens current help and an About card with version, license,
 project, release, Store, and update links.
 

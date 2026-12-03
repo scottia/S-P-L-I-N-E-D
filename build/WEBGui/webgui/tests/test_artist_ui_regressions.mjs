@@ -726,12 +726,13 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
     .filter(entry => entry.className === "album-key-entry")
     .map(entry => entry.children[0].children[0].children[1].children.map(part => part.text).join(""));
   assert.equal(host.children[0].children[0].text, "ALBUM STATUS KEY");
-  assert.deepEqual(labels(dots), ["DARK GREY / ORANGE", "CYAN", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE", "BLUE", "RED", "GREEN / BLUE", "GREEN"]);
+  assert.deepEqual(labels(dots), ["CYAN", "DARK GREY", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE", "BLUE", "RED", "GREEN / BLUE", "GREEN"]);
   assert.deepEqual(labels(frames), ["DARK GREY / ORANGE", "CYAN", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE / BLUE", "RED", "GREEN"]);
   assert.equal(frames.children[2].children[1].text, "No Cover Art present");
-  assert.equal(dots.children[1].children[0].children[0].children[0].children.length, 2);
+  assert.equal(dots.children[2].children[0].children[0].children[0].children.length, 1);
+  assert.equal(dots.children[2].children[1].text, "Opposing override");
   assert.equal(frames.children[2].children[0].children[1].text, "1");
-  assert.equal(dots.children[2].children[0].children[1].text, "1");
+  assert.equal(dots.children[1].children[0].children[1].text, "1");
   assert.equal(banners.children[0].text, "BANNERS");
   assert.deepEqual(labels(banners), ["COMPILED", "FEATURED ON", "SOUNDTRACK", "VARIOUS", "ARTIST", "OVERRIDE"]);
   assert.deepEqual(labels(tracks), ["DARK GREY", "CYAN", "ORANGE", "PURPLE", "GREEN", "RED"]);
@@ -3699,6 +3700,10 @@ test("Album file-list names apply saved ranks with Fallback-specific evidence", 
     settings.ranks.album_name_complete = 1;
     assert.equal(context.albumFileListName(album).key, "album_name_complete");
     settings.ranks.album_name_complete = 5;
+    const withoutCover = {...album, status: "unprocessed", static_cover_found: false, cover_found: false,
+      embedded: 0, embedded_validation: "unknown"};
+    assert.equal(context.albumFileListName(withoutCover).key, "album_name_default");
+    assert.equal(context.albumFileListName(withoutCover).hex, "#21D8FF");
   }
   for (const library_group of ["fallback", "misc-curated"]) {
     const album = {...cover, id: library_group, library_group, status: "incomplete",
@@ -3709,13 +3714,38 @@ test("Album file-list names apply saved ranks with Fallback-specific evidence", 
     assert.equal(context.albumFileListName({...album, static_cover_found: false, webp_found: false}).key, "");
     state.album = album;
     state.fallbackTracks = [{status: "green"}, {status: "blue"}];
+    const pending = state.fallbackTracks[1];
+    const rowColor = () => context.classificationColor(context.compClassificationKey(pending), "comp_track");
+    assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+    assert.equal(context.albumFileListName(album).hex, "#FB46EC");
+    assert.equal(context.albumFileListName({...album, static_cover_found: false, webp_found: false}).hex, "#FB46EC");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.colors.album_name_comp_pending = ["#112233"];
+    assert.equal(context.albumFileListName(album).hex, "#112233");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.colors.album_name_comp_pending = ["#FB46EC"];
+    settings.enabled.album_name_comp_pending = false;
     assert.equal(context.albumFileListName(album).key, "");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.enabled.album_name_comp_pending = true;
+    state.fallbackTracks[0].status = "purple";
+    assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+    settings.ranks.album_name_mismatched = 1;
+    assert.equal(context.albumFileListName(album).key, "album_name_mismatched");
+    settings.ranks.album_name_mismatched = 5;
+    state.fallbackTracks[0].status = "green";
     state.fallbackTracks[1].status = "check-error";
     assert.equal(context.albumFileListName(album).key, "album_name_error");
     state.fallbackTracks[1].status = "purple";
     assert.equal(context.albumFileListName(album).key, "album_name_mismatched");
     state.fallbackTracks[1].status = "green";
     assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    context.compReportTrackIsOverridden = track => track === pending;
+    assert.equal(context.albumFileListName(album).key, "album_name_override");
+    settings.sharing_enabled = false;
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    settings.sharing_enabled = true;
+    context.compReportTrackIsOverridden = () => false;
     state.album = null;
   }
   settings.webp.album_name_cover_present = true;
@@ -3850,6 +3880,8 @@ test("opposing Album override keeps independent card dots and suppresses stale c
   assert.equal(stale.stateKey, "overridden");
   assert.equal(stale.frame, "#6B737B");
   assert.deepEqual(dotColors(stale), ["#6B737B"]);
+  assert.equal(stale.dots[0][2], "");
+  assert.equal(stale.dots[0][3], false);
 
   const incomplete = context.albumCardState({...album, status: "timeout"}, artist);
   assert.equal(incomplete.stateKey, "overridden");

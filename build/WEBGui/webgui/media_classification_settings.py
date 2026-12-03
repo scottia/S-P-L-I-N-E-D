@@ -23,9 +23,10 @@ SPL_HEADER = "SPLINED-SETTINGS/1"
 SETTINGS_VERSION = 1
 CONFIG_VERSION = 5
 NEUTRAL = {"dark": "#454B52", "light": "#5F6670"}
+COMP_ALBUM_NAME = "album_name_comp_pending"
 RANK_GROUPS = (
     ("artist_default", "artist_missing_art", "artist_mismatched", "artist_complete"),
-    ("album_name_default", "album_name_missing_art", "album_name_cover_present", "album_name_mismatched", "album_name_complete", "album_name_error"),
+    ("album_name_default", COMP_ALBUM_NAME, "album_name_missing_art", "album_name_cover_present", "album_name_mismatched", "album_name_complete", "album_name_error"),
     ("frame_default", "frame_in_process_thumbnail", "frame_comp_embedding", "frame_mismatched", "frame_cover_present", "frame_error", "frame_complete"),
     ("comp_default", "comp_cover_present", "comp_mismatched", "comp_complete", "comp_error"),
 )
@@ -95,10 +96,10 @@ def normalize(value: object) -> dict:
 
     for key, fallback in baseline["colors"].items():
         colors = result["colors"].get(key)
-        if not isinstance(colors, list) or len(colors) != len(fallback) or not all(isinstance(color, str) and HEX_COLOR.fullmatch(color) for color in colors):
+        if not valid_color_components(key, colors, fallback):
             result["colors"][key] = deepcopy(fallback)
         else:
-            result["colors"][key] = [color.upper() for color in colors]
+            result["colors"][key] = [color.upper() for color in colors[:len(fallback)]]
     for key, fallback in baseline["banners"].items():
         banner = result["banners"].get(key)
         if not isinstance(banner, dict):
@@ -108,14 +109,31 @@ def normalize(value: object) -> dict:
         for color_key in ("background", "frame", "letters"):
             color = str(banner.get(color_key, fallback[color_key]))
             result["banners"][key][color_key] = color.upper() if HEX_COLOR.fullmatch(color) else fallback[color_key]
+    saved_ranks = source.get("ranks")
+    ranks = saved_ranks if isinstance(saved_ranks, dict) else {}
+    insert_comp_album = COMP_ALBUM_NAME not in ranks
     for group in RANK_GROUPS:
-        ordered = sorted(group, key=lambda key: (integer_rank(result["ranks"].get(key), baseline["ranks"][key]), group.index(key)))
+        order = {key: position for position, key in enumerate(
+            (key for key in group if not insert_comp_album or key != COMP_ALBUM_NAME), 1
+        )}
+        ordered = sorted(order, key=lambda key: (integer_rank(ranks.get(key), order[key]), order[key]))
+        if insert_comp_album and COMP_ALBUM_NAME in group:
+            ordered.insert(ordered.index("album_name_default") + 1, COMP_ALBUM_NAME)
         for index, key in enumerate(ordered, 1):
             result["ranks"][key] = index
     for key in list(result["ranks"]):
         if key in OVERRIDES or key.startswith("dot_"):
             result["ranks"].pop(key, None)
     return result
+
+
+def valid_color_components(key: str, colors: object, baseline: list[str]) -> bool:
+    # Older settings and .SPL exports stored a secondary Override dot color.
+    return (
+        isinstance(colors, list)
+        and (len(colors) == len(baseline) or key == "dot_override" and len(colors) == 2)
+        and all(isinstance(color, str) and HEX_COLOR.fullmatch(color) for color in colors)
+    )
 
 
 def validate_portable_settings(value: object) -> dict:
@@ -144,8 +162,7 @@ def validate_portable_settings(value: object) -> dict:
     if any(not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in value.get("ranks", {}).values()):
         raise ValueError("Portable Media Classification ranks must be positive integers")
     for key, colors in value.get("colors", {}).items():
-        expected = baseline["colors"][key]
-        if not isinstance(colors, list) or len(colors) != len(expected) or not all(isinstance(color, str) and HEX_COLOR.fullmatch(color) for color in colors):
+        if not valid_color_components(key, colors, baseline["colors"][key]):
             raise ValueError(f"Portable Media Classification has invalid color components for {key}")
     for key, banner in value.get("banners", {}).items():
         if not isinstance(banner, dict) or set(banner) - set(baseline["banners"][key]):

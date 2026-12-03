@@ -472,6 +472,7 @@ function classifyMediaState(scope, conditions) {
     evidence.has("all_albums_complete_or_overridden") && "artist_complete",
   ] : [
     evidence.has("default_no_cover") && "album_name_default",
+    evidence.has("comp_pending_artwork") && "album_name_comp_pending",
     evidence.has("missing_art") && "album_name_missing_art",
     evidence.has("cover_present") && "album_name_cover_present",
     evidence.has("embedding_issues") && "album_name_mismatched",
@@ -483,7 +484,7 @@ function classifyMediaState(scope, conditions) {
   const key = rankedClassification(applicable.filter(Boolean), overrideKey);
   const uiKeys = {
     artist_default: "unprocessed", artist_missing_art: "bypassed", artist_mismatched: "partial", artist_complete: "albumsComplete",
-    album_name_default: "unprocessed", album_name_missing_art: "bypassed", album_name_cover_present: "processed", album_name_mismatched: "partial", album_name_complete: "albumsComplete", album_name_override: "overridden", album_name_error: "incomplete",
+    album_name_default: "unprocessed", album_name_comp_pending: "compPending", album_name_missing_art: "bypassed", album_name_cover_present: "processed", album_name_mismatched: "partial", album_name_complete: "albumsComplete", album_name_override: "overridden", album_name_error: "incomplete",
   };
   const group = scope === "artist" ? "artist_name" : "album_name";
   return {key, ui_status_key: uiKeys[key] || "", label: key, color: key, hex: classificationColor(key, group)};
@@ -498,7 +499,7 @@ function applyMediaStatePolicyPalette() {
 function applyStatusPalette(element, key, scope = "") {
   element.dataset.mediaStatus = key;
   const mapping = scope === "artist" ? {unprocessed: "artist_default", bypassed: "artist_missing_art", incomplete: "artist_missing_art", partial: "artist_mismatched", albumsComplete: "artist_complete"}
-    : scope === "album" ? {unprocessed: "album_name_default", bypassed: "album_name_missing_art", processed: "album_name_cover_present", partial: "album_name_mismatched", albumsComplete: "album_name_complete", overridden: "album_name_override", incomplete: "album_name_error"} : {};
+    : scope === "album" ? {unprocessed: "album_name_default", compPending: "album_name_comp_pending", bypassed: "album_name_missing_art", processed: "album_name_cover_present", partial: "album_name_mismatched", albumsComplete: "album_name_complete", overridden: "album_name_override", incomplete: "album_name_error"} : {};
   const group = scope === "artist" ? "artist_name" : "album_name";
   const configured = mapping[key] ? classificationColor(mapping[key], group) : "";
   element.style.setProperty("--status-color", configured || mediaStatusColor(key));
@@ -1215,6 +1216,7 @@ function fallbackAlbumNameEvidence(album, tracks, expected = Number(album.tracks
     && statuses.every(status => status === "green");
   return {
     complete,
+    pending: tracks.some(track => displayedCompTrackStatus(track) === "blue"),
     mismatched: statuses.includes("purple"),
     error: statuses.includes("check-error") || tracks.some(track => Boolean(track.checkError)),
     overridden: complete && tracks.some(track => compReportTrackIsOverridden(track, {forAlbumFrame: true})),
@@ -1232,6 +1234,7 @@ function albumFileListName(album, artist = null) {
       : cached?.trackCount === Number(album.tracks)
         ? (cached.tracks ? fallbackAlbumNameEvidence(album, cached.tracks) : cached)
         : null;
+    if (evidence?.pending) conditions.push("comp_pending_artwork");
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.complete) conditions.push("tracks_complete");
     if (evidence?.overridden) conditions.push("opposing_override");
@@ -1585,7 +1588,7 @@ function albumCardState(album, artist) {
     ["dot_complete_webp", [fullyComplete && webp, "Complete processed WebP"]],
     ["dot_complete", [fullyComplete, "Complete embedded, no errors"]],
   ]);
-  const blinkingDots = new Set(["dot_override", "dot_in_process_thumbnail", "dot_comp_embedding", "dot_complete_webp"]);
+  const blinkingDots = new Set(["dot_in_process_thumbnail", "dot_comp_embedding", "dot_complete_webp"]);
   const dots = [];
   for (const [key, [applicable, detail]] of dotEvidence) {
     if (!applicable || !classificationEnabled(key) || key === "dot_override" && !classificationSharing()) continue;
@@ -1699,8 +1702,9 @@ function renderAlbumCountSummary(albums, artist = state.artist) {
 function albumStatusKeyOrder(entries, settings, ranked) {
   const visible = entries.filter(([key]) => settings.enabled?.[key] !== false
     && (!key.endsWith("override") || settings.sharing_enabled));
+  if (!ranked) return visible;
   const regular = visible.filter(([key]) => !key.endsWith("override"));
-  if (ranked) regular.sort(([left], [right]) => (settings.ranks?.[left] || 255) - (settings.ranks?.[right] || 255));
+  regular.sort(([left], [right]) => (settings.ranks?.[left] || 255) - (settings.ranks?.[right] || 255));
   return [...visible.filter(([key]) => key.endsWith("override")), ...regular];
 }
 

@@ -2113,10 +2113,12 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", group.definition_label]) columnHeader.append(node("span", "", label));
       section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
-      const regular = visible.filter(row => row.kind !== "override");
-      if (group.rankable) regular.sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255));
-      const ordered = [...visible.filter(row => row.kind === "override"), ...regular];
-      ordered.forEach(definition => {
+      const ordered = group.rankable ? [
+        ...visible.filter(row => row.kind === "override"),
+        ...visible.filter(row => row.kind !== "override")
+          .sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255)),
+      ] : visible;
+      ordered.forEach((definition, index) => {
         const row = node("div", "classification-row"); row.draggable = group.rankable && definition.kind !== "override"; row.dataset.ruleKey = definition.key;
         if (row.draggable) {
           const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank, click to move down, or Shift+click to move up";
@@ -2126,7 +2128,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           row.addEventListener("dragover", event => event.preventDefault());
           row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), insertionIndex); rerender(); });
           row.append(drag);
-        } else row.append(node("span", "classification-fixed", definition.kind !== "override" && group.id === "album_dot" ? String(group.rows.indexOf(definition) + 1) : "n/a"));
+        } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(index + 1) : "n/a"));
         const label = node("div", "classification-label", definition.label);
         const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, label);
         const colors = classification.colors[definition.key] || [];
