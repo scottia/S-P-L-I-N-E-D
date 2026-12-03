@@ -2087,10 +2087,8 @@ fn refresh_navidrome_thumbnails(
                         }
                         None
                     }
-                    None
                 }
-            }
-        });
+            });
         if let (Some(artist), Some(profile)) =
             (requested_artist.as_deref(), stored_profile.as_ref())
         {
@@ -2853,29 +2851,38 @@ fn refresh_visible_navidrome_thumbnails(
         artist_names,
         artist_targets,
         album_targets,
+        retained_paths,
         hydration_request_keys,
         inventory_revision,
     )) = state.lock().ok().map(|mut app| {
         let mut artist_names = BTreeSet::new();
         let mut album_targets = Vec::new();
+        let mut retained_paths = HashMap::new();
         let mut hydration_request_keys = Vec::new();
         for (key, kind) in requests {
             let key = key.trim();
             if key.is_empty() {
                 continue;
             }
-            if kind.eq_ignore_ascii_case("artist") {
-                let normalized = key.to_ascii_lowercase();
-                let request_key = format!("artist:{normalized}");
-                if app.thumbnail_hydration_attempts.insert(request_key.clone()) {
-                    artist_names.insert(key.to_string());
-                    hydration_request_keys.push(request_key);
-                }
+            let artist = kind.eq_ignore_ascii_case("artist");
+            let normalized = key.to_ascii_lowercase();
+            let request_key = format!("{}:{normalized}", if artist { "artist" } else { "album" });
+            let first_attempt = app.thumbnail_hydration_attempts.insert(request_key.clone());
+            let known_path = if artist {
+                app.library.artist_artwork_paths.get(&normalized)
+            } else {
+                app.library.album_artwork_paths.get(&normalized)
+            };
+            if !first_attempt && known_path.is_none_or(|path| library_thumbnail_is_cached(path, 64))
+            {
                 continue;
             }
-            let normalized = key.to_ascii_lowercase();
-            let request_key = format!("album:{normalized}");
-            if !app.thumbnail_hydration_attempts.insert(request_key.clone()) {
+            if let Some(path) = known_path.filter(|path| !path.is_empty()) {
+                retained_paths.insert(request_key.clone(), PathBuf::from(path));
+            }
+            if artist {
+                artist_names.insert(key.to_string());
+                hydration_request_keys.push(request_key);
                 continue;
             }
             if let Some(album) = app
@@ -2923,6 +2930,7 @@ fn refresh_visible_navidrome_thumbnails(
             artist_names,
             artist_targets,
             album_targets,
+            retained_paths,
             hydration_request_keys,
             app.library.artist_inventory_revision,
         )
@@ -2951,10 +2959,20 @@ fn refresh_visible_navidrome_thumbnails(
                             .map(|thumbnail| (artist.clone(), thumbnail))
                     })
                     .collect::<Vec<_>>();
+                for artist in &artist_names {
+                    if !artist_paths.iter().any(|(name, _)| name == artist)
+                        && let Some(path) = retained_paths.get(&format!("artist:{}", artist.to_ascii_lowercase()))
+                        && preload_scaled_image(&path.to_string_lossy(), 64)
+                    {
+                        artist_paths.push((artist.clone(), path.clone()));
+                    }
+                }
                 let mut album_paths = album_targets
                     .iter()
                     .filter_map(|album| {
                         local_album_art_file(album, &config.output.file_name)
+                            .or_else(|| retained_paths.get(&format!("album:{}", album.album_key.to_ascii_lowercase()))
+                                .filter(|path| preload_scaled_image(&path.to_string_lossy(), 64)).cloned())
                             .map(|path| (album.album_key.clone(), path))
                     })
                     .collect::<Vec<_>>();
@@ -3132,7 +3150,6 @@ fn refresh_visible_navidrome_thumbnails(
                         }
                         app.push_log(format!("Lazy Navidrome thumbnails unavailable: {error}"));
                     }
-                    app.push_log(format!("Lazy Navidrome thumbnails unavailable: {error}"));
                 }
             }
             let pending = PENDING_VISIBLE_THUMBNAILS
@@ -29083,6 +29100,17 @@ fn cached_library_thumbnail(path: &str, maximum_dimension: u32, round_album: boo
     cached_album_thumbnail(path, maximum_dimension, round_album, false)
 }
 
+// A previous hydration attempt is still useful after either cache evicts a
+// thumbnail. If both entries have gone, reopen its retained path off-thread.
+fn library_thumbnail_is_cached(path: &str, maximum_dimension: u32) -> bool {
+    let source_key = format!("{path}\u{1f}{maximum_dimension}");
+    let rendered_key = format!("{source_key}\u{1f}round");
+    IMAGE_CACHE.with(|cache| cache.borrow().contains_key(&rendered_key))
+        || raw_image_cache()
+            .lock()
+            .is_ok_and(|cache| cache.contains_key(&source_key))
+}
+
 fn cached_album_thumbnail(
     path: &str,
     maximum_dimension: u32,
@@ -29569,6 +29597,14 @@ mod tests {
         assert!(warm.has_artwork);
         let pixels = warm.artwork.to_rgba8().unwrap();
         assert_eq!(pixels.as_slice().first().unwrap().a, 0);
+        let path = artwork.to_string_lossy();
+        assert!(super::library_thumbnail_is_cached(&path, 64));
+        let source_key = format!("{path}\u{1f}64");
+        super::IMAGE_CACHE
+            .with(|cache| cache.borrow_mut().remove(&format!("{source_key}\u{1f}round")));
+        assert!(super::library_thumbnail_is_cached(&path, 64));
+        super::raw_image_cache().lock().unwrap().remove(&source_key);
+        assert!(!super::library_thumbnail_is_cached(&path, 64));
     }
 
     #[test]
