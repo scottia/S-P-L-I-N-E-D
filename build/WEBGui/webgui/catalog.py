@@ -920,7 +920,7 @@ class Catalog:
         except (OSError, ValueError):
             return False
 
-    def album_cover_path(self, row) -> Path | None:
+    def album_cover_path(self, row, *, static_only: bool = False) -> Path | None:
         """Resolve readable canonical cover art instead of trusting a stale path."""
         raw = str(row["cover_path"] or "").strip()
         indexed = Path(raw) if raw else None
@@ -931,6 +931,7 @@ class Catalog:
             return None
         indexed_valid = bool(
             indexed is not None
+            and (not static_only or indexed.suffix.casefold() != ".webp")
             and self.readable_image_path(indexed)
             and inside(indexed, self.music)
             and indexed.resolve(strict=False).parent == folder.resolve(strict=False)
@@ -943,7 +944,8 @@ class Catalog:
                 [
                     candidate
                     for candidate in folder.iterdir()
-                    if self.readable_image_path(candidate)
+                    if (not static_only or candidate.suffix.casefold() != ".webp")
+                    and self.readable_image_path(candidate)
                 ],
                 key=lambda candidate: candidate.name.casefold(),
             )
@@ -1250,7 +1252,7 @@ class Catalog:
         return "/api/album/thumbnail?id=" + quote(str(album_id), safe="")
 
     @staticmethod
-    def fallback_thumbnail_keys(db, album_id: str | None = None) -> dict[str, str]:
+    def fallback_thumbnail_keys(db) -> dict[str, str]:
         """Return one recorded embedded-art track per fallback album."""
         tables = {
             str(row["name"])
@@ -1259,13 +1261,11 @@ class Catalog:
         if not {"tracks", "compilation_track_artwork"}.issubset(tables):
             return {}
         result: dict[str, str] = {}
-        album_filter = " AND tracks.album_key=?" if album_id is not None else ""
         for row in db.execute(
             "SELECT tracks.album_key,tracks.track_key FROM tracks "
             "JOIN compilation_track_artwork ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
             "WHERE compilation_track_artwork.outcome IN ('embedded-replaced','embedded-existing') "
-            + album_filter + " ORDER BY tracks.album_key,tracks.path",
-            (album_id,) if album_id is not None else (),
+            "ORDER BY tracks.album_key,tracks.path"
         ):
             result.setdefault(str(row["album_key"]), str(row["track_key"]))
         return result
@@ -3321,7 +3321,6 @@ class Catalog:
                 ("%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",) * 2,
             ).fetchall()
             coordination = self._album_write_coordination(db, rows)
-            comp_thumbnails = self.fallback_thumbnail_keys(db) if requested_view == "fallback" else {}
         items = []
         for row in rows:
             group = self.album_library_group(row)
@@ -3342,7 +3341,6 @@ class Catalog:
                 bool(row["cover_found"]) if "cover_found" in row_keys else bool(row["cover_path"])
             )
             cover_url = self.album_thumbnail_url(album_key) if indexed_cover else None
-            comp_track = comp_thumbnails.get(album_key)
             album_coordination = coordination.get(album_key, {})
             cover_path = "" if fallback else str(row["cover_path"] or "")
             artist_art_applicable = self._album_artist_art_applicable(str(row["artist_name"] or ""), group)
@@ -3354,7 +3352,7 @@ class Catalog:
                 # empty for minutes.  Native lazy-loading fetches only visible
                 # thumbnails through the authenticated per-album endpoint.
                 "cover": cover_url,
-                "comp_thumbnail": self.fallback_thumbnail_url(album_key, comp_track) if comp_track else None,
+                "comp_thumbnail": self.album_thumbnail_url(album_key) if fallback else None,
                 "tracks": row["track_count"],
                 "status": row["status"], "compilation": bool(row["compilation"]),
                 "embedded": int(row["embedded_tracks"] or 0)
@@ -3409,9 +3407,9 @@ class Catalog:
                 "SELECT album_key,path,cover_path,musicbrainz_albumid FROM albums WHERE album_key=?",
                 (album_id,),
             ).fetchone()
-        if row is None or self.is_fallback_album(row):
+        if row is None:
             raise KeyError("Album not found")
-        cover = self.album_cover_path(row)
+        cover = self.album_cover_path(row, static_only=self.is_fallback_album(row))
         if cover is None:
             raise KeyError("Saved album artwork is unavailable")
         return cover
@@ -3523,6 +3521,7 @@ class Catalog:
                 # ordinary static cover.* completeness.
                 "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
                 "cover": self.image(cover),
+                "comp_thumbnail": self.album_thumbnail_url(str(row["album_key"])) if fallback else None,
                 "override_writer": override.get("writer", ""),
                 "override_operation": override.get("operation", ""),
                 "override_revision": int(override.get("revision", 0) or 0),
@@ -3573,7 +3572,6 @@ class Catalog:
         library_group = self.album_library_group(row)
         fallback = library_group in FALLBACK_LIBRARY_GROUPS
         with closing(self.connect()) as db:
-            comp_track = self.fallback_thumbnail_keys(db, album_id).get(album_id) if fallback else None
             override = self._album_write_coordination(db, [row]).get(album_id, {})
         folder = Path(row["path"])
         if not inside(folder, self.music):
@@ -3628,7 +3626,7 @@ class Catalog:
             "webp_found": not fallback and bool(row["webp_found"]),
             **artist_art,
             "cover": self.image(cover),
-            "comp_thumbnail": self.fallback_thumbnail_url(album_id, comp_track) if comp_track else None,
+            "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,
             # V/A OST Album Overview backgrounds are intentionally static.
             # Keep cover.webp available to the animation workflow without
             # presenting it as this Album's requested cover.* background.
@@ -3917,14 +3915,12 @@ class Catalog:
                 groups[key] = {
                     "id": key, "name": row["album_name"], "year": row["release_year"] or "",
                     "cover": None,
-                    "comp_thumbnail": None,
+                    "comp_thumbnail": self.album_thumbnail_url(key),
                     "compilation": True,
                     "album_mbid": row["musicbrainz_albumid"] or "",
                     "tracks": [],
                 }
             completed_track = str(track_path).casefold() in completed
-            if completed_track and not groups[key]["comp_thumbnail"]:
-                groups[key]["comp_thumbnail"] = self.fallback_thumbnail_url(key, row["track_key"])
             groups[key]["tracks"].append({
                 "key": row["track_key"], "file": track_path.name, "title": row["title"],
                 "coordination_path": relative_coordination_path(track_path, self.music),

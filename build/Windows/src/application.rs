@@ -2374,6 +2374,27 @@ impl LibraryState {
         result
     }
 
+    pub fn fallback_album_thumbnail_path<'a>(&'a self, album: &'a AlbumEntry) -> Option<&'a str> {
+        let folder = album.snapshot.path.replace('\\', "/");
+        let static_folder_cover = |value: &&str| {
+            let path = Path::new(value);
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|extension| {
+                    matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png")
+                })
+                && path.parent().is_some_and(|parent| {
+                    parent.to_string_lossy().replace('\\', "/")
+                        .eq_ignore_ascii_case(folder.trim_end_matches('/'))
+                })
+        };
+        self.album_artwork_paths
+            .get(&album.snapshot.album_key.to_ascii_lowercase())
+            .map(String::as_str)
+            .filter(static_folder_cover)
+            .or_else(|| Some(album.snapshot.cover_path.as_str()).filter(static_folder_cover))
+    }
+
     fn album_row(
         &self,
         album: &AlbumEntry,
@@ -2399,7 +2420,7 @@ impl LibraryState {
             },
             status: album.state.label().to_string(),
             artwork_path: if self.is_curated_fallback(album) {
-                String::new()
+                self.fallback_album_thumbnail_path(album).unwrap_or_default().to_string()
             } else {
                 self.album_artwork_paths
                     .get(&album.snapshot.album_key.to_ascii_lowercase())
@@ -6763,13 +6784,14 @@ mod tests {
     }
 
     #[test]
-    fn fallback_rows_do_not_display_indexed_folder_art() {
+    fn fallback_rows_use_only_static_art_from_the_album_folder() {
         let mut release = album("release", "Alpha", "Release", "processed");
         release.album_mbid = "release-id".to_string();
         release.cover_path = r"C:\Music\Alpha\Release\cover.png".to_string();
         let mut fallback = album("fallback", "Alpha", "Compilation", "processed");
+        fallback.path = r"C:\Music\Alpha\Compilation".into();
         fallback.cover_path = r"C:\Music\Alpha\Compilation\cover.jpg".to_string();
-        let state = LibraryState::from_snapshot(MediaSnapshot {
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
             database_path: "splined.db".to_string(),
@@ -6784,6 +6806,13 @@ mod tests {
         );
         let rows = state.fallback_album_rows();
         let row = rows.iter().find(|row| row.key == "fallback").unwrap();
+        assert_eq!(row.artwork_path, r"C:\Music\Alpha\Compilation\cover.jpg");
+        state.set_album_artwork_path("fallback", Path::new(r"C:\Cache\navidrome.png"));
+        let row = state.fallback_album_rows().into_iter().find(|row| row.key == "fallback").unwrap();
+        assert_eq!(row.artwork_path, r"C:\Music\Alpha\Compilation\cover.jpg");
+        let fallback = state.albums.iter_mut().find(|album| album.snapshot.album_key == "fallback").unwrap();
+        fallback.snapshot.cover_path = r"C:\Music\Alpha\Compilation\cover.webp".into();
+        let row = state.fallback_album_rows().into_iter().find(|row| row.key == "fallback").unwrap();
         assert!(row.artwork_path.is_empty());
     }
 
