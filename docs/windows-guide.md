@@ -488,6 +488,9 @@ Selecting a Fallback Album opens its COMP Report. The Album's **+ / −**
 control expands or collapses its tracks in the file list. Its card and
 file-list thumbnail show the saved static folder cover when available.
 Selecting a track previews its own embedded artwork in **Selected Artwork**.
+Artist, V/A OST, and Fallback selections show the indexed album immediately
+while Selected Artwork checks embedded track details in the background. The
+footer shows **Checking embedded artwork…** while those details load.
 The file-list Album NAME can use **DEFAULT COMP: No Embedded Art /
 Unprocessed** when an applicable track needs artwork. Its Vivid Magenta
 baseline is separate from the Cyan baseline for pending COMP track rows.

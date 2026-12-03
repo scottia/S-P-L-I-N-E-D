@@ -371,8 +371,11 @@ fn webp_animation_metadata(bytes: &[u8]) -> Option<WebpAnimationMetadata> {
     Some(metadata)
 }
 type EmbeddedMetadataCache = HashMap<String, (u64, u128, Option<(u32, u32, u64)>)>;
+type EmbeddedTrackInfo = Option<(u32, u32, u64)>;
 static EMBEDDED_METADATA_CACHE: OnceLock<Mutex<EmbeddedMetadataCache>> = OnceLock::new();
 static EMBEDDED_METADATA_ERRORS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static SELECTED_ARTWORK_TRACKS: Mutex<SelectedArtworkTracks> =
+    Mutex::new(SelectedArtworkTracks::new());
 static VISIBLE_COMPILATION_CHECKS_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static COMP_REPORT_THUMB_CACHE: OnceLock<Mutex<HashMap<String, CachedCompReportThumb>>> =
     OnceLock::new();
@@ -4349,6 +4352,7 @@ fn refresh_coordinated_album_artwork(
         let snapshot = &app.library.albums[index].snapshot;
         let album_path = PathBuf::from(&snapshot.path);
         invalidate_album_embedded_check(&album_path);
+        invalidate_selected_artwork_album(&album_path);
         let replacement = current_local_album_artwork_file(&album_path, &[configured.as_str()]);
         let key = snapshot.album_key.to_ascii_lowercase();
         let previous = app
@@ -6146,7 +6150,8 @@ fn main() -> Result<(), slint::PlatformError> {
             changed = true;
             match notice {
                 ControllerNotice::AlbumEvidenceChanged(path) => {
-                    invalidate_album_embedded_check(Path::new(&path))
+                    invalidate_album_embedded_check(Path::new(&path));
+                    invalidate_selected_artwork_album(Path::new(&path));
                 }
                 ControllerNotice::RunFinished => run_finished = true,
                 ControllerNotice::StateChanged => {}
@@ -10552,30 +10557,6 @@ fn sync_embed_queue_window(
                 }
                 .into(),
             );
-            let summary = if ready.is_some() {
-                let infos = current_embedded_thumbnail_infos(&app);
-                let (_, _, before_dimensions, before_size, _) =
-                    embedded_artwork_footer(&infos, app.config.output.embedded_thumbnail_size);
-                format!(
-                    "{} · {} tracks · Before: {} / {} · After: {} × {} each",
-                    if ready
-                        .as_ref()
-                        .is_some_and(|(_, source)| source.starts_with("memory-preview://"))
-                    {
-                        "Edited preview"
-                    } else {
-                        "Selected cover"
-                    },
-                    infos.len(),
-                    before_dimensions,
-                    before_size,
-                    app.config.output.embedded_thumbnail_size,
-                    app.config.output.embedded_thumbnail_size,
-                )
-            } else {
-                String::new()
-            };
-            window.set_current_summary(summary.into());
             window.set_current_preview(
                 ready
                     .as_ref()
@@ -10589,6 +10570,10 @@ fn sync_embed_queue_window(
                     .unwrap_or_default(),
             );
         }
+        let summary = ready.as_ref().map_or_else(String::new, |(_, source)| {
+            embed_queue_track_summary(&app, source)
+        });
+        window.set_current_summary(summary.into());
         window.set_current_ready(ready.is_some());
     }
     let jobs = embed_queue::list(database)?;
@@ -10672,6 +10657,34 @@ fn sync_embed_queue_window(
         }
     });
     Ok(())
+}
+
+fn embed_queue_track_summary(app: &ApplicationState, source: &str) -> String {
+    let artwork = if source.starts_with("memory-preview://") { "Edited preview" } else { "Selected cover" };
+    let side = app.config.output.embedded_thumbnail_size;
+    let readout = current_embedded_thumbnail_infos(app);
+    if let Some(message) = readout.message() {
+        return format!("{artwork} · {message} · After: {side} × {side} each");
+    }
+    let infos = readout.infos();
+    let (_, _, before_dimensions, before_size, _) = embedded_artwork_footer(infos, side);
+    format!(
+        "{artwork} · {} tracks · Before: {before_dimensions} / {before_size} · After: {side} × {side} each",
+        infos.len(),
+    )
+}
+
+fn update_embed_queue_track_summary(ui: &AppWindow, app: &ApplicationState) {
+    EMBED_QUEUE_WINDOW.with(|slot| {
+        let Some(window) = slot.borrow().as_ref().and_then(slint::Weak::upgrade) else { return };
+        let key = window.get_current_key();
+        let Some((album, source)) = key.as_str().split_once('|') else { return };
+        if window.get_current_ready() && album.eq_ignore_ascii_case(&app.current_album_path) {
+            let summary: SharedString = embed_queue_track_summary(app, source).into();
+            window.set_current_summary(summary.clone());
+            ui.set_embed_panel_current_summary(summary);
+        }
+    });
 }
 
 fn snapshot_embed_queue_target_from_app(
@@ -11355,9 +11368,11 @@ fn run_embed_queue_job(
             app.library.replace_snapshot(snapshot)?;
         }
         invalidate_album_embedded_check(&job.album_path);
+        invalidate_selected_artwork_album(&job.album_path);
         Ok(false)
     } else {
         invalidate_album_embedded_check(&job.album_path);
+        invalidate_selected_artwork_album(&job.album_path);
         Err(format!(
             "{} of {total} tracks failed. First: {}",
             errors.len(),
@@ -14638,6 +14653,7 @@ fn bind_callbacks(
                     let result = fs::read(&target.cover_path)
                         .map_err(|error| format!("{}: unable to read cover.*: {error}", target.title))
                         .and_then(|cover| embed_album_thumbnails_from_cover(&target.album_path, &cover, &config));
+                    invalidate_selected_artwork_album(&target.album_path);
                     match result {
                         Ok(written) => {
                             changed_tracks += written;
@@ -22753,6 +22769,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
     };
+    schedule_selected_artwork_tracks(ui, shared, &state);
     if state.compilation_report_swap.is_some() && pending_compilation_report_swap(&state).is_none()
     {
         state.compilation_report_swap = None;
@@ -23905,7 +23922,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         .unwrap_or_default();
     ui.set_selected_artwork_webp_needs_still(webp_needs_still);
     ui.set_selected_artwork_webp_static_footer(has_webp && state.phase == RunPhase::Idle);
-    let embedded_infos = current_embedded_thumbnail_infos(&state);
+    let track_readout = current_embedded_thumbnail_infos(&state);
+    let embedded_infos = track_readout.infos();
     let focused_album = state.library.focused_album_key.as_ref().and_then(|key| {
         state
             .library
@@ -23938,19 +23956,27 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .min(i32::MAX as usize) as i32,
     );
     ui.set_selected_artwork_embedded_info(if embed_available {
-        format_existing_embedded_info(&embedded_infos).into()
+        format_existing_embedded_info(embedded_infos).into()
     } else {
         SharedString::default()
     });
-    let (embedded_source, embedded_type, embedded_dimensions, embedded_size, embedded_color) =
-        embedded_artwork_footer(&embedded_infos, state.config.output.embedded_thumbnail_size);
+    let (mut embedded_source, mut embedded_type, mut embedded_dimensions, embedded_size, embedded_color) =
+        embedded_artwork_footer(embedded_infos, state.config.output.embedded_thumbnail_size);
+    if let Some(message) = track_readout.message() {
+        embedded_source = focused_album
+            .filter(|album| album.snapshot.track_count > 0 && state.current_compilation_track_path.is_empty()
+                && !state.compilation_report_preview_mode)
+            .map_or_else(|| "Track(s)".to_string(), |album| format!("Track(s) ({})", album.snapshot.track_count));
+        embedded_type = "Embedded Track(s)".to_string();
+        embedded_dimensions = message.to_string();
+    }
     let preview_size = cached_preview
         .map(|(_, _, bytes)| byte_size_label(bytes))
         .unwrap_or_else(|| "Size unavailable".to_string());
     let size_comparison = embedded_artwork_size_comparison(
         thumbnail_ready,
         cached_preview.map(|(_, _, bytes)| bytes),
-        &embedded_infos,
+        embedded_infos,
     );
     let comparing_sizes = size_comparison.is_some();
     ui.set_selected_artwork_size_comparison(comparing_sizes);
@@ -26605,7 +26631,204 @@ fn byte_size_label(bytes: u64) -> String {
     }
 }
 
-fn current_embedded_thumbnail_infos(app: &ApplicationState) -> Vec<Option<(u32, u32, u64)>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SelectedArtworkTrackSource {
+    Album(PathBuf),
+    Track(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SelectedArtworkTrackRequest {
+    source: SelectedArtworkTrackSource,
+    selection_epoch: u64,
+    inventory_revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SelectedArtworkTrackReadout {
+    None,
+    Loading,
+    Unavailable,
+    Ready(Vec<EmbeddedTrackInfo>),
+}
+
+impl SelectedArtworkTrackReadout {
+    fn infos(&self) -> &[EmbeddedTrackInfo] {
+        if let Self::Ready(infos) = self { infos } else { &[] }
+    }
+
+    fn message(&self) -> Option<&'static str> {
+        match self {
+            Self::Loading => Some("Checking embedded artwork…"),
+            Self::Unavailable => Some("Track details unavailable"),
+            _ => None,
+        }
+    }
+}
+
+struct SelectedArtworkTracks {
+    request: Option<SelectedArtworkTrackRequest>,
+    revision: u64,
+    worker_active: bool,
+    needs_read: bool,
+    readout: SelectedArtworkTrackReadout,
+}
+
+impl SelectedArtworkTracks {
+    const fn new() -> Self {
+        Self {
+            request: None,
+            revision: 0,
+            worker_active: false,
+            needs_read: false,
+            readout: SelectedArtworkTrackReadout::None,
+        }
+    }
+
+    fn select(&mut self, request: Option<SelectedArtworkTrackRequest>) {
+        if self.request != request {
+            self.request = request;
+            self.invalidate();
+            self.readout = if self.needs_read {
+                SelectedArtworkTrackReadout::Loading
+            } else {
+                SelectedArtworkTrackReadout::None
+            };
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.needs_read = self.request.is_some();
+    }
+
+    fn begin(&mut self) -> Option<(u64, SelectedArtworkTrackRequest)> {
+        if self.worker_active || !self.needs_read {
+            return None;
+        }
+        self.worker_active = true;
+        self.needs_read = false;
+        self.request.clone().map(|request| (self.revision, request))
+    }
+
+    fn finish(&mut self, revision: u64, readout: Option<SelectedArtworkTrackReadout>) -> bool {
+        self.worker_active = false;
+        if self.revision == revision && let Some(readout) = readout {
+            self.readout = readout;
+            return true;
+        }
+        false
+    }
+}
+
+fn selected_artwork_track_request(app: &ApplicationState) -> Option<SelectedArtworkTrackRequest> {
+    if app.compilation_report_preview_mode && !app.compilation_report_preview_track_path.trim().is_empty() {
+        return None;
+    }
+    let source = if !app.current_compilation_track_path.trim().is_empty() {
+        SelectedArtworkTrackSource::Track(PathBuf::from(&app.current_compilation_track_path))
+    } else if !app.current_album_path.trim().is_empty() {
+        SelectedArtworkTrackSource::Album(PathBuf::from(&app.current_album_path))
+    } else {
+        return None;
+    };
+    Some(SelectedArtworkTrackRequest {
+        source,
+        selection_epoch: app.library.selection_epoch,
+        inventory_revision: app.library.artist_inventory_revision,
+    })
+}
+
+fn invalidate_selected_artwork_album(album: &Path) {
+    if let Ok(mut tracks) = SELECTED_ARTWORK_TRACKS.lock()
+        && tracks.request.as_ref().is_some_and(|request| {
+            let selected = match &request.source {
+                SelectedArtworkTrackSource::Album(path) => Some(path.as_path()),
+                SelectedArtworkTrackSource::Track(path) => path.parent(),
+            };
+            selected.is_some_and(|path| path.to_string_lossy().eq_ignore_ascii_case(&album.to_string_lossy()))
+        })
+    {
+        tracks.invalidate();
+    }
+}
+
+fn read_selected_artwork_tracks(
+    source: &SelectedArtworkTrackSource,
+    current: impl Fn() -> bool,
+) -> Option<SelectedArtworkTrackReadout> {
+    if !current() {
+        return None;
+    }
+    let tracks = match source {
+        SelectedArtworkTrackSource::Track(path) => vec![path.clone()],
+        SelectedArtworkTrackSource::Album(path) => {
+            let Ok(entries) = fs::read_dir(path) else {
+                return Some(SelectedArtworkTrackReadout::Unavailable);
+            };
+            let mut tracks = Vec::new();
+            for entry in entries {
+                if !current() {
+                    return None;
+                }
+                if let Ok(entry) = entry {
+                    let path = entry.path();
+                    if splined_core::scan::is_supported_audio_file(&path) && path.is_file() {
+                        tracks.push(path);
+                    }
+                }
+            }
+            tracks.sort();
+            tracks
+        }
+    };
+    let mut infos = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        if !current() {
+            return None;
+        }
+        infos.push(cached_embedded_front_metadata(&track));
+    }
+    Some(SelectedArtworkTrackReadout::Ready(infos))
+}
+
+fn schedule_selected_artwork_tracks(
+    ui: &AppWindow,
+    state: &Arc<Mutex<ApplicationState>>,
+    app: &ApplicationState,
+) {
+    let Some((revision, request)) = SELECTED_ARTWORK_TRACKS.lock().ok().and_then(|mut tracks| {
+        tracks.select(selected_artwork_track_request(app));
+        tracks.begin()
+    }) else { return };
+    let state = Arc::clone(state);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let readout = read_selected_artwork_tracks(&request.source, || {
+            SELECTED_ARTWORK_TRACKS.lock().is_ok_and(|tracks| tracks.revision == revision)
+        });
+        if let Some(log) = UI_DEBUG_LOG_HANDLE.get() && let Some(result) = &readout {
+            log.record(format!(
+                "selected-artwork-track-details tracks={} available={} elapsed_ms={}",
+                result.infos().len(),
+                matches!(result, SelectedArtworkTrackReadout::Ready(_)),
+                started.elapsed().as_millis(),
+            ));
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            let published = SELECTED_ARTWORK_TRACKS.lock().is_ok_and(|mut tracks| tracks.finish(revision, readout));
+            if let Some(ui) = weak.upgrade() {
+                sync_ui(&ui, &state);
+                if published && let Ok(app) = state.lock() {
+                    update_embed_queue_track_summary(&ui, &app);
+                }
+            }
+        });
+    });
+}
+
+fn current_embedded_thumbnail_infos(app: &ApplicationState) -> SelectedArtworkTrackReadout {
     if app.compilation_report_preview_mode
         && !app.compilation_report_preview_track_path.trim().is_empty()
     {
@@ -26620,32 +26843,16 @@ fn current_embedded_thumbnail_infos(app: &ApplicationState) -> Vec<Option<(u32, 
                     .get(&app.compilation_report_preview_track_path)
                     .map(|(_, _, dimensions)| *dimensions)
             });
-        return info.map(|dimensions| vec![dimensions]).unwrap_or_default();
+        return info.map_or(SelectedArtworkTrackReadout::None, |dimensions| {
+            SelectedArtworkTrackReadout::Ready(vec![dimensions])
+        });
     }
-    let tracks = if !app.current_compilation_track_path.trim().is_empty() {
-        vec![PathBuf::from(&app.current_compilation_track_path)]
-    } else if !app.current_album_path.trim().is_empty() {
-        fs::read_dir(&app.current_album_path)
-            .ok()
-            .map(|entries| {
-                let mut tracks = entries
-                    .filter_map(Result::ok)
-                    .map(|entry| entry.path())
-                    .filter(|path| {
-                        path.is_file() && splined_core::scan::is_supported_audio_file(path)
-                    })
-                    .collect::<Vec<_>>();
-                tracks.sort();
-                tracks
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    let Some(request) = selected_artwork_track_request(app) else {
+        return SelectedArtworkTrackReadout::None;
     };
-    tracks
-        .iter()
-        .map(|track| cached_embedded_front_metadata(track))
-        .collect()
+    SELECTED_ARTWORK_TRACKS.lock().ok()
+        .filter(|tracks| tracks.request.as_ref() == Some(&request))
+        .map_or(SelectedArtworkTrackReadout::Loading, |tracks| tracks.readout.clone())
 }
 
 fn embedded_artwork_footer(
@@ -26815,6 +27022,9 @@ fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<Applicati
     let Some((path, width, height)) = completed else {
         return;
     };
+    if let Some(album_path) = Path::new(&path).parent() {
+        invalidate_selected_artwork_album(album_path);
+    }
     let Ok(metadata) = fs::metadata(&path) else {
         return;
     };
@@ -26846,6 +27056,9 @@ fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<Applicati
 
 fn invalidate_embedded_track_metadata(track: &Path) {
     let key = track.to_string_lossy();
+    if let Some(album_path) = track.parent() {
+        invalidate_selected_artwork_album(album_path);
+    }
     if let Some(cache) = EMBEDDED_METADATA_CACHE.get()
         && let Ok(mut cache) = cache.lock()
     {
@@ -26908,7 +27121,7 @@ fn schedule_visible_compilation_track_checks(
         .map(|cache| {
             visible
                 .into_iter()
-                .filter(|path| !cache.contains_key(path))
+                .filter(|path| !cache.contains_key(path) && !comp_report_thumbnail_error(Path::new(path)))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -27546,7 +27759,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 app,
                 &track.path,
                 track.completed,
-                app.compilation_report_checking,
+                true,
                 side,
             );
             let error = comp_report_thumbnail_error(&track.path);
@@ -27603,7 +27816,7 @@ fn album_comp_report_track_ui_rows(
                 app,
                 Path::new(&track.path),
                 track.embedded_artwork_recorded,
-                false,
+                true,
                 side,
             );
             let path = Path::new(&track.path);
@@ -27957,7 +28170,9 @@ fn compilation_report_track_status(
                 .map(|(_, _, dimensions)| *dimensions)
         });
     if checking && cached.is_none() {
-        return prior.unwrap_or("Checking");
+        return prior.unwrap_or_else(|| {
+            if comp_report_thumbnail_error(track) { "Error" } else { "Checking" }
+        });
     }
     let recorded = match cached {
         Some(dimensions) => dimensions,
@@ -34849,7 +35064,9 @@ mod tests {
         };
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.current_album_path = directory.path().to_string_lossy().into_owned();
-        assert_eq!(current_embedded_thumbnail_infos(&app).len(), 2);
+        let request = super::selected_artwork_track_request(&app).unwrap();
+        let readout = super::read_selected_artwork_tracks(&request.source, || true).unwrap();
+        assert_eq!(readout.infos().len(), 2);
         super::EMBEDDED_METADATA_CACHE
             .get()
             .unwrap()
@@ -34858,13 +35075,125 @@ mod tests {
             .remove(first.to_string_lossy().as_ref());
         app.compilation_report_preview_mode = true;
         app.compilation_report_preview_track_path = first.to_string_lossy().into_owned();
-        assert!(current_embedded_thumbnail_infos(&app).is_empty());
+        assert!(super::selected_artwork_track_request(&app).is_none());
+        assert!(current_embedded_thumbnail_infos(&app).infos().is_empty());
         super::cache_compilation_report_thumb_metadata(
             &first,
             &fs::metadata(&first).unwrap(),
             None,
         );
-        assert_eq!(current_embedded_thumbnail_infos(&app).len(), 1);
+        assert_eq!(current_embedded_thumbnail_infos(&app).infos().len(), 1);
+    }
+
+    #[test]
+    fn selected_artwork_track_details_coalesce_and_reject_superseded_reads() {
+        use super::{SelectedArtworkTrackReadout as Readout, SelectedArtworkTrackRequest,
+            SelectedArtworkTrackSource, SelectedArtworkTracks};
+        let directory = tempfile::tempdir().unwrap();
+        let first_album = directory.path().join("First");
+        let second_album = directory.path().join("Second");
+        fs::create_dir_all(&first_album).unwrap();
+        fs::create_dir_all(&second_album).unwrap();
+        let second_track = second_album.join("01.mp3");
+        fs::write(&second_track, []).unwrap();
+        fs::write(second_album.join("cover.jpg"), []).unwrap();
+
+        let request = |path, selection_epoch| SelectedArtworkTrackRequest {
+            source: SelectedArtworkTrackSource::Album(path),
+            selection_epoch,
+            inventory_revision: 1,
+        };
+        let first = request(first_album, 1);
+        let second = request(second_album, 2);
+        let mut tracks = SelectedArtworkTracks::new();
+        tracks.select(Some(first.clone()));
+        let (old_revision, _) = tracks.begin().unwrap();
+        assert_eq!(tracks.readout, Readout::Loading);
+        tracks.select(Some(first));
+        assert!(tracks.begin().is_none());
+        tracks.select(Some(second.clone()));
+        assert!(tracks.begin().is_none(), "a second I/O worker must not start concurrently");
+        assert!(!tracks.finish(old_revision, Some(Readout::Ready(vec![Some((1200, 1200, 2048))]))));
+        assert_eq!(tracks.readout, Readout::Loading);
+        let (new_revision, next) = tracks.begin().unwrap();
+        assert_eq!(next, second);
+        assert!(super::read_selected_artwork_tracks(&next.source, || false).is_none());
+        let readout = super::read_selected_artwork_tracks(&next.source, || true).unwrap();
+        assert_eq!(readout.infos().len(), 1, "only supported audio tracks belong in the footer");
+        assert!(tracks.finish(new_revision, Some(readout.clone())));
+        tracks.select(Some(second));
+        assert!(tracks.begin().is_none(), "ordinary repaints must reuse track details");
+        tracks.invalidate();
+        let (refresh_revision, _) = tracks.begin().unwrap();
+        assert_ne!(refresh_revision, new_revision);
+        assert_eq!(tracks.readout, readout, "revalidation can retain the last confirmed details");
+        tracks.select(None);
+        assert!(!tracks.finish(refresh_revision, Some(readout)));
+        assert_eq!(tracks.readout, Readout::None);
+        assert!(tracks.begin().is_none());
+    }
+
+    #[test]
+    fn selecting_an_album_in_each_windows_library_uses_deferred_track_details() {
+        use super::{SelectedArtworkTrackReadout, SelectedArtworkTrackSource};
+        let directory = tempfile::tempdir().unwrap();
+        let album_path = directory.path().join("Artist").join("Album");
+        fs::create_dir_all(&album_path).unwrap();
+        fs::write(album_path.join("01.mp3"), []).unwrap();
+        let config = Config::default();
+        let mut snapshot = super::empty_snapshot(&config);
+        snapshot.albums.push(MediaAlbumSnapshot {
+            album_key: "selection-test-album".into(),
+            artist: "Artist".into(),
+            tagged_artist: "Artist".into(),
+            title: "Album".into(),
+            path: album_path.to_string_lossy().into_owned(),
+            representative_file: String::new(),
+            status: "unprocessed".into(),
+            compilation: false,
+            compilation_track_art_eligible: false,
+            compilation_tracks: Vec::new(),
+            track_count: 1,
+            compilation_completed_tracks: 0,
+            release_year: String::new(),
+            artist_mbid: String::new(),
+            album_mbid: "b2a5edc0-4506-421f-8456-ba1cd3a58fc1".into(),
+            release_group_mbid: String::new(),
+            has_local_artwork: false,
+            local_artwork_files: Vec::new(),
+            cover_path: String::new(),
+            cover_name: String::new(),
+            cover_format: String::new(),
+            cover_width: 0,
+            cover_height: 0,
+            root_files: 1,
+            cover_files: 0,
+            processed_at: None,
+            timeout_until: None,
+            selected_source: None,
+        });
+        for (view, fallback, category) in [
+            (LibraryView::Artists, false, ""),
+            (LibraryView::Albums, false, "various-artists"),
+            (LibraryView::Albums, true, "fallback"),
+        ] {
+            let mut app = ApplicationState::new(config.clone(), snapshot.clone()).unwrap();
+            app.library.apply_album_category_override("selection-test-album", category).unwrap();
+            app.library.view = view;
+            app.library.show_tracks = fallback;
+            let state = Arc::new(Mutex::new(app));
+            if view == LibraryView::Artists {
+                super::activate_library_row(&state, "Artist", false);
+            }
+            super::activate_library_row(&state, "selection-test-album", false);
+            let app = state.lock().unwrap();
+            let request = super::selected_artwork_track_request(&app).unwrap();
+            assert_eq!(request.source, SelectedArtworkTrackSource::Album(album_path.clone()));
+            assert_eq!(current_embedded_thumbnail_infos(&app), SelectedArtworkTrackReadout::Loading);
+            // The track exists, but only the worker's read can make this result available.
+            let read = super::read_selected_artwork_tracks(&request.source, || true).unwrap();
+            assert_eq!(read.infos().len(), 1);
+        }
     }
 
     #[test]
