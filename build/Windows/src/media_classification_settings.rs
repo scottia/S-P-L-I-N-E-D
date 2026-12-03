@@ -117,6 +117,13 @@ pub struct GroupDefinition {
 pub struct Contract {
     pub groups: Vec<GroupDefinition>,
     pub defaults: MediaClassificationSettings,
+    pub status_key: StatusKey,
+}
+
+#[derive(Deserialize)]
+pub struct StatusKey {
+    pub color_names: BTreeMap<String, String>,
+    pub groups: BTreeMap<String, Vec<(String, String)>>,
 }
 
 pub fn contract() -> &'static Contract {

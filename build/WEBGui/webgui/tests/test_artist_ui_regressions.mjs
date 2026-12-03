@@ -22,6 +22,12 @@ test("safe settings and shared contract exports include the media-state policy",
   assert.match(backupSettings, /const config = value\.config/);
 });
 
+test("the Media Classification section mounts one shared color editor", () => {
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  assert.equal((settings.match(/^\s*addSpecialSection\(section, fields\);/gm) || []).length, 1);
+  assert.equal((settings.match(/renderGraphicalEnhancement\(fields,/g) || []).length, 1);
+});
+
 test("WebGUI biography uses bright copy and a complete five-line collapsed guard", () => {
   assert.match(cssSource, /\.hero-copy \.artist-biography\{[^}]*color:#fff!important[^}]*font-weight:700/);
   assert.match(cssSource, /html:not\(\[data-theme=light\]\) \.hero-copy \.artist-biography\{color:#fff;font-weight:700\}/);
@@ -657,14 +663,14 @@ test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", (
 });
 
 test("Album Status Key uses the Rev. 3 four-column order and live configured rows", () => {
-  const keySource = between(appSource, "function renderAlbumStatusKey", "function updateBiographyToggle");
+  const keySource = between(appSource, "function albumStatusKeyOrder", "function updateBiographyToggle");
   const node = (tag, className, text) => ({
     tag, className, text, style: {}, children: [],
     append(...children) { this.children.push(...children); },
   });
   const host = node("div");
   const context = load(keySource, {
-    state: {compGroups: [], graphicalEnhancement: {banner_styles: {}}},
+    state: {server: {album_status_key: mediaClassificationContract.status_key}, compGroups: []},
     $: () => host, node, clear: item => { item.children = []; },
     albumDisplayBannerKind: () => "artist",
     albumCardState: () => ({
@@ -673,17 +679,31 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
     }),
   });
   context.renderAlbumStatusKey([{}], {});
-  const [dots, frames, banners, tracks] = host.children[1].children;
+  let [dots, frames, banners, tracks] = host.children[1].children;
   const labels = column => column.children.slice(1)
     .filter(entry => entry.className === "album-key-entry")
-    .map(entry => entry.children[0].children[0].children.map(part => part.text).join(" "));
-  assert.deepEqual(labels(dots), ["● Default / No cover", "● Override / ● Override", "● In Process / Thumbnail / ● In Process / Thumbnail", "● COMP Embedding / ● COMP Embedding", "● Mismatched", "● Cover present", "● Animated WebP", "● Error", "● Complete WebP / ● Complete WebP", "● Complete"]);
-  assert.deepEqual(labels(frames), ["Default", "In Process / Thumbnail / In Process / Thumbnail", "COMP Embedding / COMP Embedding", "Mismatched", "Cover present / Cover present", "Error", "Complete", "Override / Override"]);
-  assert.equal(frames.children[1].children[1].text, "Default");
+    .map(entry => entry.children[0].children[0].children[1].text);
+  assert.deepEqual(labels(dots), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange", "Blue", "Red", "Green / Blue", "Green"]);
+  assert.deepEqual(labels(frames), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange / Blue", "Red", "Green"]);
+  assert.equal(frames.children[1].children[1].text, "No Cover Art present");
+  assert.equal(dots.children[2].children[0].children[0].children[0].children.length, 2);
   assert.equal(frames.children[1].children[0].children[1].text, "1");
   assert.equal(dots.children[1].children[0].children[1].text, "1");
-  assert.equal(banners.children[0].text, "Banners");
-  assert.deepEqual(labels(tracks), ["Default", "Cover present", "Mismatched", "Complete", "Incomplete / Error", "Override"]);
+  assert.equal(banners.children[0].text, "BANNERS");
+  assert.deepEqual(labels(banners), ["COMPILED", "FEATURED ON", "SOUNDTRACK", "VARIOUS", "ARTIST", "OVERRIDE"]);
+  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "Green", "Dark Grey", "Red"]);
+
+  const settings = context.state.server.media_classification;
+  settings.ranks.comp_complete = 5;
+  settings.ranks.comp_error = 4;
+  settings.colors.comp_error = ["#123ABC"];
+  settings.sharing_enabled = false;
+  context.renderAlbumStatusKey([{}], {});
+  [dots, frames, banners, tracks] = host.children[1].children;
+  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "#123ABC", "Green"]);
+  assert.equal(labels(dots).length, 9);
+  assert.equal(labels(frames).length, 7);
+  assert.equal(labels(banners).length, 5);
 });
 const albumBannerFunctions = between(
   appSource,

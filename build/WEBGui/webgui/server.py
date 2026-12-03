@@ -49,6 +49,7 @@ from webgui.comp_report_policy import (
 )
 from webgui.media_classification_settings import (
     contract as media_classification_contract,
+    status_key as album_status_key,
     apply_import as apply_portable_settings_import,
     export_spl as export_media_classification_spl,
     import_spl as import_media_classification_spl,
@@ -697,6 +698,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "media_state_policy": media_state_policy(),
             "comp_report_policy": comp_report_policy(),
             "media_classification": media_classification_from_config(r.cfg if r else {}),
+            "album_status_key": album_status_key(),
         }
         if session["authenticated"]:
             result.update(

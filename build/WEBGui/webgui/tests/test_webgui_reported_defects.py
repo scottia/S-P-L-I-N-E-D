@@ -337,7 +337,7 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertIn("albumBannerStyle(kind)", application)
         self.assertIn("frameRule?.grayscale_thumbnail", application)
         self.assertNotIn("Validating embedded thumbnails", application)
-        self.assertIn('["COMP track rows", compKeys.map', application)
+        self.assertIn('["comp_track", "COMP TRACK ROWS", true]', application)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
         self.assertIn(
             'const nameRule = classifyMediaState("album", conditions);',

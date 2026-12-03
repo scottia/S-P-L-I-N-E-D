@@ -5,6 +5,39 @@
   "version": 1,
   "config_version": 5,
   "non_rankable_kinds": ["banner", "dot", "override"],
+  "status_key": {
+    "color_names": {
+      "#21D8FF": "Cyan", "#6B737B": "Dark Grey", "#EFA54E": "Orange", "#7C4DFF": "Purple",
+      "#32DDA0": "Green", "#3478FF": "Blue", "#FF5268": "Red", "#454B52": "Neutral", "#5F6670": "Neutral"
+    },
+    "groups": {
+      "album_dot": [
+        ["dot_default", "No Cover Art present"], ["dot_override", "Opposing override · blinking"],
+        ["dot_in_process_thumbnail", "In process / thumbnail check · blinking"],
+        ["dot_comp_embedding", "COMP embedding track check · blinking"],
+        ["dot_mismatched", "Mismatched thumbnails"], ["dot_cover_present", "In process / cover present"],
+        ["dot_animated_webp", "Animated WebP present"], ["dot_error", "Incomplete / Error"],
+        ["dot_complete_webp", "Complete / WebP present · blinking"], ["dot_complete", "Embedded / no errors"]
+      ],
+      "album_frame": [
+        ["frame_default", "No Cover Art present"], ["frame_override", "Opposing override"],
+        ["frame_in_process_thumbnail", "In process / thumbnail check"],
+        ["frame_comp_embedding", "COMP embedding track check"], ["frame_mismatched", "Mismatched thumbnails"],
+        ["frame_cover_present", "In process / Album Cover.*"], ["frame_error", "Incomplete / Error"],
+        ["frame_complete", "Complete / no embedded errors"]
+      ],
+      "banner": [
+        ["compiled", "Compilation album"], ["featured_on", "Secondary track credit"],
+        ["soundtrack", "Soundtrack release"], ["various", "Various Artists release"],
+        ["artist", "Artist Album"], ["override", "Opposing application write"]
+      ],
+      "comp_track": [
+        ["comp_default", "No Cover Art / Unprocessed"], ["comp_cover_present", "Processed Album Cover.* present"],
+        ["comp_mismatched", "Embedded issues / REPAIR COMP"], ["comp_complete", "Complete or verified overridden"],
+        ["comp_override", "Opposing override / sharing enabled"], ["comp_error", "Incomplete / Error"]
+      ]
+    }
+  },
   "groups": [
     {
       "id": "banner",

@@ -7,6 +7,7 @@ functional state from a configured color.
 from __future__ import annotations
 
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 import json
 import re
@@ -63,12 +64,21 @@ PORTABLE_INTERFACE_PATHS = (
 )
 
 
-def contract() -> dict:
+@lru_cache(maxsize=1)
+def _read_contract() -> dict:
     return json.loads(CONTRACT_FILE.read_text(encoding="utf-8"))
 
 
+def contract() -> dict:
+    return deepcopy(_read_contract())
+
+
+def status_key() -> dict:
+    return deepcopy(_read_contract()["status_key"])
+
+
 def defaults() -> dict:
-    return deepcopy(contract()["defaults"])
+    return deepcopy(_read_contract()["defaults"])
 
 
 def normalize(value: object) -> dict:

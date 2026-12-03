@@ -1968,10 +1968,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract) {
           row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), index); rerender(); });
           row.append(drag);
         } else row.append(node("span", "classification-fixed", definition.kind === "override" ? "OVERRIDE" : "FIXED"));
-        const enabled = node("input"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, node("span", "classification-label", definition.label));
+        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, node("span", "classification-label", definition.label));
         const colors = classification.colors[definition.key] || [];
         colors.forEach((color, colorIndex) => {
           const control = classificationColorControl(colors, colorIndex, `${definition.label} color ${colorIndex + 1}`);
+          control.classList.add(`classification-color-${colorIndex + 1}`);
           control.disabled = groupDisabled(); row.append(control);
         });
         if (definition.blinking) row.append(node("span", "classification-blink", "BLINK"));
@@ -2534,7 +2535,7 @@ async function openSettings() {
       save.addEventListener("click", () => runAction(() => saveCurrentSection(section))); header.append(save);
     }
     content.append(header); const fields = node("div", `settings-fields settings-fields-${section.id}`); content.append(fields);
-    if (["media-classification", "artwork", "sources"].includes(section.id)) addSpecialSection(section, fields);
+    addSpecialSection(section, fields);
     if (section.id === "library") settingsHelp(fields, "Which folders does SPLINED use?", "Music Library is the default scan root. Scan Mode may select a narrower server-visible folder. Persistent Cache, V/A / OST Artist Images, and Provider Credential directories must use persistent server-visible storage.");
     if (section.id === "artwork") settingsHelp(fields, "What is saved, and what is embedded?", "WRITE saves cover.*, artist.*, or banner.* files. EMBED Batch also stages a preference-sized square thumbnail for supported tracks; it does not shrink the saved full-resolution cover.");
     if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
@@ -2610,7 +2611,6 @@ async function openSettings() {
       fields.append(update);
       settingsHelp(fields, "What does source policy change?", "Update keeps the selected provider policy in the unsaved Settings draft so you can edit another provider. Save Artwork Sources validates and persists the complete source order and all provider policies. Album-only providers cannot be enabled for Artist Art search. Optional dimensions remain unset until you type a value or use the number arrows; a blank field does not impose a limit.");
     }
-    if (!["enhancement", "sources", "runtime"].includes(section.id)) addSpecialSection(section, fields);
   }
   renderSection(active);
 }

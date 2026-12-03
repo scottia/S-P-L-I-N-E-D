@@ -80,8 +80,7 @@ class MediaStateRenderingContracts(unittest.TestCase):
         css = (ROOT / "build/WEBGui/webgui/static/app.css").read_text(encoding="utf-8")
         self.assertRegex(
             slint,
-            r'text: root\.item\.primary;\s*color: root\.item\.kind == "artist"'
-            r' && root\.item\.status-color == transparent\s*'
+            r'text: root\.item\.primary;\s*color: root\.item\.status-color == transparent\s*'
             r'\? AppTheme\.secondary-foreground : root\.item\.status-color;',
         )
         self.assertNotIn('root.item.status == "Unprocessed" || root.item.status == "All"', slint)

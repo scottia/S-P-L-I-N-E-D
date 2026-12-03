@@ -280,6 +280,7 @@ pub struct LibraryRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationTrackRow {
     pub album_key: String,
+    pub album_has_cover: bool,
     pub path: String,
     pub file_name: String,
     pub status: String,
@@ -832,6 +833,7 @@ impl LibraryState {
                     })
                     .map(move |track| CompilationTrackRow {
                         album_key: album.snapshot.album_key.clone(),
+                        album_has_cover: album.snapshot.has_local_artwork,
                         path: track.path.clone(),
                         file_name: std::path::Path::new(&track.path)
                             .file_name()

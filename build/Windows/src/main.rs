@@ -434,6 +434,7 @@ struct ArtistCompReportTrack {
     album_key: String,
     album_title: String,
     album_path: PathBuf,
+    album_has_cover: bool,
     path: PathBuf,
     completed: bool,
 }
@@ -7274,6 +7275,7 @@ fn hydrate_fallback_album(
                                     album_key: album_key.clone(),
                                     album_title: String::new(),
                                     album_path: PathBuf::from(&album_path),
+                                    album_has_cover: track.album_has_cover,
                                     path: PathBuf::from(track.path),
                                     completed: track.embedded_artwork_recorded,
                                 })
@@ -22559,6 +22561,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             let (name_color, overridden) = comp_track_presentation(
                 &state,
                 path,
+                row.album_has_cover,
                 row.status.as_str(),
                 comp_report_thumbnail_error(path),
             );
@@ -25601,70 +25604,77 @@ fn settings_legend_rows(
     light_theme: bool,
     counts: &UiArtistOverviewLegendCounts,
 ) -> Vec<UiStateLegendRule> {
-    let Some(group) = splined_core::media_classification_settings::contract()
-        .groups
-        .iter()
-        .find(|group| group.id == group_id)
-    else {
+    let status_key = &splined_core::media_classification_settings::contract().status_key;
+    let Some(entries) = status_key.groups.get(group_id) else {
         return Vec::new();
     };
-    let mut definitions = group
-        .rows
+    let mut visible = entries
         .iter()
-        .filter(|definition| !definition.sharing_only || settings.sharing_enabled)
-        .filter(|definition| {
-            settings
-                .enabled
-                .get(&definition.key)
-                .copied()
-                .unwrap_or(true)
+        .filter(|(key, _)| {
+            settings.enabled.get(key).copied().unwrap_or(true)
+                && (!key.ends_with("override") || settings.sharing_enabled)
         })
         .collect::<Vec<_>>();
-    if group.rankable {
-        definitions.sort_by_key(|definition| {
-            if definition.kind == "override" {
-                u8::MAX
-            } else {
-                settings
-                    .ranks
-                    .get(&definition.key)
-                    .copied()
-                    .unwrap_or(u8::MAX - 1)
-            }
-        });
+    if matches!(group_id, "album_frame" | "comp_track") {
+        if let Some(index) = visible
+            .iter()
+            .position(|(key, _)| key.ends_with("override"))
+        {
+            let override_row = visible.remove(index);
+            let slot = entries
+                .iter()
+                .position(|entry| entry == override_row)
+                .unwrap_or(index);
+            visible.sort_by_key(|(key, _)| settings.ranks.get(key).copied().unwrap_or(u8::MAX));
+            visible.insert(slot.min(visible.len()), override_row);
+        } else {
+            visible.sort_by_key(|(key, _)| settings.ranks.get(key).copied().unwrap_or(u8::MAX));
+        }
     }
-    definitions
+
+    visible
         .into_iter()
-        .map(|definition| {
-            let colors = settings.display_colors(&definition.key, &group.disable_key, light_theme);
-            let primary =
-                theme_swatch_color(colors.first().map(String::as_str).unwrap_or("#454B52"));
-            let secondary = colors
-                .get(1)
-                .map(|color| theme_swatch_color(color))
-                .unwrap_or_default();
-            UiStateLegendRule {
-                label: (if group_id == "album_dot" {
-                    "●"
-                } else if group_id == "album_frame" {
-                    "FRAME"
-                } else {
-                    "TRACK"
-                })
-                .into(),
-                detail: definition.label.clone().into(),
-                primary,
-                secondary_label: (colors.len() > 1)
-                    .then_some(if group_id == "album_dot" {
-                        "●"
-                    } else {
-                        "FRAME"
-                    })
-                    .unwrap_or("")
-                    .into(),
-                secondary,
-                count: media_legend_count(&definition.key, counts),
+        .filter_map(|(key, detail)| {
+            if group_id == "banner" {
+                let banner = settings.banners.get(key)?;
+                let count = match key.as_str() {
+                    "compiled" => counts.comp_pending + counts.comp_complete,
+                    "featured_on" => counts.feat,
+                    "soundtrack" => counts.ost,
+                    "various" => counts.various,
+                    "artist" => counts.artist,
+                    "override" => counts.overridden,
+                    _ => 0,
+                };
+                return Some(UiStateLegendRule {
+                    label: banner.name.clone().into(),
+                    detail: detail.clone().into(),
+                    primary: theme_swatch_color(&banner.letters),
+                    count,
+                    ..Default::default()
+                });
             }
+
+            let colors = settings.display_colors(key, group_id, light_theme);
+            let named = |color: &String| {
+                status_key
+                    .color_names
+                    .get(&color.to_ascii_uppercase())
+                    .unwrap_or(color)
+                    .clone()
+            };
+            let primary = colors.first()?;
+            let secondary = colors.get(1);
+            Some(UiStateLegendRule {
+                label: named(primary).into(),
+                detail: detail.clone().into(),
+                primary: theme_swatch_color(primary),
+                secondary_label: secondary.map(named).unwrap_or_default().into(),
+                secondary: secondary
+                    .map(|value| theme_swatch_color(value))
+                    .unwrap_or_default(),
+                count: media_legend_count(key, counts),
+            })
         })
         .collect()
 }
@@ -25696,6 +25706,12 @@ fn set_artist_state_legend(
     );
     ui.set_album_dot_legend(model(dots));
     ui.set_album_frame_legend(model(frames));
+    ui.set_album_banner_legend(model(settings_legend_rows(
+        &state.config.media_classification,
+        "banner",
+        light_theme,
+        counts,
+    )));
     ui.set_comp_track_legend(model(tracks));
 }
 
@@ -25853,6 +25869,7 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
             let classification = comp_track_presentation_key(
                 state,
                 path,
+                track.album_has_cover,
                 &status,
                 comp_report_thumbnail_error(path),
             );
@@ -26361,6 +26378,7 @@ fn artist_compilation_report_tracks(app: &ApplicationState) -> Vec<ArtistCompRep
                     album_key: album.snapshot.album_key.clone(),
                     album_title: album.snapshot.title.clone(),
                     album_path: PathBuf::from(&album.snapshot.path),
+                    album_has_cover: album.snapshot.has_local_artwork,
                     path: PathBuf::from(&track.path),
                     completed: track.embedded_artwork_recorded,
                 })
@@ -26818,26 +26836,14 @@ fn comp_report_projected_state(app: &ApplicationState, path: &str, current: &str
     resolve_track_state(current, opposing, presentation_writer.is_some())
 }
 
-fn comp_track_has_static_cover(app: &ApplicationState, path: &Path) -> bool {
-    let path = path.to_string_lossy();
-    app.library.albums.iter().any(|album| {
-        album.snapshot.has_local_artwork
-            && album
-                .snapshot
-                .compilation_tracks
-                .iter()
-                .any(|track| track.path.eq_ignore_ascii_case(path.as_ref()))
-    })
-}
-
 fn comp_track_presentation_key(
     app: &ApplicationState,
     path: &Path,
+    has_cover: bool,
     status: &str,
     error: bool,
 ) -> String {
     let status = status.to_ascii_lowercase();
-    let has_cover = comp_track_has_static_cover(app, path);
     let override_applicable =
         status == "green" && comp_track_is_presented_as_override(app, &path.to_string_lossy());
     let mut applicable = Vec::with_capacity(5);
@@ -26884,10 +26890,11 @@ fn comp_track_is_presented_as_override(app: &ApplicationState, path: &str) -> bo
 fn comp_track_presentation(
     app: &ApplicationState,
     path: &Path,
+    has_cover: bool,
     status: &str,
     error: bool,
 ) -> (Color, bool) {
-    let classification = comp_track_presentation_key(app, path, status, error);
+    let classification = comp_track_presentation_key(app, path, has_cover, status, error);
     (
         configured_media_color(app, &classification, "comp_track", 0),
         classification == "comp_override",
@@ -26915,10 +26922,12 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 side,
             );
             let error = comp_report_thumbnail_error(&track.path);
-            let (name_color, overridden) = comp_track_presentation(app, &track.path, status, error);
+            let (name_color, overridden) =
+                comp_track_presentation(app, &track.path, track.album_has_cover, status, error);
             UiCompilationReportRow {
                 album_key: track.album_key.into(),
                 album_title: track.album_title.into(),
+                album_has_cover: track.album_has_cover,
                 file_name: track
                     .path
                     .file_name()
@@ -26961,10 +26970,12 @@ fn fallback_album_report_track_ui_rows(app: &ApplicationState) -> Vec<UiCompilat
             );
             let path = Path::new(&track.path);
             let error = comp_report_thumbnail_error(path);
-            let (name_color, overridden) = comp_track_presentation(app, path, status, error);
+            let (name_color, overridden) =
+                comp_track_presentation(app, path, album.snapshot.has_local_artwork, status, error);
             UiCompilationReportRow {
                 album_key: key.into(),
                 album_title: album.snapshot.title.clone().into(),
+                album_has_cover: album.snapshot.has_local_artwork,
                 path: track.path.clone().into(),
                 file_name: Path::new(&track.path)
                     .file_name()
@@ -27371,6 +27382,7 @@ fn group_compilation_report_rows(
         rows.push(UiCompilationReportRow {
             album_key: album_key.clone(),
             album_title: group[0].album_title.clone(),
+            album_has_cover: group[0].album_has_cover,
             path: SharedString::default(),
             file_name: format!(
                 "{} track{} · {} recorded, {} need artwork{}{}{}",
@@ -30034,15 +30046,25 @@ mod tests {
         let (dots, frames) = super::album_state_legend_rows(&settings, false, &counts);
         assert_eq!(dots.len(), 9);
         assert_eq!(frames.len(), 7);
-        assert!(dots.iter().all(|row| !row.detail.contains("OVERRIDE")));
+        assert!(
+            dots.iter()
+                .all(|row| !row.detail.contains("Opposing override"))
+        );
         settings.sharing_enabled = true;
         let (dots, frames) = super::album_state_legend_rows(&settings, false, &counts);
         assert_eq!(dots.len(), 10);
         assert_eq!(frames.len(), 8);
         assert_eq!(dots[1].count, 3);
-        assert_eq!(frames[0].detail, "DEFAULT: No cover art");
+        assert_eq!(frames[0].detail, "No Cover Art present");
+        assert_eq!(frames[0].label, "Cyan");
         assert_eq!(frames[0].primary, super::theme_swatch_color("#21D8FF"));
         assert_eq!(frames[0].count, 2);
+        assert_eq!(frames[1].label, "Dark Grey");
+        assert_eq!(frames[1].secondary_label, "Orange");
+        assert_eq!(
+            super::settings_legend_rows(&settings, "comp_track", false, &counts)[4].label,
+            "Dark Grey"
+        );
     }
 
     #[test]

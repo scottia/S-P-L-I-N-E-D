@@ -1592,65 +1592,70 @@ function renderAlbumCountSummary(albums, artist = state.artist) {
   );
   if (overrideVisible) host.append(node("span", "album-count-separator", "/"), node("span", "album-count-overridden", `${overridden} Overridden`));
   if (validating) host.append(node("span", "album-count-separator", "/"), node("span", "album-count-validating", `${validating} Validating`));
-  host.setAttribute("aria-label", `${albums.length} Albums shown, ${completed} Completed, ${inProcess} in Process, ${overridden} overridden by Windows${validating ? `, ${validating} validating` : ""}`);
+  host.setAttribute("aria-label", `${albums.length} Albums shown, ${completed} Completed, ${inProcess} in Process${overrideVisible ? `, ${overridden} overridden by Windows` : ""}${validating ? `, ${validating} validating` : ""}`);
 }
+function albumStatusKeyOrder(entries, settings, ranked) {
+  const visible = entries.filter(([key]) => settings.enabled?.[key] !== false
+    && (!key.endsWith("override") || settings.sharing_enabled));
+  if (!ranked) return visible;
+  const rankedRows = visible.filter(([key]) => !key.endsWith("override"));
+  rankedRows.sort(([left], [right]) => (settings.ranks?.[left] || 255) - (settings.ranks?.[right] || 255));
+  const override = visible.find(([key]) => key.endsWith("override"));
+  if (override) rankedRows.splice(entries.indexOf(override), 0, override);
+  return rankedRows;
+}
+
 function renderAlbumStatusKey(albums, artist) {
-  const host = $("albumStatusKey"); clear(host);
-  host.append(node("h3", "", "Album Status Key"));
-  const columns = node("div", "album-key-columns");
-  const cards = albums.map(album => ({album, state: albumCardState(album, artist)}));
-  const countDot = key => cards.filter(card => card.state.dots.some(([, , , , dotKey]) => dotKey === key)).length;
-  const countBanner = kind => albums.filter(album => albumDisplayBannerKind(album, artist) === kind).length;
+  const host = $("albumStatusKey");
+  clear(host);
+  const settings = activeMediaClassification(), key = state.server?.album_status_key;
+  if (!key) return;
+  const header = node("header", "album-key-heading");
+  header.append(node("h3", "", "Album Status Key"), node("span", "", classificationSharing()
+    ? "SHARING ON · OVERRIDE SHARING ONLY" : "SHARING OFF"));
+  host.append(header);
+  const columns = node("div", "album-key-columns"), counts = new Map();
+  const count = key => { if (key) counts.set(key, (counts.get(key) || 0) + 1); };
+  for (const album of albums) {
+    const card = albumCardState(album, artist);
+    for (const dot of card.dots) count(dot[4]);
+    count(card.frameRule?.condition);
+    const banner = albumDisplayBannerKind(album, artist, card);
+    count(banner === "featuring" ? "featured_on" : banner);
+  }
   const compTracks = state.editorMode === "fallback" ? state.fallbackTracks
     : state.compGroups.flatMap(group => group.tracks || []);
-  const settings = activeMediaClassification();
-  const row = (key, label, group, count, detail = label) => {
-    const colors = settings.disabled?.[group] ? [classificationColor(key, group)] : (settings.colors?.[key] || []);
-    return {parts: colors.flatMap((color, index) => index ? [["/", "#FFFFFF"], [label, color]] : [[label, color]]), detail, count};
-  };
-  const dots = [
-    ["dot_default", "Default / No cover"], ["dot_override", "Override"], ["dot_in_process_thumbnail", "In Process / Thumbnail"],
-    ["dot_comp_embedding", "COMP Embedding"], ["dot_mismatched", "Mismatched"], ["dot_cover_present", "Cover present"],
-    ["dot_animated_webp", "Animated WebP"], ["dot_error", "Error"], ["dot_complete_webp", "Complete WebP"], ["dot_complete", "Complete"],
-  ].filter(([key]) => classificationEnabled(key) && (key !== "dot_override" || classificationSharing()));
-  const frameKeys = ["frame_default", "frame_in_process_thumbnail", "frame_comp_embedding", "frame_mismatched", "frame_cover_present", "frame_error", "frame_complete"]
-    .filter(classificationEnabled).sort((left, right) => Number(settings.ranks?.[left] || 255) - Number(settings.ranks?.[right] || 255));
-  if (classificationSharing() && classificationEnabled("frame_override")) frameKeys.push("frame_override");
-  const frameLabels = {frame_default: "Default", frame_in_process_thumbnail: "In Process / Thumbnail", frame_comp_embedding: "COMP Embedding", frame_mismatched: "Mismatched", frame_cover_present: "Cover present", frame_error: "Error", frame_complete: "Complete", frame_override: "Override"};
-  const bannerEntries = Object.entries(settings.banners || {}).filter(([key]) => key !== "override" || classificationSharing());
-  const compKeys = ["comp_default", "comp_cover_present", "comp_mismatched", "comp_complete", "comp_error"]
-    .filter(classificationEnabled).sort((left, right) => Number(settings.ranks?.[left] || 255) - Number(settings.ranks?.[right] || 255));
-  if (classificationSharing() && classificationEnabled("comp_override")) compKeys.push("comp_override");
-  const compLabels = {comp_default: "Default", comp_cover_present: "Cover present", comp_mismatched: "Mismatched", comp_complete: "Complete", comp_error: "Incomplete / Error", comp_override: "Override"};
-  const sections = [
-    ["Status dots", dots.map(([key, label]) => row(key, `● ${label}`, "album_dot", countDot(key)))],
-    ["Album card frames", frameKeys.map(key => row(key, frameLabels[key], "album_frame", cards.filter(card => card.state.frameRule?.condition === key).length))],
-    ["Banners", bannerEntries.map(([key, style]) => ({
-      parts: [[style.name, style.letters]], banner: style, detail: key === "compiled" ? "Compilation album"
-        : key === "featured_on" ? "Selected artist is a secondary track credit"
-        : key === "soundtrack" ? "Soundtrack release"
-        : key === "various" ? "Various Artists release"
-        : key === "override" ? "Opposing application wrote this Album" : "Artist Album with a Release ID",
-      count: countBanner(key === "featured_on" ? "featuring" : key),
-    }))],
-    ["COMP track rows", compKeys.map(key => row(key, compLabels[key], "comp_track", compTracks.filter(track => compClassificationKey(track) === key).length))],
-  ];
-  for (const [title, rows] of sections) {
-    const column = node("div", "album-key-column"); column.append(node("h4", "", title));
-    for (const item of rows) {
-      if (item.heading) { column.append(node("h4", "album-key-subheading", item.heading)); continue; }
-      const entry = node("div", "album-key-entry"), row = node("div", "album-key-row"), label = node("span", "album-key-label");
-      if (item.banner) {
-        const swatch = node("span", "album-key-banner-swatch");
-        swatch.style.background = item.banner.background; swatch.style.borderColor = item.banner.frame;
-        label.append(swatch);
+  for (const track of compTracks) count(compClassificationKey(track));
+
+  for (const [group, title, ranked] of [
+    ["album_dot", "STATUS DOTS", false], ["album_frame", "ALBUM CARD FRAMES", true],
+    ["banner", "BANNERS", false], ["comp_track", "COMP TRACK ROWS", true],
+  ]) {
+    const column = node("div", "album-key-column");
+    column.append(node("h4", "", title));
+    for (const [id, detail] of albumStatusKeyOrder(key.groups[group] || [], settings, ranked)) {
+      const banner = group === "banner" ? settings.banners?.[id] : null;
+      const colors = banner ? [banner.letters] : settings.disabled?.[group]
+        ? [classificationColor(id, group)] : (settings.colors?.[id] || []);
+      if (!colors.length) continue;
+      const entry = node("div", "album-key-entry"), row = node("div", "album-key-row");
+      const label = node("span", "album-key-label"), swatches = node("span", "album-key-swatches");
+      for (const color of colors) {
+        const swatch = node("span", "album-key-swatch");
+        swatch.style.backgroundColor = color;
+        swatches.append(swatch);
       }
-      item.parts.forEach(([text, color]) => { const part = node("strong", "", text); part.style.color = color; label.append(part); });
-      row.append(label, node("b", "", String(item.count))); entry.append(row, node("small", "", item.detail)); column.append(entry);
+      const caption = banner?.name || colors.map(color => key.color_names[color.toUpperCase()] || color).join(" / ");
+      const name = node("strong", "", caption);
+      name.style.color = colors[0];
+      label.append(swatches, name);
+      row.append(label, node("b", "", String(counts.get(id) || 0)));
+      entry.append(row, node("small", "", detail));
+      column.append(entry);
     }
     columns.append(column);
   }
-  host.append(columns, node("p", "album-key-note", "Counts and ordering reflect the active Media Classification Settings. Indexed evidence remains authoritative and refreshes after queued work completes."));
+  host.append(columns);
 }
 
 function updateBiographyToggle() {
