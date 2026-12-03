@@ -1,3 +1,5 @@
+import unittest
+
 from webgui.media_classification_settings import (
     NEUTRAL,
     contract,
@@ -126,3 +128,20 @@ def test_portable_spl_rejects_malformed_or_unknown_classification_values():
         assert "unknown colors key" in str(error)
     else:
         raise AssertionError("unknown classification key was accepted")
+
+
+def load_tests(loader, tests, pattern):
+    """Register the functional cases with Workflow 20's unittest runner."""
+    del loader, tests, pattern
+    return unittest.TestSuite(
+        unittest.FunctionTestCase(case)
+        for case in (
+            test_rev3_contract_has_exact_surface_and_nonrankable_rules,
+            test_comp_green_rank_four_can_move_to_five_and_change_result,
+            test_override_visibility_needs_sharing_and_keeps_saved_evidence_preferences,
+            test_disable_color_is_presentation_only_and_theme_aware,
+            test_portable_spl_round_trip_is_versioned_non_json_and_secret_free,
+            test_portable_spl_rejects_local_interface_fields,
+            test_portable_spl_rejects_malformed_or_unknown_classification_values,
+        )
+    )
