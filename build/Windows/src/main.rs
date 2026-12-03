@@ -23964,9 +23964,15 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         embedded_artwork_footer(embedded_infos, state.config.output.embedded_thumbnail_size);
     if let Some(message) = track_readout.message() {
         embedded_source = focused_album
-            .filter(|album| album.snapshot.track_count > 0 && state.current_compilation_track_path.is_empty()
-                && !state.compilation_report_preview_mode)
-            .map_or_else(|| "Track(s)".to_string(), |album| format!("Track(s) ({})", album.snapshot.track_count));
+            .filter(|album| {
+                album.snapshot.track_count > 0
+                    && album.snapshot.path.eq_ignore_ascii_case(&state.current_album_path)
+                    && state.current_compilation_track_path.is_empty()
+                    && !state.compilation_report_preview_mode
+            })
+            .map_or_else(|| "Track(s)".to_string(), |album| {
+                format!("Track(s) ({})", album.snapshot.track_count)
+            });
         embedded_type = "Embedded Track(s)".to_string();
         embedded_dimensions = message.to_string();
     }
