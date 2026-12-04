@@ -2814,6 +2814,18 @@ class Services:
         edited = any(float(value or 0) for value in adjustments.values() if isinstance(value, (int, float))) \
             or any(float(value or 0) for value in package_adjustments.values() if isinstance(value, (int, float))) \
             or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0)))
+        bundled_art = {
+            "artist": ((1800, 1800), "e4737df5582593b3632d1fbc7f078108aa7d442e26f7fe17117962e226a17be8"),
+            "banner": ((1920, 1080), "1aca4587ae5994ed7e2c6502eb4b003753fa8cd6a94f67e8e3037cbe9dedc154"),
+        }.get(kind)
+        if bundled_art and not edited and not upscale_requested and (source_width, source_height) == bundled_art[0]:
+            body = source.read_bytes() if isinstance(source, Path) else source
+            if hashlib.sha256(body).hexdigest() == bundled_art[1]:
+                return {
+                    "image": self.catalog.image(body), "width": source_width, "height": source_height,
+                    "bytes": len(body), "kind": kind, "format": "png", "upscaled": False,
+                    "reason": "Original Unknown Artist Art preserved",
+                }
         # Bind the write to the selected file before rendering can change its
         # bytes. The retained source is only used to render a separate still.
         derive_still = (

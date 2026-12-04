@@ -11,6 +11,75 @@ const mediaPolicy = JSON.parse(readFileSync(new URL("../../../../schema/media-st
 const compPolicy = JSON.parse(readFileSync(new URL("../../../../schema/comp-report-policy.json", import.meta.url), "utf8"));
 const mediaClassificationContract = JSON.parse(readFileSync(new URL("../../../../schema/media-classification-settings.json", import.meta.url), "utf8"));
 
+test("UNKNOWN reviews, replaces and cancels with the same warning and staged artwork", async () => {
+  const state = {artist: {id: "guest"}, selectionRequest: 1, artistMetadataRequest: 1, candidates: [], workspace: "enhance"};
+  const controls = {unknownArtist: {}, workspaceDialog: {close() { this.open = false; }}};
+  const artwork = [{kind: "artist", image: "portrait"}, {kind: "banner", image: "banner"}];
+  const actions = new Map(), notices = [];
+  let replacements = 0;
+  const context = load(between(appSource, "async function stageUnknownArtistProfile", "function showDialog"), {
+    state,
+    $: id => controls[id],
+    async post(route, payload) {
+      assert.equal(route, "/api/artist/unknown-profile");
+      assert.equal(payload.artist_id, "guest");
+      if (!payload.replace) return {review_required: true, artwork};
+      replacements++;
+      return {metadata: {biography: "Generated from the indexed credit."}};
+    },
+    node: (_tag, _style, text) => text,
+    dialog() {
+      controls.workspaceDialog.open = true;
+      return {append: message => notices.push(message)};
+    },
+    actionButton: (name, action) => actions.set(name, action),
+    resetFocusAdjustments() {}, resetCandidateFilters() {}, renderCandidates() {}, renderPanes() {}, renderReview() {},
+    setStatus() {}, renderAll() {}, renderArtistBiography() {},
+  });
+  await context.stageUnknownArtistProfile();
+  actions.get("REVIEW BIOGRAPHY")();
+  assert.equal(state.workspace, "find");
+  assert.equal(state.biographyExpanded, true);
+  assert.equal(state.selectedPortrait.image, "portrait");
+  assert.equal(state.selectedBanner.image, "banner");
+  assert.equal(replacements, 0);
+  await context.stageUnknownArtistProfile();
+  actions.get("Cancel")();
+  assert.equal(replacements, 0);
+  await context.stageUnknownArtistProfile();
+  await actions.get("REPLACE BIOGRAPHY")();
+  assert.equal(replacements, 1);
+  assert.equal(state.artistMetadata.biography, "Generated from the indexed credit.");
+  assert.equal(controls.workspaceDialog.open, false);
+  assert.deepEqual(notices, Array(3).fill("This Artist already has a biography. You can review and retain the existing biography or replace it with a generated Unknown Artist biography."));
+});
+
+test("a generated biography's here link opens the related Artist inside SPLINED", () => {
+  const state = {};
+  const related = [];
+  const selected = [];
+  const block = {querySelector: () => null, append: element => related.push(element)};
+  const elements = {artistBiography: {parentElement: block}, biographyText: {}};
+  const context = load(between(appSource, "function renderArtistBiography", "function renderHero"), {
+    state,
+    $: id => elements[id],
+    node: (tag, _style, text) => ({
+      tag, text, children: [], append(...children) { this.children.push(...children); },
+      addEventListener(event, callback) { this[event] = callback; },
+    }),
+    chooseArtist: id => selected.push(id),
+    requestAnimationFrame() {}, updateBiographyToggle() {},
+  });
+  context.renderArtistBiography({id: "guest"}, {
+    biography: "Generated.", biography_related_id: "owner", biography_related_name: "Release Owner",
+  });
+  const link = related[0].children[0];
+  assert.equal(link.tag, "a");
+  assert.equal(link.text, "here");
+  link.click({preventDefault() {}});
+  assert.deepEqual(selected, ["owner"]);
+});
+
 test("safe settings and shared contract exports include the media-state policy", () => {
   const backupSettings = between(
     operationsSource,
@@ -3103,6 +3172,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
     embedQueue: {children: [], replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); }},
     embedTab: {classList: {toggle() {}}},
     removeAllStaged: {disabled: false}, startStaged: {disabled: false},
+    resumeArtistReview: {hidden: true},
     pauseAfterAlbum: {disabled: false, textContent: ""},
     pauseAllAlbums: {disabled: false, textContent: ""},
     embedQueueStatus: {textContent: ""}, embedQueueFooter: {textContent: ""},
@@ -3138,7 +3208,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   assert.ok(copy.children.some(child => child.text.includes("Preferred embedded size")));
   assert.equal(state.embedQueue.length, 1);
   assert.equal(state.embedQueue[0].jobState, "staged");
-  assert.equal(elements.embedQueueStatus.textContent, "1 active · 1 staged · 0 paused · 0 failed.");
+  assert.equal(elements.embedQueueStatus.textContent, "0 running · 0 queued · 1 staged · 0 paused · 0 failed.");
   assert.equal(elements.embedQueueFooter.textContent, elements.embedQueueStatus.textContent);
   assert.equal(elements.startStaged.disabled, false);
   assert.equal(elements.pauseAfterAlbum.textContent, "Pause After Album");
@@ -3148,6 +3218,22 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   assert.match(operationsSource, /state\.queueControls\.pause_all_albums \? "resume-all" : "pause-all"/);
   assert.ok(operationsSource.includes('job.state === "failed" ? "Retry" : "Resume"'));
   assert.match(appSource, /queueAction\("clear", null, null, null, "embed-album"\)/);
+
+  state.jobs[0].state = "queued";
+  state.jobs[2].state = "waiting";
+  state.jobs[2].progress.prompt = {nonce: "artist-prompt"};
+  assert.equal(context.renderQueue(), "Album embedding queued · waiting for the Artist Album review");
+  assert.equal(elements.resumeArtistReview.hidden, false);
+  assert.match(elements.embedQueueStatus.textContent, /0 running · 1 queued · 0 staged/);
+  assert.doesNotMatch(elements.embedQueueStatus.textContent, /Embedding 0\/21/);
+
+  state.jobs[2].state = "done";
+  assert.equal(context.renderQueue(), "Album embedding queued · waiting for the worker");
+  assert.equal(elements.resumeArtistReview.hidden, true);
+  state.jobs[0].state = "running";
+  state.jobs[0].progress.completed = 2;
+  assert.equal(context.renderQueue(), "");
+  assert.match(elements.embedQueueStatus.textContent, /Embedding 2\/21 tracks/);
 });
 
 test("EMBED All Albums stages only identified Artist Albums with saved covers", async () => {
@@ -3389,6 +3475,42 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
 
   assert.equal(state.queuedDecision, null);
   assert.equal(workspaceRenders, 1);
+});
+
+test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
+  for (const scenario of ["matching", "superseded", "different Album"]) {
+    const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
+    const prompt = {nonce: "original", context: {album_id: scenario === "different Album" ? "other" : album.id}};
+    const job = {kind: "scan", id: "artist-review", state: "waiting", progress: {prompt}};
+    const state = {
+      album, jobs: [job], selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
+      queuedDecision: {jobKind: "scan", jobId: job.id, nonce: prompt.nonce, context: prompt.context},
+      compare: new Set(),
+    };
+    const submitted = [];
+    const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+      state,
+      post: async path => {
+        if (path === "/api/musicbrainz") return [{id: "release", title: "Selected release"}];
+        assert.equal(path, "/api/jobs");
+        if (scenario === "superseded") job.progress = {prompt: {...prompt, nonce: "new-prompt"}};
+        return {id: "embed", already_queued: true};
+      },
+      coverPayload: () => ({album_id: album.id, image: "/enhanced-cover"}),
+      activeArtworkDecision: () => state.queuedDecision,
+      submitQueuedDecision: async value => submitted.push([value, state.reviewJobId, state.queuedDecision.nonce]),
+      pollJobs: async () => {},
+      $: () => ({open: false}), renderHero() {}, renderReview() {}, renderSources() {}, renderCandidates() {}, renderPanes() {},
+      renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, auditEvent() {},
+    });
+    await work.chooseMusicBrainz();
+    assert.equal(state.queuedDecision.jobKind, "direct-musicbrainz");
+    // Applying the release leaves the direct picker before the user upscales the cover.
+    state.queuedDecision = null;
+    state.workspace = "enhance";
+    await work.stageAlbum();
+    assert.deepEqual(submitted, scenario === "matching" ? [["__batch_return__", job.id, "original"]] : []);
+  }
 });
 
 test("fully embedded Album artwork remains editable and queued candidates take precedence", () => {

@@ -60,12 +60,14 @@ use splined_core::local_artwork::{
 use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
     MediaAlbumSnapshot, MediaIndexChanges, MediaSnapshot, MediaTrackSnapshot,
-    RuntimeArtworkMaterial, apply_compilation_thumbnail_repair, artist_projection_identity,
-    backfill_windows_comp_track_coordination, clear_album_bypass_from_runtime, database_path,
-    detect_media_index_changes, fallback_tracks_from_folder, load_artist_art_profile,
+    RuntimeArtworkMaterial, SharedArtistBiographies, apply_compilation_thumbnail_repair,
+    artist_projection_identity, backfill_windows_comp_track_coordination,
+    clear_album_bypass_from_runtime, database_path, detect_media_index_changes,
+    fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
     persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
-    save_album_category_override, save_artist_art_identity, upgrade_database_schema,
+    restore_unknown_artist_biography, save_album_category_override, save_artist_art_identity,
+    save_unknown_artist_biography, shared_artist_biography_key, upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
     PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
@@ -121,6 +123,7 @@ slint::include_modules!();
 
 static FULL_THUMBNAIL_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FOCUSED_THUMBNAIL_REFRESH_REVISION: AtomicU64 = AtomicU64::new(0);
+static ARTIST_BIOGRAPHY_ACTION_REVISION: AtomicU64 = AtomicU64::new(0);
 static PREVIEW_RENDER_REVISION: AtomicU64 = AtomicU64::new(0);
 static NEW_MEDIA_CHECK_REVISION: AtomicU64 = AtomicU64::new(0);
 static ARTIST_ALBUM_EVIDENCE_CHANGES: LazyLock<Mutex<HashSet<String>>> =
@@ -918,11 +921,13 @@ fn layout_artist_biography(
     biography: &str,
     width_px: f32,
     font_scale: f32,
+    generated: bool,
 ) -> Vec<UiBiographyLine> {
     biography_layout::compose(
         biography,
         width_px.max(80.0),
         15.0 * font_scale.clamp(0.5, 3.0),
+        generated,
     )
     .unwrap_or_default()
     .into_iter()
@@ -944,8 +949,13 @@ fn layout_artist_biography(
 }
 
 fn bind_biography_text_callbacks(ui: &AppWindow) {
-    ui.on_layout_artist_biography(|biography, width, scale| {
-        model(layout_artist_biography(biography.as_str(), width, scale))
+    ui.on_layout_artist_biography(|biography, width, scale, generated| {
+        model(layout_artist_biography(
+            biography.as_str(),
+            width,
+            scale,
+            generated,
+        ))
     });
 }
 
@@ -1982,6 +1992,15 @@ fn refresh_navidrome_thumbnails(
     weak: slint::Weak<AppWindow>,
     focused_artist: Option<String>,
 ) {
+    hydrate_navidrome_thumbnails(state, weak, focused_artist, false);
+}
+
+fn hydrate_navidrome_thumbnails(
+    state: &Arc<Mutex<ApplicationState>>,
+    weak: slint::Weak<AppWindow>,
+    focused_artist: Option<String>,
+    refresh_artist_info: bool,
+) {
     if CATALOG_INDEX_REFRESH_ACTIVE.load(Ordering::SeqCst) {
         return;
     }
@@ -2010,6 +2029,7 @@ fn refresh_navidrome_thumbnails(
         needs_refresh,
         lookup_override,
         indexed_artist_mbid,
+        biography_artist_mbid,
         indexed_appearances,
         overview_album_keys,
         inventory_revision,
@@ -2045,9 +2065,10 @@ fn refresh_navidrome_thumbnails(
         // A completed artist hydration is authoritative for this session even
         // when Navidrome has no image for one of its albums. Missing artwork
         // must not trigger the entire API sequence again on every click.
-        let needs_refresh = requested_artist
-            .as_ref()
-            .is_none_or(|requested| !app.artist_overview_cache.contains_key(requested));
+        let needs_refresh = refresh_artist_info
+            || requested_artist
+                .as_ref()
+                .is_none_or(|requested| !app.artist_overview_cache.contains_key(requested));
         if !full_refresh {
             app.artist_overview_loading = needs_refresh;
             app.artist_overview_hydrating = needs_refresh;
@@ -2085,6 +2106,11 @@ fn refresh_navidrome_thumbnails(
             needs_refresh,
             lookup_override,
             indexed_artist_mbid,
+            focused_artist
+                .as_deref()
+                .map_or_else(String::new, |artist| {
+                    indexed_artist_search_mbid(&app.library, artist)
+                }),
             indexed_appearances,
             overview_album_keys,
             app.library.artist_inventory_revision,
@@ -2102,8 +2128,41 @@ fn refresh_navidrome_thumbnails(
         return;
     };
     let state = Arc::clone(state);
+    let biography_revision = ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let refresh_started = Instant::now();
+        let mut unknown_profile = requested_artist.as_deref().and_then(|artist| {
+            match load_unknown_artist_biography(&config, artist) {
+                Ok(profile) => profile,
+                Err(error) => {
+                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                        log.record(format!(
+                            "artist-biography-read-failed artist={artist} error={error}"
+                        ));
+                    }
+                    None
+                }
+            }
+        });
+        if let (Some(artist), Some(profile)) =
+            (requested_artist.as_deref(), unknown_profile.as_ref())
+        {
+            let key = artist_projection_identity(artist);
+            let profile = profile.clone();
+            let state = Arc::clone(&state);
+            let weak = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
+                    || ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst) != biography_revision
+                {
+                    return;
+                }
+                if let Ok(mut app) = state.lock() {
+                    app.unknown_artist_biographies.entry(key).or_insert(profile);
+                }
+                refresh_weak(&weak, &state);
+            });
+        }
         let local_started = Instant::now();
         // Resolve and decode the indexed Artist's covers before any provider calls.
         // Profiles, related artists and remotely sourced thumbnails can arrive later.
@@ -2333,6 +2392,53 @@ fn refresh_navidrome_thumbnails(
                 }
             });
         }
+        // Shared biography I/O follows publication of the local Artist and
+        // Albums. It never delays the initial workspace or scans the library.
+        let mut biography_store = None;
+        let mut shared_biography_key = None;
+        if let Some(artist) = requested_artist.as_deref() {
+            match SharedArtistBiographies::connect(&config).and_then(|store| {
+                let selected = store
+                    .as_ref()
+                    .map(|store| store.load(artist, &biography_artist_mbid))
+                    .transpose()?
+                    .flatten();
+                Ok((store, selected))
+            }) {
+                Ok((store, Some((shared_key, profile)))) => {
+                    biography_store = store;
+                    shared_biography_key = Some(shared_key);
+                    unknown_profile = Some(profile.clone());
+                    let key = artist_projection_identity(artist);
+                    let state = Arc::clone(&state);
+                    let weak = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst)
+                            != request_revision
+                            || ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst)
+                                != biography_revision
+                        {
+                            return;
+                        }
+                        if let Ok(mut app) = state.lock() {
+                            if app.operation_busy {
+                                return;
+                            }
+                            app.unknown_artist_biographies.insert(key, profile);
+                        }
+                        refresh_weak(&weak, &state);
+                    });
+                }
+                Ok((_, None)) => {}
+                Err(error) => {
+                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                        log.record(format!(
+                            "shared-artist-biography-read-failed artist={artist} error={error}"
+                        ));
+                    }
+                }
+            }
+        }
         if !needs_refresh {
             return;
         }
@@ -2341,7 +2447,9 @@ fn refresh_navidrome_thumbnails(
             .map(|(key, _)| key)
             .collect::<HashSet<_>>();
         let requested_for_local = requested_artist.clone();
-        let result = (|| -> Result<ThumbnailRefreshResult, String> {
+        let has_unknown_profile = unknown_profile.is_some();
+        let biography_refresh_config = refresh_artist_info.then(|| config.clone());
+        let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
             let credential_path =
                 splined_core::credential_store::credential_path(&config, "Navidrome")?;
             let credential = NavidromeCredential::load(&credential_path)?;
@@ -2739,6 +2847,7 @@ fn refresh_navidrome_thumbnails(
                     });
                 }
                 if let Some(requested) = requested_artist.as_deref()
+                    && !has_unknown_profile
                     && let Some(metadata) = artist_metadata.as_mut()
                     && metadata.biography.trim().is_empty()
                     && let Some(primary) =
@@ -2757,7 +2866,7 @@ fn refresh_navidrome_thumbnails(
                 if let (Some(metadata), Some(profile)) =
                     (artist_metadata.as_mut(), stored_profile.as_ref())
                 {
-                    if metadata.biography.trim().is_empty() {
+                    if metadata.biography.trim().is_empty() && !(refresh_artist_info && has_unknown_profile) {
                         metadata.biography = profile.biography.clone();
                     }
                     if metadata.external_url.trim().is_empty() {
@@ -2877,10 +2986,61 @@ fn refresh_navidrome_thumbnails(
             }
             (artist_paths, album_paths, artist_ids, artist_metadata)
         });
+        let restored = if let Some(config) = biography_refresh_config.as_ref() {
+            requested_for_local
+                .as_deref()
+                .zip(unknown_profile.as_ref())
+                .and_then(|(artist, profile)| {
+                    let provider_biography = result
+                        .as_ref()
+                        .ok()
+                        .and_then(|(_, _, _, metadata)| metadata.as_ref())
+                        .map_or("", |metadata| metadata.biography.as_str());
+                    let restored = match (biography_store.as_ref(), shared_biography_key.as_deref())
+                    {
+                        (Some(store), Some(key)) => store.restore(key, profile, provider_biography),
+                        _ => restore_unknown_artist_biography(
+                            config,
+                            artist,
+                            profile,
+                            provider_biography,
+                        ),
+                    };
+                    match restored {
+                        Ok(restored) => {
+                            restored.map(|profile| (artist_projection_identity(artist), profile))
+                        }
+                        Err(error) => {
+                            if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                                log.record(format!(
+                                    "artist-biography-restore-failed artist={artist} error={error}"
+                                ));
+                            }
+                            None
+                        }
+                    }
+                })
+        } else {
+            None
+        };
+        if let (Some((_, profile)), Ok((_, _, _, Some(metadata)))) = (&restored, &mut result) {
+            metadata.biography = profile.original.clone();
+        }
         if full_refresh {
             FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
         }
         let _ = slint::invoke_from_event_loop(move || {
+            if let Some((key, profile)) = restored
+                && let Ok(mut app) = state.lock()
+            {
+                app.unknown_artist_biographies
+                    .insert(key.clone(), profile.clone());
+                if overview_artist_name(&app)
+                    .is_some_and(|artist| artist_projection_identity(artist) == key)
+                {
+                    app.artist_overview_biography = profile.original;
+                }
+            }
             if !full_refresh
                 && FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
             {
@@ -8230,6 +8390,192 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
             .to_string();
     app.operation_tone = "cyan".to_string();
     Ok(index)
+}
+
+const UNKNOWN_ARTIST_PORTRAIT: &str = "Unknown Artist Portrait.png";
+const UNKNOWN_ARTIST_BANNER: &str = "Unknown Artist Banner.png";
+const UNKNOWN_ARTIST_PORTRAIT_BYTES: &[u8] =
+    include_bytes!("../../WEBGui/webgui/static/assets/Unknown Artist Portrait.png");
+const UNKNOWN_ARTIST_BANNER_BYTES: &[u8] =
+    include_bytes!("../../WEBGui/webgui/static/assets/Unknown Artist Banner.png");
+
+fn unknown_artist_art_path(config: &Config, name: &str) -> PathBuf {
+    Path::new(&config.scan.temporary_cache_dir).join("unknown-artist").join(name)
+}
+
+fn prepare_unknown_artist_art(config: &Config) -> Result<(PathBuf, PathBuf), String> {
+    let portrait = unknown_artist_art_path(config, UNKNOWN_ARTIST_PORTRAIT);
+    let banner = unknown_artist_art_path(config, UNKNOWN_ARTIST_BANNER);
+    if let Some(directory) = portrait.parent() {
+        fs::create_dir_all(directory)
+            .map_err(|error| format!("Unable to create Unknown Artist Art cache: {error}"))?;
+    }
+    for (path, bytes) in [
+        (&portrait, UNKNOWN_ARTIST_PORTRAIT_BYTES),
+        (&banner, UNKNOWN_ARTIST_BANNER_BYTES),
+    ] {
+        if fs::read(path).is_ok_and(|existing| existing == bytes) {
+            continue;
+        }
+        replace_binary_file(path, bytes, "bundled Unknown Artist Art", |staged| {
+            inspect_image(staged).map(|_| ())
+        })?;
+    }
+    Ok((portrait, banner))
+}
+
+fn unknown_artist_adjustments() -> AdjustmentState {
+    let mut adjustments = AdjustmentState::from_config(&Config::default());
+    adjustments.preserve_source_resolution = true;
+    adjustments
+}
+
+fn stage_unknown_artist_art(
+    app: &mut ApplicationState,
+    portrait: &Path,
+    banner: &Path,
+) -> Result<(), String> {
+    enter_artist_artwork_workspace(app)?;
+    let banner_index = add_uploaded_artist_artwork(app, banner)?;
+    if let Some(candidate) = app.candidates.last_mut() {
+        candidate.image_type = "ArtistBanner".to_string();
+    }
+    add_uploaded_artist_artwork(app, portrait)?;
+    app.artist_banner_source_path = banner.to_string_lossy().into_owned();
+    app.artist_banner_preview_path = app.artist_banner_source_path.clone();
+    app.artist_banner_preview_candidate_index = Some(banner_index);
+    app.artist_banner_radio_active = true;
+    app.artist_banner_zoom = 1.0;
+    app.artist_banner_horizontal = 0.0;
+    app.artist_banner_vertical = 0.0;
+    app.artist_portrait_filter_levels = [0; 14];
+    app.artist_banner_filter_levels = [0; 14];
+    app.artist_theme_filter_levels = [0; 14];
+    app.artist_portrait_adjustments = unknown_artist_adjustments();
+    app.artist_banner_adjustments = unknown_artist_adjustments();
+    app.artist_theme_adjustments = unknown_artist_adjustments();
+    app.adjustments = unknown_artist_adjustments();
+    update_artist_preview_activation(app, "portrait");
+    app.operation_status = "Unknown Artist Art ready to preview or write".to_string();
+    Ok(())
+}
+
+fn unknown_artist_action(
+    state: &Arc<Mutex<ApplicationState>>,
+    weak: &slint::Weak<AppWindow>,
+    replace: bool,
+) {
+    let Some((artist, config, mut profile, artist_mbid, related_mbid, displayed)) =
+        state.lock().ok().and_then(|mut app| {
+            if app.operation_busy {
+                return None;
+            }
+            let artist = overview_artist_name(&app)?.to_string();
+            let profile = app
+                .library
+                .unknown_artist_biography(&artist, app.artist_overview_biography.clone());
+            let artist_mbid = indexed_artist_search_mbid(&app.library, &artist);
+            let related_mbid = indexed_artist_search_mbid(&app.library, &profile.related_artist);
+            let displayed = app
+                .unknown_artist_biographies
+                .get(&artist_projection_identity(&artist))
+                .cloned();
+            app.operation_busy = true;
+            Some((
+                artist,
+                app.config.clone(),
+                profile,
+                artist_mbid,
+                related_mbid,
+                displayed,
+            ))
+        })
+    else {
+        return;
+    };
+    ARTIST_BIOGRAPHY_ACTION_REVISION.fetch_add(1, Ordering::SeqCst);
+    refresh_weak(weak, state);
+    let state = Arc::clone(state);
+    let weak = weak.clone();
+    std::thread::spawn(move || {
+        let result = (|| {
+            let (store, shared) = SharedArtistBiographies::connect(&config)
+                .and_then(|store| {
+                    let shared = store
+                        .as_ref()
+                        .map(|store| store.load(&artist, &artist_mbid))
+                        .transpose()?
+                        .flatten();
+                    Ok((store, shared))
+                })
+                .unwrap_or_else(|error| {
+                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                        log.record(format!(
+                            "shared-artist-biography-read-failed artist={artist} error={error}"
+                        ));
+                    }
+                    (None, None)
+                });
+            let shared_key = shared.as_ref().map(|(key, _)| key.clone());
+            let existing = match shared {
+                Some((_, profile)) => Some(profile),
+                None if store.is_none() && displayed.is_some() => displayed,
+                None => load_unknown_artist_biography(&config, &artist)?,
+            };
+            let generated_is_active = existing.as_ref().is_some_and(|saved| saved.active);
+            let current = existing.clone();
+            if let Some(saved) = existing.as_ref().filter(|saved| saved.active) {
+                profile.original = saved.original.clone();
+            } else if profile.original.trim().is_empty() {
+                profile.original = existing.map_or(String::new(), |saved| saved.original);
+                if profile.original.trim().is_empty() {
+                    profile.original = load_artist_art_profile(&config, &artist, &artist_mbid)?
+                        .map_or(String::new(), |saved| saved.biography);
+                }
+            }
+            let review = !replace && (!profile.original.trim().is_empty() || generated_is_active);
+            let paths = if replace {
+                None
+            } else {
+                Some(prepare_unknown_artist_art(&config)?)
+            };
+            if !review {
+                if let Some(store) = store {
+                    let key = shared_key.unwrap_or_else(|| shared_artist_biography_key(&artist));
+                    store.save(&key, &profile, &related_mbid)?;
+                } else {
+                    save_unknown_artist_biography(&config, &artist, &profile)?;
+                }
+            }
+            Ok::<_, String>((review, paths, if review { current } else { Some(profile) }))
+        })();
+        let _ = slint::invoke_from_event_loop(move || {
+            let result = state
+                .lock()
+                .map_err(|_| "The SPLINED application state is unavailable.".to_string())
+                .and_then(|mut app| {
+                    app.operation_busy = false;
+                    let (review, paths, current) = result?;
+                    if let Some(profile) = current {
+                        app.unknown_artist_biographies
+                            .insert(artist_projection_identity(&artist), profile);
+                    }
+                    if overview_artist_name(&app)
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&artist))
+                    {
+                        if let Some((portrait, banner)) = paths {
+                            stage_unknown_artist_art(&mut app, &portrait, &banner)?;
+                        }
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_unknown_biography_warning_visible(review);
+                        }
+                    }
+                    Ok(())
+                });
+            record_action_result(&state, result);
+            refresh_weak(&weak, &state);
+        });
+    });
 }
 
 fn focused_artist_art_target(
@@ -13787,7 +14133,19 @@ fn bind_callbacks(
             let result = state
                 .lock()
                 .map_err(|_| "The SPLINED application state is unavailable.".to_string())
-                .and_then(|mut app| enter_artist_artwork_workspace(&mut app));
+                .and_then(|mut app| {
+                    if app.artist_artwork_mode
+                        && app.artist_package_overview_enabled
+                        && Path::new(&app.artist_artwork_draft_path)
+                            == unknown_artist_art_path(&app.config, UNKNOWN_ARTIST_PORTRAIT)
+                        && Path::new(&app.artist_banner_source_path)
+                            == unknown_artist_art_path(&app.config, UNKNOWN_ARTIST_BANNER)
+                    {
+                        Ok(())
+                    } else {
+                        enter_artist_artwork_workspace(&mut app)
+                    }
+                });
             record_action_result(&state, result);
             refresh_weak(&weak, &state);
         });
@@ -14058,20 +14416,27 @@ fn bind_callbacks(
     }
     {
         let state = Arc::clone(&state);
-        ui.on_open_artist_external(move || {
-            let result = state
+        let weak = ui.as_weak();
+        ui.on_refresh_artist_info(move || {
+            let artist = state
                 .lock()
-                .map_err(|_| "The SPLINED application state is unavailable.".to_string())
-                .and_then(|app| {
-                    let url = app.artist_overview_external_url.trim();
-                    if !matches!(url.split_once("://"), Some(("http" | "https", _))) {
-                        return Err("Navidrome did not provide a valid artist information link."
-                            .to_string());
-                    }
-                    open_external_url(url)
-                });
-            record_action_result(&state, result);
+                .ok()
+                .and_then(|app| overview_artist_name(&app).map(str::to_owned));
+            if let Some(artist) = artist {
+                hydrate_navidrome_thumbnails(&state, weak.clone(), Some(artist), true);
+                refresh_weak(&weak, &state);
+            }
         });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_unknown_artist(move || unknown_artist_action(&state, &weak, false));
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_replace_unknown_biography(move || unknown_artist_action(&state, &weak, true));
     }
     {
         let state = Arc::clone(&state);
@@ -14858,6 +15223,12 @@ fn bind_callbacks(
                     let zoom = app.artist_banner_zoom;
                     let horizontal = app.artist_banner_horizontal;
                     let vertical = app.artist_banner_vertical;
+                    let original_unknown_banner = Path::new(&source)
+                        == unknown_artist_art_path(&app.config, UNKNOWN_ARTIST_BANNER)
+                        && (zoom, horizontal, vertical) == (1.0, 0.0, 0.0)
+                        && *adjustments == unknown_artist_adjustments()
+                        && (!app.artist_theme_art_enabled
+                            || app.adjustments == unknown_artist_adjustments());
                     let rendered_banner = if app.artist_theme_art_enabled {
                         full_edit_preview_bytes(&app.artist_theme_banner_preview_path)
                     } else {
@@ -14879,6 +15250,7 @@ fn bind_callbacks(
                         horizontal,
                         vertical,
                         rendered_banner,
+                        original_unknown_banner,
                     ))
                 });
             let (
@@ -14894,6 +15266,7 @@ fn bind_callbacks(
                 horizontal,
                 vertical,
                 rendered_banner,
+                original_unknown_banner,
             ) = match prepared {
                 Ok(value) => value,
                 Err(error) => {
@@ -14908,54 +15281,59 @@ fn bind_callbacks(
             let action_log = action_log.clone();
             std::thread::spawn(move || {
                 let result = (|| -> Result<PathBuf, String> {
-                    let composed = if let Some(rendered) = rendered_banner {
-                        image::load_from_memory(&rendered).map_err(|error| {
+                    let original = original_unknown_banner.then_some(UNKNOWN_ARTIST_BANNER_BYTES);
+                    let encoded =
+                        if let Some(original) = original {
+                            original.to_vec()
+                        } else {
+                            let composed = if let Some(rendered) = rendered_banner {
+                                image::load_from_memory(&rendered).map_err(|error| {
                             format!("Unable to decode the rendered Artist Banner preview: {error}")
                         })?
-                    } else {
-                        let source_bytes = fs::read(&source)
-                            .map_err(|error| format!("Unable to read banner source: {error}"))?;
-                        let composed = enhanced_artist_banner_with_position(
-                            &source_bytes,
-                            zoom,
-                            horizontal,
-                            vertical,
-                            &output,
-                        )?;
-                        if let Some(theme) = &theme_output {
-                            apply_selected_image_adjustments(composed, theme)
-                        } else {
-                            composed
-                        }
-                    };
-                    let format =
-                        if target
-                            .extension()
-                            .and_then(|ext| ext.to_str())
-                            .is_some_and(|ext| {
-                                matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg")
-                            })
-                        {
-                            image::ImageFormat::Jpeg
-                        } else {
-                            image::ImageFormat::Png
+                            } else {
+                                let source_bytes = fs::read(&source).map_err(|error| {
+                                    format!("Unable to read banner source: {error}")
+                                })?;
+                                let composed = enhanced_artist_banner_with_position(
+                                    &source_bytes,
+                                    zoom,
+                                    horizontal,
+                                    vertical,
+                                    &output,
+                                )?;
+                                if let Some(theme) = &theme_output {
+                                    apply_selected_image_adjustments(composed, theme)
+                                } else {
+                                    composed
+                                }
+                            };
+                            let format = if target
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| {
+                                    matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg")
+                                }) {
+                                image::ImageFormat::Jpeg
+                            } else {
+                                image::ImageFormat::Png
+                            };
+                            let composed = if format == image::ImageFormat::Jpeg {
+                                image::DynamicImage::ImageRgb8(composed.to_rgb8())
+                            } else {
+                                composed
+                            };
+                            let mut encoded = Cursor::new(Vec::new());
+                            composed.write_to(&mut encoded, format).map_err(|error| {
+                                format!("Unable to encode approved banner: {error}")
+                            })?;
+                            encoded.into_inner()
                         };
-                    let composed = if format == image::ImageFormat::Jpeg {
-                        image::DynamicImage::ImageRgb8(composed.to_rgb8())
-                    } else {
-                        composed
-                    };
-                    let mut encoded = Cursor::new(Vec::new());
-                    composed
-                        .write_to(&mut encoded, format)
-                        .map_err(|error| format!("Unable to encode approved banner: {error}"))?;
-                    let bytes = encoded.into_inner();
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent).map_err(|error| {
                             format!("Unable to create banner directory: {error}")
                         })?;
                     }
-                    replace_binary_file(&target, &bytes, "approved artist banner", |staged| {
+                    replace_binary_file(&target, &encoded, "approved artist banner", |staged| {
                         inspect_image(staged).map(|_| ())
                     })?;
                     let cleanup_warnings = remove_superseded_artist_art(&directory, &stem, &target);
@@ -15079,7 +15457,13 @@ fn bind_callbacks(
                 } else {
                     None
                 };
-                let rendered_portrait = if app.artist_theme_art_enabled {
+                let original_unknown_portrait = Path::new(&selected) == unknown_artist_art_path(&app.config, UNKNOWN_ARTIST_PORTRAIT)
+                    && (app.artist_portrait_zoom, app.artist_portrait_horizontal, app.artist_portrait_vertical) == (1.0, 0.0, 0.0)
+                    && *adjustments == unknown_artist_adjustments()
+                    && (!app.artist_theme_art_enabled || app.adjustments == unknown_artist_adjustments());
+                let rendered_portrait = if original_unknown_portrait {
+                    Some(UNKNOWN_ARTIST_PORTRAIT_BYTES.to_vec())
+                } else if app.artist_theme_art_enabled {
                     full_edit_preview_bytes(&app.artist_theme_portrait_preview_path)
                 } else {
                     full_edit_preview_bytes(&app.artist_portrait_preview_path)
@@ -23023,7 +23407,24 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .artist_navidrome_ids
             .contains_key(&artist.trim().to_ascii_lowercase())
     }));
-    ui.set_artist_overview_biography(SharedString::from(state.artist_overview_biography.clone()));
+    let unknown_biography = overview_artist_name(&state).and_then(|artist| {
+        state
+            .unknown_artist_biographies
+            .get(&artist_projection_identity(artist))
+    });
+    let biography = match unknown_biography {
+        Some(profile) if profile.active && !profile.related_artist.is_empty()
+            && !profile.generated.contains(&profile.related_artist) => {
+            SharedString::from(format!("{} A related Artist in the library is {}.", profile.generated, profile.related_artist))
+        }
+        Some(profile) if profile.active => SharedString::from(profile.generated.as_str()),
+        Some(profile) if state.artist_overview_biography.trim().is_empty() => {
+            SharedString::from(profile.original.as_str())
+        }
+        _ => SharedString::from(state.artist_overview_biography.as_str()),
+    };
+    ui.set_artist_overview_biography(biography);
+    ui.set_artist_biography_generated(unknown_biography.is_some_and(|profile| profile.active));
     ui.set_artist_overview_external_url(SharedString::from(
         state.artist_overview_external_url.clone(),
     ));
@@ -30323,6 +30724,43 @@ mod tests {
     }
 
     #[test]
+    fn unknown_artist_stages_both_original_pngs_in_artist_art() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
+        config.scan.temporary_cache_dir = root.path().to_string_lossy().into_owned();
+        let mut app = ApplicationState::new(
+            config,
+            MediaSnapshot {
+                schema_version: splined_core::media_database::SCHEMA_VERSION,
+                database_path: String::new(),
+                canonical_root: String::new(),
+                local_root: String::new(),
+                albums: Vec::new(),
+                artist_catalog: None,
+            },
+        )
+        .unwrap();
+        app.library.view = LibraryView::Artists;
+        app.library.focused_artist = Some("Guest Credit".to_string());
+        let (portrait, banner) = super::prepare_unknown_artist_art(&app.config).unwrap();
+        super::stage_unknown_artist_art(&mut app, &portrait, &banner).unwrap();
+        assert!(app.artist_package_overview_enabled);
+        assert!(app.artist_portrait_radio_active && app.artist_banner_radio_active);
+        assert_eq!(app.candidates.len(), 2);
+        assert_eq!(PathBuf::from(&app.artist_artwork_draft_path), portrait);
+        assert_eq!(PathBuf::from(&app.artist_banner_source_path), banner);
+        assert_eq!(
+            fs::read(portrait).unwrap(),
+            super::UNKNOWN_ARTIST_PORTRAIT_BYTES
+        );
+        assert_eq!(
+            fs::read(banner).unwrap(),
+            super::UNKNOWN_ARTIST_BANNER_BYTES
+        );
+    }
+
+    #[test]
     fn uploaded_artist_art_defaults_to_blue_and_supports_both_roles() {
         let snapshot = MediaSnapshot {
             artist_catalog: None,
@@ -33063,7 +33501,7 @@ mod tests {
     #[test]
     fn windows_biography_justifies_complete_lines_and_leaves_the_last_line_natural() {
         let biography = "Formed in 1981 in Jamestown, New York, the band served as the social conscience of college rock. Their songs paired careful melodies with direct writing and reached listeners around the world.";
-        let lines = layout_artist_biography(biography, 520.0, 1.0);
+        let lines = layout_artist_biography(biography, 520.0, 1.0, false);
         assert!(lines.len() >= 2);
         assert!(lines[..lines.len() - 1].iter().all(|line| line.justified));
         assert!(!lines.last().unwrap().justified);
@@ -33093,8 +33531,8 @@ mod tests {
     #[test]
     fn windows_biography_reflows_when_the_overview_width_changes() {
         let biography = "A long artist biography must keep the same words while adapting its justified line boundaries to the active overview panel width.";
-        let narrow = layout_artist_biography(biography, 360.0, 1.0);
-        let wide = layout_artist_biography(biography, 760.0, 1.0);
+        let narrow = layout_artist_biography(biography, 360.0, 1.0, false);
+        let wide = layout_artist_biography(biography, 760.0, 1.0, false);
         assert!(narrow.len() > wide.len());
     }
 
