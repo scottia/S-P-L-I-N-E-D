@@ -4701,6 +4701,151 @@ pub struct UnknownArtistBiography {
     pub active: bool,
 }
 
+pub struct SharedArtistBiographies {
+    runtime: tokio::runtime::Runtime,
+    pool: sqlx::PgPool,
+}
+
+impl SharedArtistBiographies {
+    pub fn connect(config: &Config) -> Result<Option<Self>, String> {
+        let Some(url) = crate::override_coordination::coordination_database_url(config)? else {
+            return Ok(None);
+        };
+        Self::connect_url(&url)
+    }
+
+    fn connect_url(url: &str) -> Result<Option<Self>, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Could not start shared Artist biography access.".to_string())?;
+        let pool = runtime
+            .block_on(async {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(Duration::from_secs(2))
+                    .connect(url)
+                    .await?;
+                let available: bool = sqlx::query_scalar(
+                    "SELECT to_regclass('unknown_artist_biographies') IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await?;
+                Ok::<_, sqlx::Error>(available.then_some(pool))
+            })
+            .map_err(|_| "Shared Artist biography storage is unavailable.".to_string())?;
+        Ok(pool.map(|pool| Self { runtime, pool }))
+    }
+
+    pub fn load(
+        &self,
+        artist: &str,
+        mbid: &str,
+    ) -> Result<Option<(String, UnknownArtistBiography)>, String> {
+        use sqlx::Row;
+
+        let identity = artist_projection_identity(artist);
+        let key = shared_artist_biography_key(artist);
+        let credit = projected_biography_credit_key(artist);
+        let owners = [artist_key(artist, mbid), artist_key(artist, "")];
+        let rows = self.runtime.block_on(
+            sqlx::query(
+                "SELECT b.selection_id,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
+                 FROM unknown_artist_biographies b LEFT JOIN artists a ON a.artist_key=b.selection_id
+                 WHERE b.selection_id IN ($1,$2,$3,$4)
+                 ORDER BY CASE b.selection_id WHEN $1 THEN 0 WHEN $2 THEN 1 WHEN $3 THEN 2 ELSE 3 END",
+            ).bind(&key).bind(&credit).bind(&owners[0]).bind(&owners[1]).fetch_all(&self.pool),
+        ).map_err(|_| "Could not read the shared Artist biography.".to_string())?;
+        Ok(rows.into_iter().find_map(|row| {
+            let selection_id: String = row.get("selection_id");
+            let owner: Option<String> = row.get("artist_name");
+            (selection_id == key
+                || selection_id == credit
+                || owner.is_some_and(|owner| artist_projection_identity(&owner) == identity))
+            .then(|| {
+                (
+                    selection_id,
+                    UnknownArtistBiography {
+                        generated: row.get("generated"),
+                        original: row.get("original"),
+                        related_artist: row.get("related_artist_name"),
+                        active: row.get("active"),
+                    },
+                )
+            })
+        }))
+    }
+
+    pub fn save(
+        &self,
+        key: &str,
+        profile: &UnknownArtistBiography,
+        related_mbid: &str,
+    ) -> Result<(), String> {
+        let related_id = if profile.related_artist.is_empty() {
+            String::new()
+        } else {
+            artist_key(&profile.related_artist, related_mbid)
+        };
+        self.runtime.block_on(sqlx::query(
+            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_id,related_artist_name)
+             VALUES($1,$2,$3,$4,$5)
+             ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated,
+             original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
+             related_artist_id=excluded.related_artist_id,related_artist_name=excluded.related_artist_name,active=TRUE",
+        ).bind(key).bind(&profile.generated).bind(&profile.original).bind(related_id)
+            .bind(&profile.related_artist).execute(&self.pool))
+            .map_err(|_| "Could not save the shared Artist biography.".to_string())?;
+        Ok(())
+    }
+
+    pub fn restore(
+        &self,
+        key: &str,
+        profile: &UnknownArtistBiography,
+        replacement: &str,
+    ) -> Result<Option<UnknownArtistBiography>, String> {
+        let biography = if profile.original.trim().is_empty() {
+            replacement
+        } else {
+            &profile.original
+        };
+        if !profile.active || biography.trim().is_empty() {
+            return Ok(None);
+        }
+        let updated = self
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "UPDATE unknown_artist_biographies SET active=FALSE,original=$1
+             WHERE selection_id=$2 AND active AND generated=$3 AND original=$4",
+                )
+                .bind(biography)
+                .bind(key)
+                .bind(&profile.generated)
+                .bind(&profile.original)
+                .execute(&self.pool),
+            )
+            .map_err(|_| "Could not restore the shared Artist biography.".to_string())?;
+        Ok(
+            (updated.rows_affected() == 1).then(|| UnknownArtistBiography {
+                original: biography.to_string(),
+                active: false,
+                ..profile.clone()
+            }),
+        )
+    }
+}
+
+pub fn shared_artist_biography_key(artist: &str) -> String {
+    format!("biography:{}", artist_projection_identity(artist))
+}
+
+fn projected_biography_credit_key(artist: &str) -> String {
+    let digest = Sha256::digest(artist_projection_identity(artist).as_bytes());
+    format!("credit:{}", hex_bytes(&digest[..16]))
+}
+
 fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, String> {
     DatabasePathAccess::new(
         &database_path(&config.scan.cache_dir),
@@ -8722,6 +8867,39 @@ mod tests {
             .query_row("SELECT count(*) FROM artists", [], |row| row.get(0))
             .unwrap();
         assert_eq!(artist_count, 0);
+    }
+
+    #[test]
+    #[ignore = "requires the disposable WebGUI PostgreSQL biography table"]
+    fn shared_biography_reads_legacy_web_credits_and_preserves_the_original() {
+        let url = std::env::var("SPLINED_TEST_ARTIST_BIOGRAPHY_URL").unwrap();
+        let store = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
+        let artist = "Andrés McKenzie";
+        let legacy_key = "credit:1571f7ce31e6e33ee66eb425a63c2414";
+        let key = projected_biography_credit_key(artist);
+        assert_eq!(key, legacy_key);
+        let profile = UnknownArtistBiography {
+            generated: "Generated biography from WebGUI.".into(),
+            original: "Original credit biography.".into(),
+            related_artist: "Release Owner".into(),
+            active: true,
+        };
+        store.save(legacy_key, &profile, "").unwrap();
+        let (loaded_key, loaded) = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(loaded_key, legacy_key);
+        assert_eq!(loaded, profile);
+        let replacement = UnknownArtistBiography {
+            generated: "Updated in Windows.".into(),
+            original: profile.generated.clone(),
+            ..profile.clone()
+        };
+        store.save(&loaded_key, &replacement, "").unwrap();
+        let (_, saved) = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(saved.original, profile.original);
+        assert_eq!(saved.generated, replacement.generated);
+        let restored = store.restore(&loaded_key, &saved, "").unwrap().unwrap();
+        assert!(!restored.active);
+        assert_eq!(restored.original, profile.original);
     }
 
     #[test]

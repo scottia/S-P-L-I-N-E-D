@@ -1250,7 +1250,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return {
             "artist": artist,
             "comp_albums": catalog.artist_comp_albums(artist_id),
-            "metadata": catalog.artist_metadata_seed(artist_id),
+            "metadata": catalog.artist_metadata_seed(artist_id, str(artist["name"])),
         }
 
     @app.get("/api/artist/thumbnail")

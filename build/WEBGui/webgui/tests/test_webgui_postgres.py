@@ -1706,7 +1706,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(staged.status_code, 200, staged.text)
             self.assertTrue(staged.json()["review_required"])
             self.assertEqual(catalog._stored_artist_profile(owner_id)["biography"], "Original owner biography.")
-            self.assertIsNone(catalog._unknown_artist_biography(owner_id))
+            self.assertIsNone(catalog._unknown_artist_biography(owner_id, "Test Artist"))
             components = staged.json()["artwork"]
             for component in components:
                 self.assertEqual(client.get(component["image"]).content, (assets / component["name"]).read_bytes())
@@ -1747,7 +1747,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 refreshed = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
             self.assertEqual(refreshed.json()["biography"], verified["biography"])
             self.assertNotIn("biography_related_id", refreshed.json())
-            self.assertFalse(catalog._unknown_artist_biography(guest_id)["active"])
+            self.assertFalse(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
+            # A Windows save can update the same record while WebGUI has cached provider metadata.
+            with closing(self.db.connect()) as db, db:
+                db.execute(
+                    "UPDATE unknown_artist_biographies SET generated=?,active=TRUE WHERE selection_id=?",
+                    ("Updated biography from Windows.", "biography:guestcredit"),
+                )
+            overview = client.get("/api/artist/overview", params={"id": guest_id}).json()
+            self.assertEqual(overview["metadata"]["biography"], "Updated biography from Windows.")
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            self.assertTrue(client.post(route, json={"artist_id": guest_id}).json()["review_required"])
 
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"

@@ -4119,12 +4119,15 @@ class Catalog:
                 ),
             )
 
-    def _unknown_artist_biography(self, artist_id: str):
+    def _unknown_artist_biography(self, artist_id: str, artist_name: str = ""):
         if not isinstance(getattr(self, "database", None), Database):
             return None
+        shared_key = "biography:" + normalized_artist_identity(artist_name) if artist_name else artist_id
         with closing(self.database.connect()) as db:
             return db.execute(
-                "SELECT * FROM unknown_artist_biographies WHERE selection_id=?", (artist_id,)
+                "SELECT * FROM unknown_artist_biographies WHERE selection_id IN (?,?) "
+                "ORDER BY CASE WHEN selection_id=? THEN 0 ELSE 1 END LIMIT 1",
+                (shared_key, artist_id, shared_key),
             ).fetchone()
 
     @staticmethod
@@ -4197,17 +4200,19 @@ class Catalog:
     def unknown_artist_profile(self, artist_id: str, *, replace: bool):
         artist = self.artist(artist_id, require_eligible=True)
         artist_id = str(artist["id"])
+        artist_name = str(artist["name"])
         with self._artist_metadata_lock(artist_id):
-            seed = self.artist_metadata_seed(artist_id)
+            seed = self.artist_metadata_seed(artist_id, artist_name)
             if seed is None:
                 seed = self._load_artist_metadata(artist_id)
             existing = str(seed.get("biography") or "")
             if existing.strip() and not replace:
                 return {"review_required": True}
-            previous = self._unknown_artist_biography(artist_id)
+            previous = self._unknown_artist_biography(artist_id, artist_name)
             name, owned, appearances, related = self._unknown_biography_evidence(artist_id)
             original = previous["original"] if previous and previous["active"] else existing
             generated = self._compose_unknown_biography(name, owned, appearances, related)
+            key = previous["selection_id"] if previous else "biography:" + normalized_artist_identity(name)
             with closing(self.database.connect()) as db, db:
                 db.execute(
                     "INSERT INTO unknown_artist_biographies "
@@ -4216,18 +4221,18 @@ class Catalog:
                     "original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original "
                     "ELSE excluded.original END, related_artist_id=excluded.related_artist_id, "
                     "related_artist_name=excluded.related_artist_name, active=TRUE",
-                    (artist_id, generated, original, related.get("id", ""), related.get("name", "")),
+                    (key, generated, original, related.get("id", ""), related.get("name", "")),
                 )
-            return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id)}
+            return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id, artist_name)}
 
-    def artist_metadata_seed(self, artist_id: str) -> dict[str, object] | None:
+    def artist_metadata_seed(self, artist_id: str, artist_name: str = "") -> dict[str, object] | None:
         """Return immediately displayable cached biography data for Artist Overview."""
         with self.lock:
             cached = self.metadata_cache.get(artist_id)
         if cached is not None:
-            return self._with_unknown_biography({**cached, "pending": False}, self._unknown_artist_biography(artist_id))
+            return self._with_unknown_biography({**cached, "pending": False}, self._unknown_artist_biography(artist_id, artist_name))
         stored = self._stored_artist_profile(artist_id)
-        profile = self._unknown_artist_biography(artist_id)
+        profile = self._unknown_artist_biography(artist_id, artist_name)
         if not stored and not profile:
             return None
         return self._with_unknown_biography({
@@ -4271,15 +4276,19 @@ class Catalog:
                 }
             else:
                 result = self._load_artist_metadata(artist_id)
-            profile = self._unknown_artist_biography(artist_id)
+            artist_name = str((result.get("artist") or {}).get("name") or "")
+            profile = self._unknown_artist_biography(artist_id, artist_name)
             if refresh and profile and profile["active"]:
                 restored = profile["original"] or str(result.get("biography") or "").strip()
                 if restored:
                     with closing(self.database.connect()) as db, db:
-                        db.execute(
-                            "UPDATE unknown_artist_biographies SET active=FALSE,original=? WHERE selection_id=? AND active",
-                            (restored, artist_id),
-                        )
+                        updated = db.execute(
+                            "UPDATE unknown_artist_biographies SET active=FALSE,original=? "
+                            "WHERE selection_id=? AND active AND generated=? AND original=?",
+                            (restored, profile["selection_id"], profile["generated"], profile["original"]),
+                        ).rowcount
+                    if not updated:
+                        return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
                     with self.lock:
                         if artist_id in self.metadata_cache:
                             self.metadata_cache[artist_id]["biography"] = restored

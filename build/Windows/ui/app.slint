@@ -1899,7 +1899,7 @@ export component AppWindow inherits Window {
     in property <string> compilation-repair-summary;
     in property <bool> artist-overview-navidrome-linked: false;
     in property <string> artist-overview-biography;
-    in property <string> artist-biography-related;
+    in property <bool> artist-biography-generated;
     in-out property <bool> unknown-biography-warning-visible: false;
     in-out property <bool> artist-biography-expanded: false;
     in property <string> artist-overview-external-url;
@@ -2303,7 +2303,7 @@ export component AppWindow inherits Window {
     callback artist-overview-navigate(int);
     // DirectWrite supplies shaped, hyphenation-aware word positions because
     // Slint 1.18 has no native justified paragraph alignment.
-    pure callback layout-artist-biography(string, float, float) -> [UiBiographyLine];
+    pure callback layout-artist-biography(string, float, float, bool) -> [UiBiographyLine];
     callback refresh-artist-info(); callback open-artist-musicbrainz();
     callback unknown-artist(); callback replace-unknown-biography();
     callback enter-artist-artwork(); callback browse-artist-artwork(); callback upload-artist-artwork(); callback write-artist-artwork(); callback approve-banner();
@@ -2897,7 +2897,7 @@ export component AppWindow inherits Window {
                                                 // Compose once at the full width. The Biography itself is the
                                                 // expansion control; no visible suffix or separate control object
                                                 // consumes paragraph width.
-                                                property <[UiBiographyLine]> biography-full-lines: root.layout-artist-biography(self.biography-source, self.biography-width-px, AppTheme.ui-scale * AppTheme.font-scale);
+                                                property <[UiBiographyLine]> biography-full-lines: root.layout-artist-biography(self.biography-source, self.biography-width-px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated);
                                                 property <bool> biography-overflows: root.artist-overview-biography != "" && self.biography-full-lines.length > 5;
                                                 property <[UiBiographyLine]> biography-lines: self.biography-full-lines;
                                                 property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
@@ -2985,12 +2985,11 @@ export component AppWindow inherits Window {
                                                                 // Expansion may add at most five more lines. A transient zero-width
                                                                 // text measurement must never create a giant header that moves the
                                                                 // rest of Artist/Album Overview outside the viewport.
-                                                                property <length> text-height: overview-panel.biography-line-height * overview-panel.biography-visible-line-count;
-                                                                height: root.artist-summary-visible ? (174px * AppTheme.ui-scale) : self.text-height + (root.artist-biography-related != "" ? (25px * AppTheme.ui-scale) : 0px);
+                                                                height: root.artist-summary-visible ? (174px * AppTheme.ui-scale) : overview-panel.biography-line-height * overview-panel.biography-visible-line-count;
                                                                 horizontal-stretch: 1; background: transparent;
                                                                 biography-copy := VerticalLayout {
                                                                     visible: !root.artist-summary-visible;
-                                                                    width: min(parent.width, overview-panel.biography-block-width); height: biography-area.text-height;
+                                                                    width: min(parent.width, overview-panel.biography-block-width); height: parent.height;
                                                                     spacing: (0px * AppTheme.ui-scale);
                                                                     for line[index] in overview-panel.biography-lines: Rectangle {
                                                                         visible: index < (root.artist-biography-expanded ? 10 : 5);
@@ -3018,11 +3017,6 @@ export component AppWindow inherits Window {
                                                                     width: biography-copy.width; height: biography-copy.height;
                                                                     mouse-cursor: pointer;
                                                                     clicked => { root.artist-biography-expanded = !root.artist-biography-expanded; }
-                                                                }
-                                                                if !root.artist-summary-visible && root.artist-biography-related != "": HorizontalLayout {
-                                                                    y: biography-area.text-height; height: (25px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                                                                    Text { width: self.preferred-width; text: root.artist-biography-related + "'s Artist profile can be found"; font-size: overview-panel.biography-font-size; color: AppTheme.foreground; vertical-alignment: center; }
-                                                                    NeonAction { label: "here"; width: (42px * AppTheme.ui-scale); tone: "active"; clicked => root.artist-overview-similar-selected(root.artist-biography-related); }
                                                                 }
                                                                 if root.artist-summary-visible: Rectangle {
                                                                     // The dropdown overlays a bounded section of the full header
