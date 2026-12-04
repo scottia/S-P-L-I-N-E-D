@@ -3883,7 +3883,7 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: "Run " + root.run-completed + " / " + root.run-total + " Completed  ·  " + root.run-failed + " Failed"; color: root.run-failed > 0 ? AppTheme.danger : AppTheme.green; height: (24px * AppTheme.ui-scale); }
                                     Heading { text: "Status Bar"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages return to their semantic theme color. The status text has no separate background, so the themed bar remains visible through it. Mild and Off reduce or hide the activity treatment."; }
+                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages use their theme colors. The preview shows the current status when the status bar is visible and a working example otherwise. Mild and Off reduce or hide the activity treatment."; }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         Label { text: "Intensity"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Aggressive", "Full", "Mild", "Off"]; current-value <=> root.settings-status-bar-intensity; }
@@ -3896,7 +3896,16 @@ export component AppWindow inherits Window {
                                         Label { text: "Size"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Small", "Medium", "Large"]; current-value <=> root.settings-status-bar-size; }
                                     }
-                                    OperationStatusBanner { horizontal-stretch: 1; status: "Working · Artwork Search Status Preview"; tone: "cyan"; intensity: root.settings-status-bar-intensity; bar-size: root.settings-status-bar-size; middle-position: root.settings-status-bar-position == "Middle"; header-aligned: root.settings-status-bar-position == "Top"; active: true; }
+                                    OperationStatusBanner {
+                                        horizontal-stretch: 1;
+                                        status: root.operation-visible ? root.operation-status : "Working · Artwork Search Status Preview";
+                                        tone: root.operation-tone;
+                                        intensity: root.settings-status-bar-intensity;
+                                        bar-size: root.settings-status-bar-size;
+                                        middle-position: root.settings-status-bar-position == "Middle";
+                                        header-aligned: root.settings-status-bar-position == "Top";
+                                        active: root.operation-active || !root.operation-visible;
+                                    }
                                     if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                         Heading { text: "Database Access"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
                                         SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }

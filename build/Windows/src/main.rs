@@ -30790,6 +30790,67 @@ mod tests {
     }
 
     #[test]
+    fn status_bar_settings_preview_matches_ready_and_working_banners() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+        use slint::{Color, ComponentHandle, PhysicalSize, Rgb8Pixel};
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        ui.set_setup_required(false);
+        ui.set_page_index(1);
+        ui.set_settings_section("Runtime".into());
+        ui.set_appearance_mode("Dark".into());
+        ui.set_compilation_report_visible(true);
+        ui.set_operation_tone("cyan".into());
+        let (width, height) = (1700, 1100);
+        window.set_size(PhysicalSize::new(width, height));
+        ui.show().unwrap();
+
+        let width = width as usize;
+        let height = height as usize;
+        let mut pixels = vec![Rgb8Pixel::default(); width * height];
+        let theme = ui.global::<super::AppTheme>();
+        for (active, message, color) in [
+            (false, "COMP ready · 100 tracks", theme.get_cyan()),
+            (true, "Searching artwork…", theme.get_yellow()),
+        ] {
+            ui.set_operation_busy(active);
+            ui.set_operation_status(message.into());
+            window.request_redraw();
+            window.draw_if_needed(|renderer| {
+                renderer.render(&mut pixels, width);
+            });
+
+            let has_status_border = |rows: std::ops::Range<usize>, color: Color| {
+                let rgb = (color.red(), color.green(), color.blue());
+                pixels
+                    .chunks_exact(width)
+                    .skip(rows.start)
+                    .take(rows.len())
+                    .any(|row| {
+                        row[350..600]
+                            .iter()
+                            .filter(|pixel| (pixel.r, pixel.g, pixel.b) == rgb)
+                            .count()
+                            >= 200
+                    })
+            };
+            assert!(has_status_border(0..70, color), "live banner for {message}");
+            assert!(has_status_border(450..height, color), "Settings preview for {message}");
+        }
+    }
+
+    #[test]
     fn safe_reset_preserves_library_database_and_credential_locations() {
         let mut current = Config {
             mode: Mode::Write,
