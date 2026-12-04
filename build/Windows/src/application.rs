@@ -8,9 +8,9 @@ use crate::config::{Config, Mode, configured_samples_dir, resolve_sources};
 use crate::inspect::inspect_image;
 use crate::media_database::{
     ArtistCatalogInventory, ArtistOwnerLabel, IndexedArtistAppearances, MediaAlbumSnapshot,
-    MediaSnapshot, MediaTrackSnapshot, PositionedArtistTracks, artist_display_sort_key, artist_key,
-    artist_projection_identity, artist_search_matches, catalog_ordered_mbids,
-    indexed_artist_catalog_projection, load_album_category_overrides,
+    MediaSnapshot, MediaTrackSnapshot, PositionedArtistTracks, UnknownArtistBiography,
+    artist_display_sort_key, artist_key, artist_projection_identity, artist_search_matches,
+    catalog_ordered_mbids, indexed_artist_catalog_projection, load_album_category_overrides,
 };
 use crate::range::Range;
 use crate::settings::{
@@ -1423,6 +1423,112 @@ impl LibraryState {
             }
         }
         result
+    }
+
+    pub fn unknown_artist_biography(
+        &self,
+        artist: &str,
+        original: String,
+    ) -> UnknownArtistBiography {
+        let appearances = self.catalog_artist_appearances(artist);
+        let lookups = self.artist_presentation_lookups();
+        let identity = Self::presentation_identity(&lookups.aliases, artist);
+        let mut owned = Vec::new();
+        let mut credited = Vec::new();
+        let mut credited_owners = HashSet::new();
+        let mut owners = BTreeMap::new();
+        for album in &self.albums {
+            let snapshot = &album.snapshot;
+            let owner = self.artist_owner_label(album).0;
+            if self.catalog_album_category(album) == AlbumLibraryGroup::Artist
+                && Self::presentation_identity(&lookups.aliases, owner) == identity
+            {
+                owned.push(snapshot);
+            } else if appearances.album_keys.contains(&snapshot.album_key) {
+                credited.push(snapshot);
+                credited_owners.insert(Self::presentation_identity(&lookups.aliases, owner));
+                if appearances
+                    .featured_album_keys
+                    .contains(&snapshot.album_key)
+                {
+                    *owners.entry(owner).or_insert(0) += 1;
+                }
+            }
+        }
+        let related = if owned.is_empty() {
+            let selectable = self.artists();
+            owners
+                .into_iter()
+                .filter_map(|(owner, count)| {
+                    let owner_key = Self::presentation_identity(&lookups.aliases, owner);
+                    selectable
+                        .keys()
+                        .find(|name| {
+                            Self::presentation_identity(&lookups.aliases, name) == owner_key
+                        })
+                        .map(|name| (count, name))
+                })
+                .max()
+                .map(|(_, name)| name.clone())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        fn titles(mut albums: Vec<&MediaAlbumSnapshot>) -> String {
+            albums.sort_by_key(|album| (&album.release_year, album.title.to_lowercase()));
+            let mut seen = HashSet::new();
+            albums
+                .into_iter()
+                .filter_map(|album| {
+                    let title = album.title.trim();
+                    if title.is_empty() || !seen.insert(title.to_lowercase()) {
+                        return None;
+                    }
+                    let year = album.release_year.trim();
+                    Some(
+                        if year.len() == 4
+                            && year.bytes().all(|character| character.is_ascii_digit())
+                        {
+                            format!("{title} ({year})")
+                        } else {
+                            title.to_string()
+                        },
+                    )
+                })
+                .take(6)
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+        let owned = titles(owned);
+        let credited = titles(credited);
+        let mut paragraphs = Vec::new();
+        if !owned.is_empty() {
+            paragraphs.push(format!("{artist}'s Artist Albums include {owned}."));
+        }
+        if !credited.is_empty() {
+            if !related.is_empty()
+                && credited_owners.len() == 1
+                && credited_owners
+                    .contains(&Self::presentation_identity(&lookups.aliases, &related))
+            {
+                paragraphs.push(format!("{artist} is a credited Artist with appearances on releases associated with {related}, including {credited}."));
+            } else {
+                paragraphs.push(format!(
+                    "{artist} is a credited Artist with appearances on {credited}."
+                ));
+            }
+        }
+        let mut limited = format!("Biographical information for {artist} is currently limited.");
+        if owned.is_empty() && !credited.is_empty() {
+            limited.push_str(" Additional information may be available from music databases, artist websites and other reference sources.");
+        }
+        paragraphs.push(limited);
+        UnknownArtistBiography {
+            generated: paragraphs.join("\n\n"),
+            original,
+            related_artist: related,
+            active: true,
+        }
     }
 
     fn artist_matches_typed_search(
@@ -4107,6 +4213,7 @@ pub struct ApplicationState {
     /// Descriptive metadata projected from the currently focused Navidrome
     /// artist. These fields are transient and never become library authority.
     pub artist_overview_biography: String,
+    pub unknown_artist_biographies: HashMap<String, UnknownArtistBiography>,
     pub artist_overview_external_url: String,
     pub artist_overview_musicbrainz_id: String,
     /// Full-resolution portrait for the focused Artist overview. The library
@@ -4407,6 +4514,7 @@ impl ApplicationState {
             artist_portrait_horizontal: 0.0,
             artist_portrait_vertical: 0.0,
             artist_overview_biography: String::new(),
+            unknown_artist_biographies: HashMap::new(),
             artist_overview_external_url: String::new(),
             artist_overview_musicbrainz_id: String::new(),
             artist_overview_portrait_path: String::new(),
@@ -7096,6 +7204,34 @@ mod tests {
         assert_eq!(artists.values().next().unwrap().len(), 2);
         assert_eq!(state.albums[0].snapshot.artist_mbid, wrong_artist);
         assert_eq!(state.albums[1].snapshot.artist_mbid, canonical_artist);
+    }
+
+    #[test]
+    fn unknown_artist_biography_uses_owned_releases_and_indexed_credits() {
+        let mut release = album("release", "Release Owner", "Verified Album", "processed");
+        release.release_year = "1991".to_string();
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".to_string(),
+            local_root: r"C:\Music".to_string(),
+            albums: vec![release],
+            artist_catalog: None,
+        })
+        .unwrap();
+        state
+            .artist_appearance_album_keys
+            .insert("Guest Credit".into(), BTreeSet::from(["release".into()]));
+        let owner = state.unknown_artist_biography("Release Owner", String::new());
+        assert!(
+            owner
+                .generated
+                .contains("Release Owner's Artist Albums include Verified Album (1991)")
+        );
+        assert!(owner.related_artist.is_empty());
+        let guest = state.unknown_artist_biography("Guest Credit", String::new());
+        assert!(guest.generated.contains("Guest Credit is a credited Artist with appearances on releases associated with Release Owner, including Verified Album (1991)"));
+        assert_eq!(guest.related_artist, "Release Owner");
     }
 
     #[test]

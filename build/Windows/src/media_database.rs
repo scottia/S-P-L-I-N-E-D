@@ -4488,7 +4488,14 @@ fn ensure_artist_art_schema(connection: &Connection) -> Result<(), String> {
              );
              CREATE INDEX IF NOT EXISTS idx_artist_art_profiles_mbid
              ON artist_art_profiles(musicbrainz_artistid)
-             WHERE trim(musicbrainz_artistid) <> '';",
+             WHERE trim(musicbrainz_artistid) <> '';
+             CREATE TABLE IF NOT EXISTS unknown_artist_biographies(
+                 artist_identity TEXT PRIMARY KEY,
+                 generated TEXT NOT NULL,
+                 original TEXT NOT NULL DEFAULT '',
+                 related_artist TEXT NOT NULL DEFAULT '',
+                 active INTEGER NOT NULL DEFAULT 1
+             );",
         )
         .map_err(db_error("initialize Artist Art SQLite authority"))
 }
@@ -4684,6 +4691,246 @@ pub fn load_artist_art_profile(
         )
         .optional()
         .map_err(db_error("read Artist Art SQLite authority"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownArtistBiography {
+    pub generated: String,
+    pub original: String,
+    pub related_artist: String,
+    pub active: bool,
+}
+
+pub struct SharedArtistBiographies {
+    runtime: tokio::runtime::Runtime,
+    pool: sqlx::PgPool,
+}
+
+impl SharedArtistBiographies {
+    pub fn connect(config: &Config) -> Result<Option<Self>, String> {
+        let Some(url) = crate::override_coordination::coordination_database_url(config)? else {
+            return Ok(None);
+        };
+        Self::connect_url(&url)
+    }
+
+    fn connect_url(url: &str) -> Result<Option<Self>, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "Could not start shared Artist biography access.".to_string())?;
+        let pool = runtime
+            .block_on(async {
+                let pool = sqlx::postgres::PgPoolOptions::new()
+                    .max_connections(1)
+                    .acquire_timeout(Duration::from_secs(2))
+                    .connect(url)
+                    .await?;
+                let available: bool = sqlx::query_scalar(
+                    "SELECT to_regclass('unknown_artist_biographies') IS NOT NULL",
+                )
+                .fetch_one(&pool)
+                .await?;
+                Ok::<_, sqlx::Error>(available.then_some(pool))
+            })
+            .map_err(|_| "Shared Artist biography storage is unavailable.".to_string())?;
+        Ok(pool.map(|pool| Self { runtime, pool }))
+    }
+
+    pub fn load(
+        &self,
+        artist: &str,
+        mbid: &str,
+    ) -> Result<Option<(String, UnknownArtistBiography)>, String> {
+        use sqlx::Row;
+
+        let identity = artist_projection_identity(artist);
+        let key = shared_artist_biography_key(artist);
+        let credit = projected_biography_credit_key(artist);
+        let owners = [artist_key(artist, mbid), artist_key(artist, "")];
+        let rows = self.runtime.block_on(
+            sqlx::query(
+                "SELECT b.selection_id,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
+                 FROM unknown_artist_biographies b LEFT JOIN artists a ON a.artist_key=b.selection_id
+                 WHERE b.selection_id IN ($1,$2,$3,$4)
+                 ORDER BY CASE b.selection_id WHEN $1 THEN 0 WHEN $2 THEN 1 WHEN $3 THEN 2 ELSE 3 END",
+            ).bind(&key).bind(&credit).bind(&owners[0]).bind(&owners[1]).fetch_all(&self.pool),
+        ).map_err(|_| "Could not read the shared Artist biography.".to_string())?;
+        Ok(rows.into_iter().find_map(|row| {
+            let selection_id: String = row.get("selection_id");
+            let owner: Option<String> = row.get("artist_name");
+            (selection_id == key
+                || selection_id == credit
+                || owner.is_some_and(|owner| artist_projection_identity(&owner) == identity))
+            .then(|| {
+                (
+                    selection_id,
+                    UnknownArtistBiography {
+                        generated: row.get("generated"),
+                        original: row.get("original"),
+                        related_artist: row.get("related_artist_name"),
+                        active: row.get("active"),
+                    },
+                )
+            })
+        }))
+    }
+
+    pub fn save(
+        &self,
+        key: &str,
+        profile: &UnknownArtistBiography,
+        related_mbid: &str,
+    ) -> Result<(), String> {
+        let related_id = if profile.related_artist.is_empty() {
+            String::new()
+        } else {
+            artist_key(&profile.related_artist, related_mbid)
+        };
+        self.runtime.block_on(sqlx::query(
+            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_id,related_artist_name)
+             VALUES($1,$2,$3,$4,$5)
+             ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated,
+             original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
+             related_artist_id=excluded.related_artist_id,related_artist_name=excluded.related_artist_name,active=TRUE",
+        ).bind(key).bind(&profile.generated).bind(&profile.original).bind(related_id)
+            .bind(&profile.related_artist).execute(&self.pool))
+            .map_err(|_| "Could not save the shared Artist biography.".to_string())?;
+        Ok(())
+    }
+
+    pub fn restore(
+        &self,
+        key: &str,
+        profile: &UnknownArtistBiography,
+        replacement: &str,
+    ) -> Result<Option<UnknownArtistBiography>, String> {
+        let biography = if profile.original.trim().is_empty() {
+            replacement
+        } else {
+            &profile.original
+        };
+        if !profile.active || biography.trim().is_empty() {
+            return Ok(None);
+        }
+        let updated = self
+            .runtime
+            .block_on(
+                sqlx::query(
+                    "UPDATE unknown_artist_biographies SET active=FALSE,original=$1
+             WHERE selection_id=$2 AND active AND generated=$3 AND original=$4",
+                )
+                .bind(biography)
+                .bind(key)
+                .bind(&profile.generated)
+                .bind(&profile.original)
+                .execute(&self.pool),
+            )
+            .map_err(|_| "Could not restore the shared Artist biography.".to_string())?;
+        Ok(
+            (updated.rows_affected() == 1).then(|| UnknownArtistBiography {
+                original: biography.to_string(),
+                active: false,
+                ..profile.clone()
+            }),
+        )
+    }
+}
+
+pub fn shared_artist_biography_key(artist: &str) -> String {
+    format!("biography:{}", artist_projection_identity(artist))
+}
+
+fn projected_biography_credit_key(artist: &str) -> String {
+    let digest = Sha256::digest(artist_projection_identity(artist).as_bytes());
+    format!("credit:{}", hex_bytes(&digest[..16]))
+}
+
+fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, String> {
+    DatabasePathAccess::new(
+        &database_path(&config.scan.cache_dir),
+        config.scan.sqlite_shared,
+        config.scan.windows_client_lock,
+    )
+}
+
+pub fn load_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+) -> Result<Option<UnknownArtistBiography>, String> {
+    let access = biography_database_access(config)?;
+    if !access.path().is_file() {
+        return Ok(None);
+    }
+    let (connection, current) = open_database_read_only(access.path())?;
+    let has_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='unknown_artist_biographies')",
+        [],
+        |row| row.get(0),
+    ).map_err(db_error("check SQLite biography storage"))?;
+    if current != SCHEMA_VERSION || !has_table {
+        return Ok(None);
+    }
+    connection.query_row(
+        "SELECT generated,original,related_artist,active FROM unknown_artist_biographies WHERE artist_identity=?1",
+        [artist_projection_identity(artist)],
+        |row| Ok(UnknownArtistBiography {
+            generated: row.get(0)?, original: row.get(1)?, related_artist: row.get(2)?, active: row.get(3)?,
+        }),
+    ).optional().map_err(db_error("read Unknown Artist biography"))
+}
+
+pub fn save_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+    profile: &UnknownArtistBiography,
+) -> Result<(), String> {
+    let access = biography_database_access(config)?;
+    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    connection.execute(
+        "INSERT INTO unknown_artist_biographies(artist_identity,generated,original,related_artist)
+         VALUES(?1,?2,?3,?4)
+         ON CONFLICT(artist_identity) DO UPDATE SET generated=excluded.generated,
+         original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
+         related_artist=excluded.related_artist,active=1",
+        params![artist_projection_identity(artist), profile.generated, profile.original, profile.related_artist],
+    ).map_err(db_error("save Unknown Artist biography"))?;
+    Ok(())
+}
+
+pub fn restore_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+    profile: &UnknownArtistBiography,
+    replacement: &str,
+) -> Result<Option<UnknownArtistBiography>, String> {
+    let biography = if profile.original.trim().is_empty() {
+        replacement
+    } else {
+        &profile.original
+    };
+    if !profile.active || biography.trim().is_empty() {
+        return Ok(None);
+    }
+    let access = biography_database_access(config)?;
+    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    let updated = connection
+        .execute(
+            "UPDATE unknown_artist_biographies SET active=0,original=?1
+         WHERE artist_identity=?2 AND active=1 AND generated=?3 AND original=?4",
+            params![
+                biography,
+                artist_projection_identity(artist),
+                profile.generated,
+                profile.original
+            ],
+        )
+        .map_err(db_error("restore Artist biography"))?;
+    Ok((updated == 1).then(|| UnknownArtistBiography {
+        original: biography.to_string(),
+        active: false,
+        ..profile.clone()
+    }))
 }
 
 pub fn save_artist_art_identity(
@@ -5753,6 +6000,39 @@ fn rebuild_index_generation(
     )
 }
 
+struct SavedAlbumCategoryOverride {
+    album_key: String,
+    category: String,
+    updated_at: String,
+    splined_version: String,
+}
+
+fn read_reindexed_album_category_overrides(
+    transaction: &Transaction<'_>,
+    lease: &CatalogGenerationLease,
+) -> Result<Vec<SavedAlbumCategoryOverride>, String> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT DISTINCT saved.album_key,saved.category,saved.updated_at,saved.splined_version
+             FROM catalog_generation_albums staged
+             JOIN album_category_overrides saved ON saved.album_key=staged.album_key
+             WHERE staged.generation_id=?1 AND staged.scan_token=?2 AND staged.disposition='changed'",
+        )
+        .map_err(db_error("prepare saved categories for reindexed Albums"))?;
+    let rows = statement
+        .query_map(params![lease.generation_id, lease.scan_token], |row| {
+            Ok(SavedAlbumCategoryOverride {
+                album_key: row.get(0)?,
+                category: row.get(1)?,
+                updated_at: row.get(2)?,
+                splined_version: row.get(3)?,
+            })
+        })
+        .map_err(db_error("read saved categories for reindexed Albums"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(db_error("decode saved categories for reindexed Albums"))
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn publish_index_generation(
     connection: &mut Connection,
@@ -5865,6 +6145,9 @@ fn publish_index_generation(
         )
         .map_err(db_error("record removed Album index events"))?;
 
+    // Replacing an indexed Album cascades to its saved category. Carry the
+    // override through the same transaction when its Album key will return.
+    let category_overrides = read_reindexed_album_category_overrides(&transaction, lease)?;
     let stale_predicate = "NOT EXISTS(SELECT 1 FROM catalog_generation_albums s
              WHERE s.generation_id=?1 AND s.scan_token=?2
                AND lower(s.album_path)=lower(albums.path))
@@ -6000,6 +6283,16 @@ fn publish_index_generation(
                 )
                 .map_err(db_error("record published Album index event"))?;
         }
+    }
+
+    for saved in category_overrides {
+        transaction
+            .execute(
+                "INSERT INTO album_category_overrides(album_key,category,updated_at,splined_version)
+                 VALUES(?1,?2,?3,?4)",
+                params![saved.album_key, saved.category, saved.updated_at, saved.splined_version],
+            )
+            .map_err(db_error("restore saved category for reindexed Album"))?;
     }
 
     remove_orphaned_artist_credits(&transaction)?;
@@ -8519,6 +8812,97 @@ mod tests {
     }
 
     #[test]
+    fn unknown_artist_biography_survives_reopen_and_keeps_original_for_credits() {
+        let root = tempfile::TempDir::new().unwrap();
+        let mut config = Config::default();
+        config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
+        let artist = "Guest Credit";
+        let profile = UnknownArtistBiography {
+            generated: "Guest Credit appears on a verified release.".into(),
+            original: "Previously displayed biography.".into(),
+            related_artist: "Release Owner".into(),
+            active: true,
+        };
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            None
+        );
+        save_unknown_artist_biography(&config, artist, &profile).unwrap();
+        let replacement = UnknownArtistBiography {
+            original: profile.generated.clone(),
+            ..profile.clone()
+        };
+        save_unknown_artist_biography(&config, artist, &replacement).unwrap();
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            Some(profile.clone())
+        );
+        let restored =
+            restore_unknown_artist_biography(&config, artist, &profile, "New provider biography")
+                .unwrap()
+                .unwrap();
+        assert!(!restored.active);
+        assert_eq!(restored.original, profile.original);
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            Some(restored)
+        );
+
+        let no_original = UnknownArtistBiography {
+            original: String::new(),
+            ..profile
+        };
+        save_unknown_artist_biography(&config, "Other Credit", &no_original).unwrap();
+        assert_eq!(
+            restore_unknown_artist_biography(&config, "Other Credit", &no_original, "").unwrap(),
+            None
+        );
+        let verified = restore_unknown_artist_biography(
+            &config, "Other Credit", &no_original, "Verified provider biography.",
+        ).unwrap().unwrap();
+        assert!(!verified.active);
+        assert_eq!(verified.original, "Verified provider biography.");
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        let artist_count: i64 = connection
+            .query_row("SELECT count(*) FROM artists", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(artist_count, 0);
+    }
+
+    #[test]
+    #[ignore = "requires the disposable WebGUI PostgreSQL biography table"]
+    fn shared_biography_reads_legacy_web_credits_and_preserves_the_original() {
+        let url = std::env::var("SPLINED_TEST_ARTIST_BIOGRAPHY_URL").unwrap();
+        let store = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
+        let artist = "Andrés McKenzie";
+        let legacy_key = "credit:1571f7ce31e6e33ee66eb425a63c2414";
+        let key = projected_biography_credit_key(artist);
+        assert_eq!(key, legacy_key);
+        let profile = UnknownArtistBiography {
+            generated: "Generated biography from WebGUI.".into(),
+            original: "Original credit biography.".into(),
+            related_artist: "Release Owner".into(),
+            active: true,
+        };
+        store.save(legacy_key, &profile, "").unwrap();
+        let (loaded_key, loaded) = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(loaded_key, legacy_key);
+        assert_eq!(loaded, profile);
+        let replacement = UnknownArtistBiography {
+            generated: "Updated in Windows.".into(),
+            original: profile.generated.clone(),
+            ..profile.clone()
+        };
+        store.save(&loaded_key, &replacement, "").unwrap();
+        let (_, saved) = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(saved.original, profile.original);
+        assert_eq!(saved.generated, replacement.generated);
+        let restored = store.restore(&loaded_key, &saved, "").unwrap().unwrap();
+        assert!(!restored.active);
+        assert_eq!(restored.original, profile.original);
+    }
+
+    #[test]
     fn album_category_override_round_trips_without_rescanning() {
         let root = tempfile::TempDir::new().unwrap();
         let mut config = Config::default();
@@ -8565,6 +8949,51 @@ mod tests {
                 .is_empty()
         );
         assert!(save_album_category_override(&config, "gold", "invalid").is_err());
+    }
+
+    #[test]
+    fn full_refresh_preserves_a_saved_album_category_and_its_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("music");
+        let album = library.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        write_index_test_track(
+            &album.join("01.mp3"),
+            "Track",
+            "Album",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        );
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
+
+        let initial = media_snapshot(&config, false).unwrap();
+        let key = &initial.albums[0].album_key;
+        save_album_category_override(&config, key, "fallback").unwrap();
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        connection.execute(
+            "UPDATE album_category_overrides SET updated_at='saved-override-time', splined_version='saved-override-version' WHERE album_key=?1",
+            [key],
+        ).unwrap();
+
+        let refreshed = media_snapshot(&config, true).unwrap();
+        let library = crate::application::LibraryState::from_snapshot(refreshed).unwrap();
+        assert_eq!(
+            library.album_category_dialog(key),
+            Some(("Album".into(), "fallback".into()))
+        );
+        assert!(library.is_curated_fallback(&library.albums[0]));
+        let metadata: (String, String) = connection
+            .query_row(
+                "SELECT updated_at,splined_version FROM album_category_overrides WHERE album_key=?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            metadata,
+            ("saved-override-time".into(), "saved-override-version".into())
+        );
     }
 
     #[test]
@@ -10166,7 +10595,11 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         config.scan.index_batch_size = 1;
-        assert_eq!(media_snapshot(&config, false).unwrap().albums.len(), 4);
+        let initial = media_snapshot(&config, false).unwrap();
+        assert_eq!(initial.albums.len(), 4);
+        for album in &initial.albums {
+            save_album_category_override(&config, &album.album_key, "soundtracks").unwrap();
+        }
         let database = database_path(&config.scan.cache_dir);
         {
             let connection = Connection::open(&database).unwrap();
@@ -10223,6 +10656,14 @@ mod tests {
 
         let snapshot = media_snapshot_incremental(&config).unwrap();
         assert_eq!(snapshot.albums.len(), 4);
+        let restored = load_album_category_overrides(database.to_string_lossy().as_ref()).unwrap();
+        let expected = initial
+            .albums
+            .iter()
+            .filter(|album| album.title != "Removed")
+            .map(|album| (album.album_key.to_ascii_lowercase(), "soundtracks".to_string()))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(restored, expected);
         let connection = Connection::open(&database).unwrap();
         assert_eq!(
             connection

@@ -340,6 +340,83 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertIs(selected, existing)
         self.assertEqual(changes["webgui_artwork"], payload["artwork"])
 
+    def test_webgui_existing_embed_reaches_verified_write_without_provider_search(self) -> None:
+        track = SimpleNamespace(
+            path=Path("Good for Me.flac"),
+            artist="Amy Grant",
+            title="Good for Me",
+            album="Curated Compilation",
+            album_artist="Various Artists",
+            artist_mbid="f98711e5-06f7-43ed-8239-da0f61a9c460",
+            recording_mbid="71d5f9b0-3085-4c4b-a7da-e326b9be60aa",
+        )
+        release_id = "5fe5b87d-f84b-4a52-94e5-10f6d6f74d1a"
+        existing = {
+            "album_name": "Heart in Motion",
+            "musicbrainz_albumid": release_id,
+            "cover_path": "Heart in Motion/cover.jpg",
+        }
+        release = scan.core.Release(release_id, "Heart in Motion", "Amy Grant", None, None)
+        candidate = SimpleNamespace(
+            source="local-library", path=Path(existing["cover_path"]), width=1200, height=1200,
+        )
+        identity = SimpleNamespace(
+            candidates=(), warnings=(), error="", identity_status="valid",
+            recording_status="valid", artist_status="valid",
+        )
+        summary = SimpleNamespace(unresolved=0, installed=0, failed=0, selected=0, resolved=0)
+        request = {
+            "image": "/api/image/existing",
+            "adjustments": {"Contrast": 9},
+            "upscale": False,
+            "prepared_id": "a" * 32,
+            "prepared_sha256": "b" * 64,
+        }
+        info = {"width": 1200, "height": 1200}
+        prepare = mock.Mock(return_value=(b"artwork", info, "jpeg"))
+        verify = mock.Mock()
+        with (
+            mock.patch.object(scan.core, "compilation_manual_album_eligible", return_value=True, create=True),
+            mock.patch.object(scan.core, "compilation_manual_track_eligible", return_value=(True, ""), create=True),
+            mock.patch.object(scan.core, "compilation_mbids", side_effect=lambda value: {value} if value else set(), create=True),
+            mock.patch.object(scan.core, "compilation_completed_track_paths", return_value=set(), create=True),
+            mock.patch.object(scan.core, "ui_cancelled", return_value=False),
+            mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True),
+            mock.patch.object(scan.core, "compilation_local_artwork_rows", return_value=[existing], create=True),
+            mock.patch.object(scan.core, "compilation_release_from_local", return_value=release, create=True),
+            mock.patch.object(scan.core, "read_input", return_value=json.dumps({
+                "action": "webgui-embed-existing", "number": 1, "artwork": request,
+            })),
+            mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
+            mock.patch.object(scan, "_manual_emit_existing_artwork", return_value=[existing]),
+            mock.patch.object(scan, "_manual_local_candidates", return_value=[candidate]) as local,
+            mock.patch.object(scan, "_manual_remote_candidates", return_value=([], [])) as remote,
+            mock.patch.object(scan.strict_policy, "apply") as policy,
+            mock.patch.object(scan.core, "compilation_replace_embedded", create=True) as write,
+            mock.patch.object(scan.core, "compilation_record_application", return_value=True, create=True) as record,
+            mock.patch.object(scan.core, "emit_ui"),
+            mock.patch.object(scan.core, "debug_log"),
+            mock.patch.object(scan, "_manual_progress"),
+        ):
+            continued = scan.run_manual_compilation_album(
+                SimpleNamespace(path=Path("Curated Compilation")), [track],
+                http=object(), config_file=Path("config.toml"), cfg={"mode": "write"},
+                sources=[], cache=Path("cache"), format_order=["jpeg"],
+                summary=summary, api_queried=set(), unresolved_items=[], state={},
+                target_track_paths={str(track.path)}, prepare_selected_artwork=prepare,
+                verify_embedded_artwork=verify, musicbrainz_results_first=True,
+            )
+
+        self.assertTrue(continued)
+        local.assert_called_once_with([existing])
+        remote.assert_not_called()
+        self.assertEqual(policy.call_args.args[0], [candidate])
+        prepare.assert_called_once_with(request)
+        write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
+        verify.assert_called_once_with(track, b"artwork", info)
+        self.assertTrue(record.call_args.kwargs["authority_validated"])
+        self.assertEqual(summary.installed, 1)
+
     def test_webgui_release_choice_can_embed_exact_release_artwork(self) -> None:
         release_id = "8f33a714-f8f6-4c8f-b6f3-8183f48c03bb"
         release = SimpleNamespace(

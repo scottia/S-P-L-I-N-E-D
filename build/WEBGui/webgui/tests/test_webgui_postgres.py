@@ -1687,6 +1687,78 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
 
+    def test_unknown_artist_biographies_and_original_art_survive_reload(self):
+        audio = FLAC(self.files[0])
+        audio["artist"] = "Test Artist feat. Guest Credit"
+        audio["date"] = "1991"
+        audio.save()
+        self.services.refresh_index()
+        owner_id = self.row["artist_key"]
+        catalog = self.services.catalog
+        catalog._save_artist_profile(owner_id, {"biography": "Original owner biography."})
+        assets = Path(__file__).parents[1] / "static" / "assets"
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with patch("webgui.catalog.discover_artist_profile", return_value=None), TestClient(app) as client:
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            route = "/api/artist/unknown-profile"
+            staged = client.post(route, json={"artist_id": owner_id})
+            self.assertEqual(staged.status_code, 200, staged.text)
+            self.assertTrue(staged.json()["review_required"])
+            self.assertEqual(catalog._stored_artist_profile(owner_id)["biography"], "Original owner biography.")
+            self.assertIsNone(catalog._unknown_artist_biography(owner_id, "Test Artist"))
+            components = staged.json()["artwork"]
+            for component in components:
+                self.assertEqual(client.get(component["image"]).content, (assets / component["name"]).read_bytes())
+            written = client.post("/api/artwork/artist", json={"artist_id": owner_id, "components": components})
+            self.assertEqual(written.status_code, 200, written.text)
+            banner = self.artist_portrait.with_name("banner.png")
+            self.assertEqual(self.artist_portrait.read_bytes(), (assets / "Unknown Artist Portrait.png").read_bytes())
+            self.assertEqual(banner.read_bytes(), (assets / "Unknown Artist Banner.png").read_bytes())
+
+            changed = client.post(route, json={"artist_id": owner_id, "replace": True})
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertIn("Test Artist's Artist Albums include Test Album", changed.json()["metadata"]["biography"])
+            self.assertTrue(client.post(route, json={"artist_id": owner_id}).json()["review_required"])
+            self.assertIn("Artist Albums", catalog.artist_metadata(owner_id)["biography"])
+            self.assertEqual(catalog.artist_metadata(owner_id, refresh=True)["biography"], "Original owner biography.")
+            self.assertEqual(self.artist_portrait.read_bytes(), (assets / "Unknown Artist Portrait.png").read_bytes())
+            self.assertEqual(banner.read_bytes(), (assets / "Unknown Artist Banner.png").read_bytes())
+
+            guests = [artist for artist in catalog.artists("Guest Credit") if artist["name"] == "Guest Credit"]
+            self.assertEqual(len(guests), 1)
+            guest_id = guests[0]["id"]
+            guest = client.post(route, json={"artist_id": guest_id})
+            self.assertEqual(guest.status_code, 200, guest.text)
+            self.assertFalse(guest.json()["review_required"])
+            biography = guest.json()["metadata"]
+            self.assertIn("Guest Credit is a credited Artist with appearances on releases associated with Test Artist, including Test Album (1991)", biography["biography"])
+            self.assertEqual(biography["biography_related_id"], owner_id)
+            self.assertEqual(client.get("/api/artist", params={"id": biography["biography_related_id"]}).json()["name"], "Test Artist")
+            self.assertEqual(catalog.artist_metadata(guest_id, refresh=True)["biography"], biography["biography"])
+            with closing(self.db.connect()) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM artists WHERE artist_key=?", (guest_id,)).fetchone())
+
+        restarted = create_app(self.config, self.url, token="", start_worker=False)
+        with patch("webgui.catalog.discover_artist_profile", return_value=None), TestClient(restarted) as client:
+            self.assertEqual(client.get("/api/artist/metadata", params={"id": guest_id}).json()["biography"], biography["biography"])
+            verified = {"biography": "Verified Guest Credit provider biography.", "source": "fixture"}
+            with patch("webgui.catalog.discover_artist_profile", return_value=verified):
+                refreshed = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+            self.assertEqual(refreshed.json()["biography"], verified["biography"])
+            self.assertNotIn("biography_related_id", refreshed.json())
+            self.assertFalse(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
+            # A Windows save can update the same record while WebGUI has cached provider metadata.
+            with closing(self.db.connect()) as db, db:
+                db.execute(
+                    "UPDATE unknown_artist_biographies SET generated=?,active=TRUE WHERE selection_id=?",
+                    ("Updated biography from Windows.", "biography:guestcredit"),
+                )
+            overview = client.get("/api/artist/overview", params={"id": guest_id}).json()
+            self.assertEqual(overview["metadata"]["biography"], "Updated biography from Windows.")
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            self.assertTrue(client.post(route, json={"artist_id": guest_id}).json()["review_required"])
+
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"
         other_album = self.root / "music" / "Other Artist" / "Other Release"
@@ -2668,7 +2740,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 28)
+            self.assertEqual(status.json()["database_migration"]["current"], 29)
             self.assertTrue(status.json()["database_migration"]["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(
@@ -6052,6 +6124,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         audio.save()
         Image.new("RGB", (900, 600), "cyan").save(other_album / "cover.png")
         Image.new("RGB", (700, 700), "purple").save(comp / "cover.jpg")
+        second_batch_album = self.files[0].parent.parent / "Test Album Two"
+        second_batch_album.mkdir()
+        second_batch_track = second_batch_album / "1.flac"
+        shutil.copyfile(self.files[0], second_batch_track)
+        second_batch_tags = FLAC(second_batch_track)
+        second_batch_tags["album"] = "Test Album Two"
+        second_batch_tags["musicbrainz_albumid"] = "44444444-1111-4222-8333-555555555555"
+        second_batch_tags.save()
+        Image.new("RGB", (1200, 1200), "olive").save(second_batch_album / "cover.jpg")
         credential = self.root / "credentials" / "musicbrainz.json"
         credential.parent.mkdir(parents=True, exist_ok=True)
         credential.write_text(json.dumps({"options": {
@@ -6215,6 +6296,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 ("deezer", "request failed (ConnectionError)"),
             ]
 
+        original_search_album = Services.search_album
+
+        def fixture_search_album(services, album_id, *args, **kwargs):
+            row = services.album_row(album_id)
+            if row["album_name"] not in {"Test Album", "Test Album Two"}:
+                return original_search_album(services, album_id, *args, **kwargs)
+            return {"candidates": [{
+                "image": services.catalog.image(provider_candidates[0].path),
+                "source": "iTunes", "width": 1200, "height": 1200, "acceptable": True,
+            }], "warnings": []}
+
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -6257,6 +6349,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 return_value=({"User-Agent": "SPLINED-test"}, "fixture"),
             ),
             patch.object(core.Http, "get", new=fixture_http_get),
+            patch.object(Services, "search_album", new=fixture_search_album),
             patch(
                 "splined_scan._manual_remote_candidates",
                 side_effect=fixture_remote_candidates,
@@ -6311,26 +6404,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }"""
                     )
 
-                    # A regular Album stages through the rendered controls and
-                    # its card survives a real browser reload.
+                    # One Artist launch stages both Albums and the cards
+                    # survive a real browser reload.
                     expect(page.locator("#mediaFilter")).to_be_hidden()
                     page.locator("#mediaFilterToggle").click()
                     expect(page.locator("#mediaFilter")).to_be_visible()
                     page.locator("#artistSearch").fill("Test Artist")
                     page.locator("#artistList button", has_text="Test Artist").click()
-                    page.locator("button.album-card", has_text="Test Album").click()
-                    expect(page.locator("#embedBatchButton")).to_be_enabled()
-                    with page.expect_response(
-                        lambda response: response.url.endswith("/api/jobs")
-                        and response.request.method == "POST",
-                        timeout=15000,
-                    ) as stage_response:
-                        page.locator("#embedBatchButton").click()
-                    self.assertTrue(
-                        stage_response.value.ok, stage_response.value.text()
+                    portrait = "#artistList [data-artist-id] img.library-thumb"
+                    cover = "#albumGrid .album-card-picture img"
+                    page.wait_for_function(
+                        "selectors => selectors.every(selector => document.querySelector(selector)?.naturalWidth > 0)",
+                        arg=[portrait, cover],
                     )
+                    self.assertTrue(page.evaluate(
+                        """async selectors => {
+                            const images = selectors.map(selector => document.querySelector(selector));
+                            for (let redraw = 0; redraw < 3; redraw++) {
+                                renderLibrary();
+                                renderHero();
+                                await new Promise(requestAnimationFrame);
+                                if (!images.every((image, index) =>
+                                    image === document.querySelector(selectors[index]) && image.naturalWidth > 0))
+                                    return false;
+                            }
+                            return true;
+                        }""",
+                        [portrait, cover],
+                    ))
+                    page.locator("#searchButton").click()
+                    for album_name in ("Test Album", "Test Album Two"):
+                        page.wait_for_function(
+                            """name => state.queuedDecision?.jobKind === "scan" &&
+                                state.queuedDecision.context.album === name && state.album?.name === name""",
+                            arg=album_name,
+                        )
+                        page.locator("#candidateGrid .candidate-image-button").first.click()
+                        expect(page.locator("#embedBatchButton")).to_be_enabled()
+                        page.locator("#embedBatchButton").click()
+                    expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
                     page.locator("#embedTab").click()
-                    expect(page.locator(".queue-card", has_text="Test Album")).to_be_visible()
+                    expect(page.locator(".queue-card.state-staged")).to_have_count(2)
 
                     # Recreate the authenticated service against the same
                     # PostgreSQL schema and persistent cache, then sign in as
@@ -6364,7 +6478,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     ).to_be_visible(timeout=15000)
                     page.locator("#embedTab").click()
                     expect(page.locator("#embedView")).to_be_visible()
-                    expect(page.locator(".queue-card", has_text="Test Album")).to_be_visible()
+                    expect(page.locator(".queue-card.state-staged")).to_have_count(2)
                     expect(page.locator("#embedQueue")).not_to_contain_text(
                         "Billboard Hot 100 Singles of 1994"
                     )
@@ -6383,6 +6497,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#artistName")).to_have_text(
                         "10,000 Maniacs", timeout=15000
                     )
+                    compiled_cover = '#albumGrid [data-comp-album="true"] .album-card-picture img'
+                    page.wait_for_function(
+                        "selector => document.querySelector(selector)?.naturalWidth > 0",
+                        arg=compiled_cover,
+                    )
+                    self.assertTrue(page.evaluate(
+                        """async selector => {
+                            const image = document.querySelector(selector);
+                            renderHero();
+                            await new Promise(requestAnimationFrame);
+                            return image === document.querySelector(selector) && image.naturalWidth > 0;
+                        }""",
+                        compiled_cover,
+                    ))
                     # Artist information is a tiny, theme-driven pop-out over
                     # the five-line biography. It must preserve the circular
                     # portrait and never move the Album area or page layout.

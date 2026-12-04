@@ -1276,6 +1276,7 @@ component EnhancementSidebar inherits Rectangle {
     in property <bool> expanded: true;
     in property <bool> artist-mode: false;
     in property <bool> artist-controls-enabled: true;
+    in property <bool> unknown-enabled: false;
     in property <bool> reset-flash: false;
     in property <[UiAdjustmentRow]> filter-rows;
     in property <[UiAdjustmentRow]> advanced-rows;
@@ -1296,6 +1297,7 @@ component EnhancementSidebar inherits Rectangle {
     callback portrait-fit(float, float, float); callback banner-fit(float, float, float);
     callback reset-portrait-fit(); callback reset-banner-fit(); callback activate-detailed();
     callback open-default-settings();
+    callback unknown-artist();
     width: root.expanded ? (185px * AppTheme.ui-scale) : (34px * AppTheme.ui-scale);
     background: AppTheme.panel-background; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale);
     HorizontalLayout { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: parent.width - (10px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
@@ -1315,6 +1317,11 @@ component EnhancementSidebar inherits Rectangle {
             }
             TouchArea { mouse-cursor: pointer; moved => { root.open-menu = i + 1; } clicked => { root.open-menu = i + 1; } }
         }
+    }
+    if root.expanded && root.artist-mode: NeonAction {
+        x: (5px * AppTheme.ui-scale); y: parent.height - self.height - (5px * AppTheme.ui-scale);
+        width: parent.width - (10px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale);
+        label: "UNKNOWN"; enabled: root.unknown-enabled; clicked => root.unknown-artist();
     }
     if root.expanded && root.open-menu != 0: Rectangle { x: parent.width - (1px * AppTheme.ui-scale); y: (40px * AppTheme.ui-scale); width: (330px * AppTheme.ui-scale); height: min(root.height - (44px * AppTheme.ui-scale), (480px * AppTheme.ui-scale)); border-color: AppTheme.cyan; border-width: (1px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: AppTheme.panel-background;
         VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
@@ -1892,6 +1899,8 @@ export component AppWindow inherits Window {
     in property <string> compilation-repair-summary;
     in property <bool> artist-overview-navidrome-linked: false;
     in property <string> artist-overview-biography;
+    in property <bool> artist-biography-generated;
+    in-out property <bool> unknown-biography-warning-visible: false;
     in-out property <bool> artist-biography-expanded: false;
     in property <string> artist-overview-external-url;
     in property <string> artist-overview-musicbrainz-id;
@@ -2294,8 +2303,9 @@ export component AppWindow inherits Window {
     callback artist-overview-navigate(int);
     // DirectWrite supplies shaped, hyphenation-aware word positions because
     // Slint 1.18 has no native justified paragraph alignment.
-    pure callback layout-artist-biography(string, float, float) -> [UiBiographyLine];
-    callback open-artist-external(); callback open-artist-musicbrainz();
+    pure callback layout-artist-biography(string, float, float, bool) -> [UiBiographyLine];
+    callback refresh-artist-info(); callback open-artist-musicbrainz();
+    callback unknown-artist(); callback replace-unknown-biography();
     callback enter-artist-artwork(); callback browse-artist-artwork(); callback upload-artist-artwork(); callback write-artist-artwork(); callback approve-banner();
     callback prepare-artist-embed(); callback confirm-artist-embed-action(bool);
     callback queue-artist-albums();
@@ -2387,7 +2397,7 @@ export component AppWindow inherits Window {
     }
     changed page-index => { root.theme-picker-open = false; }
     changed settings-section => { root.theme-picker-open = false; }
-    changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; }
+    changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; }
     property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.running || root.awaiting-candidate || root.awaiting-musicbrainz || root.compilation-report-artist-album;
     property <bool> operation-visible: root.operation-active || root.compilation-track-rows.length > 0 || root.compilation-report-visible;
     if AppTheme.chalk: Image {
@@ -2887,7 +2897,7 @@ export component AppWindow inherits Window {
                                                 // Compose once at the full width. The Biography itself is the
                                                 // expansion control; no visible suffix or separate control object
                                                 // consumes paragraph width.
-                                                property <[UiBiographyLine]> biography-full-lines: root.layout-artist-biography(self.biography-source, self.biography-width-px, AppTheme.ui-scale * AppTheme.font-scale);
+                                                property <[UiBiographyLine]> biography-full-lines: root.layout-artist-biography(self.biography-source, self.biography-width-px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated);
                                                 property <bool> biography-overflows: root.artist-overview-biography != "" && self.biography-full-lines.length > 5;
                                                 property <[UiBiographyLine]> biography-lines: self.biography-full-lines;
                                                 property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
@@ -3274,7 +3284,7 @@ export component AppWindow inherits Window {
                                                     }
                                                     if root.overview-mode != "Fallback" && !root.confirm-artist-art-write && !root.confirm-artist-embed: GridLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 0; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.artist-overview-show-all ? "Use Library Status" : "Show All"; height: (34px * AppTheme.ui-scale); tone: root.artist-overview-show-all ? "yellow" : "cyan"; enabled: root.overview-mode == "Artist"; clicked => root.set-artist-overview-show-all(!root.artist-overview-show-all); }
-                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 1; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "Navidrome / Apple Info"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-external-url != ""; clicked => root.open-artist-external(); }
+                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 1; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "Refresh Artist Info"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.refresh-artist-info(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 2; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "MusicBrainz Artist"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-musicbrainz-id != ""; clicked => root.open-artist-musicbrainz(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 3; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.compilation-report-visible ? "CLOSE REPORT" : (root.overview-mode == "Fallback" ? "REPAIR COMP" : "COMP Report"); height: (34px * AppTheme.ui-scale); tone: "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode; clicked => { if (root.compilation-report-visible) { root.close-compilation-report(); } else if (root.overview-mode == "Fallback") { root.prepare-compilation-repair(root.overview-album-key); } else { root.prepare-artist-compilation-repair(); } } }
                                                             NeonAction { row: 0; col: root.overview-mode == "Album" ? 0 : 4; width: root.overview-mode == "Album" ? parent.width : (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale;
@@ -3400,6 +3410,8 @@ export component AppWindow inherits Window {
                                     x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); height: parent.height;
                                     expanded: root.enhancement-panel-expanded;
                                     artist-mode: root.artist-artwork-mode;
+                                    unknown-enabled: root.artist-overview-name != "" && !root.operation-busy;
+                                    unknown-artist => root.unknown-artist();
                                     artist-controls-enabled: !root.artist-artwork-mode || root.artist-current-radio-active || root.artist-theme-art-enabled || (root.artist-portrait-radio-active != root.artist-banner-radio-active);
                                     reset-flash: root.enhancement-reset-active;
                                     filter-rows: root.filter-menu-rows; advanced-rows: root.advanced-menu-rows;
@@ -3883,7 +3895,7 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: "Run " + root.run-completed + " / " + root.run-total + " Completed  ·  " + root.run-failed + " Failed"; color: root.run-failed > 0 ? AppTheme.danger : AppTheme.green; height: (24px * AppTheme.ui-scale); }
                                     Heading { text: "Status Bar"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages return to their semantic theme color. The status text has no separate background, so the themed bar remains visible through it. Mild and Off reduce or hide the activity treatment."; }
+                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages use their theme colors. The preview shows the current status when the status bar is visible and a working example otherwise. Mild and Off reduce or hide the activity treatment."; }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         Label { text: "Intensity"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Aggressive", "Full", "Mild", "Off"]; current-value <=> root.settings-status-bar-intensity; }
@@ -3896,7 +3908,16 @@ export component AppWindow inherits Window {
                                         Label { text: "Size"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Small", "Medium", "Large"]; current-value <=> root.settings-status-bar-size; }
                                     }
-                                    OperationStatusBanner { horizontal-stretch: 1; status: "Working · Artwork Search Status Preview"; tone: "cyan"; intensity: root.settings-status-bar-intensity; bar-size: root.settings-status-bar-size; middle-position: root.settings-status-bar-position == "Middle"; header-aligned: root.settings-status-bar-position == "Top"; active: true; }
+                                    OperationStatusBanner {
+                                        horizontal-stretch: 1;
+                                        status: root.operation-visible ? root.operation-status : "Working · Artwork Search Status Preview";
+                                        tone: root.operation-tone;
+                                        intensity: root.settings-status-bar-intensity;
+                                        bar-size: root.settings-status-bar-size;
+                                        middle-position: root.settings-status-bar-position == "Middle";
+                                        header-aligned: root.settings-status-bar-position == "Top";
+                                        active: root.operation-active || !root.operation-visible;
+                                    }
                                     if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                         Heading { text: "Database Access"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
                                         SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
@@ -4778,6 +4799,25 @@ export component AppWindow inherits Window {
         }
     }
 
+    if root.unknown-biography-warning-visible: Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height; background: #bf10080c;
+        TouchArea { }
+        Rectangle {
+            width: min((630px * AppTheme.ui-scale), root.width - (32px * AppTheme.ui-scale)); height: (170px * AppTheme.ui-scale);
+            x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+            border-radius: (8px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale);
+            VerticalLayout {
+                padding: (16px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
+                Text { text: "This Artist already has a biography. You can review and retain the existing biography or replace it with a generated Unknown Artist biography."; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; vertical-stretch: 1; }
+                HorizontalLayout {
+                    height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                    NeonAction { label: "REVIEW BIOGRAPHY"; clicked => { root.unknown-biography-warning-visible = false; root.workspace-mode = 0; root.artist-biography-expanded = true; } }
+                    NeonAction { label: "REPLACE BIOGRAPHY"; clicked => { root.unknown-biography-warning-visible = false; root.replace-unknown-biography(); } }
+                    NeonAction { label: "Cancel"; clicked => { root.unknown-biography-warning-visible = false; } }
+                }
+            }
+        }
+    }
     if root.reset-settings-preview-visible: Rectangle {
         x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); width: root.width; height: root.height; background: #bf10080c;
         TouchArea { }
