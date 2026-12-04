@@ -4120,7 +4120,7 @@ class Catalog:
             )
 
     def _unknown_artist_biography(self, artist_id: str):
-        if not isinstance(self.database, Database):
+        if not isinstance(getattr(self, "database", None), Database):
             return None
         with closing(self.database.connect()) as db:
             return db.execute(
