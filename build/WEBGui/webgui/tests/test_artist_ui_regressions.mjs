@@ -54,6 +54,32 @@ test("UNKNOWN reviews, replaces and cancels with the same warning and staged art
   assert.deepEqual(notices, Array(3).fill("This Artist already has a biography. You can review and retain the existing biography or replace it with a generated Unknown Artist biography."));
 });
 
+test("a generated biography's here link opens the related Artist inside SPLINED", () => {
+  const state = {};
+  const related = [];
+  const selected = [];
+  const block = {querySelector: () => null, append: element => related.push(element)};
+  const elements = {artistBiography: {parentElement: block}, biographyText: {}};
+  const context = load(between(appSource, "function renderArtistBiography", "function renderHero"), {
+    state,
+    $: id => elements[id],
+    node: (tag, _style, text) => ({
+      tag, text, children: [], append(...children) { this.children.push(...children); },
+      addEventListener(event, callback) { this[event] = callback; },
+    }),
+    chooseArtist: id => selected.push(id),
+    requestAnimationFrame() {}, updateBiographyToggle() {},
+  });
+  context.renderArtistBiography({id: "guest"}, {
+    biography: "Generated.", biography_related_id: "owner", biography_related_name: "Release Owner",
+  });
+  const link = related[0].children[0];
+  assert.equal(link.tag, "a");
+  assert.equal(link.text, "here");
+  link.click({preventDefault() {}});
+  assert.deepEqual(selected, ["owner"]);
+});
+
 test("safe settings and shared contract exports include the media-state policy", () => {
   const backupSettings = between(
     operationsSource,

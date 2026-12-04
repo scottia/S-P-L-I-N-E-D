@@ -3401,7 +3401,7 @@ function renderEnhancementMenus() {
 }
 function renderWorkspace() {
   SCROLL_SURFACES.forEach(rememberScroll);
-  $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist || state.compReportVisible;
+  $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist;
   for (const name of ["find", "enhance", "embed"]) {
     $(name + "Tab").classList.toggle("active", state.workspace === name);
     $(name + "View").hidden = state.workspace !== name;
