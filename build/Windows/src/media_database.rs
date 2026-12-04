@@ -5753,6 +5753,39 @@ fn rebuild_index_generation(
     )
 }
 
+struct SavedAlbumCategoryOverride {
+    album_key: String,
+    category: String,
+    updated_at: String,
+    splined_version: String,
+}
+
+fn read_reindexed_album_category_overrides(
+    transaction: &Transaction<'_>,
+    lease: &CatalogGenerationLease,
+) -> Result<Vec<SavedAlbumCategoryOverride>, String> {
+    let mut statement = transaction
+        .prepare(
+            "SELECT DISTINCT saved.album_key,saved.category,saved.updated_at,saved.splined_version
+             FROM catalog_generation_albums staged
+             JOIN album_category_overrides saved ON saved.album_key=staged.album_key
+             WHERE staged.generation_id=?1 AND staged.scan_token=?2 AND staged.disposition='changed'",
+        )
+        .map_err(db_error("prepare saved categories for reindexed Albums"))?;
+    let rows = statement
+        .query_map(params![lease.generation_id, lease.scan_token], |row| {
+            Ok(SavedAlbumCategoryOverride {
+                album_key: row.get(0)?,
+                category: row.get(1)?,
+                updated_at: row.get(2)?,
+                splined_version: row.get(3)?,
+            })
+        })
+        .map_err(db_error("read saved categories for reindexed Albums"))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(db_error("decode saved categories for reindexed Albums"))
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn publish_index_generation(
     connection: &mut Connection,
@@ -5865,6 +5898,9 @@ fn publish_index_generation(
         )
         .map_err(db_error("record removed Album index events"))?;
 
+    // Replacing an indexed Album cascades to its saved category. Carry the
+    // override through the same transaction when its Album key will return.
+    let category_overrides = read_reindexed_album_category_overrides(&transaction, lease)?;
     let stale_predicate = "NOT EXISTS(SELECT 1 FROM catalog_generation_albums s
              WHERE s.generation_id=?1 AND s.scan_token=?2
                AND lower(s.album_path)=lower(albums.path))
@@ -6000,6 +6036,16 @@ fn publish_index_generation(
                 )
                 .map_err(db_error("record published Album index event"))?;
         }
+    }
+
+    for saved in category_overrides {
+        transaction
+            .execute(
+                "INSERT INTO album_category_overrides(album_key,category,updated_at,splined_version)
+                 VALUES(?1,?2,?3,?4)",
+                params![saved.album_key, saved.category, saved.updated_at, saved.splined_version],
+            )
+            .map_err(db_error("restore saved category for reindexed Album"))?;
     }
 
     remove_orphaned_artist_credits(&transaction)?;
@@ -8568,6 +8614,51 @@ mod tests {
     }
 
     #[test]
+    fn full_refresh_preserves_a_saved_album_category_and_its_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("music");
+        let album = library.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        write_index_test_track(
+            &album.join("01.mp3"),
+            "Track",
+            "Album",
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1",
+        );
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
+
+        let initial = media_snapshot(&config, false).unwrap();
+        let key = &initial.albums[0].album_key;
+        save_album_category_override(&config, key, "fallback").unwrap();
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        connection.execute(
+            "UPDATE album_category_overrides SET updated_at='saved-override-time', splined_version='saved-override-version' WHERE album_key=?1",
+            [key],
+        ).unwrap();
+
+        let refreshed = media_snapshot(&config, true).unwrap();
+        let library = crate::application::LibraryState::from_snapshot(refreshed).unwrap();
+        assert_eq!(
+            library.album_category_dialog(key),
+            Some(("Album".into(), "fallback".into()))
+        );
+        assert!(library.is_curated_fallback(&library.albums[0]));
+        let metadata: (String, String) = connection
+            .query_row(
+                "SELECT updated_at,splined_version FROM album_category_overrides WHERE album_key=?1",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            metadata,
+            ("saved-override-time".into(), "saved-override-version".into())
+        );
+    }
+
+    #[test]
     fn fallback_artist_identity_can_be_recovered_from_indexed_track_tags() {
         let root = tempfile::TempDir::new().unwrap();
         let mut config = Config::default();
@@ -10166,7 +10257,11 @@ mod tests {
         config.library.music_library = library.to_string_lossy().into_owned();
         config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
         config.scan.index_batch_size = 1;
-        assert_eq!(media_snapshot(&config, false).unwrap().albums.len(), 4);
+        let initial = media_snapshot(&config, false).unwrap();
+        assert_eq!(initial.albums.len(), 4);
+        for album in &initial.albums {
+            save_album_category_override(&config, &album.album_key, "soundtracks").unwrap();
+        }
         let database = database_path(&config.scan.cache_dir);
         {
             let connection = Connection::open(&database).unwrap();
@@ -10223,6 +10318,14 @@ mod tests {
 
         let snapshot = media_snapshot_incremental(&config).unwrap();
         assert_eq!(snapshot.albums.len(), 4);
+        let restored = load_album_category_overrides(database.to_string_lossy().as_ref()).unwrap();
+        let expected = initial
+            .albums
+            .iter()
+            .filter(|album| album.title != "Removed")
+            .map(|album| (album.album_key.to_ascii_lowercase(), "soundtracks".to_string()))
+            .collect::<HashMap<_, _>>();
+        assert_eq!(restored, expected);
         let connection = Connection::open(&database).unwrap();
         assert_eq!(
             connection

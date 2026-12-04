@@ -12428,7 +12428,7 @@ fn bind_callbacks(
                 let Some(mut path) = rfd::FileDialog::new()
                     .set_title("Export SPLINED Portable Config v5 Settings")
                     .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
-                    .set_file_name("SPLINED-Settings-v3.0.39.SPL")
+                    .set_file_name(concat!("SPLINED-Settings-v", env!("CARGO_PKG_VERSION"), ".SPL"))
                     .save_file()
                 else {
                     return Ok(());
