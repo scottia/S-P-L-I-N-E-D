@@ -4802,8 +4802,9 @@ impl ApplicationState {
         }
         let mut queue = self.library.queue(self.scan_scope);
         if self.library.view == LibraryView::Artists && !self.library.show_tracks {
-            // COMP is track-scoped and has its own LAUNCH COMP control. Never
-            // let an ordinary artist run scan its whole fallback folder.
+            // An explicit ordinary Album can use the same scan entry point
+            // as an Album in V/A OST, even when it lacks a release ID.
+            // Artist-wide runs and curated Fallback retain their existing scope.
             queue.retain(|target| {
                 target.compilation_track_path.is_some()
                     || self.library.albums.iter().any(|album| {
@@ -4811,7 +4812,13 @@ impl ApplicationState {
                             .snapshot
                             .album_key
                             .eq_ignore_ascii_case(&target.album_key)
-                            && !album.snapshot.album_mbid.trim().is_empty()
+                            && (!album.snapshot.album_mbid.trim().is_empty()
+                                || (self.scan_scope == ScanScope::Selected
+                                    && !self.library.artist_run_scope_active
+                                    && !self.library.is_curated_fallback(album)
+                                    && self.library.focused_album_key.as_deref().is_some_and(
+                                        |key| key.eq_ignore_ascii_case(&target.album_key),
+                                    )))
                     })
             });
             if self.scan_scope == ScanScope::Selected
@@ -9509,6 +9516,53 @@ mod tests {
                 .unwrap()
                 .selected
         );
+    }
+
+    #[test]
+    fn explicitly_selected_artist_album_can_launch_without_a_release_id() {
+        let mut state = ApplicationState::new(
+            Config::default(),
+            MediaSnapshot {
+                artist_catalog: None,
+                schema_version: crate::media_database::SCHEMA_VERSION,
+                database_path: "splined.db".into(),
+                canonical_root: "/music".into(),
+                local_root: r"C:\Music".into(),
+                albums: vec![
+                    album("owned", "Alpha", "Owned live Album", "processed"),
+                    album("comp", "Alpha", "Curated Compilation", "unprocessed"),
+                ],
+            },
+        )
+        .unwrap();
+        state.scan_scope = ScanScope::Selected;
+        state.library.set_view(LibraryView::Artists);
+        state
+            .library
+            .apply_album_category_override("owned", "artist")
+            .unwrap();
+
+        assert_eq!(
+            state.library.select_artist_exclusive("Alpha", false),
+            SelectionResult::Changed
+        );
+        assert!(!state.can_launch());
+
+        assert_eq!(
+            state.library.select_album_exclusive("owned", false),
+            SelectionResult::Changed
+        );
+        assert!(state.can_launch());
+        let queue = state.launch_targets();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].album_key, "owned");
+        assert!(queue[0].compilation_track_path.is_none());
+
+        assert_eq!(
+            state.library.select_album_exclusive("comp", false),
+            SelectionResult::Changed
+        );
+        assert!(!state.can_launch());
     }
 
     #[test]
