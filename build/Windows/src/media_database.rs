@@ -4488,7 +4488,14 @@ fn ensure_artist_art_schema(connection: &Connection) -> Result<(), String> {
              );
              CREATE INDEX IF NOT EXISTS idx_artist_art_profiles_mbid
              ON artist_art_profiles(musicbrainz_artistid)
-             WHERE trim(musicbrainz_artistid) <> '';",
+             WHERE trim(musicbrainz_artistid) <> '';
+             CREATE TABLE IF NOT EXISTS unknown_artist_biographies(
+                 artist_identity TEXT PRIMARY KEY,
+                 generated TEXT NOT NULL,
+                 original TEXT NOT NULL DEFAULT '',
+                 related_artist TEXT NOT NULL DEFAULT '',
+                 active INTEGER NOT NULL DEFAULT 1
+             );",
         )
         .map_err(db_error("initialize Artist Art SQLite authority"))
 }
@@ -4684,6 +4691,101 @@ pub fn load_artist_art_profile(
         )
         .optional()
         .map_err(db_error("read Artist Art SQLite authority"))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownArtistBiography {
+    pub generated: String,
+    pub original: String,
+    pub related_artist: String,
+    pub active: bool,
+}
+
+fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, String> {
+    DatabasePathAccess::new(
+        &database_path(&config.scan.cache_dir),
+        config.scan.sqlite_shared,
+        config.scan.windows_client_lock,
+    )
+}
+
+pub fn load_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+) -> Result<Option<UnknownArtistBiography>, String> {
+    let access = biography_database_access(config)?;
+    if !access.path().is_file() {
+        return Ok(None);
+    }
+    let (connection, current) = open_database_read_only(access.path())?;
+    let has_table: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='unknown_artist_biographies')",
+        [],
+        |row| row.get(0),
+    ).map_err(db_error("check SQLite biography storage"))?;
+    if current != SCHEMA_VERSION || !has_table {
+        return Ok(None);
+    }
+    connection.query_row(
+        "SELECT generated,original,related_artist,active FROM unknown_artist_biographies WHERE artist_identity=?1",
+        [artist_projection_identity(artist)],
+        |row| Ok(UnknownArtistBiography {
+            generated: row.get(0)?, original: row.get(1)?, related_artist: row.get(2)?, active: row.get(3)?,
+        }),
+    ).optional().map_err(db_error("read Unknown Artist biography"))
+}
+
+pub fn save_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+    profile: &UnknownArtistBiography,
+) -> Result<(), String> {
+    let access = biography_database_access(config)?;
+    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    connection.execute(
+        "INSERT INTO unknown_artist_biographies(artist_identity,generated,original,related_artist)
+         VALUES(?1,?2,?3,?4)
+         ON CONFLICT(artist_identity) DO UPDATE SET generated=excluded.generated,
+         original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
+         related_artist=excluded.related_artist,active=1",
+        params![artist_projection_identity(artist), profile.generated, profile.original, profile.related_artist],
+    ).map_err(db_error("save Unknown Artist biography"))?;
+    Ok(())
+}
+
+pub fn restore_unknown_artist_biography(
+    config: &Config,
+    artist: &str,
+    profile: &UnknownArtistBiography,
+    replacement: &str,
+) -> Result<Option<UnknownArtistBiography>, String> {
+    let biography = if profile.original.trim().is_empty() {
+        replacement
+    } else {
+        &profile.original
+    };
+    if !profile.active || biography.trim().is_empty() {
+        return Ok(None);
+    }
+    let access = biography_database_access(config)?;
+    let connection = open_database(access.path(), config.scan.sqlite_shared)?;
+    let updated = connection
+        .execute(
+            "UPDATE unknown_artist_biographies SET active=0,original=?1
+         WHERE artist_identity=?2 AND active=1 AND generated=?3 AND original=?4",
+            params![
+                biography,
+                artist_projection_identity(artist),
+                profile.generated,
+                profile.original
+            ],
+        )
+        .map_err(db_error("restore Artist biography"))?;
+    Ok((updated == 1).then(|| UnknownArtistBiography {
+        original: biography.to_string(),
+        active: false,
+        ..profile.clone()
+    }))
 }
 
 pub fn save_artist_art_identity(
@@ -8562,6 +8664,59 @@ mod tests {
                 .unwrap(),
             SCHEMA_VERSION
         );
+    }
+
+    #[test]
+    fn unknown_artist_biography_survives_reopen_and_keeps_original_for_credits() {
+        let root = tempfile::TempDir::new().unwrap();
+        let mut config = Config::default();
+        config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
+        let artist = "Guest Credit";
+        let profile = UnknownArtistBiography {
+            generated: "Guest Credit appears on a verified release.".into(),
+            original: "Previously displayed biography.".into(),
+            related_artist: "Release Owner".into(),
+            active: true,
+        };
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            None
+        );
+        save_unknown_artist_biography(&config, artist, &profile).unwrap();
+        let replacement = UnknownArtistBiography {
+            original: profile.generated.clone(),
+            ..profile.clone()
+        };
+        save_unknown_artist_biography(&config, artist, &replacement).unwrap();
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            Some(profile.clone())
+        );
+        let restored =
+            restore_unknown_artist_biography(&config, artist, &profile, "New provider biography")
+                .unwrap()
+                .unwrap();
+        assert!(!restored.active);
+        assert_eq!(restored.original, profile.original);
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            Some(restored)
+        );
+
+        let no_original = UnknownArtistBiography {
+            original: String::new(),
+            ..profile
+        };
+        save_unknown_artist_biography(&config, "Other Credit", &no_original).unwrap();
+        assert_eq!(
+            restore_unknown_artist_biography(&config, "Other Credit", &no_original, "").unwrap(),
+            None
+        );
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        let artist_count: i64 = connection
+            .query_row("SELECT count(*) FROM artists", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(artist_count, 0);
     }
 
     #[test]

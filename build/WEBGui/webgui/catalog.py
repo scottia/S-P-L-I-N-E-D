@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 import hashlib
@@ -4118,22 +4119,124 @@ class Catalog:
                 ),
             )
 
+    def _unknown_artist_biography(self, artist_id: str):
+        if not isinstance(self.database, Database):
+            return None
+        with closing(self.database.connect()) as db:
+            return db.execute(
+                "SELECT * FROM unknown_artist_biographies WHERE selection_id=?", (artist_id,)
+            ).fetchone()
+
+    @staticmethod
+    def _with_unknown_biography(metadata, profile):
+        if not profile:
+            return metadata
+        if not profile["active"]:
+            current = (metadata or {}).get("biography") if not (metadata or {}).get("pending") else ""
+            return {**(metadata or {}), "biography": current or profile["original"]}
+        return {
+            **(metadata or {}),
+            "biography": profile["generated"],
+            "biography_related_id": profile["related_artist_id"],
+            "biography_related_name": profile["related_artist_name"],
+        }
+
+    def _unknown_biography_evidence(self, artist_id: str):
+        with closing(self._connect_artist_catalog()) as db:
+            albums = self._artist_owner_inputs(db)
+            artist, aliases = self._artist_identity_rows(
+                db, artist_id, require_eligible=True, album_inputs=albums,
+            )
+            owned = {str(row["art004_album_key"]) for row in aliases if "art004_album_key" in row}
+            credited = self._indexed_artist_appearances(db, artist, aliases)
+            own_releases = [row for row in albums if str(row["album_key"]) in owned and self.artist_album_allowed(row)]
+            appearances = [row for row in albums if str(row["album_key"]) in credited["album_keys"] - owned]
+            related = {}
+            if not own_releases:
+                owners = Counter(
+                    str(row["artist_key"]) for row in appearances
+                    if str(row["album_key"]) in credited["featured_album_keys"]
+                )
+                for owner, _ in sorted(owners.items(), key=lambda item: (-item[1], item[0])):
+                    try:
+                        match, _ = self._artist_identity_rows(db, owner, require_eligible=True, album_inputs=albums)
+                    except (KeyError, ValueError):
+                        continue
+                    if match["selection_id"] != artist["selection_id"]:
+                        related = {
+                            "id": match["selection_id"], "name": match["artist_name"], "owner_key": owner,
+                        }
+                        break
+        return str(artist["artist_name"]), own_releases, appearances, related
+
+    @staticmethod
+    def _compose_unknown_biography(name, owned, appearances, related):
+        def titles(releases):
+            labels = {}
+            for row in sorted(releases, key=lambda item: (str(item["release_year"] or ""), str(item["album_name"]).casefold())):
+                title = str(row["album_name"] or "").strip()
+                year = str(row["release_year"] or "").strip()
+                if title and title.casefold() not in labels:
+                    labels[title.casefold()] = f"{title} ({year})" if re.fullmatch(r"[0-9]{4}", year) else title
+            return ", ".join(list(labels.values())[:6])
+
+        own_titles, credits = titles(owned), titles(appearances)
+        intro = []
+        if own_titles:
+            intro.append(f"{name}'s Artist Albums include {own_titles}.")
+        if credits:
+            if related and all(str(row["artist_key"]) == related["owner_key"] for row in appearances):
+                intro.append(f"{name} is a credited Artist with appearances on releases associated with {related['name']}, including {credits}.")
+            else:
+                intro.append(f"{name} is a credited Artist with appearances on {credits}.")
+        intro.append(f"Biographical information for {name} is currently limited.")
+        if credits and not own_titles:
+            intro[-1] += " Additional information may be available from music databases, artist websites and other reference sources."
+        return "\n\n".join(intro)
+
+    def unknown_artist_profile(self, artist_id: str, *, replace: bool):
+        artist = self.artist(artist_id, require_eligible=True)
+        artist_id = str(artist["id"])
+        with self._artist_metadata_lock(artist_id):
+            seed = self.artist_metadata_seed(artist_id)
+            if seed is None:
+                seed = self._load_artist_metadata(artist_id)
+            existing = str(seed.get("biography") or "")
+            if existing.strip() and not replace:
+                return {"review_required": True}
+            previous = self._unknown_artist_biography(artist_id)
+            name, owned, appearances, related = self._unknown_biography_evidence(artist_id)
+            original = previous["original"] if previous and previous["active"] else existing
+            generated = self._compose_unknown_biography(name, owned, appearances, related)
+            with closing(self.database.connect()) as db, db:
+                db.execute(
+                    "INSERT INTO unknown_artist_biographies "
+                    "(selection_id,generated,original,related_artist_id,related_artist_name) VALUES(?,?,?,?,?) "
+                    "ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated, "
+                    "original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original "
+                    "ELSE excluded.original END, related_artist_id=excluded.related_artist_id, "
+                    "related_artist_name=excluded.related_artist_name, active=TRUE",
+                    (artist_id, generated, original, related.get("id", ""), related.get("name", "")),
+                )
+            return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id)}
+
     def artist_metadata_seed(self, artist_id: str) -> dict[str, object] | None:
         """Return immediately displayable cached biography data for Artist Overview."""
         with self.lock:
             cached = self.metadata_cache.get(artist_id)
         if cached is not None:
-            return {**cached, "pending": False}
+            return self._with_unknown_biography({**cached, "pending": False}, self._unknown_artist_biography(artist_id))
         stored = self._stored_artist_profile(artist_id)
-        if not stored:
+        profile = self._unknown_artist_biography(artist_id)
+        if not stored and not profile:
             return None
-        return {
-            **stored,
+        return self._with_unknown_biography({
+            **(stored or {}),
             "similar": [],
             "top_songs": [],
             "similar_reason": "Loading genuine Similar Artists from the configured provider",
             "pending": True,
-        }
+        }, profile)
 
     def _artist_metadata_lock(self, artist_id: str) -> Lock:
         """Return the selected Artist's single-flight metadata lock.
@@ -4152,22 +4255,41 @@ class Catalog:
             return locks.setdefault(artist_id, Lock())
 
     def artist_metadata(self, artist_id: str, *, refresh: bool = False) -> dict[str, object]:
-        if refresh:
-            with self.lock:
-                self.metadata_cache.pop(artist_id, None)
-                self.appearance_cache.pop(artist_id, None)
         # Recheck the cache after acquiring the per-Artist lock. A concurrent
         # request may have completed the same expensive provider refresh while
         # this caller was waiting.
         with self._artist_metadata_lock(artist_id):
             with self.lock:
+                if refresh:
+                    self.metadata_cache.pop(artist_id, None)
+                    self.appearance_cache.pop(artist_id, None)
                 cached = self.metadata_cache.get(artist_id)
             if cached is not None:
-                return {
+                result = {
                     **cached,
                     "artist": self.artist(artist_id, require_eligible=True),
                 }
-            return self._load_artist_metadata(artist_id)
+            else:
+                result = self._load_artist_metadata(artist_id)
+            profile = self._unknown_artist_biography(artist_id)
+            if refresh and profile and profile["active"]:
+                restored = profile["original"] or str(result.get("biography") or "").strip()
+                if restored:
+                    with closing(self.database.connect()) as db, db:
+                        db.execute(
+                            "UPDATE unknown_artist_biographies SET active=FALSE,original=? WHERE selection_id=? AND active",
+                            (restored, artist_id),
+                        )
+                    with self.lock:
+                        if artist_id in self.metadata_cache:
+                            self.metadata_cache[artist_id]["biography"] = restored
+                    self._save_artist_profile(artist_id, {
+                        **result, "biography": restored,
+                        "musicbrainz_id": str(result.get("artist", {}).get("mbid") or ""),
+                        "lookup_name": str(result.get("artist", {}).get("name") or ""),
+                    })
+                    return {**result, "biography": restored}
+            return self._with_unknown_biography(result, profile)
 
     def _load_artist_metadata(self, artist_id: str) -> dict[str, object]:
         artist = self.artist(artist_id, require_eligible=True)

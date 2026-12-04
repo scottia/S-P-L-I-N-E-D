@@ -1853,6 +1853,19 @@ function renderArtistBiography(artist, metadata) {
   state.biographyText = !artist ? "" : metadata?.biography
     || (!metadata || metadata.pending ? "Loading Artist biography…" : "No Artist biography available for " + artist.name + ".");
   $("biographyText").textContent = state.biographyText;
+  const block = $("artistBiography").parentElement;
+  block.querySelector(".biography-related")?.remove();
+  if (artist && metadata?.biography_related_id && metadata.biography_related_name) {
+    const related = node("p", "biography-related", metadata.biography_related_name + "’s Artist profile can be found ");
+    const link = node("a", "", "here");
+    link.href = "#";
+    link.addEventListener("click", event => {
+      event.preventDefault();
+      chooseArtist(metadata.biography_related_id);
+    });
+    related.append(link, ".");
+    block.append(related);
+  }
   requestAnimationFrame(updateBiographyToggle);
 }
 function renderHero() {
@@ -3388,6 +3401,7 @@ function renderEnhancementMenus() {
 }
 function renderWorkspace() {
   SCROLL_SURFACES.forEach(rememberScroll);
+  $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist || state.compReportVisible;
   for (const name of ["find", "enhance", "embed"]) {
     $(name + "Tab").classList.toggle("active", state.workspace === name);
     $(name + "View").hidden = state.workspace !== name;
@@ -3824,6 +3838,7 @@ async function loadArtistMetadata(id, refresh = false) {
     // keyed only by Album ID.
     if (refresh) clear($("albumGrid"));
     state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources();
+    return true;
   } catch { /* The labeled sample layout remains available when Navidrome is offline. */ }
 }
 async function searchArtist(signal = null) {
@@ -3858,10 +3873,63 @@ function enterArtistArt() {
   setTimeout(() => $("artistArtEntry").classList.remove("flash"), 350);
   state.editorMode = "artist";
   state.workspace = "enhance";
+  if (state.selectedPortrait?.unknownArtist && state.selectedBanner?.unknownArtist) {
+    renderAll();
+    return;
+  }
   clearFocusCandidates(); resetFocusAdjustments();
   state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false; state.themedPackaging = false;
   renderAll();
   setStatus("Artist Art ready · edit the current package or press LAUNCH to search artist-image sources");
+}
+
+async function stageUnknownArtistProfile() {
+  const artistId = state.artist?.id;
+  if (!artistId) return;
+  const request = state.selectionRequest;
+  const isCurrent = () => state.artist?.id === artistId && state.selectionRequest === request;
+  const button = $("unknownArtist");
+  if (button.disabled) return;
+  button.disabled = true;
+  try {
+    const response = await post("/api/artist/unknown-profile", {artist_id: artistId});
+    if (!isCurrent()) return;
+    resetFocusAdjustments();
+    const artwork = response.artwork.map(candidate => ({...candidate, unknownArtist: true}));
+    state.selectedPortrait = artwork.find(candidate => candidate.kind === "artist");
+    state.selectedBanner = artwork.find(candidate => candidate.kind === "banner");
+    state.candidates = [...artwork, ...state.candidates.filter(candidate => !candidate.unknownArtist)];
+    state.radioCurrent = false; state.radioArtist = true; state.radioBanner = true;
+    state.themedPackaging = false;
+    if (response.metadata) {
+      ++state.artistMetadataRequest;
+      state.artistMetadata = response.metadata;
+      renderArtistBiography(state.artist, state.artistMetadata);
+    }
+    resetCandidateFilters();
+    renderCandidates(); renderPanes(); renderReview();
+    setStatus("Unknown Artist artwork ready to preview or write");
+    if (!response.review_required) return;
+    const body = dialog("Unknown Artist biography");
+    body.append(node("p", "", "This Artist already has a biography. You can review and retain the existing biography or replace it with a generated Unknown Artist biography."));
+    actionButton("REVIEW BIOGRAPHY", () => {
+      $("workspaceDialog").close();
+      if (!isCurrent()) return;
+      state.workspace = "find"; state.biographyExpanded = true;
+      renderAll();
+    }, body);
+    actionButton("REPLACE BIOGRAPHY", async () => {
+      if (!isCurrent()) return;
+      const updated = await post("/api/artist/unknown-profile", {artist_id: artistId, replace: true});
+      if (!isCurrent()) return;
+      ++state.artistMetadataRequest;
+      state.artistMetadata = updated.metadata;
+      $("workspaceDialog").close();
+      renderArtistBiography(state.artist, state.artistMetadata);
+      setStatus("Generated Artist biography saved");
+    }, body);
+    actionButton("Cancel", () => $("workspaceDialog").close(), body);
+  } finally { button.disabled = false; }
 }
 
 function showDialog(title, lines) {
@@ -3977,7 +4045,12 @@ $("artistArtEntry").addEventListener("click", () => {
     if (key) selectFallbackTrack(key, true);
   } else enterArtistArt();
 });
-$("refreshArtistInfo").addEventListener("click", () => state.artist && runAction(async () => { await loadArtistMetadata(state.artist.id, true); setStatus("Artist information refreshed · " + state.artist.name); }));
+$("unknownArtist").addEventListener("click", () => runAction(stageUnknownArtistProfile));
+$("refreshArtistInfo").addEventListener("click", () => state.artist && runAction(async () => {
+  const id = state.artist.id;
+  const refreshed = await loadArtistMetadata(id, true);
+  if (state.artist?.id === id && refreshed) setStatus("Artist information refreshed · " + state.artist.name);
+}));
 $("musicbrainzArtistButton").addEventListener("click", () => {
   if (state.artist?.mbid) window.open("https://musicbrainz.org/artist/" + encodeURIComponent(state.artist.mbid), "_blank", "noopener");
 });

@@ -11,6 +11,49 @@ const mediaPolicy = JSON.parse(readFileSync(new URL("../../../../schema/media-st
 const compPolicy = JSON.parse(readFileSync(new URL("../../../../schema/comp-report-policy.json", import.meta.url), "utf8"));
 const mediaClassificationContract = JSON.parse(readFileSync(new URL("../../../../schema/media-classification-settings.json", import.meta.url), "utf8"));
 
+test("UNKNOWN reviews, replaces and cancels with the same warning and staged artwork", async () => {
+  const state = {artist: {id: "guest"}, selectionRequest: 1, artistMetadataRequest: 1, candidates: [], workspace: "enhance"};
+  const controls = {unknownArtist: {}, workspaceDialog: {close() { this.open = false; }}};
+  const artwork = [{kind: "artist", image: "portrait"}, {kind: "banner", image: "banner"}];
+  const actions = new Map(), notices = [];
+  let replacements = 0;
+  const context = load(between(appSource, "async function stageUnknownArtistProfile", "function showDialog"), {
+    state,
+    $: id => controls[id],
+    async post(route, payload) {
+      assert.equal(route, "/api/artist/unknown-profile");
+      assert.equal(payload.artist_id, "guest");
+      if (!payload.replace) return {review_required: true, artwork};
+      replacements++;
+      return {metadata: {biography: "Generated from the indexed credit."}};
+    },
+    node: (_tag, _style, text) => text,
+    dialog() {
+      controls.workspaceDialog.open = true;
+      return {append: message => notices.push(message)};
+    },
+    actionButton: (name, action) => actions.set(name, action),
+    resetFocusAdjustments() {}, resetCandidateFilters() {}, renderCandidates() {}, renderPanes() {}, renderReview() {},
+    setStatus() {}, renderAll() {}, renderArtistBiography() {},
+  });
+  await context.stageUnknownArtistProfile();
+  actions.get("REVIEW BIOGRAPHY")();
+  assert.equal(state.workspace, "find");
+  assert.equal(state.biographyExpanded, true);
+  assert.equal(state.selectedPortrait.image, "portrait");
+  assert.equal(state.selectedBanner.image, "banner");
+  assert.equal(replacements, 0);
+  await context.stageUnknownArtistProfile();
+  actions.get("Cancel")();
+  assert.equal(replacements, 0);
+  await context.stageUnknownArtistProfile();
+  await actions.get("REPLACE BIOGRAPHY")();
+  assert.equal(replacements, 1);
+  assert.equal(state.artistMetadata.biography, "Generated from the indexed credit.");
+  assert.equal(controls.workspaceDialog.open, false);
+  assert.deepEqual(notices, Array(3).fill("This Artist already has a biography. You can review and retain the existing biography or replace it with a generated Unknown Artist biography."));
+});
+
 test("safe settings and shared contract exports include the media-state policy", () => {
   const backupSettings = between(
     operationsSource,

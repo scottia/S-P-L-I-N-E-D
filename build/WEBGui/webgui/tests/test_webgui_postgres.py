@@ -1687,6 +1687,62 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
 
+    def test_unknown_artist_biographies_and_original_art_survive_reload(self):
+        audio = FLAC(self.files[0])
+        audio["artist"] = "Test Artist feat. Guest Credit"
+        audio["date"] = "1991"
+        audio.save()
+        self.services.refresh_index()
+        owner_id = self.row["artist_key"]
+        catalog = self.services.catalog
+        catalog._save_artist_profile(owner_id, {"biography": "Original owner biography."})
+        assets = Path(__file__).parents[1] / "static" / "assets"
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with patch("webgui.catalog.discover_artist_profile", return_value=None), TestClient(app) as client:
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            route = "/api/artist/unknown-profile"
+            staged = client.post(route, json={"artist_id": owner_id})
+            self.assertEqual(staged.status_code, 200, staged.text)
+            self.assertTrue(staged.json()["review_required"])
+            self.assertEqual(catalog._stored_artist_profile(owner_id)["biography"], "Original owner biography.")
+            self.assertIsNone(catalog._unknown_artist_biography(owner_id))
+            components = staged.json()["artwork"]
+            for component in components:
+                self.assertEqual(client.get(component["image"]).content, (assets / component["name"]).read_bytes())
+            written = client.post("/api/artwork/artist", json={"artist_id": owner_id, "components": components})
+            self.assertEqual(written.status_code, 200, written.text)
+            banner = self.artist_portrait.with_name("banner.png")
+            self.assertEqual(self.artist_portrait.read_bytes(), (assets / "Unknown Artist Portrait.png").read_bytes())
+            self.assertEqual(banner.read_bytes(), (assets / "Unknown Artist Banner.png").read_bytes())
+
+            changed = client.post(route, json={"artist_id": owner_id, "replace": True})
+            self.assertEqual(changed.status_code, 200, changed.text)
+            self.assertIn("Test Artist's Artist Albums include Test Album", changed.json()["metadata"]["biography"])
+            self.assertTrue(client.post(route, json={"artist_id": owner_id}).json()["review_required"])
+            self.assertIn("Artist Albums", catalog.artist_metadata(owner_id)["biography"])
+            self.assertEqual(catalog.artist_metadata(owner_id, refresh=True)["biography"], "Original owner biography.")
+            self.assertEqual(self.artist_portrait.read_bytes(), (assets / "Unknown Artist Portrait.png").read_bytes())
+            self.assertEqual(banner.read_bytes(), (assets / "Unknown Artist Banner.png").read_bytes())
+
+            guests = [artist for artist in catalog.artists("Guest Credit") if artist["name"] == "Guest Credit"]
+            self.assertEqual(len(guests), 1)
+            guest_id = guests[0]["id"]
+            guest = client.post(route, json={"artist_id": guest_id})
+            self.assertEqual(guest.status_code, 200, guest.text)
+            self.assertFalse(guest.json()["review_required"])
+            biography = guest.json()["metadata"]
+            self.assertIn("Guest Credit is a credited Artist with appearances on releases associated with Test Artist, including Test Album (1991)", biography["biography"])
+            self.assertEqual(biography["biography_related_id"], owner_id)
+            self.assertEqual(client.get("/api/artist", params={"id": biography["biography_related_id"]}).json()["name"], "Test Artist")
+            self.assertEqual(catalog.artist_metadata(guest_id, refresh=True)["biography"], biography["biography"])
+            with closing(self.db.connect()) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM artists WHERE artist_key=?", (guest_id,)).fetchone())
+
+        restarted = create_app(self.config, self.url, token="", start_worker=False)
+        with patch("webgui.catalog.discover_artist_profile", return_value=None), TestClient(restarted) as client:
+            self.assertEqual(client.get("/api/artist/metadata", params={"id": guest_id}).json()["biography"], biography["biography"])
+
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"
         other_album = self.root / "music" / "Other Artist" / "Other Release"
@@ -2668,7 +2724,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 28)
+            self.assertEqual(status.json()["database_migration"]["current"], 29)
             self.assertTrue(status.json()["database_migration"]["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(

@@ -1260,6 +1260,27 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             headers={"Cache-Control": "private, max-age=300"},
         )
 
+    @app.post("/api/artist/unknown-profile")
+    def unknown_artist_profile(payload: dict):
+        catalog = context.require().catalog
+        replace = payload.get("replace") is True
+        artwork = []
+        if not replace:
+            assets = Path(__file__).with_name("static") / "assets"
+            for kind, name, width, height in (
+                ("artist", "Unknown Artist Portrait.png", 1800, 1800),
+                ("banner", "Unknown Artist Banner.png", 1920, 1080),
+            ):
+                content = (assets / name).read_bytes()
+                artwork.append({
+                    "kind": kind, "name": name, "source": "Local", "acceptable": True,
+                    "width": width, "height": height, "bytes": len(content), "image": catalog.image(content),
+                })
+        result = catalog.unknown_artist_profile(str(payload.get("artist_id", "")), replace=replace)
+        if not replace:
+            result["artwork"] = artwork
+        return result
+
     @app.get("/api/artist/similar-thumbnail")
     def similar_artist_thumbnail(provider_id: str, name: str, cover_art: str):
         return FileResponse(
