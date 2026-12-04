@@ -9541,6 +9541,10 @@ mod tests {
             .library
             .apply_album_category_override("owned", "artist")
             .unwrap();
+        state
+            .library
+            .apply_album_category_override("comp", "fallback")
+            .unwrap();
 
         assert_eq!(
             state.library.select_artist_exclusive("Alpha", false),
