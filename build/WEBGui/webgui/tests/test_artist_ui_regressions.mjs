@@ -3172,6 +3172,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
     embedQueue: {children: [], replaceChildren() { this.children = []; }, append(...children) { this.children.push(...children); }},
     embedTab: {classList: {toggle() {}}},
     removeAllStaged: {disabled: false}, startStaged: {disabled: false},
+    resumeArtistReview: {hidden: true},
     pauseAfterAlbum: {disabled: false, textContent: ""},
     pauseAllAlbums: {disabled: false, textContent: ""},
     embedQueueStatus: {textContent: ""}, embedQueueFooter: {textContent: ""},
@@ -3207,7 +3208,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   assert.ok(copy.children.some(child => child.text.includes("Preferred embedded size")));
   assert.equal(state.embedQueue.length, 1);
   assert.equal(state.embedQueue[0].jobState, "staged");
-  assert.equal(elements.embedQueueStatus.textContent, "1 active · 1 staged · 0 paused · 0 failed.");
+  assert.equal(elements.embedQueueStatus.textContent, "0 running · 0 queued · 1 staged · 0 paused · 0 failed.");
   assert.equal(elements.embedQueueFooter.textContent, elements.embedQueueStatus.textContent);
   assert.equal(elements.startStaged.disabled, false);
   assert.equal(elements.pauseAfterAlbum.textContent, "Pause After Album");
@@ -3217,6 +3218,22 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   assert.match(operationsSource, /state\.queueControls\.pause_all_albums \? "resume-all" : "pause-all"/);
   assert.ok(operationsSource.includes('job.state === "failed" ? "Retry" : "Resume"'));
   assert.match(appSource, /queueAction\("clear", null, null, null, "embed-album"\)/);
+
+  state.jobs[0].state = "queued";
+  state.jobs[2].state = "waiting";
+  state.jobs[2].progress.prompt = {nonce: "artist-prompt"};
+  assert.equal(context.renderQueue(), "Album embedding queued · waiting for the Artist Album review");
+  assert.equal(elements.resumeArtistReview.hidden, false);
+  assert.match(elements.embedQueueStatus.textContent, /0 running · 1 queued · 0 staged/);
+  assert.doesNotMatch(elements.embedQueueStatus.textContent, /Embedding 0\/21/);
+
+  state.jobs[2].state = "done";
+  assert.equal(context.renderQueue(), "Album embedding queued · waiting for the worker");
+  assert.equal(elements.resumeArtistReview.hidden, true);
+  state.jobs[0].state = "running";
+  state.jobs[0].progress.completed = 2;
+  assert.equal(context.renderQueue(), "");
+  assert.match(elements.embedQueueStatus.textContent, /Embedding 2\/21 tracks/);
 });
 
 test("EMBED All Albums stages only identified Artist Albums with saved covers", async () => {
@@ -3458,6 +3475,42 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
 
   assert.equal(state.queuedDecision, null);
   assert.equal(workspaceRenders, 1);
+});
+
+test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
+  for (const scenario of ["matching", "superseded", "different Album"]) {
+    const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
+    const prompt = {nonce: "original", context: {album_id: scenario === "different Album" ? "other" : album.id}};
+    const job = {kind: "scan", id: "artist-review", state: "waiting", progress: {prompt}};
+    const state = {
+      album, jobs: [job], selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
+      queuedDecision: {jobKind: "scan", jobId: job.id, nonce: prompt.nonce, context: prompt.context},
+      compare: new Set(),
+    };
+    const submitted = [];
+    const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+      state,
+      post: async path => {
+        if (path === "/api/musicbrainz") return [{id: "release", title: "Selected release"}];
+        assert.equal(path, "/api/jobs");
+        if (scenario === "superseded") job.progress = {prompt: {...prompt, nonce: "new-prompt"}};
+        return {id: "embed", already_queued: true};
+      },
+      coverPayload: () => ({album_id: album.id, image: "/enhanced-cover"}),
+      activeArtworkDecision: () => state.queuedDecision,
+      submitQueuedDecision: async value => submitted.push([value, state.reviewJobId, state.queuedDecision.nonce]),
+      pollJobs: async () => {},
+      $: () => ({open: false}), renderHero() {}, renderReview() {}, renderSources() {}, renderCandidates() {}, renderPanes() {},
+      renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, auditEvent() {},
+    });
+    await work.chooseMusicBrainz();
+    assert.equal(state.queuedDecision.jobKind, "direct-musicbrainz");
+    // Applying the release leaves the direct picker before the user upscales the cover.
+    state.queuedDecision = null;
+    state.workspace = "enhance";
+    await work.stageAlbum();
+    assert.deepEqual(submitted, scenario === "matching" ? [["__batch_return__", job.id, "original"]] : []);
+  }
 });
 
 test("fully embedded Album artwork remains editable and queued candidates take precedence", () => {

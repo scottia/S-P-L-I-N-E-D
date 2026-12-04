@@ -826,12 +826,22 @@ async function stageAlbum() {
   const albumId = state.album.id, albumName = state.album.name;
   let refreshRequest = state.selectionRequest;
   const decision = activeArtworkDecision();
-  const scanReview = decision?.jobKind === "scan";
-  if (scanReview && decision.context?.album_id !== albumId)
+  // A direct MusicBrainz lookup can replace the visible decision while the
+  // Artist scan still owns a durable prompt for this Album.
+  const waitingScan = (state.jobs || []).find(job => job.kind === "scan" && job.state === "waiting"
+    && job.progress?.prompt?.nonce && job.progress.prompt.context?.album_id === albumId);
+  const visibleScan = decision?.jobKind === "scan";
+  const scanReview = visibleScan ? decision : waitingScan ? {
+    jobKind: "scan", jobId: waitingScan.id, nonce: waitingScan.progress.prompt.nonce,
+    context: waitingScan.progress.prompt.context,
+  } : null;
+  if (scanReview && scanReview.context?.album_id !== albumId)
     throw new Error("Open the current Artist Album review before staging its artwork");
   const selectionIsCurrent = () => state.selectionRequest === refreshRequest && state.album?.id === albumId;
-  const scanPromptIsCurrent = () => state.queuedDecision?.jobId === decision.jobId
-    && state.queuedDecision?.nonce === decision.nonce;
+  const scanPromptIsCurrent = () => visibleScan
+    ? state.queuedDecision?.jobId === scanReview.jobId && state.queuedDecision?.nonce === scanReview.nonce
+    : (state.jobs || []).some(job => job.id === scanReview.jobId && job.state === "waiting"
+      && job.progress?.prompt?.nonce === scanReview.nonce);
   setStatus("Staging cover and Album embedding…", "busy");
   const result = await post("/api/jobs", {kind: "embed-album", payload: coverPayload()});
   if (!selectionIsCurrent() || (scanReview && !scanPromptIsCurrent())) {
@@ -880,7 +890,8 @@ async function stageAlbum() {
   }
   if (scanReview && selectionIsCurrent() && scanPromptIsCurrent()) {
     // Staging already wrote the cover. Return to the scan without a second write.
-    state.reviewJobId = decision.jobId;
+    state.queuedDecision = scanReview;
+    state.reviewJobId = scanReview.jobId;
     await submitQueuedDecision("__batch_return__", {stagedAlbum: albumName});
     return;
   }
@@ -1203,10 +1214,11 @@ function renderQueue() {
   // This workspace is the album EMBED Batch queue. COMP candidate work stays
   // in its Artist report and Selected Artwork flow.
   const jobs = (state.jobs || []).filter(job => job.kind === "embed-album");
+  const queuePaused = state.queueControls.pause_after_album || state.queueControls.pause_all_albums;
   if (!jobs.length) host.append(node("p", "empty-copy", "No albums queued yet."));
   for (const job of jobs) {
     const title = [job.payload?.artist, job.payload?.name].filter(Boolean).join(" — ") || "Album embedding";
-    const gated = ["queued", "staged"].includes(job.state) && (state.queueControls.pause_after_album || state.queueControls.pause_all_albums);
+    const gated = job.state === "queued" && queuePaused;
     const stateLabel = gated ? "paused" : job.state === "staged" ? "staged" : job.state === "done" ? "completed" : job.state;
     const total = Number(job.progress?.total || job.result?.tracks || job.payload?.tracks || 0);
     const completed = job.state === "done" ? total : Number(job.progress?.completed || 0);
@@ -1232,26 +1244,39 @@ function renderQueue() {
   state.embedQueue = pending.map(job => ({...job.payload, id: job.payload.album_id, jobState: job.state}));
   $("embedTab").classList.toggle("has-queued-albums", !!pending.length);
   const processing = jobs.some(job => ["running", "waiting"].includes(job.state));
-  const active = jobs.find(job => job.state === "running")
-    || jobs.find(job => ["queued", "waiting"].includes(job.state));
+  const active = jobs.find(job => job.state === "running");
   const activeTotal = Number(active?.progress?.total || active?.payload?.tracks || 0);
   const activeCompleted = Number(active?.progress?.completed || 0);
   const activeProgress = active
     ? `Embedding ${activeCompleted}/${activeTotal || "?"} tracks${active.progress?.message ? ` · ${active.progress.message}` : ""}`
     : "";
   const staged = jobs.filter(job => job.state === "staged").length;
-  const paused = jobs.filter(job => job.state === "paused").length;
+  const queued = jobs.filter(job => job.state === "queued").length;
+  const paused = jobs.filter(job => job.state === "paused").length + (queuePaused ? queued : 0);
   const failed = jobs.filter(job => job.state === "failed").length;
+  const waitingScan = queued && !active && !queuePaused
+    && (state.jobs || []).find(job => job.kind === "scan" && job.state === "waiting" && job.progress?.prompt?.nonce);
+  $("resumeArtistReview").hidden = !waitingScan;
+  let waitingStatus = "";
+  if (!active && queued) {
+    waitingStatus = queuePaused ? "Album embedding queue paused"
+      : waitingScan ? "Album embedding queued · waiting for the Artist Album review"
+      : "Album embedding queued · waiting for the worker";
+  }
   $("startStaged").disabled = !staged;
   $("pauseAfterAlbum").textContent = state.queueControls.pause_after_album ? "Resume Queue" : "Pause After Album";
   $("pauseAfterAlbum").disabled = !jobs.some(job => ["queued", "running", "waiting"].includes(job.state)) && !state.queueControls.pause_after_album;
   $("pauseAllAlbums").textContent = state.queueControls.pause_all_albums ? "Resume All Albums" : "Pause ALL Albums";
   $("pauseAllAlbums").disabled = !jobs.some(job => ["queued", "running", "waiting", "paused"].includes(job.state)) && !state.queueControls.pause_all_albums;
   $("removeAllStaged").disabled = !jobs.length || processing;
-  const queueCounts = jobs.length ? `${pending.length} active · ${staged} staged · ${paused} paused · ${failed} failed.` : "No albums staged for embedding.";
-  const summary = activeProgress ? `${activeProgress} · ${queueCounts}` : queueCounts;
+  const queueCounts = jobs.length
+    ? `${active ? 1 : 0} running · ${queuePaused ? 0 : queued} queued · ${staged} staged · ${paused} paused · ${failed} failed.`
+    : "No albums staged for embedding.";
+  const activity = activeProgress || waitingStatus;
+  const summary = activity ? `${activity} · ${queueCounts}` : queueCounts;
   $("embedQueueStatus").textContent = summary;
   $("embedQueueFooter").textContent = summary;
+  return waitingStatus;
 };
 async function refreshCompletedAlbum(albumId) {
   if (!albumId) return;
@@ -1681,20 +1706,22 @@ async function performJobsPoll() {
       api("/api/jobs"),
       api("/api/jobs/control-state"),
     ]);
-    state.jobs = jobs; state.queueControls = queueControls; renderQueue();
+    state.jobs = jobs; state.queueControls = queueControls;
+    const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
     if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
         && ["queued", "running", "waiting"].includes(job.state))) {
       clearQueuedDecision();
     }
-    const activeEmbed = jobs.find(job => job.kind === "embed-album"
-      && ["running", "queued", "waiting"].includes(job.state));
+    const activeEmbed = jobs.find(job => job.kind === "embed-album" && job.state === "running");
     if (activeEmbed) {
       const completed = Number(activeEmbed.progress?.completed || 0);
       const total = Number(activeEmbed.progress?.total || activeEmbed.payload?.tracks || 0);
       const album = activeEmbed.payload?.name || "Album";
       const track = activeEmbed.progress?.message || "preparing track artwork";
       setStatus(`Embedding ${album} · ${completed}/${total || "?"} tracks · ${track}`, "busy");
+    } else if (state.workspace === "embed" && waitingEmbedStatus) {
+      setStatus(waitingEmbedStatus, queueControls.pause_after_album || queueControls.pause_all_albums ? "ready" : "busy");
     }
     // Shared coordination/health is deliberately asynchronous. A slow remote
     // state read must not hold the next 1.5-second local job-progress poll.
@@ -1713,9 +1740,18 @@ async function performJobsPoll() {
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
     for (const albumId of completedAlbums) await refreshCompletedAlbum(albumId);
-    if (completedEmbedJobs.length && !activeEmbed) {
+    if (completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
+    } else if (state.workspace === "embed" && !activeEmbed && !waitingEmbedStatus) {
+      const interrupted = jobs.find(job => job.kind === "embed-album"
+        && ["failed", "cancelled", "paused"].includes(job.state)
+        && ["queued", "running"].includes(priorJobs.get(job.id)?.state));
+      if (interrupted) {
+        const album = interrupted.payload?.name || "Album";
+        const message = interrupted.error || `Album embedding ${interrupted.state} · ${album}`;
+        setStatus(message, interrupted.state === "failed" ? "error" : "ready");
+      }
     }
     if (stagedChanged && !completedAlbums.length) { renderHero(); renderReview(); }
     if (state.reviewJobId) {
@@ -2954,11 +2990,13 @@ async function chooseMusicBrainz() {
   if (!state.album) return;
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
+  const request = ++state.searchRequest;
   const previousCandidates = state.candidates;
   const previousSourceDiagnostics = state.sourceDiagnostics;
   const matches = await post("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
   });
+  if (request !== state.searchRequest || state.album?.id !== album.id) return;
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results",
     context: {
@@ -3020,6 +3058,11 @@ async function upscaleArtist() {
   renderPanes(); renderReview(); setStatus("Upscaled artwork ready to write");
 }
 $("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
+$("resumeArtistReview").addEventListener("click", () => runAction(async () => {
+  await pollJobs();
+  const job = state.jobs.find(item => item.kind === "scan" && item.state === "waiting" && item.progress?.prompt?.nonce);
+  if (job) await reviewJob(job.id);
+}));
 $("pauseAfterAlbum").addEventListener("click", () => runAction(() => queueAction(
   state.queueControls.pause_after_album ? "resume-queue" : "pause-after", null, null, null, "embed-album")));
 $("pauseAllAlbums").addEventListener("click", () => runAction(() => queueAction(
