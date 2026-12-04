@@ -275,6 +275,8 @@ test("Artist search renders an existing list and accepts a server-resolved alias
       value, children: [], dataset: {}, classList: {toggle() {}},
       append(...children) { this.children.push(...children); },
       addEventListener() {},
+      querySelectorAll() { return this.children.filter(child => child.dataset.artistId); },
+      querySelector() { return null; },
       get childElementCount() { return this.children.length; },
     };
   }
@@ -3562,6 +3564,72 @@ test("idle COMP coordination updates only the affected Artist row and open track
   assert.equal(renders, 6);
   assert.equal(artistUpdates, 2);
   assert.equal(probes, 0);
+});
+
+test("discarded sidebar image loads cannot stall the next visible thumbnails", () => {
+  const functions = between(appSource, "function imageSource", "function criticalImage");
+  const observers = [];
+  const context = load(functions, {
+    state: {}, $: () => ({}),
+    IntersectionObserver: class {
+      constructor(callback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+    node(tagName) {
+      const handlers = new Map();
+      return {
+        tagName, dataset: {}, isConnected: true, src: null,
+        getAttribute: function (key) { return this[key]; },
+        addEventListener: (name, handler) => handlers.set(name, handler),
+        dispatch: name => handlers.get(name)?.(),
+      };
+    },
+  });
+  const makeThumbnails = () => [1, 2, 3, 4].map(id =>
+    context.libraryThumbnail("/api/artist/thumbnail?id=" + id, "library-thumb", String(id)));
+  const show = (observer, images) => observer.callback(images.map(target => ({target, isIntersecting: true})));
+  const previous = makeThumbnails();
+  show(observers[0], previous);
+  assert.equal(previous.filter(img => img.src).length, 3);
+  context.resetLibraryThumbnailLoading();
+  previous.forEach(img => { img.isConnected = false; });
+
+  const current = makeThumbnails();
+  show(observers[1], current);
+  assert.equal(current.filter(img => img.src).length, 3);
+  previous[0].dispatch("error");
+  assert.equal(current[3].src, null, "a late error cannot release another view's slot");
+  assert.equal(context.libraryThumbnail("/api/artist/thumbnail?id=1", "library-thumb", "1").tagName, "img");
+  current[0].dispatch("load");
+  assert.equal(current[3].src, "/api/artist/thumbnail?id=4");
+});
+
+test("album artwork reuse requires the current source and a usable image", () => {
+  const context = load(
+    between(appSource, "function imageSource", "const LIBRARY_THUMBNAIL_CONCURRENCY")
+    + between(appSource, "function albumArtworkNode", "function albumInCurrentArtistContext"), {
+      state: {},
+      node: () => ({addEventListener() {}}),
+    },
+  );
+  const album = {fallback: true, comp_thumbnail: "/api/image/comp-cover", cover: "/api/image/folder-cover"};
+  const previous = {
+    complete: false, naturalWidth: 0,
+    getAttribute: () => "/api/image/comp-cover?still=1",
+  };
+  const artwork = () => context.albumArtworkNode(album, "", "COMP cover", "album-placeholder", true, previous);
+  assert.equal(artwork(), previous, "status changes retain a pending request for the same image");
+  previous.complete = true;
+  assert.notEqual(artwork(), previous, "a broken image can be tried again");
+  previous.naturalWidth = 700;
+  assert.equal(artwork(), previous);
+  album.comp_thumbnail = "/api/image/new-comp-cover";
+  assert.equal(artwork().src, "/api/image/new-comp-cover?still=1");
 });
 
 test("status-only Artist refresh retains the row and thumbnail while its filter still matches", () => {

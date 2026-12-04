@@ -6318,6 +6318,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#mediaFilter")).to_be_visible()
                     page.locator("#artistSearch").fill("Test Artist")
                     page.locator("#artistList button", has_text="Test Artist").click()
+                    portrait = "#artistList [data-artist-id] img.library-thumb"
+                    cover = "#albumGrid .album-card-picture img"
+                    page.wait_for_function(
+                        "selectors => selectors.every(selector => document.querySelector(selector)?.naturalWidth > 0)",
+                        arg=[portrait, cover],
+                    )
+                    self.assertTrue(page.evaluate(
+                        """async selectors => {
+                            const images = selectors.map(selector => document.querySelector(selector));
+                            for (let redraw = 0; redraw < 3; redraw++) {
+                                renderLibrary();
+                                renderHero();
+                                await new Promise(requestAnimationFrame);
+                                if (!images.every((image, index) =>
+                                    image === document.querySelector(selectors[index]) && image.naturalWidth > 0))
+                                    return false;
+                            }
+                            return true;
+                        }""",
+                        [portrait, cover],
+                    ))
                     page.locator("button.album-card", has_text="Test Album").click()
                     expect(page.locator("#embedBatchButton")).to_be_enabled()
                     with page.expect_response(
@@ -6383,6 +6404,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#artistName")).to_have_text(
                         "10,000 Maniacs", timeout=15000
                     )
+                    compiled_cover = '#albumGrid [data-comp-album="true"] .album-card-picture img'
+                    page.wait_for_function(
+                        "selector => document.querySelector(selector)?.naturalWidth > 0",
+                        arg=compiled_cover,
+                    )
+                    self.assertTrue(page.evaluate(
+                        """async selector => {
+                            const image = document.querySelector(selector);
+                            renderHero();
+                            await new Promise(requestAnimationFrame);
+                            return image === document.querySelector(selector) && image.naturalWidth > 0;
+                        }""",
+                        compiled_cover,
+                    ))
                     # Artist information is a tiny, theme-driven pop-out over
                     # the five-line biography. It must preserve the circular
                     # portrait and never move the Album area or page layout.
