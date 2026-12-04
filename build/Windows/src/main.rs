@@ -123,7 +123,7 @@ slint::include_modules!();
 
 static FULL_THUMBNAIL_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FOCUSED_THUMBNAIL_REFRESH_REVISION: AtomicU64 = AtomicU64::new(0);
-static ARTIST_BIOGRAPHY_ACTION_REVISION: AtomicU64 = AtomicU64::new(0);
+static ARTIST_BIOGRAPHY_ACTIONS: ArtistBiographyActions = ArtistBiographyActions::new();
 static PREVIEW_RENDER_REVISION: AtomicU64 = AtomicU64::new(0);
 static NEW_MEDIA_CHECK_REVISION: AtomicU64 = AtomicU64::new(0);
 static ARTIST_ALBUM_EVIDENCE_CHANGES: LazyLock<Mutex<HashSet<String>>> =
@@ -134,6 +134,46 @@ static VISIBLE_THUMBNAIL_WORK_ACTIVE: AtomicBool = AtomicBool::new(false);
 static PENDING_VISIBLE_THUMBNAILS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 const NAVIDROME_ARTIST_DOWNLOAD_LIMIT: usize = 4;
 const NAVIDROME_ALBUM_DOWNLOAD_LIMIT: usize = 6;
+
+struct ArtistBiographyActions {
+    revision: AtomicU64,
+    storage: Mutex<()>,
+}
+
+impl ArtistBiographyActions {
+    const fn new() -> Self {
+        Self {
+            revision: AtomicU64::new(0),
+            storage: Mutex::new(()),
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(Ordering::SeqCst)
+    }
+
+    fn supersede(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn restore_if_current<T>(
+        &self,
+        revision: u64,
+        focused: impl FnOnce() -> bool,
+        restore: impl FnOnce() -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        // Serialize storage operations on background workers. If a restore
+        // has already begun committing, the newer save reads and writes after it.
+        let _storage = self
+            .storage
+            .lock()
+            .map_err(|_| "Artist biography storage is unavailable.".to_string())?;
+        if self.revision() != revision || !focused() {
+            return Ok(None);
+        }
+        restore()
+    }
+}
 
 #[derive(Clone)]
 struct ValidatedSetupPostgres {
@@ -2128,7 +2168,7 @@ fn hydrate_navidrome_thumbnails(
         return;
     };
     let state = Arc::clone(state);
-    let biography_revision = ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst);
+    let biography_revision = ARTIST_BIOGRAPHY_ACTIONS.revision();
     std::thread::spawn(move || {
         let refresh_started = Instant::now();
         let mut unknown_profile = requested_artist.as_deref().and_then(|artist| {
@@ -2153,7 +2193,7 @@ fn hydrate_navidrome_thumbnails(
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
-                    || ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst) != biography_revision
+                    || ARTIST_BIOGRAPHY_ACTIONS.revision() != biography_revision
                 {
                     return;
                 }
@@ -2415,8 +2455,7 @@ fn hydrate_navidrome_thumbnails(
                     let _ = slint::invoke_from_event_loop(move || {
                         if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst)
                             != request_revision
-                            || ARTIST_BIOGRAPHY_ACTION_REVISION.load(Ordering::SeqCst)
-                                != biography_revision
+                            || ARTIST_BIOGRAPHY_ACTIONS.revision() != biography_revision
                         {
                             return;
                         }
@@ -2996,19 +3035,34 @@ fn hydrate_navidrome_thumbnails(
                         .ok()
                         .and_then(|(_, _, _, metadata)| metadata.as_ref())
                         .map_or("", |metadata| metadata.biography.as_str());
-                    let restored = match (biography_store.as_ref(), shared_biography_key.as_deref())
-                    {
-                        (Some(store), Some(key)) => store.restore(key, profile, provider_biography),
-                        _ => restore_unknown_artist_biography(
-                            config,
-                            artist,
-                            profile,
-                            provider_biography,
-                        ),
-                    };
+                    let key = artist_projection_identity(artist);
+                    let restored = ARTIST_BIOGRAPHY_ACTIONS.restore_if_current(
+                        biography_revision,
+                        || {
+                            FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst)
+                                == request_revision
+                                && state.lock().is_ok_and(|app| {
+                                    app.library.artist_inventory_revision == inventory_revision
+                                        && overview_artist_name(&app).is_some_and(|current| {
+                                            artist_projection_identity(current) == key
+                                        })
+                                })
+                        },
+                        || match (biography_store.as_ref(), shared_biography_key.as_deref()) {
+                            (Some(store), Some(key)) => {
+                                store.restore(key, profile, provider_biography)
+                            }
+                            _ => restore_unknown_artist_biography(
+                                config,
+                                artist,
+                                profile,
+                                provider_biography,
+                            ),
+                        },
+                    );
                     match restored {
                         Ok(restored) => {
-                            restored.map(|profile| (artist_projection_identity(artist), profile))
+                            restored.map(|profile| (key, profile))
                         }
                         Err(error) => {
                             if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
@@ -3023,24 +3077,10 @@ fn hydrate_navidrome_thumbnails(
         } else {
             None
         };
-        if let (Some((_, profile)), Ok((_, _, _, Some(metadata)))) = (&restored, &mut result) {
-            metadata.biography = profile.original.clone();
-        }
         if full_refresh {
             FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
         }
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some((key, profile)) = restored
-                && let Ok(mut app) = state.lock()
-            {
-                app.unknown_artist_biographies
-                    .insert(key.clone(), profile.clone());
-                if overview_artist_name(&app)
-                    .is_some_and(|artist| artist_projection_identity(artist) == key)
-                {
-                    app.artist_overview_biography = profile.original;
-                }
-            }
             if !full_refresh
                 && FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
             {
@@ -3052,6 +3092,21 @@ fn hydrate_navidrome_thumbnails(
                 return;
             }
             if !full_refresh && let Ok(mut app) = state.lock() {
+                if ARTIST_BIOGRAPHY_ACTIONS.revision() == biography_revision {
+                    if let Some((key, profile)) = restored
+                        && overview_artist_name(&app)
+                            .is_some_and(|artist| artist_projection_identity(artist) == key)
+                    {
+                        if let Ok((_, _, _, Some(metadata))) = &mut result {
+                            metadata.biography = profile.original.clone();
+                        }
+                        app.artist_overview_biography = profile.original.clone();
+                        app.unknown_artist_biographies.insert(key, profile);
+                    }
+                } else if let Ok((_, _, _, Some(metadata))) = &mut result {
+                    // Keep other metadata results without publishing an older biography.
+                    metadata.biography = app.artist_overview_biography.clone();
+                }
                 app.artist_overview_loading = false;
                 app.artist_overview_hydrating = false;
                 if app.operation_status == COMPILATION_GATHERING_STATUS {
@@ -8493,12 +8548,16 @@ fn unknown_artist_action(
     else {
         return;
     };
-    ARTIST_BIOGRAPHY_ACTION_REVISION.fetch_add(1, Ordering::SeqCst);
+    ARTIST_BIOGRAPHY_ACTIONS.supersede();
     refresh_weak(weak, state);
     let state = Arc::clone(state);
     let weak = weak.clone();
     std::thread::spawn(move || {
         let result = (|| {
+            let _storage = ARTIST_BIOGRAPHY_ACTIONS
+                .storage
+                .lock()
+                .map_err(|_| "Artist biography storage is unavailable.".to_string())?;
             let (store, shared) = SharedArtistBiographies::connect(&config)
                 .and_then(|store| {
                     let shared = store
@@ -8519,8 +8578,8 @@ fn unknown_artist_action(
             let shared_key = shared.as_ref().map(|(key, _)| key.clone());
             let existing = match shared {
                 Some((_, profile)) => Some(profile),
-                None if store.is_none() && displayed.is_some() => displayed,
-                None => load_unknown_artist_biography(&config, &artist)?,
+                None => load_unknown_artist_biography(&config, &artist)?
+                    .or_else(|| displayed.filter(|_| store.is_none())),
             };
             let generated_is_active = existing.as_ref().is_some_and(|saved| saved.active);
             let current = existing.clone();
@@ -8801,6 +8860,9 @@ fn activate_library_row(
             app.library.select_album_exclusive(key, include_bypassed)
         };
         if focuses_album && result != SelectionResult::NotFound {
+            if result == SelectionResult::Changed && !app.compilation_report_artist.is_empty() {
+                close_artist_compilation_report(&mut app);
+            }
             app.artist_artwork_mode = false;
             app.artist_artwork_draft_path.clear();
             if artist_overview_fallback {
@@ -30895,6 +30957,86 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
+    fn delayed_artist_info_refresh_cannot_restore_over_an_identical_unknown_save() {
+        use splined_core::media_database::{
+            UnknownArtistBiography, load_unknown_artist_biography, restore_unknown_artist_biography,
+            save_unknown_artist_biography,
+        };
+
+        let fixture = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.scan.cache_dir = fixture.path().to_string_lossy().into_owned();
+        let artist = "Disposable Artist";
+        let profile = UnknownArtistBiography {
+            generated: "Biographical information for Disposable Artist is limited.".into(),
+            original: "Original biography.".into(),
+            related_artist: String::new(),
+            active: true,
+        };
+        let actions = super::ArtistBiographyActions::new();
+        save_unknown_artist_biography(&config, artist, &profile).unwrap();
+
+        let (provider_started, started) = std::sync::mpsc::channel();
+        let (provider_finished, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let config_ref = &config;
+            let actions_ref = &actions;
+            let refresh = scope.spawn(move || {
+                let revision = actions_ref.revision();
+                let prior = load_unknown_artist_biography(config_ref, artist)
+                    .unwrap()
+                    .unwrap();
+                provider_started.send(()).unwrap();
+                finished.recv().unwrap();
+                actions_ref.restore_if_current(
+                    revision,
+                    || true,
+                    || {
+                        restore_unknown_artist_biography(
+                            config_ref,
+                            artist,
+                            &prior,
+                            "Provider biography",
+                        )
+                    },
+                )
+            });
+            started.recv().unwrap();
+            actions.supersede();
+            {
+                let _storage = actions.storage.lock().unwrap();
+                save_unknown_artist_biography(&config, artist, &profile).unwrap();
+            }
+            provider_finished.send(()).unwrap();
+            assert_eq!(refresh.join().unwrap().unwrap(), None);
+        });
+        assert_eq!(
+            load_unknown_artist_biography(&config, artist).unwrap(),
+            Some(profile.clone())
+        );
+        assert_eq!(
+            actions
+                .restore_if_current(
+                    actions.revision(),
+                    || false,
+                    || restore_unknown_artist_biography(&config, artist, &profile, ""),
+                )
+                .unwrap(),
+            None
+        );
+        let restored = actions
+            .restore_if_current(
+                actions.revision(),
+                || true,
+                || restore_unknown_artist_biography(&config, artist, &profile, ""),
+            )
+            .unwrap()
+            .unwrap();
+        assert!(!restored.active);
+        assert_eq!(restored.original, profile.original);
+    }
+
+    #[test]
     fn scroll_memory_restores_each_library_and_overview_independently() {
         let mut positions = HashMap::new();
         assert_eq!(
@@ -35879,9 +36021,13 @@ mod tests {
             let state = Arc::new(Mutex::new(app));
             if view == LibraryView::Artists {
                 super::activate_library_row(&state, "Artist", false);
+                let mut app = state.lock().unwrap();
+                app.compilation_report_artist = "Artist".into();
             }
             super::activate_library_row(&state, "selection-test-album", false);
             let app = state.lock().unwrap();
+            assert!(app.compilation_report_artist.is_empty());
+            assert!(app.can_launch());
             let request = super::selected_artwork_track_request(&app).unwrap();
             assert_eq!(request.source, SelectedArtworkTrackSource::Album(album_path.clone()));
             assert_eq!(current_embedded_thumbnail_infos(&app), SelectedArtworkTrackReadout::Loading);
