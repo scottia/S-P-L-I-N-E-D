@@ -41,8 +41,16 @@ function field(host, title, value = "", type = "text") {
 function dialog(title, kind = "") {
   $("dialogTitle").textContent = title; clear($("dialogBody"));
   $("workspaceDialog").classList.toggle("settings-dialog", kind === "settings");
+  $("settingsFullscreen").hidden = kind !== "settings";
+  if (kind !== "settings" || !$("workspaceDialog").open) setSettingsFullscreen(false);
   if (!$("workspaceDialog").open) $("workspaceDialog").showModal();
   return $("dialogBody");
+}
+function setSettingsFullscreen(expanded) {
+  $("workspaceDialog").classList.toggle("settings-fullscreen", expanded);
+  const button = $("settingsFullscreen");
+  button.setAttribute("aria-pressed", String(expanded));
+  button.textContent = expanded ? "Exit Full Screen" : "Full Screen";
 }
 async function sessionStatus() {
   const status = await api("/api/status"); state.csrf = status.csrf; state.server = status;
@@ -964,7 +972,7 @@ async function focusQueuedAlbum(decision) {
   if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
   state.editorMode = fallback ? "fallback" : "album"; state.workspace = "find";
-  state.fallbackTracks = tracks.map(retainVerifiedCompTrack); state.fallbackTrack = null; state.upscalePreview = null;
+  state.fallbackTracks = tracks.map(retainVerifiedCompTrack).sort(compareCompTrackFiles); state.fallbackTrack = null; state.upscalePreview = null;
   state.compReportSwap = null;
   state.compGroups = []; state.compReportVisible = false; state.compTrack = null;
   decision.previousCandidates = fallback ? [] : album.candidates || [];
@@ -1296,6 +1304,78 @@ async function refreshVisibleCompTrackStatuses(targets) {
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   renderLibrary(); renderHero(); renderCandidates(); renderReview();
 }
+// Retain scoped verification work when the album is not open. Reuse the
+// existing heartbeat and process at most one Fallback album per poll.
+const pendingFallbackNameRefresh = new Map();
+
+function queueFallbackNameRefresh(paths, previousEvents) {
+  for (const path of [...paths].reverse()) {
+    const event = state.compTrackOverrides.get(path) || previousEvents.get(path);
+    const albumKey = String(event?.album_key || "").toLowerCase();
+    if (!albumKey) continue;
+    if (!pendingFallbackNameRefresh.has(albumKey)) pendingFallbackNameRefresh.set(albumKey, new Set());
+    pendingFallbackNameRefresh.get(albumKey).add(path);
+  }
+}
+
+async function refreshNextFallbackName() {
+  if (state.libraryMode !== "fallback") return;
+  const albums = new Map((state.albumsIndex || []).map(album => [String(album.id).toLowerCase(), album]));
+  const entry = [...pendingFallbackNameRefresh].find(([key]) => albums.has(key));
+  if (!entry) return;
+  const [key, changedPaths] = entry;
+  const album = albums.get(key);
+  pendingFallbackNameRefresh.delete(key);
+  const request = state.listRequest;
+  const stillVisible = () => state.libraryMode === "fallback" && request === state.listRequest
+    && state.albumsIndex?.some(item => item.id === album.id && Number(item.tracks) === Number(album.tracks));
+  let retry = false;
+  try {
+    const openTracks = state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks;
+    if (openTracks?.length) {
+      state.fallbackAlbumNameEvidence.set(album.id, {tracks: openTracks, trackCount: Number(album.tracks)});
+      renderLibrary();
+      return;
+    }
+    const indexed = await api("/api/fallback/tracks?id=" + encodeURIComponent(album.id));
+    if (!stillVisible()) { retry = true; return; }
+    const tracks = indexed.map(retainVerifiedCompTrack);
+    // A confirmed pending track already rules out album-wide completion. For
+    // a cold partial album, only validate changed tracks. Once the ledger
+    // covers the entire album, verify every as-yet unverified recorded image.
+    const completeInventory = indexed.length > 0 && indexed.every(track => track.completed);
+    const targets = tracks.filter((track, index) =>
+      changedPaths.has(normalizedCoordinationPath(track.coordination_path))
+        || (completeInventory && indexed[index].completed && normalizedCompTrackStatus(track) === "checking"));
+    for (let offset = 0; offset < targets.length; offset += 3) {
+      const batch = targets.slice(offset, offset + 3);
+      const results = await Promise.allSettled(batch.map(track =>
+        api("/api/fallback/track-status?id=" + encodeURIComponent(album.id)
+          + "&key=" + encodeURIComponent(track.key))));
+      if (!stillVisible()) { retry = true; return; }
+      results.forEach((result, index) => {
+        if (result.status === "fulfilled") applyCompTrackStatus(batch[index], result.value);
+        else {
+          retry = true;
+          changedPaths.add(normalizedCoordinationPath(batch[index].coordination_path));
+        }
+      });
+    }
+    if (!stillVisible() || (state.editorMode === "fallback" && state.album?.id === album.id && state.fallbackTracks?.length))
+      return;
+    state.fallbackAlbumNameEvidence.set(album.id, {tracks, trackCount: Number(album.tracks)});
+    renderLibrary();
+  } catch (error) {
+    auditEvent("shared-comp-album-refresh", "coordination", {
+      severity: "warning", request_status: "failed", error: error.message,
+      details: {album_id: album.id},
+    });
+    retry = true;
+  } finally {
+    if (retry && !pendingFallbackNameRefresh.has(key)) pendingFallbackNameRefresh.set(key, changedPaths);
+  }
+}
+
 async function refreshOpenCompReportAfterCoordination(changedPaths = []) {
   const changed = new Set((changedPaths || []).map(normalizedCoordinationPath));
   // The coordination map already owns the grey override presentation. Paint
@@ -1356,7 +1436,7 @@ async function refreshQueuedAlbumAfterSave(job = null) {
   }
   if (state.editorMode === "fallback") {
     const selectedKey = state.fallbackTrack?.key || "";
-    state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
+    state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
       await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
     } else {
@@ -1387,7 +1467,7 @@ function completedEmbedStatusMessage(job) {
 function sharedStateInteractiveWorkActive() {
   return !!state.launchActive || !!state.writePending || !!state.libraryLoading
     || (state.jobs || []).some(job => ["scan", "comp", "embed-album", "index", "index-probe"].includes(job.kind)
-      && ["queued", "running", "waiting"].includes(job.state));
+      && job.state === "running");
 }
 async function pollJobs(requestFollowUp = true) {
   if (!state.server?.authenticated || state.server?.setup_required || !state.libraryReady) return;
@@ -1429,13 +1509,17 @@ async function pollSharedState() {
         renderIndexProgress();
       }
       const changedOverrides = applyAlbumCoordination(albumCoordination);
+      const priorTrackOverrides = state.compTrackOverrides;
       const changedTrackOverrides = applyCompTrackCoordination(compTrackCoordination);
+      if (changedTrackOverrides.length && typeof queueFallbackNameRefresh === "function")
+        queueFallbackNameRefresh(changedTrackOverrides, priorTrackOverrides);
       if (changedOverrides.length) {
         await refreshOpposingAlbumThumbnails(changedOverrides);
         renderLibrary(); renderHero(); renderReview();
       }
       if (changedTrackOverrides.length)
         await refreshOpenCompReportAfterCoordination(changedTrackOverrides);
+      if (typeof refreshNextFallbackName === "function") await refreshNextFallbackName();
       if (rejected.length) throw rejected[0].reason;
     } catch (error) {
       failed = true;
@@ -1889,7 +1973,7 @@ function moveClassificationRank(classification, group, key, target) {
   keys.splice(current, 1); keys.splice(Math.max(0, Math.min(keys.length, target)), 0, key);
   keys.forEach((item, index) => classification.ranks[item] = index + 1);
 }
-function renderGraphicalEnhancement(host, draft, rerender, mediaContract, selectedSwatch = "") {
+function renderGraphicalEnhancement(host, draft, rerender, mediaContract, selectedSwatch = "", view = {}) {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
   setSettingValue(draft, "webgui_ui.enhancement", graphical);
   const baseline = GRAPHICAL_ENHANCEMENT_DEFAULTS;
@@ -1920,20 +2004,33 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   wheelControls.append(selectedLine, hueLabel, brightnessLabel);
   wheelColumn.append(wheelSurface, wheelControls);
 
-  let selected = null, previewBannerKey = "compiled", previewFrameKey = "complete";
+  let selected = null;
+  let previewBannerKey = view.bannerKey || "compiled", previewFrameKey = view.frameKey || "frame_complete";
+  if (!classification.sharing_enabled) {
+    if (previewBannerKey === "override") previewBannerKey = "compiled";
+    if (previewFrameKey === "frame_override") previewFrameKey = "frame_complete";
+  }
   const previewCard = node("div", "album-card windows-card graphical-album-card");
   const previewBanner = node("span", "album-type-banner"), previewBody = node("span", "album-card-body"), previewPicture = node("span", "album-card-picture");
   previewPicture.append(image("/assets/splined-watermark.png", "", "SPLINED album card preview"));
   previewBody.append(previewPicture, node("strong", "", "Album Card"), node("span", "album-card-foot", "2026   ☆☆☆☆☆")); previewCard.append(previewBanner, previewBody);
-  previewColumn.append(node("h4", "", "Album card preview"), previewCard, node("small", "", "Live banner and frame preview"));
+  previewColumn.append(node("h4", "", "Sample Album Card"), previewCard);
 
   function paintSwatch(control, value) {
     control.style.setProperty("--swatch", value);
   }
   function updatePreview() {
-    const style = graphical.banner_styles[previewBannerKey], frame = graphical.frame_styles[previewFrameKey];
+    const style = graphical.banner_styles[previewBannerKey];
+    const neutral = document.documentElement.dataset.theme === "light" ? "#5F6670" : "#454B52";
+    const frame = classification.disabled?.album_frame ? [neutral]
+      : classification.colors?.[previewFrameKey] || [graphical.frame_styles[previewFrameKey]?.color || graphical.frame_styles.complete.color];
     previewBanner.textContent = style.name; previewBanner.style.setProperty("--banner-bg", style.background); previewBanner.style.setProperty("--banner-ink", style.letters); previewBanner.style.borderColor = style.frame;
-    previewCard.style.setProperty("--frame-color", frame.color);
+    previewCard.style.setProperty("--frame-color", frame[0]);
+    previewCard.classList.toggle("mixed-frame", frame.length > 1);
+    if (frame.length > 1) {
+      previewCard.style.setProperty("--mixed-frame-a", frame[0]);
+      previewCard.style.setProperty("--mixed-frame-b", frame[1]);
+    }
     if (selected) { selectedChip.style.background = selected.object[selected.key]; selectedText.textContent = `${selected.label}  ${selected.object[selected.key]}`; }
   }
   function setColor(value) {
@@ -1948,8 +2045,8 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   }
   function chooseColor(object, key, label, input, bannerKey = "", frameKey = "") {
     selected = {object, key, label, input, bannerKey, frameKey};
-    if (bannerKey) previewBannerKey = bannerKey;
-    if (frameKey) previewFrameKey = frameKey;
+    if (bannerKey) view.bannerKey = previewBannerKey = bannerKey;
+    if (frameKey) view.frameKey = previewFrameKey = frameKey;
     panel.querySelectorAll(".graphical-color-input").forEach(control => {
       control.classList.toggle("active", control === input);
       control.setAttribute("aria-pressed", String(control === input));
@@ -1965,17 +2062,20 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     input.addEventListener("click", () => chooseColor(object, key, label, input, bannerKey, frameKey));
     return input;
   }
-  function classificationColorControl(colors, index, definition) {
+  function classificationColorControl(colors, index, definition, group) {
     const bridge = {};
     Object.defineProperty(bridge, "color", {get: () => colors[index], set: value => colors[index] = value});
-    return colorControl(bridge, "color", `${definition.label} color ${index + 1}`, "", "", `${definition.key}.${index}`);
+    return colorControl(bridge, "color", `${definition.label} color ${index + 1}`, "", group.id === "album_frame" ? definition.key : "", `${definition.key}.${index}`);
   }
   const controls = node("div", "graphical-controls");
   for (const [text, key] of [["Synchronize Banner Frame & Lettering", "banner_sync_frame_letters"], ["Random Harmony · Selected Banner", "banner_random_harmony"]]) {
     const label = node("label", "graphical-toggle"), input = node("input"); input.type = "checkbox"; input.checked = !!graphical[key]; input.addEventListener("change", () => { graphical[key] = input.checked; if (mediaContract) classification[key] = input.checked; }); label.append(input, node("span", "", text)); controls.append(label);
   }
-  paletteColumn.append(node("h4", "", "Album Card Banner Customization"), controls);
-  const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); paletteColumn.append(header);
+  const bannerSection = node("section", "classification-banners");
+  const bannerTable = node("div", "classification-banner-table");
+  bannerSection.append(node("h4", "", "Album Card Banner Customization"), controls, bannerTable, previewColumn);
+  paletteColumn.append(bannerSection);
+  const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); bannerTable.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
     if (key === "override" && mediaContract && !classification.sharing_enabled) continue;
     const row = node("div", "palette-row"), name = node("input"); name.type = "text"; name.value = style.name;
@@ -1995,7 +2095,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       }
       updatePreview();
     });
-    row.append(name, background, frame, letters, reset); paletteColumn.append(row);
+    row.append(name, background, frame, letters, reset); bannerTable.append(row);
   }
   if (mediaContract) {
     const sharing = node("label", "graphical-toggle media-sharing-toggle"), sharingInput = node("input"); sharingInput.type = "checkbox"; sharingInput.checked = !!classification.sharing_enabled;
@@ -2003,20 +2103,22 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
     wheelControls.prepend(sharing);
     for (const group of mediaContract.groups.filter(item => item.id !== "banner")) {
-      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Artist Album File-List Colored Ranking Classification"));
+      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Album File-List Colored Ranking Classification"));
       const section = node("section", "classification-group"), groupHeading = node("div", "classification-group-heading");
-      section.classList.toggle("classification-paired", ["album_frame", "album_dot"].includes(group.id));
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
       section.classList.toggle("classification-disabled", groupDisabled());
       section.append(groupHeading);
       const columnHeader = node("div", "classification-row classification-column-header");
-      for (const label of ["Enable", group.definition_label, group.rankable ? "Rank" : "Fixed", "Color", "Baseline"]) columnHeader.append(node("span", "", label));
+      for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", group.definition_label]) columnHeader.append(node("span", "", label));
       section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
-      const rankable = visible.filter(row => row.kind !== "override").sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255));
-      const ordered = group.rankable ? visible.map(row => row.kind === "override" ? row : rankable.shift()) : visible;
-      ordered.forEach(definition => {
+      const ordered = group.rankable ? [
+        ...visible.filter(row => row.kind === "override"),
+        ...visible.filter(row => row.kind !== "override")
+          .sort((left, right) => (classification.ranks[left.key] || 255) - (classification.ranks[right.key] || 255)),
+      ] : visible;
+      ordered.forEach((definition, index) => {
         const row = node("div", "classification-row"); row.draggable = group.rankable && definition.kind !== "override"; row.dataset.ruleKey = definition.key;
         if (row.draggable) {
           const drag = node("button", "classification-drag", `↕ ${classification.ranks[definition.key]}`); drag.type = "button"; drag.title = "Drag to rank, click to move down, or Shift+click to move up";
@@ -2026,13 +2128,13 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           row.addEventListener("dragover", event => event.preventDefault());
           row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), insertionIndex); rerender(); });
           row.append(drag);
-        } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(group.rows.indexOf(definition) + 1) : "n/a"));
+        } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(index + 1) : "n/a"));
         const label = node("div", "classification-label", definition.label);
         const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, label);
         const colors = classification.colors[definition.key] || [];
         const swatches = node("div", "classification-colors");
         const colorControls = colors.map((_, colorIndex) => {
-          const control = classificationColorControl(colors, colorIndex, definition);
+          const control = classificationColorControl(colors, colorIndex, definition, group);
           control.disabled = groupDisabled(); swatches.append(control);
           return control;
         });
@@ -2070,8 +2172,36 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     }
   }
   const top = node("div", "classification-top");
-  top.append(wheelColumn, previewColumn);
-  layout.append(top, paletteColumn); panel.append(layout);
+  top.append(wheelColumn);
+  const resize = node("div", "classification-wheel-resize");
+  resize.tabIndex = 0;
+  resize.setAttribute("role", "separator");
+  resize.setAttribute("aria-label", "Resize OLED Chroma Wheel");
+  resize.setAttribute("aria-orientation", "horizontal");
+  resize.setAttribute("aria-valuemin", "88");
+  resize.setAttribute("aria-valuemax", "320");
+  function resizeWheel(size) {
+    view.wheelSize = Math.max(88, Math.min(320, Math.round(size)));
+    top.style.setProperty("--classification-wheel-size", `${view.wheelSize}px`);
+    resize.setAttribute("aria-valuenow", String(view.wheelSize));
+  }
+  resizeWheel(view.wheelSize ?? 128);
+  let dragStart = null;
+  resize.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    dragStart = {y: event.clientY, size: wheel.offsetWidth};
+    resize.setPointerCapture(event.pointerId);
+  });
+  resize.addEventListener("pointermove", event => {
+    if (dragStart) resizeWheel(dragStart.size + event.clientY - dragStart.y);
+  });
+  resize.addEventListener("lostpointercapture", () => { dragStart = null; });
+  resize.addEventListener("keydown", event => {
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    resizeWheel({Home: 88, End: 320, ArrowUp: wheel.offsetWidth - 12, ArrowDown: wheel.offsetWidth + 12}[event.key]);
+  });
+  layout.append(top, resize, paletteColumn); panel.append(layout);
   const swatches = [...paletteColumn.querySelectorAll(".graphical-color-input")];
   (swatches.find(swatch => swatch.dataset.swatchKey === selectedSwatch && !swatch.disabled) || swatches[0])?.click();
   function wheelColor(event) {
@@ -2240,10 +2370,14 @@ async function renderConnectionSettings(host, initialProvider) {
   for (const name of ["navidrome", "fanarttv", "lastfm", "discogs", "musicbrainz"]) { const option = node("option", "", name === "fanarttv" ? "Fanart.tv" : name[0].toUpperCase() + name.slice(1)); option.value = name; select.append(option); }
   select.value = initialProvider; picker.append(select); host.append(picker);
   const panel = node("div", "connection-editor"); host.append(panel);
+  let generation = 0;
   async function load(provider) {
+    const current = ++generation;
     clear(panel); panel.append(node("p", "settings-subcopy", "Loading saved connection…"));
     try {
-      const result = await api("/api/credentials/" + provider), inputs = {}; clear(panel);
+      const result = await api("/api/credentials/" + provider), inputs = {};
+      if (current !== generation) return;
+      clear(panel);
       for (const item of result.fields) {
         const input = field(panel, item.name.replaceAll("_", " "), item.value, item.secret ? "password" : "text");
         input.placeholder = item.secret && item.configured ? "Saved · leave blank to retain" : item.configured ? "Saved" : "Optional"; inputs[item.name] = input;
@@ -2252,12 +2386,33 @@ async function renderConnectionSettings(host, initialProvider) {
       panel.append(node("p", configured ? "connection-saved" : "settings-subcopy", configured ? "Saved" : "Not configured"));
       const actions = node("div", "connection-actions");
       actionButton("Reload", () => load(provider), actions);
-      actionButton("Test", async () => { const value = await post("/api/credentials/" + provider + "/test"); setStatus(value.message, value.ok ? "ready" : "error"); }, actions);
-      actionButton("Save Connection", async () => { await post("/api/credentials/" + provider, Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))); await load(provider); setStatus(provider + " credentials saved"); }, actions);
+      const testResult = connectionTestResult(provider, actions);
+      actionButton("Save Connection", async () => { await post("/api/credentials/" + provider, Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))); if (current === generation) await load(provider); setStatus(provider + " credentials saved"); }, actions);
       panel.append(actions);
-    } catch (error) { clear(panel); panel.append(node("p", "operation-error", error.message)); }
+      panel.append(testResult);
+    } catch (error) {
+      if (current === generation) { clear(panel); panel.append(node("p", "operation-error", error.message)); }
+    }
   }
   select.addEventListener("change", () => load(select.value)); await load(initialProvider);
+}
+function connectionTestResult(provider, actions) {
+  const result = node("p", "connection-test-result");
+  result.setAttribute("role", "status");
+  function show(message, tone) {
+    result.textContent = message;
+    result.dataset.tone = tone;
+  }
+  actionButton("Test Connection", async () => {
+    show("Testing saved connection…", "pending");
+    try {
+      const value = await post("/api/credentials/" + provider + "/test");
+      show(value.message, value.ok ? "ready" : "error");
+    } catch (error) {
+      show(error.message, "error");
+    }
+  }, actions);
+  return result;
 }
 async function renderMediaStatePolicyEditor(host) {
   const panel = node("section", "media-state-policy-editor");
@@ -2548,6 +2703,7 @@ async function openSettings() {
   const body = dialog("Settings · WebGUI / PostgreSQL", "settings");
   const workspace = node("div", "settings-workspace"), nav = node("nav", "settings-nav"), content = node("section", "settings-content");
   workspace.append(nav, content); body.append(workspace);
+  const classificationView = {};
   let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [];
   const available = contract.sections.filter(section => (!section.runtimes || section.runtimes.includes("webgui")) && section.id !== "catalog");
   workspace.addEventListener("shared-classification-changed", event => {
@@ -2588,7 +2744,7 @@ async function openSettings() {
         const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
         renderSection(active, true, selected);
         content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
-      }, contract.media_classification, fields.dataset.selectedSwatch);
+      }, contract.media_classification, fields.dataset.selectedSwatch, classificationView);
     }
     if (section.id === "artwork") renderArtworkEnhancementPresets(fields, draft, () => renderSection(active, true));
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
@@ -2731,7 +2887,7 @@ async function editCredentials(provider) {
   body.append(node("p", "", "Blank secret fields retain saved values. Test validates the saved credentials."));
   for (const item of result.fields) { const input = field(body, item.name.replaceAll("_", " "), item.value, item.secret ? "password" : "text"); input.placeholder = item.configured ? "Saved" : "Not configured"; inputs[item.name] = input; }
   actionButton("Save Credentials", async () => { await post("/api/credentials/" + provider, Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value]))); setStatus(provider + " credentials saved"); });
-  actionButton("Test Connection", async () => { const value = await post("/api/credentials/" + provider + "/test"); setStatus(value.message, value.ok ? "ready" : "error"); });
+  body.append(connectionTestResult(provider, body));
   if (provider==='musicbrainz') actionButton('Authorize MusicBrainz',async()=>{
     const flow=await post('/api/credentials/musicbrainz/authorize');
     const area=dialog('Authorize MusicBrainz');
@@ -2858,6 +3014,7 @@ $("applyLibraryChanges").addEventListener("click", () => runAction(async () => {
 }));
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
+$("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));
 $("workspaceDialog").addEventListener("cancel", () => { state.reviewJobId = null; });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
 $("bypassButton").addEventListener("click", () => runAction(async () => {
@@ -2961,7 +3118,7 @@ async function repairFallback() {
     renderHero();
   }
   if (state.editorMode !== "fallback" || state.album?.id !== albumId) return;
-  state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack);
+  state.fallbackTracks = (await api('/api/fallback/tracks?id=' + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
   await probeFallbackStatuses();
   setStatus(`COMP repair complete · ${repaired} green${failed ? ` · ${failed} failed · ${failures.join("; ")}` : ""}`, failed ? "error" : "ready");
 }

@@ -81,7 +81,9 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertRegex(
             slint,
             r'text: root\.item\.primary;\s*color: root\.item\.status-color == transparent\s*'
-            r'\? AppTheme\.secondary-foreground : root\.item\.status-color;',
+            r'\? \(root\.item\.kind == "album" \|\| root\.item\.kind == "album-child" '
+            r'\|\| root\.item\.kind == "fallback-album" \? AppTheme\.foreground '
+            r': AppTheme\.secondary-foreground\) : root\.item\.status-color;',
         )
         self.assertNotIn('root.item.status == "Unprocessed" || root.item.status == "All"', slint)
         self.assertNotIn("data-media-status=unprocessed] .row-copy strong", css)
