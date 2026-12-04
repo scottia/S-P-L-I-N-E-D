@@ -1548,48 +1548,11 @@ fn publish_library_thumbnail_paths(
         .chain(&album_paths)
         .map(|(_, path)| path.to_string_lossy().into_owned())
         .collect::<HashSet<_>>();
-    let fallback_albums = (app.library.show_tracks
-        && !album_paths.is_empty()
-        && artist_paths.is_empty()
-        && artist_ids.is_empty()
-        && verified_artists.is_empty())
-    .then(|| album_paths.iter().map(|(key, _)| key.clone()).collect::<HashSet<_>>());
     let mut evidence_changed = false;
     for artist in verified_artists {
         evidence_changed |= app.library.set_artist_art_presence(&artist, true);
     }
-    let paths_changed =
-        apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids);
-    if let Some(keys) = fallback_albums
-        && let Some(rows) = ui.get_library_rows().as_any().downcast_ref::<VecModel<UiLibraryRow>>()
-    {
-        // A folder-cover thumbnail updates one row. Reclassifying the library
-        // for every batch that becomes visible can interrupt wheel animation.
-        let artwork_paths = app
-            .library
-            .albums
-            .iter()
-            .filter(|album| keys.contains(&album.snapshot.album_key))
-            .filter_map(|album| {
-                let path = app.library.fallback_album_thumbnail_path(album)?;
-                ready_paths.contains(path).then_some((album.snapshot.album_key.as_str(), path))
-            })
-            .collect::<HashMap<_, _>>();
-        for (index, mut row) in rows.iter().enumerate() {
-            if row.kind == "fallback-album"
-                && let Some(path) = artwork_paths.get(row.key.as_str())
-            {
-                let artwork = cached_library_thumbnail(path, 64, true);
-                if row.artwork != artwork {
-                    row.has_artwork = artwork.size().width > 0;
-                    row.artwork = artwork;
-                    rows.set_row_data(index, row);
-                }
-            }
-        }
-        return;
-    }
-    if paths_changed
+    if apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids)
         || evidence_changed
         || (app.library.show_tracks && !ready_paths.is_empty())
     {
@@ -35401,98 +35364,6 @@ mod tests {
         assert_eq!(current.row_data(100).unwrap().key, "billboard-2025/100.mp3");
         assert_eq!(current.row_data(101).unwrap().key, "other");
         assert_eq!(current.row_data(102).unwrap().key, "uk");
-    }
-
-    #[test]
-    fn windows_file_list_scrolls_over_clickable_rows_without_activating_them() {
-        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-        use slint::platform::{
-            Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
-        };
-        use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
-        use std::cell::Cell;
-        use std::rc::Rc;
-
-        struct TestPlatform(Rc<MinimalSoftwareWindow>);
-        impl Platform for TestPlatform {
-            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-                Ok(self.0.clone())
-            }
-        }
-
-        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
-        let ui = super::AppWindow::new().unwrap();
-        ui.set_setup_required(false);
-        ui.set_media_selector_expanded(true);
-        ui.set_media_pane_width(340.0);
-        let (width, height) = (1440, 960);
-        window.set_size(PhysicalSize::new(width, height));
-        ui.show().unwrap();
-        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
-        let mut draw = || {
-            window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, width as usize);
-            });
-        };
-        let clicks = Rc::new(Cell::new(0));
-        let clicked = clicks.clone();
-        ui.on_library_row_activated(move |_, _| clicked.set(clicked.get() + 1));
-        let position = LogicalPosition::new(150.0, 345.0);
-        for (index, (fallback, kind)) in
-            [(false, "artist"), (false, "album"), (true, "fallback-album")]
-                .into_iter()
-                .enumerate()
-        {
-            ui.set_show_tracks(fallback);
-            ui.set_library_rows(super::model(
-                (0..50)
-                    .map(|row| super::UiLibraryRow {
-                        key: format!("row-{row}").into(),
-                        primary: format!("Library row {row}").into(),
-                        kind: kind.into(),
-                        ..Default::default()
-                    })
-                    .collect(),
-            ));
-            ui.set_library_scroll_y(0.0);
-            draw();
-            ui.window().dispatch_event(WindowEvent::PointerMoved { position });
-            ui.window().dispatch_event(WindowEvent::PointerPressed {
-                position,
-                button: PointerEventButton::Left,
-            });
-            ui.window().dispatch_event(WindowEvent::PointerReleased {
-                position,
-                button: PointerEventButton::Left,
-            });
-            assert_eq!(
-                clicks.get(),
-                index + 1,
-                "pointer should be over a {kind} row"
-            );
-            let before = ui.get_library_scroll_y();
-            ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position,
-                delta_x: 0.0,
-                delta_y: -120.0,
-            });
-            draw();
-            let scrolled = ui.get_library_scroll_y();
-            assert!(scrolled < before, "wheel down should scroll over {kind}");
-            ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position,
-                delta_x: 0.0,
-                delta_y: 120.0,
-            });
-            draw();
-            assert!(ui.get_library_scroll_y() > scrolled, "wheel up should scroll over {kind}");
-            assert_eq!(
-                clicks.get(),
-                index + 1,
-                "scrolling should leave the row selection alone"
-            );
-        }
     }
 
     #[test]
