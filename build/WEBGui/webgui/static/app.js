@@ -264,32 +264,35 @@ function node(tag, className = "", text) {
   if (text !== undefined) element.textContent = text;
   return element;
 }
+function imageSource(src) {
+  const dynamic = typeof src === "string" && src.startsWith("/api/image/");
+  return dynamic && state.server && !state.server.animate_webp_preview
+    ? src + (src.includes("?") ? "&" : "?") + "still=1" : src;
+}
 function image(src, className = "", alt = "", eager = false) {
   const element = node("img", className);
-  const dynamic = typeof src === "string" && src.startsWith("/api/image/");
-  element.src = dynamic && state.server && !state.server.animate_webp_preview
-    ? src + (src.includes("?") ? "&" : "?") + "still=1" : src;
+  element.src = imageSource(src);
   element.alt = alt; element.loading = eager ? "eager" : "lazy";
   if (eager) element.fetchPriority = "high";
   element.draggable = false; return element;
 }
 const LIBRARY_THUMBNAIL_CONCURRENCY = 3;
 let libraryThumbnailObserver = null;
-let libraryThumbnailActive = 0;
+const libraryThumbnailActive = new Set();
 const libraryThumbnailQueue = [];
-const libraryThumbnailResults = new Map();
+const missingLibraryThumbnails = new Set();
 function pumpLibraryThumbnailQueue() {
-  while (libraryThumbnailActive < LIBRARY_THUMBNAIL_CONCURRENCY && libraryThumbnailQueue.length) {
+  while (libraryThumbnailActive.size < LIBRARY_THUMBNAIL_CONCURRENCY && libraryThumbnailQueue.length) {
     const element = libraryThumbnailQueue.shift();
     if (!element || element.isConnected === false || element.getAttribute("src") || !element.dataset.thumbnailSrc) continue;
-    libraryThumbnailActive += 1;
-    const finished = result => {
-      libraryThumbnailResults.set(element.dataset.thumbnailSrc, result);
-      libraryThumbnailActive = Math.max(0, libraryThumbnailActive - 1);
+    libraryThumbnailActive.add(element);
+    const finished = missing => {
+      if (!libraryThumbnailActive.delete(element)) return;
+      if (missing) missingLibraryThumbnails.add(element.dataset.thumbnailSrc);
       pumpLibraryThumbnailQueue();
     };
-    element.addEventListener("load", () => finished("loaded"), {once: true});
-    element.addEventListener("error", () => finished("missing"), {once: true});
+    element.addEventListener("load", () => finished(false), {once: true});
+    element.addEventListener("error", () => finished(true), {once: true});
     element.src = element.dataset.thumbnailSrc;
   }
 }
@@ -300,6 +303,7 @@ function observeLibraryThumbnail(element) {
   }
   if (!libraryThumbnailObserver) {
     const observer = new IntersectionObserver(entries => {
+      if (observer !== libraryThumbnailObserver) return;
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         observer.unobserve(entry.target);
@@ -315,13 +319,14 @@ function resetLibraryThumbnailLoading() {
   if (libraryThumbnailObserver) libraryThumbnailObserver.disconnect();
   libraryThumbnailObserver = null;
   libraryThumbnailQueue.length = 0;
+  // Detached images can stop loading without a load or error event.
+  libraryThumbnailActive.clear();
 }
 function libraryThumbnail(src, className, alt, eager = false) {
   const artistEndpoint = String(src).startsWith("/api/artist/thumbnail");
   if (!artistEndpoint) return image(src, className, alt, eager);
-  const prior = libraryThumbnailResults.get(src);
-  if (prior === "missing") return node("span", className, String(alt || "?").slice(0, 1).toUpperCase());
-  if (eager || prior === "loaded") return image(src, className, alt, eager);
+  if (missingLibraryThumbnails.has(src)) return node("span", className, String(alt || "?").slice(0, 1).toUpperCase());
+  if (eager) return image(src, className, alt, eager);
   const element = node("img", className);
   element.alt = alt; element.loading = "lazy"; element.draggable = false;
   element.addEventListener("error", () => {
@@ -858,7 +863,12 @@ function renderLibraryContents() {
   $("libraryListTitle").textContent = inventoryLabel;
   $("artistCount").hidden = false;
   $("artistCount").textContent = String(inventoryCount);
-  const list = $("artistList"); resetLibraryThumbnailLoading(); clear(list);
+  const list = $("artistList");
+  const portraits = isArtistView && !albumQuery && !state.libraryLoading
+    ? new Map(Array.from(list.querySelectorAll(".library-row[data-artist-id]"),
+      row => [row.dataset.artistId, row.querySelector("img.library-thumb")]))
+    : new Map();
+  resetLibraryThumbnailLoading(); clear(list);
   if (state.libraryLoading) {
     list.append(node("p", "empty-copy", state.libraryMode === "artists" ? "Loading artists…" : "Loading albums…"));
     renderMediaStatusChips();
@@ -895,10 +905,7 @@ function renderLibraryContents() {
       button.dataset.artistId = String(artist.id);
       const orbit = node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"); button.append(orbit);
       applyStatusPalette(button, mediaStatusKey(artist), "artist");
-      const thumbUrl = state.artist?.id === artist.id && state.artist.portrait ? state.artist.portrait : artist.portrait;
-      const thumb = thumbUrl ? libraryThumbnail(thumbUrl, "library-thumb", artist.name + " artist image", state.artist?.id === artist.id) : node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase());
-      if (thumbUrl) thumb.addEventListener("error", () => thumb.replaceWith(node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase())), {once: true});
-      button.append(thumb);
+      button.append(artistLibraryThumbnail(artist, portraits.get(String(artist.id))));
       const copy = node("span", "row-copy"); copy.append(node("strong", "", artist.name), node("small", "", "(" + artist.albums + " Albums)")); button.append(copy, node("span", "expand-mark", state.artist?.id === artist.id ? "−" : "+"));
       button.addEventListener("click", () => chooseArtist(artist.id)); list.append(button);
       if (state.artist?.id === artist.id) {
@@ -988,24 +995,44 @@ function renderFallbackLibraryAlbums(list, albums) {
   }
 }
 
-function refreshLibraryArtistRow(artistId) {
+function artistLibraryThumbnail(artist, previous) {
+  const focused = state.artist?.id === artist.id;
+  const source = (focused && state.artist.portrait) || artist.portrait;
+  const placeholder = () => node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase());
+  if (!source) return placeholder();
+  const alt = artist.name + " artist image";
+  if (previous?.naturalWidth > 0 && previous.getAttribute("src") === imageSource(source)) {
+    previous.alt = alt;
+    return previous;
+  }
+  const thumb = libraryThumbnail(source, "library-thumb", alt, focused);
+  thumb.addEventListener("error", () => thumb.replaceWith(placeholder()), {once: true});
+  return thumb;
+}
+function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   if (state.libraryMode !== "artists") return false;
+  if (statusOnly && (state.libraryLoading || $("albumSearch").value.trim())) return false;
   const artist = state.artists.find(item => String(item.id) === String(artistId));
+  if (!artist) return false;
   const row = Array.from($("artistList").querySelectorAll(".library-row[data-artist-id]"))
     .find(item => item.dataset.artistId === String(artistId));
-  if (!artist || !row) return false;
+  if (statusOnly && Boolean(row) !== mediaMatches(artist)) {
+    renderLibrary();
+    return true;
+  }
+  if (statusOnly) renderMediaStatusChips();
+  if (!row) return false;
   applyStatusPalette(row, mediaStatusKey(artist), "artist");
+  if (statusOnly) return true;
   const orbit = row.querySelector(".status-orbit");
   if (orbit) {
     const selected = selectedMedia(artist);
     orbit.classList.toggle("selected", selected);
     orbit.textContent = selected ? "●" : "○";
   }
-  const thumbUrl = state.artist?.id === artist.id && state.artist.portrait ? state.artist.portrait : artist.portrait;
-  const thumb = thumbUrl ? libraryThumbnail(thumbUrl, "library-thumb", artist.name + " artist image", true)
-    : node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase());
-  if (thumbUrl) thumb.addEventListener("error", () => thumb.replaceWith(node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase())), {once: true});
-  row.querySelector(".library-thumb")?.replaceWith(thumb);
+  const previous = row.querySelector(".library-thumb");
+  const thumb = artistLibraryThumbnail(artist, previous);
+  if (previous !== thumb) previous?.replaceWith(thumb);
   renderMediaStatusChips();
   return true;
 }
@@ -1288,11 +1315,15 @@ function albumRow(album, child) {
   shell.append(button, categorize); return shell;
 }
 
-function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false) {
+function albumArtworkNode(album, className, alt, placeholderClass = className, eager = false, previous = null) {
   const placeholder = () => node("span", `${placeholderClass} album-artwork-placeholder`.trim(), "🎵");
   const fallback = album?.fallback || ["fallback", "misc-curated"].includes(album?.library_group);
   const source = fallback ? album.comp_thumbnail : album?.cover;
   if (!source) return placeholder();
+  if (previous?.getAttribute("src") === imageSource(source) && (!previous.complete || previous.naturalWidth > 0)) {
+    previous.alt = alt;
+    return previous;
+  }
   const artwork = image(source, className, alt, eager);
   artwork.addEventListener("error", () => artwork.replaceWith(placeholder()), {once: true});
   return artwork;
@@ -1873,6 +1904,10 @@ function renderCompReportButtonState() {
     ? "COMP Report is available from the Artists library"
     : !state.artist ? "Choose an Artist before opening COMP Report" : "";
 }
+function albumGridArtwork(grid) {
+  return new Map(Array.from(grid.children,
+    card => [card.dataset.albumId, card.querySelector(".album-card-picture > img")]));
+}
 function renderHeroContents() {
   renderCompReportButtonState();
   $("hero").classList.remove("neutral-album-overview-active");
@@ -1979,7 +2014,8 @@ function renderHeroContents() {
   $("artistArtEntry").title = "Open Artist Art Enhancements";
   $("artistArtEntry").setAttribute("aria-label", "Open Artist Art Enhancements");
   $("artistArtEntry").classList.toggle("active", !!artist && state.editorMode === "artist");
-  const grid = $("albumGrid"); clear(grid);
+  const grid = $("albumGrid"), previousArtwork = albumGridArtwork(grid);
+  clear(grid);
   const compIds = new Set(state.compAlbums.map(group => group.id));
   const albums = albumOverview && state.album
     ? [{...state.album, cover: state.album.static_cover || null}]
@@ -1994,6 +2030,7 @@ function renderHeroContents() {
   }
   for (const album of albums) {
     const button = node("button", "album-card windows-card"); button.type = "button";
+    button.dataset.albumId = String(album.id);
     button.dataset.compAlbum = compIds.has(album.id) ? "true" : "false";
     button.disabled = compIds.has(album.id) && state.compReportLoading;
     const cardState = albumCardState(album, artist); button.style.setProperty("--frame-color", cardState.frame);
@@ -2014,7 +2051,9 @@ function renderHeroContents() {
     const kind = albumDisplayBannerKind(album, artist, cardState), bannerStyle = albumBannerStyle(kind);
     const bannerNode = node("span", "album-type-banner", bannerStyle.name); bannerNode.style.setProperty("--banner-bg", bannerStyle.background); bannerNode.style.setProperty("--banner-ink", bannerStyle.letters); bannerNode.style.borderColor = bannerStyle.frame;
     const body = node("span", "album-card-body");
-    const picture = node("span", "album-card-picture"); picture.append(albumArtworkNode(album, "", album.name + " cover", "album-placeholder", true));
+    const picture = node("span", "album-card-picture");
+    picture.append(albumArtworkNode(album, "", album.name + " cover", "album-placeholder", true,
+      previousArtwork.get(String(album.id))));
     const dots = node("span", "album-status-dots"); for (const [color, tip, secondary, blinking] of cardState.dots) { const dot = node("span", blinking ? "classification-dot blinking" : "classification-dot", "●"); dot.style.setProperty("--dot-a", color); dot.style.setProperty("--dot-b", secondary || color); dot.style.color = color; dot.title = tip; dots.append(dot); }
     picture.append(dots);
     if (cardPresentation.stagedIndicator) {
@@ -2092,9 +2131,11 @@ function renderFallbackOverview() {
   document.querySelector(".meta-heading").textContent = "Albums";
   const reportAlbum = {...album, fallback: true, comp_report_error: checkErrors > 0};
   renderAlbumCountSummary([reportAlbum], state.artist);
-  const grid = $("albumGrid"); clear(grid);
+  const grid = $("albumGrid"), previousArtwork = albumGridArtwork(grid);
+  clear(grid);
   if (album) {
     const card = node("div", "album-card windows-card fallback-album-card");
+    card.dataset.albumId = String(album.id);
     const cardState = albumCardState(reportAlbum, state.artist);
     card.style.setProperty("--frame-color", cardState.frame);
     card.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true);
@@ -2104,7 +2145,8 @@ function renderFallbackOverview() {
       card.style.setProperty("--mixed-frame-b", cardState.frameRule.colors[1]);
     }
     const cover = node("span", "album-card-picture");
-    cover.append(albumArtworkNode(album, "", album.name + " album card cover", "album-placeholder", true));
+    cover.append(albumArtworkNode(album, "", album.name + " album card cover", "album-placeholder", true,
+      previousArtwork.get(String(album.id))));
     const dots = node("span", "album-status-dots");
     for (const [color, tip, secondary, blinking] of cardState.dots) {
       const dot = node("span", blinking ? "classification-dot blinking" : "classification-dot", "●");
@@ -2178,7 +2220,7 @@ async function probeFallbackStatuses() {
       else applyCompTrackStatus(batch[index], {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
     });
     state.fallbackAlbumNameEvidence.set(albumId, {tracks: targets, trackCount: Number(state.album.tracks)});
-    renderLibrary(); renderHero();
+    refreshCompLibraryStatus(); renderHero();
   }
   if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
   const failures = targets.filter(track => track.checkError).length;
@@ -2919,7 +2961,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
   $("searchButton").title = processing ? "Click to stop the active processing run" : "";
-  $("searchButton").disabled = skipping ? false
+  $("searchButton").disabled = skipping ? Boolean(state.writePending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
@@ -3778,6 +3820,9 @@ async function loadArtistMetadata(id, refresh = false) {
     }
     if (Array.isArray(metadata.comp_albums)) state.compAlbums = metadata.comp_albums;
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
+    // A manual Artist info refresh also renews saved COMP cover URLs that are
+    // keyed only by Album ID.
+    if (refresh) clear($("albumGrid"));
     state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources();
   } catch { /* The labeled sample layout remains available when Navidrome is offline. */ }
 }
@@ -3978,7 +4023,7 @@ $("upscaleButton").addEventListener("click", async () => {
   } catch (error) { if (request === state.selectionRequest) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
 });
-$("embedBatchButton").addEventListener("click", () => runAction(stageAlbum));
+$("embedBatchButton").addEventListener("click", () => runAction(stageAlbumOnce));
 $("removeAllStaged").addEventListener("click", () => runAction(() => queueAction("clear", null, null, null, "embed-album")));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
 for (const [buttonId, panelId, otherId] of [["mediaFilterToggle", "mediaFilter", "candidateFilter"], ["candidateFilterToggle", "candidateFilter", "mediaFilter"]]) {
