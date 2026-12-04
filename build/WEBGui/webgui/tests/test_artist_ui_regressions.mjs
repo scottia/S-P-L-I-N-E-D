@@ -840,6 +840,10 @@ const writeArtworkFunction = compDecisionFunctions + "\n" + between(
   operationsSource,
   "async function writeArtwork",
   "const previewReview",
+) + "\n" + between(
+  operationsSource,
+  "function refreshCompLibraryStatus",
+  "function assignVisibleCompTrackStatus",
 );
 const writeArtworkOnceFunction = between(
   operationsSource,
@@ -1996,6 +2000,28 @@ test("shared coordination waits for an idle quiet interval", async () => {
   assert.equal(calls.length, activeCalls, "interactive work suppresses coordination polling");
 });
 
+test("idle Album coordination only refreshes an Artist workspace it affects", async () => {
+  for (const albumId of ["unrelated", "visible"]) {
+    const refreshed = [];
+    let renders = 0;
+    const state = {libraryMode: "artists", jobs: [], compTrackOverrides: new Map()};
+    const context = load(sharedStatePollFunctions, {
+      state,
+      api: async () => [],
+      renderIndexProgress() {},
+      applyAlbumCoordination: () => [albumId],
+      applyCompTrackCoordination: () => [],
+      albumInCurrentArtistContext: id => id === "visible",
+      refreshOpposingAlbumThumbnails: async ids => { refreshed.push(...ids); },
+      renderLibrary: () => { renders += 1; },
+      renderHero() {}, renderReview() {}, auditEvent() {},
+    });
+    await context.pollSharedState();
+    assert.deepEqual(refreshed, albumId === "visible" ? [albumId] : []);
+    assert.equal(renders, albumId === "visible" ? 1 : 0);
+  }
+});
+
 test("a failed index-status read preserves its last snapshot and applies other coordination", async () => {
   const lastIndexStatus = {generation: {id: "generation-9", state: "completed"}};
   const state = {
@@ -2222,9 +2248,10 @@ test("all WebGUI MusicBrainz entry contexts use the canonical results workspace"
 
 test("EMBED Comp writes only the selected Artist COMP track at the preferred size", async () => {
   const calls = [];
+  let artistUpdates = 0;
   const state = {
     queuedDecision: null,
-    editorMode: "artist",
+    libraryMode: "artists", editorMode: "artist",
     compReportVisible: true,
     compTrack: {albumId: "billboard-1994", key: "10k-because-the-night", image: "/track-art"},
     artist: {id: "10k-maniacs", name: "10,000 Maniacs"},
@@ -2235,7 +2262,13 @@ test("EMBED Comp writes only the selected Artist COMP track at the preferred siz
     post: async (path, payload) => { calls.push([path, payload]); return {file: "Because the Night.flac", width: 1200, height: 1200}; },
     componentPayload: (kind, image, extra) => ({kind, image, adjustments: state.fx.comp, ...extra}),
     assignVisibleCompTrackStatus() {},
-    renderLibrary() {}, renderHero() {}, renderReview() {},
+    renderLibrary() { assert.fail("COMP embed must preserve the Artist file list"); },
+    refreshLibraryArtistRow(id, options) {
+      assert.equal(id, state.artist.id);
+      assert.equal(options.statusOnly, true);
+      artistUpdates += 1;
+    },
+    renderHero() {}, renderReview() {},
     refreshQueuedAlbumAfterSave: async () => {}, setStatus() {},
     submitQueuedDecision() {},
   });
@@ -2248,6 +2281,7 @@ test("EMBED Comp writes only the selected Artist COMP track at the preferred siz
   }]]);
   assert.equal(state.upscalePreview, null);
   assert.deepEqual(JSON.parse(JSON.stringify(state.fx.comp)), {});
+  assert.equal(artistUpdates, 1);
 });
 
 test("Full Fallback EMBED Comp uses the same direct preferred-size write", async () => {
@@ -2568,7 +2602,10 @@ test("selected existing library artwork embeds directly without a second candida
   const context = load(writeArtworkFunction, {
     state,
     musicBrainzExistingPreview: decision => decision.existingArtwork[decision.selectedExisting],
-    submitQueuedDecision: async value => decisions.push(JSON.parse(value)),
+    submitQueuedDecision: async (value, options) => {
+      assert.equal(options.embeddingComp, true);
+      decisions.push(JSON.parse(value));
+    },
   });
 
   await context.writeArtwork();
@@ -3464,12 +3501,12 @@ test("opposing Windows writes refresh only visible affected WebGUI Album thumbna
   assert.equal(state.albumsIndex[1].cover, "/hidden-cover");
 });
 
-test("new COMP coordination refreshes only the affected open Artist track", async () => {
+test("idle COMP coordination updates only the affected Artist row and open track", async () => {
   const path = "Various Artists/COMP/01.flac";
   const event = {writer: "windows", readable: true, relative_track_path: path};
   const calls = [];
   const state = {
-    editorMode: "artist", compReportVisible: true,
+    libraryMode: "artists", editorMode: "artist", compReportVisible: true,
     artist: {id: "artist-1"},
     compGroups: [{id: "album-1", name: "COMP", year: "2000", tracks: [
       {key: "track-1", coordination_path: path, completed: false, status: "blue"},
@@ -3478,7 +3515,7 @@ test("new COMP coordination refreshes only the affected open Artist track", asyn
     compTrackOverrides: new Map([[path.toLowerCase(), event]]),
     fallbackTracks: [],
   };
-  let renders = 0, probes = 0;
+  let renders = 0, probes = 0, artistUpdates = 0;
   const context = load(opposingThumbnailFunctions, {
     state, encodeURIComponent,
     normalizedCoordinationPath: value => String(value || "").toLowerCase(),
@@ -3502,10 +3539,19 @@ test("new COMP coordination refreshes only the affected open Artist track", asyn
     renderHero: () => { renders += 1; },
     renderCandidates: () => { renders += 1; },
     renderReview: () => { renders += 1; },
-    renderLibrary: () => { renders += 1; },
+    renderLibrary: () => assert.fail("COMP status must preserve the Artist file list"),
+    refreshLibraryArtistRow(id, options) {
+      assert.equal(id, "artist-1");
+      assert.equal(options.statusOnly, true);
+      artistUpdates += 1;
+    },
     probeArtistCompStatuses: async () => { probes += 1; },
   });
 
+  await context.refreshOpenCompReportAfterCoordination(["Unrelated Album/track.flac"]);
+  assert.equal(calls.length, 0);
+  assert.equal(renders, 0);
+  assert.equal(artistUpdates, 0);
   await context.refreshOpenCompReportAfterCoordination([path]);
 
   assert.deepEqual(calls, ["/api/fallback/track-status?id=album-1&key=track-1"]);
@@ -3513,8 +3559,32 @@ test("new COMP coordination refreshes only the affected open Artist track", asyn
   assert.equal(state.compGroups[0].tracks[0].status, "green");
   assert.equal(state.compTrack.completed, true);
   assert.equal(state.compTrack.status, "green");
-  assert.equal(renders, 8);
+  assert.equal(renders, 6);
+  assert.equal(artistUpdates, 2);
   assert.equal(probes, 0);
+});
+
+test("status-only Artist refresh retains the row and thumbnail while its filter still matches", () => {
+  const artist = {id: "artist-1", status: "processed"};
+  const row = {dataset: {artistId: artist.id}};
+  const applied = [];
+  let matches = true, rebuilds = 0, chipUpdates = 0;
+  const context = load(between(appSource, "function refreshLibraryArtistRow", "function focusLibraryArtistRow"), {
+    state: {libraryMode: "artists", artists: [artist]},
+    $: id => id === "albumSearch" ? {value: ""} : {querySelectorAll: () => [row]},
+    mediaMatches: () => matches,
+    mediaStatusKey: item => item.status,
+    applyStatusPalette: (...args) => applied.push(args),
+    renderLibrary: () => { rebuilds += 1; },
+    renderMediaStatusChips: () => { chipUpdates += 1; },
+  });
+  context.refreshLibraryArtistRow(artist.id, {statusOnly: true});
+  assert.deepEqual(applied, [[row, "processed", "artist"]]);
+  assert.equal(chipUpdates, 1);
+  assert.equal(rebuilds, 0);
+  matches = false;
+  context.refreshLibraryArtistRow(artist.id, {statusOnly: true});
+  assert.equal(rebuilds, 1);
 });
 
 test("shared COMP changes verify an unopened Fallback album and repaint the file list", async () => {
@@ -4123,6 +4193,23 @@ test("a stale queued nonce clears once and reconciles the authoritative queue", 
   assert.equal(polls, 1);
   assert.match(statuses[0][0], /refreshing the authoritative queue/);
   assert.match(statuses.at(-1)[0], /reconciled with current work/);
+});
+
+test("a queued existing-art embed reports preparation and verification", async () => {
+  const statuses = [];
+  const state = {queuedDecision: {
+    jobId: "comp-1", jobKind: "comp", nonce: "current", kind: "musicbrainz-results",
+    context: {track_title: "Good for Me"},
+  }};
+  const context = load(submitQueuedDecisionFunction, {
+    state,
+    post: async () => {},
+    clearQueuedDecision: () => { state.queuedDecision = null; },
+    setStatus: (...values) => statuses.push(values),
+    pollJobs: async () => {},
+  });
+  await context.submitQueuedDecision('{"action":"webgui-embed-existing"}', {embeddingComp: true});
+  assert.deepEqual(statuses, [["Preparing and verifying COMP artwork · Good for Me", "busy"]]);
 });
 
 test("duplicate queued decision clicks submit one nonce", async () => {

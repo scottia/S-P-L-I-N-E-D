@@ -988,13 +988,21 @@ function renderFallbackLibraryAlbums(list, albums) {
   }
 }
 
-function refreshLibraryArtistRow(artistId) {
+function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   if (state.libraryMode !== "artists") return false;
+  if (statusOnly && (state.libraryLoading || $("albumSearch").value.trim())) return false;
   const artist = state.artists.find(item => String(item.id) === String(artistId));
+  if (!artist) return false;
   const row = Array.from($("artistList").querySelectorAll(".library-row[data-artist-id]"))
     .find(item => item.dataset.artistId === String(artistId));
-  if (!artist || !row) return false;
+  if (statusOnly && Boolean(row) !== mediaMatches(artist)) {
+    renderLibrary();
+    return true;
+  }
+  if (statusOnly) renderMediaStatusChips();
+  if (!row) return false;
   applyStatusPalette(row, mediaStatusKey(artist), "artist");
+  if (statusOnly) return true;
   const orbit = row.querySelector(".status-orbit");
   if (orbit) {
     const selected = selectedMedia(artist);
@@ -2178,7 +2186,7 @@ async function probeFallbackStatuses() {
       else applyCompTrackStatus(batch[index], {status: "check-error", repairable: false, checkError: result.reason?.message || "Thumbnail validation failed"});
     });
     state.fallbackAlbumNameEvidence.set(albumId, {tracks: targets, trackCount: Number(state.album.tracks)});
-    renderLibrary(); renderHero();
+    refreshCompLibraryStatus(); renderHero();
   }
   if (request !== state.fallbackStatusRequest || albumId !== state.album?.id || state.editorMode !== "fallback") return;
   const failures = targets.filter(track => track.checkError).length;

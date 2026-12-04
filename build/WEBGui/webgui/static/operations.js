@@ -408,7 +408,7 @@ async function writeArtwork() {
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
-      await submitQueuedDecision(value);
+      await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
     if (decision.jobKind === "comp" && decision.kind === "musicbrainz-results"
@@ -424,7 +424,7 @@ async function writeArtwork() {
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
-      await submitQueuedDecision(value);
+      await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
     const candidate = decision.selected;
@@ -438,7 +438,7 @@ async function writeArtwork() {
       })
       : candidate.queueValue;
     if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
-    await submitQueuedDecision(value);
+    await submitQueuedDecision(value, {embeddingComp: decision.jobKind === "comp"});
     return;
   }
   const artistComp = state.editorMode === "artist" && state.compReportVisible;
@@ -461,7 +461,7 @@ async function writeArtwork() {
     assignVisibleCompTrackStatus(scope.album_id, scope.track_key, result);
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     if (result.image) Object.assign(track, {image: result.image, width: result.width, height: result.height, bytes: result.bytes});
-    renderLibrary(); renderHero(); renderReview();
+    refreshCompLibraryStatus(); renderHero(); renderReview();
     await refreshQueuedAlbumAfterSave();
     state.upscalePreview = null; state.renderedPreview.comp = null; state.fx.comp = {};
     state.compThumbnailPreview = null; state.pendingCompWrite = null;
@@ -988,7 +988,7 @@ async function focusQueuedAlbum(decision) {
   if (fallback && promptTrackKey && tracks.some(track => track.key === promptTrackKey))
     await selectFallbackTrack(promptTrackKey, false, false);
 }
-async function submitQueuedDecision(value) {
+async function submitQueuedDecision(value, {embeddingComp = false} = {}) {
   if (state.queuedDecisionPending) return;
   const decision = state.queuedDecision;
   if (!decision) throw new Error("This queued decision is no longer current");
@@ -1023,9 +1023,13 @@ async function submitQueuedDecision(value) {
     const musicBrainz = decision.kind === "musicbrainz-results";
     const track = [decision.context?.track_artist, decision.context?.track_title].filter(Boolean).join(" — ");
     clearQueuedDecision();
-    setStatus(musicBrainz
-      ? "MusicBrainz release selected" + (track ? " · " + track : "") + " · loading artwork candidates"
-      : "Queued choice " + label + " submitted · waiting for the next decision", "busy");
+    if (embeddingComp) {
+      setStatus("Preparing and verifying COMP artwork" + (track ? " · " + track : ""), "busy");
+    } else if (musicBrainz) {
+      setStatus("MusicBrainz release selected" + (track ? " · " + track : "") + " · loading artwork candidates", "busy");
+    } else {
+      setStatus("Queued choice " + label + " submitted · waiting for the next decision", "busy");
+    }
     await pollJobs();
   } finally {
     state.queuedDecisionPending = false;
@@ -1262,6 +1266,13 @@ async function refreshOpposingAlbumThumbnails(albumIds) {
       refreshLibraryArtistRow(state.artist.id);
   }
 }
+function refreshCompLibraryStatus() {
+  if (state.libraryMode !== "artists") {
+    renderLibrary();
+  } else if (state.artist) {
+    refreshLibraryArtistRow(state.artist.id, {statusOnly: true});
+  }
+}
 function assignVisibleCompTrackStatus(albumId, trackKey, value) {
   const status = normalizedCompTrackStatus(value);
   const update = track => {
@@ -1302,7 +1313,7 @@ async function refreshVisibleCompTrackStatuses(targets) {
       });
   });
   if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
-  renderLibrary(); renderHero(); renderCandidates(); renderReview();
+  refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
 }
 // Retain scoped verification work when the album is not open. Reuse the
 // existing heartbeat and process at most one Fallback album per poll.
@@ -1378,29 +1389,25 @@ async function refreshNextFallbackName() {
 
 async function refreshOpenCompReportAfterCoordination(changedPaths = []) {
   const changed = new Set((changedPaths || []).map(normalizedCoordinationPath));
-  // The coordination map already owns the grey override presentation. Paint
-  // that transition immediately, then validate only the affected tracks;
-  // never block it behind a complete Artist report reload.
-  renderLibrary(); renderHero(); renderCandidates(); renderReview();
+  let targets = [];
   if (state.editorMode === "fallback" && state.album) {
-    const targets = state.fallbackTracks
+    targets = state.fallbackTracks
       .filter(track => !changed.size || changed.has(normalizedCoordinationPath(track.coordination_path)))
       .map(track => ({albumId: state.album.id, trackKey: track.key}));
-    await refreshVisibleCompTrackStatuses(targets);
-    return;
-  }
-  if (state.artist) {
+  } else if (state.artist) {
     // The closed report still has its precompiled COMP projection. Revalidate
     // changed tracks there as well so resolving an override can immediately
     // return the Artist to green without opening or reloading the report.
     const groups = state.compReportVisible && state.compGroups.length
       ? state.compGroups : state.compAlbums;
-    const targets = groups.flatMap(group => (group.tracks || [])
+    targets = groups.flatMap(group => (group.tracks || [])
       .filter(track => !changed.size || changed.has(normalizedCoordinationPath(track.coordination_path)))
       .map(track => ({albumId: group.id, trackKey: track.key})));
-    await refreshVisibleCompTrackStatuses(targets);
-    return;
   }
+  if (changed.size && !targets.length && state.libraryMode === "artists") return;
+  // Paint shared ownership immediately, then verify the affected tracks.
+  refreshCompLibraryStatus(); renderHero(); renderCandidates(); renderReview();
+  await refreshVisibleCompTrackStatuses(targets);
 }
 async function refreshQueuedAlbumAfterSave(job = null) {
   const scopeArtistId = job?.kind === "comp" ? String(job.payload?.artist_id || "") : "";
@@ -1513,7 +1520,9 @@ async function pollSharedState() {
       const changedTrackOverrides = applyCompTrackCoordination(compTrackCoordination);
       if (changedTrackOverrides.length && typeof queueFallbackNameRefresh === "function")
         queueFallbackNameRefresh(changedTrackOverrides, priorTrackOverrides);
-      if (changedOverrides.length) {
+      if (changedOverrides.length && (state.libraryMode !== "artists" || changedOverrides.some(id =>
+        state.album?.id === id || albumInCurrentArtistContext(id)
+        || state.albumLibraryMatches?.some(album => album.id === id)))) {
         await refreshOpposingAlbumThumbnails(changedOverrides);
         renderLibrary(); renderHero(); renderReview();
       }

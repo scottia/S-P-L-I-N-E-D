@@ -2198,7 +2198,10 @@ def run_manual_compilation_album(
                 )
                 break
 
-            if release is not None and not remote:
+            # An explicit existing-art embed already has its selected source.
+            if release is not None and not remote and not (
+                direct_existing_embed and local_candidates
+            ):
                 remote, remote_diagnostics = _manual_remote_candidates(
                     http,
                     config_file,
