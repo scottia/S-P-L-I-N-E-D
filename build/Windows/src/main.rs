@@ -2487,6 +2487,7 @@ fn hydrate_navidrome_thumbnails(
             .collect::<HashSet<_>>();
         let requested_for_local = requested_artist.clone();
         let has_unknown_profile = unknown_profile.is_some();
+        let biography_refresh_config = refresh_artist_info.then(|| config.clone());
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
             let credential_path =
                 splined_core::credential_store::credential_path(&config, "Navidrome")?;
@@ -3024,7 +3025,7 @@ fn hydrate_navidrome_thumbnails(
             }
             (artist_paths, album_paths, artist_ids, artist_metadata)
         });
-        let restored = if refresh_artist_info {
+        let restored = if let Some(config) = biography_refresh_config.as_ref() {
             requested_for_local
                 .as_deref()
                 .zip(unknown_profile.as_ref())
@@ -3052,7 +3053,7 @@ fn hydrate_navidrome_thumbnails(
                                 store.restore(key, profile, provider_biography)
                             }
                             _ => restore_unknown_artist_biography(
-                                &config,
+                                config,
                                 artist,
                                 profile,
                                 provider_biography,
