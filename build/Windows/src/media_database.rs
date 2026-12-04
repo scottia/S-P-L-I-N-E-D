@@ -8712,6 +8712,11 @@ mod tests {
             restore_unknown_artist_biography(&config, "Other Credit", &no_original, "").unwrap(),
             None
         );
+        let verified = restore_unknown_artist_biography(
+            &config, "Other Credit", &no_original, "Verified provider biography.",
+        ).unwrap().unwrap();
+        assert!(!verified.active);
+        assert_eq!(verified.original, "Verified provider biography.");
         let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
         let artist_count: i64 = connection
             .query_row("SELECT count(*) FROM artists", [], |row| row.get(0))

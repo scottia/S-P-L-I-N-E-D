@@ -30615,6 +30615,7 @@ mod tests {
     fn unknown_artist_stages_both_original_pngs_in_artist_art() {
         let root = tempfile::tempdir().unwrap();
         let mut config = Config::default();
+        config.scan.cache_dir = root.path().join("database").to_string_lossy().into_owned();
         config.scan.temporary_cache_dir = root.path().to_string_lossy().into_owned();
         let mut app = ApplicationState::new(
             config,
@@ -30635,8 +30636,8 @@ mod tests {
         assert!(app.artist_package_overview_enabled);
         assert!(app.artist_portrait_radio_active && app.artist_banner_radio_active);
         assert_eq!(app.candidates.len(), 2);
-        assert_eq!(Path::new(&app.artist_artwork_draft_path), portrait);
-        assert_eq!(Path::new(&app.artist_banner_source_path), banner);
+        assert_eq!(PathBuf::from(&app.artist_artwork_draft_path), portrait);
+        assert_eq!(PathBuf::from(&app.artist_banner_source_path), banner);
         assert_eq!(
             fs::read(portrait).unwrap(),
             super::UNKNOWN_ARTIST_PORTRAIT_BYTES

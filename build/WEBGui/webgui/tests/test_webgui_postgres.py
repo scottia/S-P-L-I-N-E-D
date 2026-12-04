@@ -1742,6 +1742,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         restarted = create_app(self.config, self.url, token="", start_worker=False)
         with patch("webgui.catalog.discover_artist_profile", return_value=None), TestClient(restarted) as client:
             self.assertEqual(client.get("/api/artist/metadata", params={"id": guest_id}).json()["biography"], biography["biography"])
+            verified = {"biography": "Verified Guest Credit provider biography.", "source": "fixture"}
+            with patch("webgui.catalog.discover_artist_profile", return_value=verified):
+                refreshed = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+            self.assertEqual(refreshed.json()["biography"], verified["biography"])
+            self.assertNotIn("biography_related_id", refreshed.json())
+            self.assertFalse(catalog._unknown_artist_biography(guest_id)["active"])
 
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"
