@@ -28,6 +28,44 @@ test("the Media Classification section mounts one shared color editor", () => {
   assert.equal((settings.match(/renderGraphicalEnhancement\(fields,/g) || []).length, 1);
 });
 
+test("connection tests report progress, provider rejection, and transport errors inline", async () => {
+  let testConnection, completeTest;
+  const actions = {};
+  const context = load(between(operationsSource, "function connectionTestResult", "async function renderMediaStatePolicyEditor"), {
+    node: () => ({dataset: {}, setAttribute(name, value) { this[name] = value; }}),
+    actionButton(label, action, host) {
+      assert.equal(label, "Test Connection");
+      assert.equal(host, actions);
+      testConnection = action;
+    },
+    post(path) {
+      assert.equal(path, "/api/credentials/navidrome/test");
+      return new Promise((resolve, reject) => { completeTest = {resolve, reject}; });
+    },
+  });
+  const result = context.connectionTestResult("navidrome", actions);
+  assert.equal(result.role, "status");
+
+  const testSuccess = testConnection();
+  assert.equal(result.dataset.tone, "pending");
+  completeTest.resolve({ok: true, message: "Connected"});
+  await testSuccess;
+  assert.equal(result.textContent, "Connected");
+  assert.equal(result.dataset.tone, "ready");
+
+  const testRejected = testConnection();
+  completeTest.resolve({ok: false, message: "Credentials rejected"});
+  await testRejected;
+  assert.equal(result.textContent, "Credentials rejected");
+  assert.equal(result.dataset.tone, "error");
+
+  const testOffline = testConnection();
+  completeTest.reject(new Error("Provider did not respond"));
+  await testOffline;
+  assert.equal(result.textContent, "Provider did not respond");
+  assert.equal(result.dataset.tone, "error");
+});
+
 test("WebGUI biography uses bright copy and a complete five-line collapsed guard", () => {
   assert.match(cssSource, /\.hero-copy \.artist-biography\{[^}]*color:#fff!important[^}]*font-weight:700/);
   assert.match(cssSource, /html:not\(\[data-theme=light\]\) \.hero-copy \.artist-biography\{color:#fff;font-weight:700\}/);
@@ -256,7 +294,7 @@ test("Artist search renders an existing list and accepts a server-resolved alias
     resetLibraryThumbnailLoading() {}, renderMediaStatusChips() {},
     mediaMatches: item => item.status !== "hidden", mediaStatusKey: () => "", selectedMedia: () => false,
     artistFileListAlbum: () => true, compareAlbumTitles: () => 0,
-    applyStatusPalette() {},
+    applyStatusPalette() {}, applyAlbumFileListName() {},
     renderLibrary() { context.renderLibraryContents(); },
     chooseArtist: async () => {}, setStatus() {},
     window: {setTimeout() { return 1; }, clearTimeout() {}},
@@ -340,7 +378,10 @@ function load(source, values) {
     + between(appSource, "function normalizedCoordinationPath", "function applyCompTrackCoordination")
     + (source.includes("let artistCompReportCache") ? "" : between(appSource, "let artistCompReportCache", "function requestArtistCompReport"))
     + between(appSource, "function activeMediaStatePolicy", "function mediaStatusColor")
-    + between(appSource, "function compareCompReportGroups", "function albumOverride"), context,
+    + between(appSource, "function compareCompReportGroups", "function albumOverride")
+    + between(appSource, "function compareMediaNames", "const ALBUM_CATEGORY_CHOICES")
+    + between(appSource, "function fallbackAlbumNameEvidence", "function albumFileListName")
+    + between(appSource, "function compTrackStatusCounts", "function renderFallbackOverview"), context,
   );
   Object.assign(context, {compReportTrackIsOverridden: () => false, compTrackOverride: () => null}, values);
   vm.runInContext(source, context);
@@ -581,7 +622,7 @@ test("opposing Album overrides use their own dark-grey filter and never inflate 
     ...album, missing_artist_art: true, list_status_key: "incomplete",
   }), "incomplete");
   assert.equal(context.mediaStatusColor("override"), "#6b737b");
-  assert.match(appSource, /applyStatusPalette\(button, overridden \? "overridden" : album\.list_status_key \|\| albumCardState\(album, state\.artist\)\.stateKey, "album"\)/);
+  assert.match(appSource, /applyAlbumFileListName\(button, album, child \? state\.artist : null\)/);
   assert.match(appSource, /item\.has_albums_remaining === true/);
   assert.match(appSource, /classifyMediaState\("artist", evidence\)\.ui_status_key/);
   assert.match(appSource, /artist\.missing_artist_art = missing/);
@@ -667,6 +708,7 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
   const node = (tag, className, text) => ({
     tag, className, text, style: {}, children: [],
     append(...children) { this.children.push(...children); },
+    setAttribute() {},
   });
   const host = node("div");
   const context = load(keySource, {
@@ -682,29 +724,42 @@ test("Album Status Key uses the Rev. 3 four-column order and live configured row
   let [dots, frames, banners, tracks] = host.children[1].children;
   const labels = column => column.children.slice(1)
     .filter(entry => entry.className === "album-key-entry")
-    .map(entry => entry.children[0].children[0].children[1].text);
-  assert.deepEqual(labels(dots), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange", "Blue", "Red", "Green / Blue", "Green"]);
-  assert.deepEqual(labels(frames), ["Cyan", "Dark Grey / Orange", "Orange / Purple", "Green / Purple", "Purple", "Orange / Blue", "Red", "Green"]);
-  assert.equal(frames.children[1].children[1].text, "No Cover Art present");
-  assert.equal(dots.children[2].children[0].children[0].children[0].children.length, 2);
-  assert.equal(frames.children[1].children[0].children[1].text, "1");
+    .map(entry => entry.children[0].children[0].children[1].children.map(part => part.text).join(""));
+  assert.equal(host.children[0].children[0].text, "ALBUM STATUS KEY");
+  assert.deepEqual(labels(dots), ["CYAN", "DARK GREY", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE", "BLUE", "RED", "GREEN / BLUE", "GREEN"]);
+  assert.deepEqual(labels(frames), ["DARK GREY / ORANGE", "CYAN", "ORANGE / PURPLE", "GREEN / PURPLE", "PURPLE", "ORANGE / BLUE", "RED", "GREEN"]);
+  assert.equal(frames.children[2].children[1].text, "No Cover Art present");
+  assert.equal(dots.children[2].children[0].children[0].children[0].children.length, 1);
+  assert.equal(dots.children[2].children[1].text, "Opposing override");
+  assert.equal(frames.children[2].children[0].children[1].text, "1");
   assert.equal(dots.children[1].children[0].children[1].text, "1");
   assert.equal(banners.children[0].text, "BANNERS");
   assert.deepEqual(labels(banners), ["COMPILED", "FEATURED ON", "SOUNDTRACK", "VARIOUS", "ARTIST", "OVERRIDE"]);
-  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "Green", "Dark Grey", "Red"]);
+  assert.deepEqual(labels(tracks), ["DARK GREY", "CYAN", "ORANGE", "PURPLE", "GREEN", "RED"]);
 
   const settings = context.state.server.media_classification;
+  const mixedLabel = (column, index) => column.children[index].children[0].children[0].children[1].children;
+  for (const [column, index, condition] of [[dots, 3, "dot_in_process_thumbnail"], [dots, 4, "dot_comp_embedding"], [frames, 3, "frame_in_process_thumbnail"], [frames, 4, "frame_comp_embedding"], [frames, 6, "frame_cover_present"]]) {
+    const [first, , second] = mixedLabel(column, index);
+    assert.deepEqual([first.style.color, second.style.color], settings.colors[condition]);
+  }
+  settings.banners.compiled = {name: "New name", background: "#102030", frame: "#405060", letters: "#708090"};
   settings.ranks.comp_complete = 5;
   settings.ranks.comp_error = 4;
   settings.colors.comp_error = ["#123ABC"];
   settings.sharing_enabled = false;
   context.renderAlbumStatusKey([{}], {});
   [dots, frames, banners, tracks] = host.children[1].children;
-  assert.deepEqual(labels(tracks), ["Cyan", "Orange", "Purple", "#123ABC", "Green"]);
+  assert.deepEqual(labels(tracks), ["CYAN", "ORANGE", "PURPLE", "#123ABC", "GREEN"]);
   assert.equal(labels(dots).length, 9);
   assert.equal(labels(frames).length, 7);
   assert.equal(labels(banners).length, 5);
+  assert.equal(labels(banners)[0], "NEW NAME");
+  assert.deepEqual(banners.children[1].children[0].children[0].children[0].style, {
+    backgroundColor: "#102030", borderColor: "#405060", color: "#708090",
+  });
 });
+
 const albumBannerFunctions = between(
   appSource,
   "function opposingAlbumOverride",
@@ -2277,7 +2332,7 @@ test("COMP repair keeps full-Fallback and Artist membership validation independe
 });
 
 test("COMP report colors only validated artwork as complete or repairable", () => {
-  assert.match(appSource, /applyCompTrackPalette\(row, item\)/);
+  assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
   assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
   assert.match(appSource, /\["green", "purple"\]\.includes\(track\.status\) \? "Recorded" : "Blue"/);
 });
@@ -3462,6 +3517,58 @@ test("new COMP coordination refreshes only the affected open Artist track", asyn
   assert.equal(probes, 0);
 });
 
+test("shared COMP changes verify an unopened Fallback album and repaint the file list", async () => {
+  const path = "Various Artists/COMP/01.flac";
+  const state = {
+    libraryMode: "fallback",
+    listRequest: 4,
+    editorMode: "fallback",
+    album: null,
+    albumsIndex: [{id: "comp", name: "COMP", tracks: 1, fallback: true}],
+    fallbackAlbumNameEvidence: new Map(),
+    compTrackOverrides: new Map([[path.toLowerCase(), {album_key: "comp", revision: 4}]]),
+  };
+  const calls = [];
+  let renders = 0;
+  const context = load(opposingThumbnailFunctions, {
+    state, encodeURIComponent,
+    api: async request => {
+      calls.push(request);
+      if (request.endsWith("/tracks?id=comp"))
+        return [{key: "track-1", coordination_path: path, completed: true, status: "checking"}];
+      return {completed: true, status: "green"};
+    },
+    renderLibrary() { renders++; },
+    auditEvent() { assert.fail("verification should succeed"); },
+  });
+  context.queueFallbackNameRefresh([path.toLowerCase()], new Map());
+  await context.refreshNextFallbackName();
+  assert.equal(state.album, null);
+  assert.deepEqual(calls, ["/api/fallback/tracks?id=comp", "/api/fallback/track-status?id=comp&key=track-1"]);
+  assert.equal(state.fallbackAlbumNameEvidence.get("comp").tracks[0].status, "green");
+  assert.equal(renders, 1);
+  await context.refreshNextFallbackName();
+  assert.equal(calls.length, 2);
+});
+
+test("unclassified and disabled album names use the normal foreground", () => {
+  const style = new Map();
+  const button = {dataset: {}, style: {setProperty: (key, color) => style.set(key, color)},
+    classList: {toggle() {}}};
+  const context = load(between(appSource, "function applyAlbumFileListName", "function albumRow"), {
+    albumFileListName: () => ({key: "", hex: "", ui_status_key: ""}),
+  });
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "var(--text)");
+  assert.equal(style.get("--status-color-light"), "var(--text)");
+  context.albumFileListName = () => ({key: "album_name_override", hex: "#123456", ui_status_key: "overridden"});
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "#123456");
+  context.state.server.media_classification.disabled.album_name = true;
+  context.applyAlbumFileListName(button, {});
+  assert.equal(style.get("--status-color"), "var(--text)");
+});
+
 test("targeted COMP status refresh retains verified Green during temporary pending projection", async () => {
   const state = {
     editorMode: "artist", compReportVisible: true,
@@ -3578,6 +3685,76 @@ test("Selected Artwork embedded-size indication agrees with exact readback", () 
   assert.equal(status({below_preference: true}, 1, "1000 × 1000"), "metric-below-minimum");
   assert.equal(status({outside_preference: false}, 2, "Varying Size"), "metric-in-process");
   assert.match(appSource, /embeddedResolutionStatusClass\(embedded, embeddedCount, resolution\)/);
+});
+
+test("Album file-list names apply saved ranks with Fallback-specific evidence", () => {
+  const state = {fallbackAlbumNameEvidence: new Map()};
+  const context = load(albumSummaryFunctions + between(
+    appSource, "function fallbackAlbumNameEvidence", "function albumRow",
+  ), {state});
+  const settings = state.server.media_classification;
+  const cover = {status: "processed", static_cover_found: true, cover_found: true, tracks: 2};
+  for (const library_group of ["artist", "various-artists", "soundtracks", "misc-undefined"]) {
+    const album = {...cover, library_group, embedded: 2, embedded_validation: "verified"};
+    assert.equal(context.albumFileListName(album).key, "album_name_cover_present");
+    settings.ranks.album_name_complete = 1;
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    settings.ranks.album_name_complete = 5;
+    const withoutCover = {...album, status: "unprocessed", static_cover_found: false, cover_found: false,
+      embedded: 0, embedded_validation: "unknown"};
+    assert.equal(context.albumFileListName(withoutCover).key, "album_name_default");
+    assert.equal(context.albumFileListName(withoutCover).hex, "#21D8FF");
+  }
+  for (const library_group of ["fallback", "misc-curated"]) {
+    const album = {...cover, id: library_group, library_group, status: "incomplete",
+      list_status_key: "incomplete", webp_found: true};
+    settings.webp.album_name_cover_present = true;
+    settings.webp.album_name_missing_art = true;
+    assert.equal(context.albumFileListName(album).key, "");
+    assert.equal(context.albumFileListName({...album, static_cover_found: false, webp_found: false}).key, "");
+    state.album = album;
+    state.fallbackTracks = [{status: "green"}, {status: "blue"}];
+    const pending = state.fallbackTracks[1];
+    const rowColor = () => context.classificationColor(context.compClassificationKey(pending), "comp_track");
+    assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+    assert.equal(context.albumFileListName(album).hex, "#FB46EC");
+    assert.equal(context.albumFileListName({...album, static_cover_found: false, webp_found: false}).hex, "#FB46EC");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.colors.album_name_comp_pending = ["#112233"];
+    assert.equal(context.albumFileListName(album).hex, "#112233");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.colors.album_name_comp_pending = ["#FB46EC"];
+    settings.enabled.album_name_comp_pending = false;
+    assert.equal(context.albumFileListName(album).key, "");
+    assert.equal(rowColor(), "#21D8FF");
+    settings.enabled.album_name_comp_pending = true;
+    state.fallbackTracks[0].status = "purple";
+    assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+    settings.ranks.album_name_mismatched = 1;
+    assert.equal(context.albumFileListName(album).key, "album_name_mismatched");
+    settings.ranks.album_name_mismatched = 5;
+    state.fallbackTracks[0].status = "green";
+    state.fallbackTracks[1].status = "check-error";
+    assert.equal(context.albumFileListName(album).key, "album_name_error");
+    state.fallbackTracks[1].status = "purple";
+    assert.equal(context.albumFileListName(album).key, "album_name_mismatched");
+    state.fallbackTracks[1].status = "green";
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    context.compReportTrackIsOverridden = track => track === pending;
+    assert.equal(context.albumFileListName(album).key, "album_name_override");
+    settings.sharing_enabled = false;
+    assert.equal(context.albumFileListName(album).key, "album_name_complete");
+    settings.sharing_enabled = true;
+    context.compReportTrackIsOverridden = () => false;
+    state.album = null;
+  }
+  settings.webp.album_name_cover_present = true;
+  settings.ranks.album_name_cover_present = 1;
+  settings.ranks.album_name_default = 2;
+  assert.equal(context.albumFileListName({id: "webp", library_group: "various-artists",
+    static_cover_found: false, webp_found: true}).key, "album_name_cover_present");
+  settings.disabled.album_name = true;
+  assert.equal(context.albumFileListName({...cover, library_group: "fallback"}).hex, "#454B52");
 });
 
 test("Album cards keep unknown validation separate from confirmed missing thumbnails", () => {
@@ -3703,6 +3880,8 @@ test("opposing Album override keeps independent card dots and suppresses stale c
   assert.equal(stale.stateKey, "overridden");
   assert.equal(stale.frame, "#6B737B");
   assert.deepEqual(dotColors(stale), ["#6B737B"]);
+  assert.equal(stale.dots[0][2], "");
+  assert.equal(stale.dots[0][3], false);
 
   const incomplete = context.albumCardState({...album, status: "timeout"}, artist);
   assert.equal(incomplete.stateKey, "overridden");
@@ -4079,6 +4258,50 @@ test("fresh Albums view selection establishes Artist context and remains respons
   assert.equal(state.editorMode, "album");
 });
 
+test("Miscellaneous Curated opens the same expanded COMP report as Fallback", async () => {
+  const state = {
+    libraryMode: "fallback", selectionRequest: 0, searchRequest: 0,
+    fallbackReportExpanded: false, candidates: [],
+  };
+  const requests = [], reportSelections = [];
+  const context = load(chooseAlbumFunction, {
+    state,
+    clearFocusCandidates() { state.fallbackTracks = []; }, resetFocusAdjustments() {},
+    renderSources() {}, renderCandidates() {}, renderWorkspace() {},
+    resetCandidateFilters() {}, markSelectedAlbum() {}, updateSourceCounts() {},
+    retainVerifiedCompTrack: track => track,
+    probeFallbackStatuses() { reportSelections.push(state.album.library_group); },
+    renderAll() {}, cancelActiveCompWork: async () => {}, auditEvent() {},
+    setStatus(message, tone) { assert.notEqual(tone, "error", message); },
+    api: async url => {
+      requests.push(url);
+      const group = url.split("?id=")[1];
+      return url.startsWith("/api/fallback/tracks")
+        ? [{key: "track-1", file: "01.mp3"}]
+        : {id: group, name: group, library_group: group, tracks: 1};
+    },
+  });
+  for (const group of ["fallback", "misc-curated"]) {
+    state.fallbackReportExpanded = false;
+    await context.chooseAlbum(group);
+    assert.equal(state.editorMode, "fallback");
+    assert.equal(state.fallbackReportExpanded, true);
+    assert.equal(state.fallbackTracks[0].file, "01.mp3");
+    await context.chooseAlbum(group, true);
+    assert.equal(state.album, null);
+    assert.equal(state.fallbackTracks.length, 0);
+  }
+  await context.chooseAlbum("misc-undefined");
+  assert.equal(state.editorMode, "album");
+  assert.equal(state.fallbackTracks.length, 0);
+  assert.deepEqual(reportSelections, ["fallback", "misc-curated"]);
+  assert.deepEqual(requests, [
+    "/api/album?id=fallback", "/api/fallback/tracks?id=fallback",
+    "/api/album?id=misc-curated", "/api/fallback/tracks?id=misc-curated",
+    "/api/album?id=misc-undefined",
+  ]);
+});
+
 test("late Artist metadata cannot replace an already scoped COMP report", async () => {
   let resolveMetadata;
   const metadataReady = new Promise(resolve => { resolveMetadata = resolve; });
@@ -4279,7 +4502,10 @@ test("only actual staged Albums receive transient presentation and opposing Dark
 test("Artist file-list membership and center-card presentation stay separate", () => {
   assert.match(appSource, /state\.albumLibraryMatches[\s\S]*?\.filter\(artistFileListAlbum\)/);
   assert.match(appSource, /state\.artist\.albums[\s\S]*\.filter\(artistFileListAlbum\)/);
-  assert.match(appSource, /return String\(album\?\.library_group \|\| ""\) !== "fallback"/);
+  const context = load(between(appSource, "function artistFileListAlbum", "function compareAlbumTitles"), {});
+  assert.equal(context.artistFileListAlbum({library_group: "fallback"}), false);
+  assert.equal(context.artistFileListAlbum({library_group: "misc-curated"}), false);
+  assert.equal(context.artistFileListAlbum({library_group: "misc-undefined"}), true);
   assert.match(appSource, /albumPresentationGroup\(left, artist\) - albumPresentationGroup\(right, artist\)/);
   assert.match(appSource, /parseInt\(right\.year, 10\)[\s\S]*parseInt\(left\.year, 10\)/);
   assert.match(appSource, /group === "soundtracks" \|\| album\.soundtrack/);
@@ -4303,9 +4529,83 @@ test("WebGUI renders native-parity overview sections and artwork footer", () => 
   assert.match(appSource, /function renderCompReportButtonState\(\)/);
   assert.match(appSource, /state\.libraryMode === "artists" && !!state\.artist/);
   assert.match(appSource, /selectFallbackTrack\(item\.key, state\.fallbackPreviewMode, !state\.fallbackPreviewMode\)/);
-  assert.match(appSource, /selectArtistCompTrack\(group\.id, track\.key, !state\.compPreviewMode\)/);
+  assert.match(appSource, /selectArtistCompTrack\(id, track\.key, !state\.compPreviewMode\)/);
   assert.match(appSource, /node\("div", "musicbrainz-release-actions"\)/);
   assert.match(appSource, /"STOP PROCESS"/);
+});
+
+test("released V/A OST albums retain EMBED Album and have no automatic COMP report", () => {
+  const report = {hidden: false};
+  const context = load(renderArtistCompReportFunction, {
+    $: () => report, state: {editorMode: "album", libraryMode: "albums", compReportVisible: true,
+      compGroups: [{id: "prior", name: "Previous Artist COMP", tracks: [{file: "01.flac"}]}]},
+  });
+  context.renderArtistCompReport();
+  assert.equal(report.hidden, true);
+  assert.match(appSource, /albumOverview \? "EMBED Album"/);
+  assert.doesNotMatch(appSource, /renderIndexedAlbumCompReport/);
+});
+
+test("V/A OST and Fallback file list use natural album and track numbers", () => {
+  const context = load("", {});
+  const albums = ["100% Pure Dance", "90s HITS", "100 R&B Classics", "18 Screamers"];
+  assert.deepEqual(albums.sort(context.compareMediaNames),
+    ["18 Screamers", "90s HITS", "100 R&B Classics", "100% Pure Dance"]);
+  const files = ["1-100 Track", "1-11 Track", "1-02 Track", "1-10 Track"];
+  assert.deepEqual(files.sort(context.compareMediaNames),
+    ["1-02 Track", "1-10 Track", "1-11 Track", "1-100 Track"]);
+});
+
+test("the COMP pending filter displays the counted pending track and restores all rows", () => {
+  let focused = false;
+  const report = {
+    children: [], append(...items) { this.children.push(...items); },
+    querySelector(selector) {
+      return this.children.find(item => item.className.includes(selector.slice(1)));
+    }
+  };
+  const context = load(renderArtistCompReportFunction, {
+    node: (tag, className, text) => ({
+      tag, className, text, dataset: {}, colors: new Map(), children: [], classes: new Set(),
+      get style() { return {setProperty: (key, value) => this.colors.set(key, value)}; },
+      get classList() { return {add: name => this.classes.add(name)}; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(key, value) { this[key] = value; }, getAttribute(key) { return this[key]; },
+      addEventListener(key, callback) { this[key] = callback; },
+      focus() { focused = true; },
+    }),
+    compReportTrackIsOverridden: track => Boolean(track.opposing),
+  });
+  const pendingFile = "1-100 Pending.mp3";
+  const local = Array.from({length: 99}, (_, index) => ({file: (index + 1) + ".mp3", status: "green"}));
+  for (const opposing of [0, 94]) {
+    report.children.length = 0;
+    const tracks = [...local.map((track, index) => ({...track, opposing: index < opposing})),
+      {file: pendingFile, status: "blue"}];
+    const {green, blue, overridden} = context.compTrackStatusCounts(tracks);
+    assert.deepEqual([green, blue, overridden], [99 - opposing, 1, opposing]);
+    context.state.server.media_classification.enabled.comp_cover_present = false;
+    const render = () => {
+      report.children.length = 0;
+      report.append(context.compPendingCount(report, blue, render));
+      context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
+        isCollapsed: () => false, toggle() {}, activate() {},
+      });
+    };
+    render();
+    const row = report.children.find(item => item.classes.has("pending"));
+    assert.equal(row.children[1].text, pendingFile);
+    assert.match(row.children[2].text, /pending artwork/i);
+    const complete = report.children.find(item => item.classes.has("complete"));
+    assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
+    report.querySelector(".comp-pending-count").click();
+    assert.equal(focused, true);
+    assert.equal(report.querySelector(".comp-pending-count").getAttribute("aria-pressed"), "true");
+    assert.deepEqual(report.children.filter(item => item.className === "fallback-track")
+      .map(item => item.children[1].text), [pendingFile]);
+    report.querySelector(".comp-pending-count").click();
+    assert.equal(report.children.filter(item => item.className === "fallback-track").length, 100);
+  }
 });
 
 test("Fallback file-list tracks use the same COMP status palette as report tracks", () => {

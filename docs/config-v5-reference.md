@@ -99,10 +99,12 @@ It stores `version`, `sharing_enabled`, banner behavior, per-surface Disable
 Color flags, per-row Enable values, contiguous ranks for rankable rows, one or
 two `#RRGGBB` colors per row, explicit WebP options, and banner names/colors.
 
-Rank 1 is highest. DOTS, BANNERS, and OVERRIDE never receive ranks. Sharing
-OFF hides every OVERRIDE control and presentation without modifying existing
-coordination evidence or saved preferences. Colors never establish processing
-state.
+Rank 1 is highest. DOTS, BANNERS, and OVERRIDE have fixed positions outside
+the ranked order. To share presentation settings and show verified opposing-app
+overrides, enable **Share Media Classification Settings** and choose
+**Save Media Classification** in both clients connected to the same PostgreSQL
+database. Sharing controls presentation and preferences. Existing coordination
+records remain the source of verified writer ownership.
 
 ## `[library]`
 

@@ -223,12 +223,12 @@ The left Media Library is a projection of the resident SQLite catalog:
 | --- | --- |
 | **Artists** | Artists and their non-Curated Album file list; activating an Artist opens its complete overview and appearances |
 | **V/A OST** | Albums classified by the configured Various Artist and Soundtracks roots or per-Album override |
-| **Fallback** | Curated Compilations classified by path or per-Album override, with their indexed tracks |
+| **Fallback** | Miscellaneous Curated and Curated Compilations, with their indexed tracks |
 
-Fallback/Curated membership is a category decision, not an inference from a
-missing MusicBrainz Album ID, Various Artists tag, or compilation flag. An
-indexed folder cover can identify a Curated Album card, but it is never treated
-as embedded artwork for one of its tracks.
+A saved per-Album category takes priority over configured roots. Assign
+**Miscellaneous Curated** from **Move Album** to put an Album in the first
+Fallback group. Both clients use the same numeric-aware Album title ordering in
+**V/A OST** and **Fallback**.
 
 ### Select work
 
@@ -294,9 +294,10 @@ summary is:
 - Album cards are grouped **ARTIST**, **FEATURING**, **SOUNDTRACK**,
   **VARIOUS**, then **COMPILED**. Each group is newest-to-oldest; processing and
   override state do not change this order.
-- COMP track rows use current Settings. The baseline is Cyan rank 1, Orange 2,
-  Purple 3, Green 4, and Red 5; moving Green to rank 5 changes runtime
-  selection without recompilation.
+- Fallback Album names and COMP track rows use the current Settings and
+  verified track evidence. The configured **OVERRIDE** name takes precedence
+  when the Album qualifies as complete and opposing ownership is verified.
+  Folder cover and WebP conditions apply to ordinary Albums.
 - Selecting an Artist paints ordinary Album state from the SQLite catalog and
   current cover evidence; it does not reopen a representative audio file from
   every Album. Full embedded-thumbnail validation remains tied to an explicit
@@ -483,23 +484,40 @@ still embeds the chosen cover.
 
 ### COMP and fallback Albums
 
-Each track in an Album without a MusicBrainz Album ID is reviewed independently.
-The folder's `cover.*` is display identity only and is never substituted for
-that track's embedded artwork.
+Selecting a Fallback Album opens its COMP Report. The Album's **+ / −**
+control expands or collapses its tracks in the file list. Its card and
+file-list thumbnail show the saved static folder cover when available.
+Selecting a track previews its own embedded artwork in **Selected Artwork**.
+Artist, V/A OST, and Fallback selections show the indexed album immediately
+while Selected Artwork checks embedded track details in the background. The
+footer shows **Checking embedded artwork…** while those details load.
+The file-list Album NAME can use **DEFAULT COMP: No Embedded Art /
+Unprocessed** when an applicable track needs artwork. Its Vivid Magenta
+baseline is separate from the Cyan baseline for pending COMP track rows.
+Folder artwork is independent of both rules.
+A released **V/A OST** Album opens the standard Album Overview. **EMBED Album**
+at the bottom opens the embedding workspace and can use the saved folder cover
+when no prepared artwork is available.
 
 - Select a track to review its own candidates and MusicBrainz result.
+- Select the blue count to show only tracks that need artwork. Select
+  **Show all tracks** to restore the full report.
 - **LAUNCH COMP** processes pending blue tracks in sequence.
 - **EMBED Comp** writes only the selected track's prepared thumbnail.
 - **REPAIR COMP** resizes readable, completed thumbnails that do not match the
   configured preference. It does not search for new artwork or change the
   folder cover.
-- **COMP Report** groups an Artist's fallback tracks by Album. Green is
-  complete, purple needs repair/attention, and blue still needs artwork.
+- **COMP Report** groups an Artist's matching Fallback tracks by Album.
+  The baseline colors are Green for complete, Purple for thumbnail repair,
+  Cyan for pending artwork, and Dark Grey for verified opposing ownership
+  when sharing is enabled.
 
 Windows prepares the selected Artist's indexed COMP report in the background
 while leaving the report closed. Opening **COMP Report** reuses that prepared
 scope and validates only recorded tracks instead of rereading every Album
-folder. A successful COMP write publishes its already-verified dimensions to
+folder. When artwork state is shared, background refresh checks affected
+Fallback Albums and updates the file list without a selection.
+A successful COMP write publishes its already-verified dimensions to
 the visible report immediately; it does not wait for a complete report reload.
 MusicBrainz alternatives and matching **Existing** artwork remain available
 when one selected release has no usable cover.
@@ -571,6 +589,9 @@ defaults, named Custom A–D presets, and Resolution Range. Media Classification
 uses the relocated OLED Chroma Wheel plus hue/brightness controls for editable
 presentation swatches. These are preview/configuration tools; selecting or
 adjusting them does not write artwork.
+The fixed Status DOT list puts the single Dark Grey Override dot at position 2
+when sharing is on. With sharing off, the nine visible rows are numbered
+consecutively.
 The Help menu opens current help and an About card with version, license,
 project, release, Store, and update links.
 

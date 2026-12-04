@@ -167,6 +167,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             saved = client.get("/api/settings").json()
             local = saved["config"]["media_classification"]
             local["colors"]["comp_complete"] = ["#126789"]
+            local["colors"]["album_name_comp_pending"] = ["#116688"]
             self.assertEqual(client.post("/api/settings", json=saved, headers=headers).status_code, 200)
             self.assertIsNone(shared_snapshot(self.db))
             policies = self._stored_shared_policies()
@@ -178,9 +179,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             revision, peer_settings = shared_snapshot(self.db)
             self.assertEqual(revision, shared["media_classification_revision"])
             self.assertEqual(peer_settings["colors"]["comp_complete"], ["#126789"])
+            self.assertEqual(peer_settings["colors"]["album_name_comp_pending"], ["#116688"])
+            self.assertEqual(peer_settings["colors"]["comp_default"], ["#21D8FF"])
             self.assertNotIn("media_classification_local", shared["config"])
 
             peer_settings["colors"]["comp_complete"] = ["#427ABC"]
+            peer_settings["colors"]["album_name_comp_pending"] = ["#CC33BB"]
+            peer_settings["ranks"].update(album_name_default=2, album_name_comp_pending=1)
+            peer_settings["enabled"]["album_name_comp_pending"] = False
             peer_settings["ranks"].update(comp_complete=5, comp_error=4)
             peer_settings["enabled"]["comp_error"] = False
             peer_settings["disabled"]["album_dot"] = True
@@ -206,6 +212,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(disabled.status_code, 200, disabled.text)
             settings = disabled.json()["config"]["media_classification"]
             self.assertEqual(settings["colors"]["comp_complete"], ["#126789"])
+            self.assertEqual(settings["colors"]["album_name_comp_pending"], ["#116688"])
             self.assertFalse(settings["sharing_enabled"])
             self.assertIsNone(disabled.json()["media_classification_revision"])
             self.assertEqual(shared_snapshot(self.db), (updated_revision, peer_settings))

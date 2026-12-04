@@ -2,14 +2,14 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, and `AUDIO-INTEGRITY-001..006`; [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
+> **Applicable references:** `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, `WEB-LIFE-001..009`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `ALB-COLOR-001..006`, and `AUDIO-INTEGRITY-001..006`; [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), and [Config v5 settings](../schema/settings-ui.json).
 
 This is the user guide for the Python/browser implementation. WebGUI handles
 providers, image processing, library files, and artwork-only media writes; PostgreSQL stores
 its catalog, completion ledger, audit events, administrator account, and
 persistent work queue. Windows is a separate native Rust/Slint application with
-its own SQLite store. The two runtimes share concepts, not a live database or
-guaranteed interface parity.
+its own SQLite catalog. Coordinated installations can use the same PostgreSQL
+service for shared settings and artwork coordination.
 
 Use the [Docker deployment guide](webgui-docker-deployment.md) for containers,
 networking, volumes, PostgreSQL, and backup. This page starts after the services
@@ -60,7 +60,9 @@ Sections** is one workspace-wide state.
 - **Media Classification** appears above Artwork and owns configurable status
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
-  live Album Status Key.
+  live Album Status Key. The fixed Status DOT list puts the single Dark Grey
+  Override dot at position 2 when sharing is on. With sharing off, the nine
+  visible rows are numbered consecutively.
 - **Artwork & Embedding** shows fixed filename stems and formats, preservation,
   embedded size, optional sample output, Enhancement Defaults/presets,
   fitment, Resolution Range, and bounded enlargement.
@@ -89,7 +91,10 @@ bounded PostgreSQL event history.
 
 Saved Artist Art is reloaded immediately after **WRITE Artist Art**. Browser image handles include the saved file version, so the Artist Overview portrait and banner cannot reuse stale pixels after an overwrite. An existing current package can be filtered, fitted, upscaled, and written directly without starting another search. **LAUNCH** explicitly searches the configured artist-image-capable sources: Local Files, Fanart.tv, Navidrome, Deezer, Last.fm, and Discogs. Album-only sources are not advertised as artist-image searches.
 
-Artist Overview album cards are grouped as Artist releases, Featured appearances, Soundtracks, Various Artists releases, and COMP fallback albums. Each group is ordered from newest to oldest. COMP cards use the fallback folder's `cover.*` for display only; track artwork is still reviewed and embedded individually through COMP Report.
+Artist Overview cards are grouped as Artist releases, Featured appearances,
+Soundtracks, Various Artists releases, and COMP fallback albums. Each group is
+ordered from newest to oldest. Both clients use the saved static folder cover for a
+Fallback Album thumbnail when one is available.
 
 Artist identities are canonicalized before the overview is rendered. Name variants such as `*NSYNC` and `NSYNC`, or a legacy blank-identity row beside the same MusicBrainz identity, contribute to one Artist entry and one complete appearance list. The first selection hydrates and persists the Navidrome/OpenSubsonic appearance projection before loading its COMP summary, so the initial render cannot show only the primary albums. The persisted projection remains available if Navidrome is temporarily unavailable and is invalidated by an explicit catalog refresh.
 
@@ -134,18 +139,43 @@ PostgreSQL keeps queue order, progress, and state. The persistent cache keeps se
 
 An interactive scan that is waiting for an artwork decision keeps configuration and library paths stable, but it does not reserve the media-write lock. The shared **WRITE Cover / WRITE Artist Art / EMBED Comp** control and the separate **EMBED Batch** staging control therefore remain responsive. Actual file writes are still serialized, and queued execution retains its existing order.
 
-An album without a MusicBrainz Album ID uses the COMP workflow. Its Artist Overview and Fallback album cards display the indexed folder `cover.*` when one exists, just like an album identity card. That display cover is never substituted for an individual COMP track's embedded artwork and is not an artwork candidate for that track. Artist selection reads only the indexed COMP card summary; it does not rescan fallback albums or build a full report. The Artist Overview retains that card inventory while you inspect other Albums. **COMP Report** deliberately loads the focused Artist's matching tracks from every COMP album in that Artist's indexed list, then validates recorded thumbnails without allowing stale requests to replace a newer Artist/report selection. Opening an Album from the separate **Fallback** library tab shows every indexed track in that one compilation. Track inventory is the only operational difference: both views use the same MusicBrainz search and percentage results, existing-album matches, candidate review, enhancements, upscale, repair, and one-track embedding workflow. Functional COMP states distinguish recorded valid artwork, repair, pending artwork, and errors; the current Settings supply their colors and ranks. A temporary validation failure stays separate and is retried when the report is reopened rather than being mislabeled as a repair condition.
+**Fallback** lists **Miscellaneous Curated** first when the group contains
+albums. Fallback and V/A OST sort file-list names numerically where titles
+contain numbers. Select a Fallback Album to open its COMP Report for the full
+Album. The **+ / −** control beside **Move Album** expands or collapses its
+track list. Select the blue count to show only tracks that need artwork.
+Select **Show all tracks** to restore the full report. A released **V/A OST**
+Album opens the standard Album Overview. **EMBED Album** at the bottom
+stages the saved folder cover. **EMBED Batch** in Selected Artwork stages
+the artwork prepared there.
 
-Selecting a report track loads its current embedded image into **Selected Artwork**. The COMP action row is **Upscale Preview**, **EMBED Comp**, and the disabled album-only **EMBED Batch** control. Current artwork can be enhanced, optionally upscaled, and written with **EMBED Comp** without opening MusicBrainz results. For COMP, Upscale Preview first applies the Windows Ideal policy to the full-resolution working image, reports the actual applied percentage rather than the configured ceiling, then prepares and displays the separate `output.embedded_thumbnail_size` square in memory with cyan **Embedded Thumb Ready** confirmation. No audio is changed by that preview. **EMBED Comp** writes that exact prepared JPEG to only the selected track and reopens it to verify the bytes and dimensions. **LAUNCH COMP** is the optional replacement-artwork route: each track first validates the tagged Artist ID, then the Recording ID and its Artist relationship. Exact Recording releases lead, related-Work recordings are restricted to that validated Artist, and lower-confidence title recovery is constrained by Artist ID. After an explicit release selection, candidate artwork is presented as compact cards with source, original dimensions, and quality/range status. Provider diagnostics remain in a separate expandable area. Advanced IDs edits Recording and Artist IDs only; the selected Release ID is session-scoped and is never assigned to the COMP Fallback Album. An unrelated or stale queued decision cannot replace the selected report track's thumb or retarget its actions. If artwork is written while authoritative IDs remain unresolved, the verified write is reported but no completion ledger is created and the track remains in the applicable pending functional state. Completion refreshes the same COMP Report. **CLOSE REPORT** returns to Artist Overview, and **REPAIR COMP** preserves original embedded images in the cache. Read mode disables COMP launch and write actions.
+In Artist Overview, **COMP Report** groups only that Artist's matching tracks
+from Fallback Albums. Artist selection loads the indexed COMP card summaries
+first. The report validates recorded thumbnails within its selected scope.
+Both report views use the same track review, enhancement, repair, and
+single-track embedding controls.
 
-A verified COMP-track write publishes track-scoped writer authority. On the
-opposing client, only that track row and thumbnail become grayscale; the track
-remains selectable and writable, and Selected Artwork identifies the opposing
-writer in red. A later verified local track write restores local ownership.
-This state survives refresh and restart. It never promotes the fallback Album
-to Album-level OVERRIDE: the Album card continues to display its folder
-`cover.*` for identity and never receives an OVERRIDE banner because one track
-changed.
+The Fallback Album thumbnail shows the saved static folder cover. Turn on
+existing artwork preview in COMP Report to see the selected track's embedded
+art in **Selected Artwork**. The Fallback file-list name and report use
+verified track evidence. When artwork state is shared, background refresh
+checks affected Fallback Albums and updates the file list without a selection.
+**DEFAULT COMP: No Embedded Art / Unprocessed** can color a Fallback album
+name when one or more tracks need artwork. Its baseline is Vivid Magenta.
+The corresponding COMP track-row rule has its own Cyan baseline. Folder
+artwork is independent of both rules.
+The saved Media Classification settings supply the
+colors. Reopen the report to retry a temporary validation failure.
+
+The COMP action row is **Upscale Preview**, **EMBED Comp**, and the disabled album-only **EMBED Batch** control. Current artwork can be enhanced, optionally upscaled, and written with **EMBED Comp** without opening MusicBrainz results. For COMP, Upscale Preview first applies the Windows Ideal policy to the full-resolution working image, reports the actual applied percentage rather than the configured ceiling, then prepares and displays the separate `output.embedded_thumbnail_size` square in memory with cyan **Embedded Thumb Ready** confirmation. No audio is changed by that preview. **EMBED Comp** writes that exact prepared JPEG to only the selected track and reopens it to verify the bytes and dimensions. **LAUNCH COMP** is the optional replacement-artwork route: each track first validates the tagged Artist ID, then the Recording ID and its Artist relationship. Exact Recording releases lead, related-Work recordings are restricted to that validated Artist, and lower-confidence title recovery is constrained by Artist ID. After an explicit release selection, candidate artwork is presented as compact cards with source, original dimensions, and quality/range status. Provider diagnostics remain in a separate expandable area. Advanced IDs edits Recording and Artist IDs only; the selected Release ID is session-scoped and is never assigned to the COMP Fallback Album. An unrelated or stale queued decision cannot replace the selected report track's thumb or retarget its actions. If artwork is written while authoritative IDs remain unresolved, the verified write is reported but no completion ledger is created and the track remains in the applicable pending functional state. Completion refreshes the same COMP Report. **CLOSE REPORT** returns to Artist Overview, and **REPAIR COMP** preserves original embedded images in the cache. Read mode disables COMP launch and write actions.
+
+A verified COMP-track write publishes track-scoped writer authority.
+With **Share Media Classification Settings** enabled, the opposing client can
+show the configured **OVERRIDE** status for that track. Once all applicable
+tracks are verified complete, opposing ownership can also qualify the
+Fallback Album name, frame, and banner for **OVERRIDE**. The client that
+performed the write can show its own Complete status. A later verified local
+track write can restore local ownership.
 
 **Play Animated cover.webp Preview** is off by default. Off shows the first still frame in the browser while retaining the original source bytes. On plays an animated WebP in Selected Artwork. Writing an unedited WebP preserves its animation and `.webp` extension; staged Album artwork also retains the `.webp` extension. Audio embedding remains a static square thumbnail at the configured preference size.
 
@@ -177,7 +207,10 @@ Media Filter retains the existing selected-item counter behavior. Status toggles
 
 Navidrome supplies biography, similar artists, and top songs when available. If Navidrome has no matching Artist or biography, WebGUI confirms MusicBrainz identity and obtains biography text from Last.fm; that fallback profile is retained in PostgreSQL. Indexed songs are identified separately from ranked metadata. Artwork counts refer to actual embedded track images, not folder sidecars.
 
-Artist overview cards include owned Albums plus exact indexed Featured credits. Historical numbered filenames such as `1-02 - Artist A & Artist B - Title` can supply an exact multi-Artist credit when the track Artist tag contains only the Album Artist. Selected Artist COMP Album cards lazily load the fallback folder's `cover.*`; embedded track artwork remains exclusive to the track-scoped COMP Report and is never substituted as an Album-card thumbnail.
+Artist overview cards include owned Albums plus exact indexed Featured
+credits. Historical numbered filenames such as `1-02 - Artist A & Artist B - Title`
+can supply an exact multi-Artist credit when the track Artist tag contains
+only the Album Artist.
 
 Album cards use the shared Windows/WebGUI presentation order: owned Artist
 Albums, Featured appearances, Soundtracks, Various Artists, then COMP
@@ -187,8 +220,9 @@ cross-client override state never change a card's sort group.
 ## Data, recovery, and deployment
 
 PostgreSQL is the live WebGUI catalog, job, Audit, and runtime store. Windows
-and WebGUI never open the same live database. An explicitly selected,
-read-only Windows SQLite snapshot is authoritative for the catalog, identity,
+keeps its catalog in SQLite and can use the same PostgreSQL service for
+artwork coordination. An explicitly selected, read-only Windows SQLite
+snapshot is authoritative for the catalog, identity,
 metadata, and processing fields shared by both schemas only after deterministic
 identity/path comparison and explicit **Apply Safe Differences**. PostgreSQL-
 only job, Audit, validation, and browser fields are preserved. Ambiguous or

@@ -20,9 +20,9 @@ historical record. Closure of those PRs does not certify current installed parit
 The [Lifecycle guide](lifecycle-policy.md) documents the active native
 startup readers and the production behavior mapping. The
 [validation ledger](SCHEMA-VALIDATION.md) tracks the current version and
-installed acceptance evidence, including Draft
-[#413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413). The Draft reconciles the WebGUI policy row and makes the Windows Artist
-status projection database-first. Windows uses the existing Artist/Album
+installed acceptance evidence. [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413)
+reconciled the WebGUI policy row and made the Windows Artist status projection
+database-first. Windows uses the existing Artist/Album
 membership index, prepares evidence for affected Albums and publishes a single
 Artist status to both the list and the Artist Complete filter. Initial
 classification reads indexed facts and cached verification. Viewport and
@@ -147,8 +147,8 @@ Source:
   a general incremental model implementation.
 - A selected Artist overview resolves physical cover and Artist Art paths for
   that Artist's Albums.
-- Fallback Album index construction currently resolves cover paths eagerly,
-  unlike the ordinary Album index's per-Album thumbnail URL.
+- At this audit baseline, the Fallback Album index resolved cover paths
+  eagerly. The ordinary Album index used per-Album thumbnail URLs.
 
 These bounded exceptions are materially different from performing image work
 for the complete library on each Windows refresh.

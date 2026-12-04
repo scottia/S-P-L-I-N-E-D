@@ -18,8 +18,10 @@ const ARTIST_RANKS: [&str; 4] = [
     "artist_mismatched",
     "artist_complete",
 ];
-const ALBUM_NAME_RANKS: [&str; 6] = [
+const COMP_ALBUM_NAME: &str = "album_name_comp_pending";
+const ALBUM_NAME_RANKS: [&str; 7] = [
     "album_name_default",
+    COMP_ALBUM_NAME,
     "album_name_missing_art",
     "album_name_cover_present",
     "album_name_mismatched",
@@ -305,7 +307,7 @@ impl MediaClassificationSettings {
         validate_known_keys("banners", &self.banners, &defaults.banners)?;
         for (key, colors) in &self.colors {
             let expected = &defaults.colors[key];
-            if colors.len() != expected.len() || colors.iter().any(|color| !valid_hex(color)) {
+            if !valid_color_components(key, colors, expected) {
                 return Err(format!(
                     "Portable Media Classification has invalid color components for {key}"
                 ));
@@ -332,7 +334,6 @@ impl MediaClassificationSettings {
         value.version = SETTINGS_VERSION;
         overlay_missing(&mut value.disabled, &defaults.disabled);
         overlay_missing(&mut value.enabled, &defaults.enabled);
-        overlay_missing(&mut value.ranks, &defaults.ranks);
         overlay_missing(&mut value.webp, &defaults.webp);
         overlay_missing(&mut value.banners, &defaults.banners);
 
@@ -341,9 +342,10 @@ impl MediaClassificationSettings {
                 .colors
                 .entry(key.clone())
                 .or_insert_with(|| fallback.clone());
-            if colors.len() != fallback.len() || colors.iter().any(|color| !valid_hex(color)) {
+            if !valid_color_components(key, colors, fallback) {
                 *colors = fallback.clone();
             } else {
+                colors.truncate(fallback.len());
                 colors
                     .iter_mut()
                     .for_each(|color| *color = color.to_ascii_uppercase());
@@ -368,7 +370,7 @@ impl MediaClassificationSettings {
             }
         }
         for group in RANK_GROUPS {
-            normalize_ranks(&mut value.ranks, group, &defaults.ranks);
+            normalize_ranks(&mut value.ranks, group);
         }
         for key in OVERRIDES {
             value.ranks.remove(key);
@@ -958,24 +960,28 @@ fn valid_hex(value: &str) -> bool {
         && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn normalize_ranks(
-    ranks: &mut BTreeMap<String, u8>,
-    group: &[&str],
-    defaults: &BTreeMap<String, u8>,
-) {
-    let baseline_index = |key: &&str| {
-        group
-            .iter()
-            .position(|candidate| candidate == key)
-            .unwrap_or(usize::MAX)
-    };
-    let mut ordered = group.to_vec();
-    ordered.sort_by_key(|key| {
-        (
-            ranks.get(*key).copied().unwrap_or_else(|| defaults[*key]),
-            baseline_index(key),
-        )
+fn valid_color_components(key: &str, colors: &[String], baseline: &[String]) -> bool {
+    // Older settings and .SPL exports stored a secondary Override dot color.
+    (colors.len() == baseline.len() || key == "dot_override" && colors.len() == 2)
+        && colors.iter().all(|color| valid_hex(color))
+}
+
+fn normalize_ranks(ranks: &mut BTreeMap<String, u8>, group: &[&str]) {
+    let insert_comp_album = group.contains(&COMP_ALBUM_NAME) && !ranks.contains_key(COMP_ALBUM_NAME);
+    let mut order = group.iter().copied()
+        .filter(|key| !insert_comp_album || *key != COMP_ALBUM_NAME)
+        .enumerate()
+        .collect::<Vec<_>>();
+    order.sort_by_key(|(position, key)| {
+        let baseline = (*position + 1) as u8;
+        (ranks.get(*key).copied().filter(|rank| *rank > 0).unwrap_or(baseline), baseline)
     });
+    let mut ordered = order.into_iter().map(|(_, key)| key).collect::<Vec<_>>();
+    if insert_comp_album
+        && let Some(default) = ordered.iter().position(|key| *key == "album_name_default")
+    {
+        ordered.insert(default + 1, COMP_ALBUM_NAME);
+    }
     for (index, key) in ordered.into_iter().enumerate() {
         ranks.insert(key.to_string(), (index + 1) as u8);
     }
@@ -988,12 +994,44 @@ mod tests {
     #[test]
     fn contract_has_exact_rev3_surface() {
         let settings = MediaClassificationSettings::default();
-        assert_eq!(settings.enabled.len(), 35);
+        assert_eq!(settings.enabled.len(), 36);
         assert_eq!(settings.banners.len(), 6);
         assert_eq!(settings.disabled.len(), 5);
         assert_eq!(settings.ranks.get("comp_complete"), Some(&4));
         assert!(!settings.ranks.contains_key("comp_override"));
         assert!(settings.ranks.keys().all(|key| !key.starts_with("dot_")));
+        assert_eq!(settings.ranks[COMP_ALBUM_NAME], 2);
+        assert_eq!(settings.colors[COMP_ALBUM_NAME], ["#FB46EC"]);
+        assert_eq!(settings.colors["comp_default"], ["#21D8FF"]);
+    }
+
+    #[test]
+    fn migrated_comp_album_name_and_single_dot_round_trip() {
+        let legacy = format!(
+            "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification.enabled]\n\
+            album_name_complete = false\ndot_override = false\n[config.media_classification.ranks]\n\
+            album_name_error = 1\nalbum_name_missing_art = 2\nalbum_name_cover_present = 3\n\
+            album_name_default = 4\nalbum_name_mismatched = 5\nalbum_name_complete = 6\n\
+            [config.media_classification.colors]\ndot_override = ['#123abc', '#EFA54E']\n"
+        );
+        let config = crate::config::Config::default();
+        let mut migrated = apply_import(&config, &import_spl(&legacy).unwrap()).unwrap();
+        let settings = &mut migrated.media_classification;
+        assert_eq!(settings.ranks["album_name_error"], 1);
+        assert_eq!(settings.ranks["album_name_default"], 4);
+        assert_eq!(settings.ranks[COMP_ALBUM_NAME], 5);
+        assert_eq!(settings.ranks["album_name_mismatched"], 6);
+        assert!(!settings.enabled["album_name_complete"]);
+        assert!(!settings.enabled["dot_override"]);
+        assert_eq!(settings.colors["dot_override"], ["#123ABC"]);
+        assert!(settings.reset_color("dot_override"));
+        assert_eq!(settings.colors["dot_override"], ["#6B737B"]);
+        settings.enabled.insert(COMP_ALBUM_NAME.into(), false);
+        settings.colors.insert(COMP_ALBUM_NAME.into(), vec!["#102030".into()]);
+        settings.move_rank(COMP_ALBUM_NAME, 1).unwrap();
+        let exported = export_spl(&migrated, Default::default()).unwrap();
+        let round_trip = apply_import(&config, &import_spl(&exported).unwrap()).unwrap();
+        assert_eq!(round_trip.media_classification, migrated.media_classification);
     }
 
     #[test]

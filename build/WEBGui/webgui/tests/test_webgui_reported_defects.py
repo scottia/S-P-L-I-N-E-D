@@ -31,6 +31,58 @@ class _SqliteDatabase:
 
 
 class ReportedDefectTests(unittest.TestCase):
+    def test_miscellaneous_curated_uses_the_fallback_comp_catalog(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            various = root / "Various Artists"
+            album_folder = various / "Apple Compilation"
+            album_folder.mkdir(parents=True)
+            other_folder = various / "Other"
+            other_folder.mkdir()
+            (other_folder / "02.mp3").touch()
+            (album_folder / "01.mp3").touch()
+            (root / "outside.mp3").touch()
+            database = root / "fixture.sqlite"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.executescript("""
+                    CREATE TABLE artists (artist_key TEXT, artist_name TEXT);
+                    CREATE TABLE albums (album_key TEXT, artist_key TEXT, path TEXT,
+                        album_name TEXT, status TEXT, track_count INTEGER, compilation INTEGER,
+                        musicbrainz_albumid TEXT, release_year TEXT, webp_found INTEGER, cover_path TEXT);
+                    CREATE TABLE tracks (album_key TEXT, track_key TEXT, path TEXT,
+                        title TEXT, artist_name TEXT);
+                    INSERT INTO artists VALUES ('owner', 'Various Artists');
+                """)
+                db.executemany("INSERT INTO albums VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+                    ("apple", "owner", str(album_folder), "Apple Compilation", "unprocessed", 1, 1, "", "2024", 0, ""),
+                    ("other", "owner", str(various / "Other"), "Other", "unprocessed", 1, 0, "", "", 0, ""),
+                ])
+                db.executemany("INSERT INTO tracks VALUES (?,?,?,?,?)", [
+                    ("apple", "first", str(album_folder / "01.mp3"), "First track", "First artist"),
+                    ("apple", "outside", str(root / "outside.mp3"), "Outside the Album", "Outside"),
+                    ("other", "next", str(other_folder / "02.mp3"), "Second track", "Second artist"),
+                    ("other", "outside-other", str(root / "outside.mp3"), "Outside the Album", "Outside"),
+                ])
+            catalog = Catalog(root, database, root, root, various_artist_path=various)
+            catalog.category_overrides.update({"apple": "misc-curated", "other": "misc-undefined"})
+            with (
+                patch.object(catalog, "_album_write_coordination", return_value={}),
+                patch.object(catalog, "album_artist_art_status", return_value=[]),
+                patch.object(catalog, "album_cover_path", return_value=None),
+                patch("webgui.catalog.embedded_album_artwork_summary", return_value=None),
+            ):
+                self.assertEqual([album["id"] for album in catalog.albums("", "va-ost")], ["other"])
+                fallback = catalog.albums("", "fallback")
+                self.assertEqual([album["id"] for album in fallback], ["apple"])
+                self.assertEqual(fallback[0]["library_group"], "misc-curated")
+                self.assertTrue(catalog.album("apple")["fallback"])
+                other = catalog.album("other")
+                self.assertFalse(other["fallback"])
+                self.assertNotIn("overview_tracks", other)
+                self.assertEqual([track["file"] for track in catalog.fallback_tracks("apple")], ["01.mp3"])
+                with self.assertRaisesRegex(ValueError, "Fallback compilation category"):
+                    catalog.fallback_tracks("other")
+
     def test_artist_genres_include_nested_opensubsonic_album_genres(self):
         self.assertEqual(
             provider_artist_genres(
@@ -460,7 +512,7 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertIn(
-            "border-radius: self.width / 2; background: root.item.kind == \"artist\"",
+            "border-radius: self.width / 2; background: root.item.has-artwork || root.item.kind == \"artist\"",
             native,
         )
         self.assertIn("track.thumbnail", application)
@@ -519,7 +571,7 @@ class ReportedDefectTests(unittest.TestCase):
 
         self.assertIn("function normalizedCompTrackStatus(track)", application)
         self.assertIn(
-            'tracks.filter(track => normalizedCompTrackStatus(track) === "purple").length',
+            'const status = displayedCompTrackStatus(track);',
             application,
         )
         self.assertIn("async function refreshVisibleCompTrackStatuses(targets)", operations)
