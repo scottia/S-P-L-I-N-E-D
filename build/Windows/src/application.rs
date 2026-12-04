@@ -2395,6 +2395,17 @@ impl LibraryState {
             .or_else(|| Some(album.snapshot.cover_path.as_str()).filter(static_folder_cover))
     }
 
+    pub fn album_thumbnail_path<'a>(&'a self, album: &'a AlbumEntry) -> &'a str {
+        if self.is_curated_fallback(album) {
+            return self.fallback_album_thumbnail_path(album).unwrap_or_default();
+        }
+        self.album_artwork_paths
+            .get(&album.snapshot.album_key.to_ascii_lowercase())
+            .filter(|path| !path.trim().is_empty())
+            .map(String::as_str)
+            .unwrap_or(&album.snapshot.cover_path)
+    }
+
     fn album_row(
         &self,
         album: &AlbumEntry,
@@ -2419,14 +2430,7 @@ impl LibraryState {
                 album.snapshot.artist.clone()
             },
             status: album.state.label().to_string(),
-            artwork_path: if self.is_curated_fallback(album) {
-                self.fallback_album_thumbnail_path(album).unwrap_or_default().to_string()
-            } else {
-                self.album_artwork_paths
-                    .get(&album.snapshot.album_key.to_ascii_lowercase())
-                    .cloned()
-                    .unwrap_or_default()
-            },
+            artwork_path: self.album_thumbnail_path(album).to_owned(),
             kind: kind.to_string(),
             depth,
             expanded,

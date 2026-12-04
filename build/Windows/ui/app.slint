@@ -364,7 +364,6 @@ component LibraryItem inherits Rectangle {
     callback selection-activated(string);
     callback expansion-activated(string);
     callback category-activated(string);
-    callback wheel-scrolled(length);
     callback thumbnail-needed(string, string);
     init => { root.thumbnail-needed(root.item.key, root.item.kind); }
     changed item => { root.thumbnail-needed(root.item.key, root.item.kind); }
@@ -380,7 +379,6 @@ component LibraryItem inherits Rectangle {
         enabled: !root.item.queue-locked;
         mouse-cursor: pointer;
         clicked => root.activated(root.item.key);
-        scroll-event(event) => { root.wheel-scrolled(event.delta-y); accept }
     }
     HorizontalLayout { padding-left: (7 + root.item.depth * 18) * 1px; padding-right: (8px * AppTheme.ui-scale); spacing: (9px * AppTheme.ui-scale);
         Rectangle {
@@ -871,7 +869,7 @@ component MediaLibraryPane inherits NeonPanel {
                     vertical-alignment: center;
                 }
             }
-            if !root.show-tracks: artist-library-list := ListView {
+            if !root.show-tracks: ListView {
                 content-y <=> root.list-scroll-y;
                 min-height: (180px * AppTheme.ui-scale);
                 vertical-stretch: 1;
@@ -886,17 +884,11 @@ component MediaLibraryPane inherits NeonPanel {
                     selection-activated(key) => root.library-row-selection-activated(key, root.include-bypassed);
                     expansion-activated(key) => root.library-row-expansion-activated(key);
                     category-activated(key) => root.album-category-requested(key);
-                    wheel-scrolled(delta) => {
-                        artist-library-list.content-y = max(
-                            min((0px * AppTheme.ui-scale), artist-library-list.visible-height - artist-library-list.content-height),
-                            min((0px * AppTheme.ui-scale), artist-library-list.content-y + delta)
-                        );
-                    }
                 }
             }
             if root.show-tracks: VerticalLayout { spacing: (6px * AppTheme.ui-scale); vertical-stretch: 1;
                 if root.library-rows.length == 0 || root.library-rows[0].kind != "album-subcategory": Text { text: "Curated Compilations"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: (24px * AppTheme.ui-scale); }
-                fallback-library-list := ListView {
+                ListView {
                     content-y <=> root.list-scroll-y;
                     min-height: (115px * AppTheme.ui-scale);
                     vertical-stretch: 1;
@@ -917,12 +909,6 @@ component MediaLibraryPane inherits NeonPanel {
                             selection-activated(key) => root.library-row-selection-activated(key, root.include-bypassed);
                             expansion-activated(key) => root.library-row-expansion-activated(key);
                             category-activated(key) => root.album-category-requested(key);
-                            wheel-scrolled(delta) => {
-                                fallback-library-list.content-y = max(
-                                    min((0px * AppTheme.ui-scale), fallback-library-list.visible-height - fallback-library-list.content-height),
-                                    min((0px * AppTheme.ui-scale), fallback-library-list.content-y + delta)
-                                );
-                            }
                         }
                         if row.kind == "compilation-track": Rectangle {
                             HorizontalLayout { padding-left: (26px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
