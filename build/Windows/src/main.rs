@@ -468,8 +468,6 @@ const LARGE_RENDERED_IMAGE_CACHE_LIMIT: usize = 10;
 // ordinary clicks look frozen on a network library.
 const MEDIUM_IMAGE_CACHE_LIMIT: usize = 128;
 const SMALL_IMAGE_CACHE_LIMIT: usize = 256;
-const LIBRARY_THUMBNAIL_SIZE: u32 = 64;
-const ALBUM_CARD_ARTWORK_SIZE: u32 = 192;
 const COMPILATION_GATHERING_STATUS: &str =
     "Gathering compilation albums and artists track information…";
 
@@ -1408,7 +1406,6 @@ fn publish_thumbnail_paths(
         refresh_weak(weak, state);
         return;
     }
-    let ready_paths = thumbnail_paths_ready(&artist_paths, &album_paths);
     let mut changed = false;
     if let Ok(mut app) = state.lock() {
         changed = apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids);
@@ -1521,32 +1518,6 @@ fn publish_thumbnail_paths(
     if changed {
         refresh_weak(weak, state);
     }
-    if let Some(ui) = weak.upgrade() {
-        notify_ready_library_thumbnails(&ui, &ready_paths);
-    }
-}
-
-fn thumbnail_paths_ready(artists: &ThumbnailPaths, albums: &ThumbnailPaths) -> HashSet<String> {
-    artists
-        .iter()
-        .chain(albums)
-        .map(|(_, path)| path.to_string_lossy().into_owned())
-        .collect()
-}
-
-fn notify_ready_library_thumbnails(ui: &AppWindow, ready_paths: &HashSet<String>) {
-    if ready_paths.is_empty() {
-        return;
-    }
-    // An indexed path can already be in a virtual row when its pixels arrive.
-    let rows = ui.get_library_rows();
-    if let Some(rows) = rows.as_any().downcast_ref::<LibraryUiModel>() {
-        for (index, row) in rows.rows.iter().enumerate() {
-            if ready_paths.contains(&row.artwork_path) {
-                rows.notify.row_changed(index);
-            }
-        }
-    }
 }
 
 /// Publish lazy file-list thumbnails without rebuilding the entire artwork
@@ -1572,7 +1543,11 @@ fn publish_library_thumbnail_paths(
     if app.library.artist_inventory_revision != inventory_revision {
         return;
     }
-    let ready_paths = thumbnail_paths_ready(&artist_paths, &album_paths);
+    let ready_paths = artist_paths
+        .iter()
+        .chain(&album_paths)
+        .map(|(_, path)| path.to_string_lossy().into_owned())
+        .collect::<HashSet<_>>();
     let fallback_albums = (app.library.show_tracks
         && !album_paths.is_empty()
         && artist_paths.is_empty()
@@ -1620,7 +1595,16 @@ fn publish_library_thumbnail_paths(
     {
         sync_media_filter_ui(&ui, &mut app);
     }
-    notify_ready_library_thumbnails(&ui, &ready_paths);
+    // A matching indexed path can already be in the model while its pixels
+    // are still cold. Notify those rows even if the path and status match.
+    let rows = ui.get_library_rows();
+    if let Some(rows) = rows.as_any().downcast_ref::<LibraryUiModel>() {
+        for (index, row) in rows.rows.iter().enumerate() {
+            if ready_paths.contains(&row.artwork_path) {
+                rows.notify.row_changed(index);
+            }
+        }
+    }
 }
 
 fn refine_artist_overview_cards(
@@ -2011,9 +1995,7 @@ fn refresh_navidrome_thumbnails(
         lookup_override,
         indexed_artist_mbid,
         indexed_appearances,
-        overview_album_keys,
         inventory_revision,
-        retained_album_artwork,
     )) = state.lock().ok().map(|mut app| {
         let local_artists = if full_refresh {
             app.library
@@ -2072,12 +2054,6 @@ fn refresh_navidrome_thumbnails(
             .as_deref()
             .map(|artist| app.library.catalog_artist_appearances(artist))
             .unwrap_or_default();
-        let overview_album_keys = requested_artist.as_deref().map_or_else(HashSet::new, |artist| {
-            app.library.artist_state_album_indices(artist).into_iter()
-                .map(|index| app.library.albums[index].snapshot.album_key.to_ascii_lowercase())
-                .chain(app.artist_overview_album_keys.iter().cloned())
-                .collect()
-        });
         (
             app.config.clone(),
             albums,
@@ -2086,13 +2062,7 @@ fn refresh_navidrome_thumbnails(
             lookup_override,
             indexed_artist_mbid,
             indexed_appearances,
-            overview_album_keys,
             app.library.artist_inventory_revision,
-            if full_refresh {
-                HashMap::new()
-            } else {
-                app.library.album_artwork_paths.clone()
-            },
         )
     })
     else {
@@ -2110,22 +2080,16 @@ fn refresh_navidrome_thumbnails(
         let mut local_album_paths = Vec::new();
         if let Some(artist) = requested_artist.as_deref() {
             for album in albums.iter().filter(|album| {
-                let key = album.album_key.to_ascii_lowercase();
                 album.artist.trim().eq_ignore_ascii_case(artist)
-                    || indexed_appearances.album_keys.contains(&key)
-                    || overview_album_keys.contains(&key)
+                    || indexed_appearances
+                        .album_keys
+                        .contains(&album.album_key.to_ascii_lowercase())
             }) {
                 if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision {
                     return;
                 }
-                if let Some(path) = local_album_art_file(album, &config.output.file_name)
-                    .or_else(|| {
-                        retained_album_artwork
-                            .get(&album.album_key.to_ascii_lowercase())
-                            .map(PathBuf::from)
-                    })
-                    && preload_artist_album_artwork(&path.to_string_lossy())
-                {
+                if let Some(path) = local_album_art_file(album, &config.output.file_name) {
+                    preload_scaled_image(&path.to_string_lossy(), 64);
                     local_album_paths.push((album.album_key.clone(), path));
                 }
             }
@@ -2234,9 +2198,6 @@ fn refresh_navidrome_thumbnails(
                     cached_circular_artist_thumbnail(source, &cache, artist).ok()
                 })
         });
-        if let Some(path) = saved_portrait_thumbnail.as_deref() {
-            preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
-        }
         let saved_portrait = requested_artist.as_deref().and_then(|artist| {
             saved_package
                 .portrait
@@ -2307,8 +2268,8 @@ fn refresh_navidrome_thumbnails(
                         app.library.set_artist_art_presence(&artist, present);
                     }
                     if let Some(path) = portrait {
-                        if let Some(thumbnail) = thumbnail.as_deref() {
-                            app.library.set_artist_artwork_path(&artist, thumbnail);
+                        if let Some(thumbnail) = thumbnail {
+                            app.library.set_artist_artwork_path(&artist, &thumbnail);
                         }
                         app.artist_overview_portrait_path = path.to_string_lossy().into_owned();
                     }
@@ -2325,12 +2286,6 @@ fn refresh_navidrome_thumbnails(
                         .extend(featured_album_keys);
                 }
                 refresh_weak(&weak_local, &state_local);
-                if let (Some(ui), Some(thumbnail)) = (weak_local.upgrade(), thumbnail) {
-                    notify_ready_library_thumbnails(
-                        &ui,
-                        &HashSet::from([thumbnail.to_string_lossy().into_owned()]),
-                    );
-                }
             });
         }
         if !needs_refresh {
@@ -2833,16 +2788,11 @@ fn refresh_navidrome_thumbnails(
                     .collect::<Vec<_>>()
                     .await;
                 album_paths.extend(remote_album_paths);
-                for (_, path) in &artist_paths {
-                    preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
-                }
-                // The focused gallery and inline file list share decoded pixels.
-                for (_, path) in &album_paths {
-                    if requested_artist.is_some() {
-                        preload_artist_album_artwork(&path.to_string_lossy());
-                    } else {
-                        preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
-                    }
+                // Decode the small list images off the Slint event thread.
+                // Later model refreshes only clone cached 64 px buffers, so
+                // selecting a row cannot stall behind thousands of decodes.
+                for (_, path) in artist_paths.iter().chain(album_paths.iter()) {
+                    preload_scaled_image(&path.to_string_lossy(), 64);
                 }
                 if let Some(metadata) = artist_metadata.as_ref() {
                     for (_, path) in &metadata.similar_artists {
@@ -2972,22 +2922,27 @@ fn refresh_visible_navidrome_thumbnails(
             let normalized = key.to_ascii_lowercase();
             let request_key = format!("{}:{normalized}", if artist { "artist" } else { "album" });
             let first_attempt = app.thumbnail_hydration_attempts.insert(request_key.clone());
-            let album = (!artist).then(|| {
-                app.library.albums.iter().find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
+            let fallback_album = (!artist).then(|| {
+                app.library.albums.iter().find(|album| {
+                    album.snapshot.album_key.eq_ignore_ascii_case(key)
+                        && app.library.is_curated_fallback(album)
+                })
             }).flatten();
-            if let Some(album) = album.filter(|album| app.library.is_curated_fallback(album)) {
+            if let Some(album) = fallback_album {
                 fallback_keys.insert(album.snapshot.album_key.clone());
             }
             let known_path = if artist {
                 app.library.artist_artwork_paths.get(&normalized).map(String::as_str)
+            } else if let Some(album) = fallback_album {
+                app.library.fallback_album_thumbnail_path(album)
             } else {
-                album.map(|album| app.library.album_thumbnail_path(album))
-            }.filter(|path| !path.is_empty());
-            if !first_attempt && known_path.is_none_or(|path| library_thumbnail_is_cached(path, LIBRARY_THUMBNAIL_SIZE))
+                app.library.album_artwork_paths.get(&normalized).map(String::as_str)
+            };
+            if !first_attempt && known_path.is_none_or(|path| library_thumbnail_is_cached(path, 64))
             {
                 continue;
             }
-            if let Some(path) = known_path {
+            if let Some(path) = known_path.filter(|path| !path.is_empty()) {
                 retained_paths.insert(request_key.clone(), PathBuf::from(path));
             }
             if artist {
@@ -2995,7 +2950,12 @@ fn refresh_visible_navidrome_thumbnails(
                 hydration_request_keys.push(request_key);
                 continue;
             }
-            if let Some(album) = album {
+            if let Some(album) = app
+                .library
+                .albums
+                .iter()
+                .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
+            {
                 if app.artist_overview_hydrating
                     && app.library.view == LibraryView::Artists
                     && app.library.focused_artist.as_ref().is_some_and(|artist| {
@@ -3076,12 +3036,7 @@ fn refresh_visible_navidrome_thumbnails(
                 let mut album_paths = album_targets
                     .iter()
                     .filter_map(|album| {
-                        let retained_path = retained_paths
-                            .get(&format!("album:{}", album.album_key.to_ascii_lowercase()))
-                            .filter(|path| preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE));
-                        let path = if let Some(path) = retained_path {
-                            Some(path.clone())
-                        } else if fallback_keys.contains(&album.album_key) {
+                        let local = if fallback_keys.contains(&album.album_key) {
                             newest_local_artwork_file(
                                 Path::new(&album.path),
                                 &["cover", &config.output.file_name],
@@ -3090,7 +3045,9 @@ fn refresh_visible_navidrome_thumbnails(
                         } else {
                             local_album_art_file(album, &config.output.file_name)
                         };
-                        path.map(|path| (album.album_key.clone(), path))
+                        local.or_else(|| retained_paths.get(&format!("album:{}", album.album_key.to_ascii_lowercase()))
+                                .filter(|path| preload_scaled_image(&path.to_string_lossy(), 64)).cloned())
+                            .map(|path| (album.album_key.clone(), path))
                     })
                     .collect::<Vec<_>>();
                 let missing_artist_names = artist_names
@@ -14002,9 +13959,7 @@ fn bind_callbacks(
             let Some((config, artist, artist_key)) = prepared else {
                 return;
             };
-            if let Some(ui) = weak.upgrade() {
-                ui.set_artist_overview_top_songs_loading(true);
-            }
+            refresh_weak(&weak, &state);
             let state = Arc::clone(&state);
             let weak = weak.clone();
             std::thread::spawn(move || {
@@ -24713,7 +24668,7 @@ fn library_ui_model_from_rows(
     Rc::new(LibraryUiModel {
         rows,
         notify: ModelNotify::default(),
-        preview_size: LIBRARY_THUMBNAIL_SIZE,
+        preview_size: 64,
         embed_locked_keys: state
             .library
             .albums
@@ -25760,18 +25715,23 @@ fn canonical_webp_status(snapshot: &MediaAlbumSnapshot) -> (bool, bool) {
 
 /// A COMP card may show its folder cover for orientation, but the folder
 /// image must not become the selected artwork for a track-scoped review.
-fn fallback_album_card_artwork_path(state: &ApplicationState, album: &AlbumEntry) -> String {
-    state.library.fallback_album_thumbnail_path(album)
+fn artist_album_card_artwork_path(
+    state: &ApplicationState,
+    snapshot: &MediaAlbumSnapshot,
+) -> String {
+    if let Some(path) = state
+        .library
+        .album_artwork_paths
+        .get(&snapshot.album_key.to_ascii_lowercase())
+        .filter(|path| !path.trim().is_empty())
         .filter(|path| inspect_image(Path::new(path)).is_ok())
-        .map(str::to_owned)
-        .or_else(|| {
-            newest_local_artwork_file(
-                Path::new(&album.snapshot.path),
-                &["cover", &state.config.output.file_name],
-                false,
-            )
-            .map(|path| path.to_string_lossy().into_owned())
-        })
+    {
+        return path.clone();
+    }
+    let album_path = Path::new(&snapshot.path);
+    let configured = state.config.output.file_name.trim();
+    current_local_album_artwork_file(album_path, &[configured, "cover"])
+        .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
 }
 
@@ -26210,23 +26170,40 @@ fn artist_overview_ui_model_with_show_all(
                 .get(&snapshot.path.to_lowercase())
                 .cloned()
                 .unwrap_or_default();
-            let artwork = if include_artwork && artist_mode {
-                let path = state.library.album_thumbnail_path(album);
-                let mut artwork = cached_album_thumbnail(
-                    path, ALBUM_CARD_ARTWORK_SIZE, false, frame_key == "frame_override",
-                );
-                if artwork.size().width == 0 {
-                    artwork = cached_album_thumbnail(
-                        path, LIBRARY_THUMBNAIL_SIZE, false, frame_key == "frame_override",
-                    );
+            let artwork = if include_artwork && fallback {
+                let indexed = state.library.fallback_album_thumbnail_path(album);
+                if artist_mode && state.artist_overview_hydrating {
+                    cached_album_thumbnail(indexed.unwrap_or_default(), 64, false, frame_key == "frame_override")
+                } else {
+                    let artwork_path = indexed
+                        .filter(|path| inspect_image(Path::new(path)).is_ok())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            newest_local_artwork_file(
+                                Path::new(&snapshot.path),
+                                &["cover", &state.config.output.file_name],
+                                false,
+                            )
+                            .map(|path| path.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_default();
+                    load_album_card_image(&artwork_path, 192, frame_key == "frame_override")
                 }
-                artwork
-            } else if include_artwork && fallback {
-                let artwork_path = fallback_album_card_artwork_path(state, album);
-                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, frame_key == "frame_override")
+            } else if include_artwork && artist_mode && state.artist_overview_hydrating {
+                let path = state
+                    .library
+                    .album_artwork_paths
+                    .get(&snapshot.album_key.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or(&snapshot.cover_path);
+                cached_album_thumbnail(path, 64, false, frame_key == "frame_override")
             } else if include_artwork {
-                let artwork_path = album_overview_static_artwork_path(state);
-                load_album_card_image(&artwork_path, ALBUM_CARD_ARTWORK_SIZE, frame_key == "frame_override")
+                let artwork_path = if single_album_mode && !artist_mode {
+                    album_overview_static_artwork_path(state)
+                } else {
+                    artist_album_card_artwork_path(state, snapshot)
+                };
+                load_album_card_image(&artwork_path, 192, frame_key == "frame_override")
             } else {
                 slint::Image::default()
             };
@@ -29743,11 +29720,7 @@ fn library_thumbnail_is_cached(path: &str, maximum_dimension: u32) -> bool {
     IMAGE_CACHE.with(|cache| cache.borrow().contains_key(&rendered_key))
         || raw_image_cache()
             .lock()
-            .is_ok_and(|cache| {
-                cache.contains_key(&source_key)
-                    || (maximum_dimension == LIBRARY_THUMBNAIL_SIZE
-                        && cache.contains_key(&format!("{path}\u{1f}{ALBUM_CARD_ARTWORK_SIZE}")))
-            })
+            .is_ok_and(|cache| cache.contains_key(&source_key))
 }
 
 fn cached_album_thumbnail(
@@ -29777,17 +29750,11 @@ fn cached_album_thumbnail(
         IMAGE_MEMORY_HITS.fetch_add(1, Ordering::Relaxed);
         return image;
     }
-    let cached_pixels = raw_image_cache().lock().ok().and_then(|cache| {
-        cache.get(&source_key).cloned().or_else(|| {
-            (maximum_dimension == LIBRARY_THUMBNAIL_SIZE)
-                .then(|| cache.get(&format!("{path}\u{1f}{ALBUM_CARD_ARTWORK_SIZE}")).cloned())
-                .flatten()
-        })
-    });
-    let Some(cached_pixels) = cached_pixels else {
-        return slint::Image::default();
-    };
-    let Some(cached_pixels) = thumbnail_pixels(cached_pixels, maximum_dimension) else {
+    let Some(cached_pixels) = raw_image_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&source_key).cloned())
+    else {
         return slint::Image::default();
     };
     let image = if grayscale {
@@ -29816,14 +29783,24 @@ fn cached_album_thumbnail(
 fn cache_slint_image(cache_key: String, maximum_dimension: u32, cached: CachedImage) {
     IMAGE_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if !cache.contains_key(&cache_key) {
-            let class = image_cache_class(maximum_dimension);
-            let limit = match class {
-                ImageCacheClass::Large => LARGE_RENDERED_IMAGE_CACHE_LIMIT,
-                ImageCacheClass::Medium => MEDIUM_IMAGE_CACHE_LIMIT,
-                ImageCacheClass::Small => SMALL_IMAGE_CACHE_LIMIT,
-            };
-            trim_image_cache_class(&mut cache, class, limit - 1);
+        if maximum_dimension >= 1024 {
+            trim_image_cache_class(
+                &mut cache,
+                ImageCacheClass::Large,
+                LARGE_RENDERED_IMAGE_CACHE_LIMIT.saturating_sub(1),
+            );
+        } else if maximum_dimension >= 256 || maximum_dimension == 0 {
+            trim_image_cache_class(
+                &mut cache,
+                ImageCacheClass::Medium,
+                MEDIUM_IMAGE_CACHE_LIMIT.saturating_sub(1),
+            );
+        } else {
+            trim_image_cache_class(
+                &mut cache,
+                ImageCacheClass::Small,
+                SMALL_IMAGE_CACHE_LIMIT.saturating_sub(1),
+            );
         }
         cache.insert(cache_key, cached);
     });
@@ -29839,7 +29816,7 @@ enum ImageCacheClass {
 fn image_cache_class(maximum_dimension: u32) -> ImageCacheClass {
     if maximum_dimension >= 1024 {
         ImageCacheClass::Large
-    } else if maximum_dimension >= 128 || maximum_dimension == 0 {
+    } else if maximum_dimension >= 256 || maximum_dimension == 0 {
         ImageCacheClass::Medium
     } else {
         ImageCacheClass::Small
@@ -29861,8 +29838,13 @@ fn trim_image_cache_class<T>(cache: &mut HashMap<String, T>, class: ImageCacheCl
         .filter(|key| image_cache_key_class(key) == class)
         .cloned()
         .collect::<Vec<_>>();
-    let excess = matching.len().saturating_sub(limit);
-    for key in matching.into_iter().take(excess) {
+    for key in matching.into_iter().take(
+        cache
+            .keys()
+            .filter(|key| image_cache_key_class(key) == class)
+            .count()
+            .saturating_sub(limit),
+    ) {
         cache.remove(&key);
     }
 }
@@ -30006,68 +29988,24 @@ fn preload_scaled_image(path: &str, maximum_dimension: u32) -> bool {
     false
 }
 
-fn thumbnail_pixels(source: CachedPixels, maximum_dimension: u32) -> Option<CachedPixels> {
-    if source.width <= maximum_dimension && source.height <= maximum_dimension {
-        return Some(source);
-    }
-    let rgba = image::RgbaImage::from_raw(source.width, source.height, source.pixels.to_vec())?;
-    let resized = image::DynamicImage::ImageRgba8(rgba)
-        .thumbnail(maximum_dimension, maximum_dimension)
-        .into_rgba8();
-    Some(CachedPixels {
-        width: resized.width(),
-        height: resized.height(),
-        pixels: Arc::from(resized.into_raw()),
-        ..source
-    })
-}
-
-fn preload_artist_album_artwork(path: &str) -> bool {
-    if !preload_scaled_image(path, ALBUM_CARD_ARTWORK_SIZE) {
-        return false;
-    }
-    let card_key = format!("{path}\u{1f}{ALBUM_CARD_ARTWORK_SIZE}");
-    let thumb_key = format!("{path}\u{1f}{LIBRARY_THUMBNAIL_SIZE}");
-    let card = raw_image_cache().lock().ok().and_then(|cache| {
-        let card = cache.get(&card_key)?;
-        cache
-            .get(&thumb_key)
-            .is_none_or(|thumb| thumb.identity != card.identity)
-            .then(|| card.clone())
-    });
-    if let Some(thumb) = card.and_then(|card| thumbnail_pixels(card, LIBRARY_THUMBNAIL_SIZE))
-        && let Ok(mut cache) = raw_image_cache().lock()
-    {
-        insert_raw_image_pixels(&mut cache, thumb_key, thumb, LIBRARY_THUMBNAIL_SIZE);
-    }
-    true
-}
-
 fn insert_raw_image_pixels(
     cache: &mut HashMap<String, CachedPixels>,
     cache_key: String,
     pixels: CachedPixels,
     maximum_dimension: u32,
 ) {
-    let class = image_cache_class(maximum_dimension);
-    if class == ImageCacheClass::Large {
-        cache.insert(cache_key.clone(), pixels);
+    cache.insert(cache_key.clone(), pixels);
+    if maximum_dimension >= 1024 {
         let mut protected = active_preview_cache_keys()
             .lock()
             .map(|keys| keys.clone())
             .unwrap_or_default();
         protected.insert(cache_key);
         trim_large_raw_image_cache(cache, &protected, LARGE_RAW_IMAGE_CACHE_LIMIT);
+    } else if maximum_dimension >= 256 || maximum_dimension == 0 {
+        trim_image_cache_class(cache, ImageCacheClass::Medium, MEDIUM_IMAGE_CACHE_LIMIT);
     } else {
-        if !cache.contains_key(&cache_key) {
-            let limit = if class == ImageCacheClass::Medium {
-                MEDIUM_IMAGE_CACHE_LIMIT
-            } else {
-                SMALL_IMAGE_CACHE_LIMIT
-            };
-            trim_image_cache_class(cache, class, limit - 1);
-        }
-        cache.insert(cache_key, pixels);
+        trim_image_cache_class(cache, ImageCacheClass::Small, SMALL_IMAGE_CACHE_LIMIT);
     }
 }
 
@@ -30154,7 +30092,7 @@ mod tests {
         UiMusicBrainzRow, WorkspaceLayout, add_embedded_thumbnail_decision,
         add_uploaded_artist_artwork, album_embedded_check, album_embedded_check_cache,
         album_embedded_check_key, album_overview_queue_target, apply_album_coordination_states,
-        apply_track_coordination_states, apply_ui_preferences,
+        apply_track_coordination_states, apply_ui_preferences, artist_album_card_artwork_path,
         artist_album_card_display_title, artist_album_queue_targets, artist_art_candidate_source,
         artist_art_query_sources, artist_art_targets_for_albums, artist_banner_for_overview,
         artist_compilation_thumb_repair_plan, artist_fallback_embedded_track_paths,
@@ -35724,49 +35662,13 @@ mod tests {
     }
 
     #[test]
-    fn artist_file_list_can_reuse_cover_pixels_after_its_small_entry_is_evicted() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("cover.png");
-        image::RgbaImage::from_pixel(240, 240, image::Rgba([12, 34, 56, 255]))
-            .save(&path)
-            .unwrap();
-        let path_text = path.to_string_lossy();
-        assert!(super::preload_artist_album_artwork(&path_text));
-
-        let library_size = super::LIBRARY_THUMBNAIL_SIZE;
-        let album_size = super::ALBUM_CARD_ARTWORK_SIZE;
-        let library_key = format!("{path_text}\u{1f}{library_size}");
-        let album_key = format!("{path_text}\u{1f}{album_size}");
-        let cache = super::raw_image_cache();
-        {
-            let mut cache = cache.lock().unwrap();
-            assert!(cache.remove(&library_key).is_some());
-            assert!(cache.contains_key(&album_key));
-        }
-        fs::remove_file(&path).unwrap();
-        assert!(super::library_thumbnail_is_cached(&path_text, library_size));
-        assert_eq!(
-            super::cached_library_thumbnail(&path_text, library_size, true)
-                .size()
-                .width,
-            library_size
-        );
-        assert_eq!(
-            super::cached_album_thumbnail(&path_text, album_size, false, false)
-                .size()
-                .width,
-            album_size
-        );
-    }
-
-    #[test]
     fn thumbnail_cache_classes_remain_independently_bounded() {
         let mut cache = HashMap::<String, usize>::new();
         for index in 0..400 {
             cache.insert(format!("small-{index}\u{1f}64"), index);
         }
         for index in 0..MEDIUM_IMAGE_CACHE_LIMIT + 30 {
-            cache.insert(format!("medium-{index}\u{1f}{}", super::ALBUM_CARD_ARTWORK_SIZE), index);
+            cache.insert(format!("medium-{index}\u{1f}320"), index);
         }
         for index in 0..10 {
             cache.insert(
@@ -36225,7 +36127,7 @@ mod tests {
         let album_key = snapshot.albums[0].album_key.clone();
         let mut app = ApplicationState::new(config, snapshot).unwrap();
         assert_eq!(
-            super::fallback_album_card_artwork_path(&app, &app.library.albums[0]),
+            artist_album_card_artwork_path(&app, &app.library.albums[0].snapshot),
             card_cover.to_string_lossy()
         );
         assert!(!app.library.album_artwork_paths.contains_key(&album_key));
