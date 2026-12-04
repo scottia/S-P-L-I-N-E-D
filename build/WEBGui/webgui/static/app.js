@@ -2961,7 +2961,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
   $("searchButton").title = processing ? "Click to stop the active processing run" : "";
-  $("searchButton").disabled = skipping ? false
+  $("searchButton").disabled = skipping ? Boolean(state.writePending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
@@ -4023,7 +4023,7 @@ $("upscaleButton").addEventListener("click", async () => {
   } catch (error) { if (request === state.selectionRequest) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
 });
-$("embedBatchButton").addEventListener("click", () => runAction(stageAlbum));
+$("embedBatchButton").addEventListener("click", () => runAction(stageAlbumOnce));
 $("removeAllStaged").addEventListener("click", () => runAction(() => queueAction("clear", null, null, null, "embed-album")));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
 for (const [buttonId, panelId, otherId] of [["mediaFilterToggle", "mediaFilter", "candidateFilter"], ["candidateFilterToggle", "candidateFilter", "mediaFilter"]]) {

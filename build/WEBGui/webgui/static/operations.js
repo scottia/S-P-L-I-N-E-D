@@ -551,7 +551,8 @@ renderReview = function () {
   $("embedBatchButton").textContent = "EMBED Batch";
   $("embedBatchButton").classList.add("action-purple");
   $("embedBatchButton").classList.remove("action-cyan");
-  $("embedBatchButton").disabled = compContext || !writable || state.editorMode !== "album"
+  $("embedBatchButton").disabled = compContext || state.writePending
+    || !writable || state.editorMode !== "album"
     || !albumEmbeddingEligible(state.album) || !editableArtworkSource();
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
@@ -574,7 +575,7 @@ renderReview = function () {
     $("upscaleButton").disabled = !editableArtworkSource()
       || decision.jobKind === "comp" && !compCandidate;
     $("writeButton").textContent = decision.jobKind === "comp" ? "EMBED Comp" : "WRITE Cover";
-    $("writeButton").disabled = !writable || (musicBrainzResults
+    $("writeButton").disabled = state.writePending || !writable || (musicBrainzResults
       ? !(existing?.image && Number.isInteger(decision.selectedExisting))
         && !(musicBrainzArtworkSource(musicBrainz) && Number.isInteger(decision.selectedResult))
       : !decision.selected);
@@ -624,6 +625,7 @@ async function launchArtist() {
   await reviewJob(result.id);
 }
 async function skipQueuedAlbum() {
+  if (state.writePending) return;
   if (state.queuedDecision?.jobKind !== "scan") throw new Error("No Album scan is waiting to be skipped");
   await submitQueuedDecision("k");
 }
@@ -807,13 +809,36 @@ async function activateCompTrackWork(target) {
     }
   }
 }
+async function stageAlbumOnce() {
+  if (state.writePending || state.queuedDecisionPending) return;
+  state.writePending = true;
+  renderReview();
+  renderCandidateLaunchControl();
+  try { await stageAlbum(); }
+  finally {
+    state.writePending = false;
+    renderReview();
+    renderCandidateLaunchControl();
+  }
+}
 async function stageAlbum() {
   if (!state.album) throw new Error("Choose an album first");
   const albumId = state.album.id, albumName = state.album.name;
+  let refreshRequest = state.selectionRequest;
+  const decision = activeArtworkDecision();
+  const scanReview = decision?.jobKind === "scan";
+  if (scanReview && decision.context?.album_id !== albumId)
+    throw new Error("Open the current Artist Album review before staging its artwork");
+  const selectionIsCurrent = () => state.selectionRequest === refreshRequest && state.album?.id === albumId;
+  const scanPromptIsCurrent = () => state.queuedDecision?.jobId === decision.jobId
+    && state.queuedDecision?.nonce === decision.nonce;
   setStatus("Staging cover and Album embedding…", "busy");
   const result = await post("/api/jobs", {kind: "embed-album", payload: coverPayload()});
-  const decision = activeArtworkDecision();
-  const musicBrainzClosed = decision?.jobKind === "direct-musicbrainz"
+  if (!selectionIsCurrent() || (scanReview && !scanPromptIsCurrent())) {
+    await pollJobs();
+    return;
+  }
+  const musicBrainzClosed = decision?.jobKind === "direct-musicbrainz" && state.queuedDecision === decision
     && String(decision.context?.album_id || decision.payload?.album_id || "") === String(albumId);
   if (musicBrainzClosed) {
     // A successful stage (including an already-staged response) completes
@@ -825,7 +850,7 @@ async function stageAlbum() {
   }
   const followUpErrors = [];
   if (!result.already_queued) {
-    const refreshRequest = ++state.selectionRequest;
+    refreshRequest = ++state.selectionRequest;
     ++state.searchRequest;
     clearAlbumSearchSession(false);
     state.candidates = []; state.selectedCover = null; state.upscalePreview = null;
@@ -838,7 +863,7 @@ async function stageAlbum() {
     resetCandidateFilters();
     try {
       const refreshed = await api("/api/album?id=" + encodeURIComponent(albumId));
-      if (state.selectionRequest === refreshRequest && state.album?.id === albumId) {
+      if (selectionIsCurrent()) {
         state.album = refreshed;
         state.reviewCleared = false;
         const useRefreshed = album => album?.id === albumId ? {...album, ...refreshed} : album;
@@ -853,6 +878,12 @@ async function stageAlbum() {
       });
     }
   }
+  if (scanReview && selectionIsCurrent() && scanPromptIsCurrent()) {
+    // Staging already wrote the cover. Return to the scan without a second write.
+    state.reviewJobId = decision.jobId;
+    await submitQueuedDecision("__batch_return__", {stagedAlbum: albumName});
+    return;
+  }
   try {
     await pollJobs();
   } catch (error) {
@@ -862,10 +893,11 @@ async function stageAlbum() {
       error: error.message, details: {operation: "embed-batch", album_id: albumId},
     });
   }
+  if (!selectionIsCurrent()) return;
   renderSources(); renderCandidates(); renderPanes(); renderHero(); renderReview();
   if (musicBrainzClosed) renderWorkspace();
   const message = result.already_queued ? "Album is already staged"
-    : "Cover written and album staged · " + (state.album?.name || albumName);
+    : "Cover written and album staged · " + albumName;
   setStatus(message + (followUpErrors.length ? " · display refresh will retry" : ""));
 };
 async function queueAction(action, id = null, value = null, nonce = null, kind = null) {
@@ -988,10 +1020,12 @@ async function focusQueuedAlbum(decision) {
   if (fallback && promptTrackKey && tracks.some(track => track.key === promptTrackKey))
     await selectFallbackTrack(promptTrackKey, false, false);
 }
-async function submitQueuedDecision(value, {embeddingComp = false} = {}) {
+async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum = ""} = {}) {
   if (state.queuedDecisionPending) return;
   const decision = state.queuedDecision;
   if (!decision) throw new Error("This queued decision is no longer current");
+  const scanPromptWasReplaced = () => decision.jobKind === "scan"
+    && (state.queuedDecision?.jobId !== decision.jobId || state.queuedDecision?.nonce !== decision.nonce);
   state.queuedDecisionPending = true;
   try {
     if (decision.jobKind === "direct-musicbrainz") {
@@ -1013,17 +1047,21 @@ async function submitQueuedDecision(value, {embeddingComp = false} = {}) {
       });
     } catch (error) {
       if (error?.message !== "This decision is no longer current") throw error;
+      if (scanPromptWasReplaced()) return;
       clearQueuedDecision();
       setStatus("Queued decision changed · refreshing the authoritative queue…", "busy");
       await pollJobs();
       if (!state.queuedDecision) setStatus("Queued decision reconciled with current work", "ready");
       return;
     }
+    if (scanPromptWasReplaced()) return;
     const label = decision.selected?.queueNumber || value;
     const musicBrainz = decision.kind === "musicbrainz-results";
     const track = [decision.context?.track_artist, decision.context?.track_title].filter(Boolean).join(" — ");
     clearQueuedDecision();
-    if (embeddingComp) {
+    if (stagedAlbum) {
+      setStatus(`Album staged · ${stagedAlbum} · continuing Artist batch`, "busy");
+    } else if (embeddingComp) {
       setStatus("Preparing and verifying COMP artwork" + (track ? " · " + track : ""), "busy");
     } else if (musicBrainz) {
       setStatus("MusicBrainz release selected" + (track ? " · " + track : "") + " · loading artwork candidates", "busy");
@@ -1644,6 +1682,11 @@ async function performJobsPoll() {
       api("/api/jobs/control-state"),
     ]);
     state.jobs = jobs; state.queueControls = queueControls; renderQueue();
+    const decision = state.queuedDecision;
+    if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
+        && ["queued", "running", "waiting"].includes(job.state))) {
+      clearQueuedDecision();
+    }
     const activeEmbed = jobs.find(job => job.kind === "embed-album"
       && ["running", "queued", "waiting"].includes(job.state));
     if (activeEmbed) {
@@ -1719,7 +1762,7 @@ async function performJobsPoll() {
             if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
             setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
           }
-          else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.reviewed ?? 0} reviewed · ${job.result?.mode === "write" ? "approved covers written" : "Read mode, no covers written"}`);
+          else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
           else setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") + (nextComp ? " · continuing this Artist's next COMP album" : ""));
           if (nextComp?.state === "waiting") await renderJob(nextComp);

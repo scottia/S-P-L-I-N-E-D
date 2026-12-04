@@ -6052,6 +6052,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         audio.save()
         Image.new("RGB", (900, 600), "cyan").save(other_album / "cover.png")
         Image.new("RGB", (700, 700), "purple").save(comp / "cover.jpg")
+        second_batch_album = self.files[0].parent.parent / "Test Album Two"
+        second_batch_album.mkdir()
+        second_batch_track = second_batch_album / "1.flac"
+        shutil.copyfile(self.files[0], second_batch_track)
+        second_batch_tags = FLAC(second_batch_track)
+        second_batch_tags["album"] = "Test Album Two"
+        second_batch_tags["musicbrainz_albumid"] = "44444444-1111-4222-8333-555555555555"
+        second_batch_tags.save()
+        Image.new("RGB", (1200, 1200), "olive").save(second_batch_album / "cover.jpg")
         credential = self.root / "credentials" / "musicbrainz.json"
         credential.parent.mkdir(parents=True, exist_ok=True)
         credential.write_text(json.dumps({"options": {
@@ -6215,6 +6224,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 ("deezer", "request failed (ConnectionError)"),
             ]
 
+        original_search_album = Services.search_album
+
+        def fixture_search_album(services, album_id, *args, **kwargs):
+            row = services.album_row(album_id)
+            if row["album_name"] not in {"Test Album", "Test Album Two"}:
+                return original_search_album(services, album_id, *args, **kwargs)
+            return {"candidates": [{
+                "image": services.catalog.image(provider_candidates[0].path),
+                "source": "iTunes", "width": 1200, "height": 1200, "acceptable": True,
+            }], "warnings": []}
+
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             port = probe.getsockname()[1]
@@ -6257,6 +6277,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 return_value=({"User-Agent": "SPLINED-test"}, "fixture"),
             ),
             patch.object(core.Http, "get", new=fixture_http_get),
+            patch.object(Services, "search_album", new=fixture_search_album),
             patch(
                 "splined_scan._manual_remote_candidates",
                 side_effect=fixture_remote_candidates,
@@ -6311,8 +6332,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }"""
                     )
 
-                    # A regular Album stages through the rendered controls and
-                    # its card survives a real browser reload.
+                    # One Artist launch stages both Albums and the cards
+                    # survive a real browser reload.
                     expect(page.locator("#mediaFilter")).to_be_hidden()
                     page.locator("#mediaFilterToggle").click()
                     expect(page.locator("#mediaFilter")).to_be_visible()
@@ -6339,19 +6360,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         [portrait, cover],
                     ))
-                    page.locator("button.album-card", has_text="Test Album").click()
-                    expect(page.locator("#embedBatchButton")).to_be_enabled()
-                    with page.expect_response(
-                        lambda response: response.url.endswith("/api/jobs")
-                        and response.request.method == "POST",
-                        timeout=15000,
-                    ) as stage_response:
+                    page.locator("#searchButton").click()
+                    for album_name in ("Test Album", "Test Album Two"):
+                        page.wait_for_function(
+                            """name => state.queuedDecision?.jobKind === "scan" &&
+                                state.queuedDecision.context.album === name && state.album?.name === name""",
+                            arg=album_name,
+                        )
+                        page.locator("#candidateGrid .candidate-image-button").first.click()
+                        expect(page.locator("#embedBatchButton")).to_be_enabled()
                         page.locator("#embedBatchButton").click()
-                    self.assertTrue(
-                        stage_response.value.ok, stage_response.value.text()
-                    )
+                    expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
                     page.locator("#embedTab").click()
-                    expect(page.locator(".queue-card", has_text="Test Album")).to_be_visible()
+                    expect(page.locator(".queue-card.state-staged")).to_have_count(2)
 
                     # Recreate the authenticated service against the same
                     # PostgreSQL schema and persistent cache, then sign in as
@@ -6385,7 +6406,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     ).to_be_visible(timeout=15000)
                     page.locator("#embedTab").click()
                     expect(page.locator("#embedView")).to_be_visible()
-                    expect(page.locator(".queue-card", has_text="Test Album")).to_be_visible()
+                    expect(page.locator(".queue-card.state-staged")).to_have_count(2)
                     expect(page.locator("#embedQueue")).not_to_contain_text(
                         "Billboard Hot 100 Singles of 1994"
                     )

@@ -1864,6 +1864,27 @@ test("an action-triggered job refresh is not dropped behind a periodic poll", as
   assert.equal(jobsCalls, 2);
 });
 
+test("a paused Artist batch removes the stale prompt even after its dialog closes", async () => {
+  const state = {
+    server: {authenticated: true}, libraryReady: true, jobs: [], embedQueue: [],
+    queuedDecision: {jobKind: "scan", jobId: "scan-1", nonce: "interrupted"},
+    reviewJobId: null,
+  };
+  const context = load(pollJobsFunction, {
+    state,
+    api: async path => path === "/api/jobs"
+      ? [{id: "scan-1", kind: "scan", state: "paused", progress: {}}]
+      : path === "/api/jobs/control-state" ? {} : [],
+    renderQueue() {}, renderIndexProgress() {}, renderCandidateLaunchControl() {},
+    applyAlbumCoordination: () => [], applyCompTrackCoordination: () => [],
+    clearQueuedDecision: () => { state.queuedDecision = null; },
+    $: () => ({open: false}), auditEvent() {},
+  });
+
+  await context.pollJobs();
+  assert.equal(state.queuedDecision, null);
+});
+
 test("periodic job ticks do not perpetually extend a slow poll", async () => {
   let releaseFirst;
   let jobsCalls = 0;
@@ -2753,7 +2774,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.disabled = compContext \|\|/);
   assert.doesNotMatch(operationsSource, /textContent = compContext \? "EMBED Thumbs"/);
   assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(writeArtworkOnce\)\)/);
-  assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(stageAlbum\)\)/);
+  assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(stageAlbumOnce\)\)/);
   assert.match(operationsSource, /Writing selected cover…/);
   assert.match(operationsSource, /Writing selected Artist Art…/);
   assert.match(operationsSource, /Embedding selected COMP artwork…/);
@@ -3306,6 +3327,42 @@ test("successful EMBED Batch invalidates stale handles and refreshes the Album b
   assert.equal(state.searchRequest, 8);
   assert.deepEqual(order, ["post", "/api/album?id=album-1", "poll"]);
   assert.match(statuses.at(-1)[0], /Cover written and album staged/);
+});
+
+test("Artist EMBED Batch advances exactly the staged prompt and supports an already-staged retry", async () => {
+  for (const outcome of ["staged", "existing", "failed", "superseded"]) {
+    const album = {id: "album-1", name: "First Album", cover: "/old"};
+    const decision = {jobKind: "scan", jobId: "scan-1", nonce: "first", context: {album_id: album.id}};
+    const state = {album, queuedDecision: decision, selectionRequest: 1, searchRequest: 1, compare: new Set()};
+    const calls = [];
+    let finishStage;
+    const stage = new Promise((resolve, reject) => { finishStage = outcome === "failed" ? reject : resolve; });
+    const context = load(stageAlbumFunction, {
+      state,
+      coverPayload: () => ({album_id: album.id, image: "/selected"}),
+      activeArtworkDecision: () => state.queuedDecision,
+      post: async (path, payload) => { calls.push([path, payload]); return stage; },
+      api: async () => ({...album, cover: "/saved"}),
+      submitQueuedDecision: async (value, options) => {
+        calls.push([value, options.stagedAlbum, state.reviewJobId, state.queuedDecision.nonce]);
+      },
+      pollJobs: async () => {}, renderCandidateLaunchControl() {},
+      renderHero() {}, renderReview() {}, renderSources() {}, renderCandidates() {}, renderPanes() {},
+      resetCandidateFilters() {}, setStatus() {}, auditEvent() {}, encodeURIComponent,
+    });
+    const work = context.stageAlbumOnce();
+    await context.stageAlbumOnce();
+    if (outcome === "superseded") state.queuedDecision = {...decision, nonce: "second"};
+    finishStage(outcome === "failed" ? new Error("Stage failed") : {id: "embed", already_queued: outcome === "existing"});
+    if (outcome === "failed") await assert.rejects(work, /Stage failed/);
+    else await work;
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), ["/api/jobs", {
+      kind: "embed-album", payload: {album_id: album.id, image: "/selected"},
+    }]);
+    assert.deepEqual(calls.slice(1), ["staged", "existing"].includes(outcome)
+      ? [["__batch_return__", "First Album", "scan-1", "first"]] : []);
+    assert.equal(state.writePending, false);
+  }
 });
 
 test("staging or awaiting Album embedding closes direct MusicBrainz results", async () => {
@@ -4278,6 +4335,26 @@ test("a queued existing-art embed reports preparation and verification", async (
   });
   await context.submitQueuedDecision('{"action":"webgui-embed-existing"}', {embeddingComp: true});
   assert.deepEqual(statuses, [["Preparing and verifying COMP artwork · Good for Me", "busy"]]);
+});
+
+test("a late Artist batch decision response leaves the next Album's prompt open", async () => {
+  const first = {jobKind: "scan", jobId: "scan-1", nonce: "first", context: {album_id: "album-1"}};
+  const second = {...first, nonce: "second", context: {album_id: "album-2"}};
+  for (const supersededOnServer of [false, true]) {
+    const state = {queuedDecision: first};
+    const context = load(submitQueuedDecisionFunction, {
+      state,
+      post: async () => {
+        state.queuedDecision = second;
+        if (supersededOnServer) throw new Error("This decision is no longer current");
+      },
+      clearQueuedDecision: () => assert.fail("The next prompt already owns the review"),
+      setStatus: () => assert.fail("The previous Album cannot publish status over the next prompt"),
+    });
+    await context.submitQueuedDecision("__batch_return__", {stagedAlbum: "First Album"});
+    assert.equal(state.queuedDecision, second);
+    assert.equal(state.queuedDecisionPending, false);
+  }
 });
 
 test("duplicate queued decision clicks submit one nonce", async () => {
