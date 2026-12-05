@@ -212,11 +212,20 @@ evaluation-only. Official Workflows 01–03 use validated promotion provenance.
 
 ### Protected Lifecycle metadata tracked separately
 
-In the protected JSON, `enforcement_state.independent_json_protection_gate`
-still describes separate owner-reviewed authorization.
-`activation_requirements.protection_gate` still describes the original
-activation work and an obsolete change-rejection model, and
-`activation_requirements.downstream_prs` still calls #307 and #314 drafts.
-These are historical descriptors. Updating them requires a separate protected
-JSON PR through the current automated gate. They do not alter the approved
-lifecycle requirements or add a merge prerequisite.
+The DOC-01/DOC-02 baseline exposed four outdated descriptions in
+[`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json).
+Draft [PR #443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) aligns those
+values from the merged PR #442 baseline (`6848c6d`).
+
+| Metadata | Verified alignment |
+| --- | --- |
+| `contract_relationships.media_state` | Canonical Media State defines functional evidence. [Config v5 Media Classification](../schema/media-classification-settings.json) projects it through saved presentation settings and fixed DOT and BANNER order. Verified evidence is preserved during loading, and unmatched Artist and Album NAME uses theme text. |
+| `enforcement_state.independent_json_protection_gate` | The [automated canonical review gate](../.github/workflows/validate.yml) runs the trusted-base diff verifier and canonical validators. It accepts eligible modifications to existing ordinary JSON blobs and rejects additions, deletions, renames, type or mode changes and revisions mixed with changes to the validation boundary. [#411](https://github.com/scottia/S-P-L-I-N-E-D/pull/411) retired independent manual approval and [#412](https://github.com/scottia/S-P-L-I-N-E-D/pull/412) promoted the automated process to `main`. |
+| `activation_requirements.protection_gate` | The original activation added Lifecycle to the protected set alongside Media State and COMP. The current obligation is to use the existing automated gate. [#318](https://github.com/scottia/S-P-L-I-N-E-D/pull/318) introduced the contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320) activated the native readers. |
+| `activation_requirements.downstream_prs` | [#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307) and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) merged to `dev` on November 24, 2026. Their original activation sequencing is historical. The shared LIFE requirements and WebGUI-specific refinements retain their approved scope. |
+
+A before/after JSON comparison limits the revision to those four string values.
+The canonical validators, 111 repository tests, two native Rust Lifecycle
+loader tests and three WebGUI Python Lifecycle loader tests passed locally.
+These checks cover source structure and load behavior. Installed-client parity
+remains an owner acceptance item.

@@ -66,6 +66,17 @@ honor the current Enable and sharing controls. This is consistent with the
 contract's configurable colors. The opposite writer's identity still comes
 from verified coordination, independently of its display.
 
+## Protected Lifecycle metadata follow-up
+
+The protected-JSON row above records the original DOC-01/DOC-02 baseline.
+Draft [PR #443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) updates four
+descriptive values in the [Lifecycle contract](../schema/lifecycle-policy.json).
+The metadata records the authority of functional evidence and Config v5
+presentation, the current automated review gate, and the historical status of
+the activation follow-ups. See the [validation ledger](SCHEMA-VALIDATION.md#protected-lifecycle-metadata-tracked-separately)
+for the verified history and evidence. The shared LIFE rules, WebGUI
+refinements and database authority are preserved.
+
 ## Validation for this alignment
 
 - Compared 42 presentation rows with the canonical schema and both Config v5
