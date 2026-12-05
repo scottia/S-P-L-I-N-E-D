@@ -338,10 +338,7 @@ class Context:
             previous = str(self.settings()["config"].get("scan", {}).get(field, core.DEFAULT_ARTIST_SEPARATOR_REGEX))
             if selected != previous:
                 parse_artist_separator(selected)
-            if self.jobs and any(
-                item["state"] not in {"done", "failed", "cancelled"}
-                for item in self.jobs.list()
-            ):
+            if self.jobs and self.jobs.has_unfinished_jobs():
                 raise ValueError(
                     "Finish or remove queued work before changing databases"
                 )
@@ -1555,6 +1552,17 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "pause_all_albums": False,
         }
 
+    @app.get("/api/jobs/staged-album-diagnostic")
+    def staged_album_diagnostic(id: str, revision: str):
+        context.require()
+        queue = context.jobs
+        result = queue.diagnose_staged_album(id, revision) if queue else None
+        return {
+            "id": id,
+            "revision": revision,
+            "diagnostic": result if context.jobs is queue else None,
+        }
+
     @app.post("/api/jobs")
     def stage_job(request: Request, payload: dict):
         services = context.require()
@@ -1568,16 +1576,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.jobs:
             raise ValueError("The job worker is unavailable")
         if kind == "embed-album":
-            old = next(
-                (
-                    job
-                    for job in context.jobs.list()
-                    if job["kind"] == kind
-                    and job["payload"].get("album_id") == payload.get("album_id")
-                    and job["state"] not in {"done", "failed", "cancelled"}
-                ),
-                None,
-            )
+            old = context.jobs.find_live_album_job(payload.get("album_id"))
             if old:
                 services.audit(
                     "job-deduplicated",

@@ -272,7 +272,7 @@ class JobQueue:
         with closing(self.db.connect()) as db:
             rows = list(
                 db.execute(
-                    "SELECT * FROM web_jobs WHERE "
+                    "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
                     "state NOT IN ('done','failed','cancelled') "
                     "OR (kind='embed-album' AND state='failed') "
                     "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
@@ -281,12 +281,47 @@ class JobQueue:
             )
         for row in rows:
             if row["kind"] == "embed-album":
-                row["payload"] = self.services.staged_album_projection(
-                    row["payload"], validate=row["state"] not in {"done", "cancelled"}
-                )
+                row["payload"] = self.services.staged_album_status(row["payload"])
             row["created_at"] = row["created_at"].isoformat()
             row["updated_at"] = row["updated_at"].isoformat()
         return rows
+
+    def has_unfinished_jobs(self):
+        with closing(self.db.connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM web_jobs WHERE state NOT IN ('done','failed','cancelled') LIMIT 1"
+            ).fetchone() is not None
+
+    def find_live_album_job(self, album_id):
+        if not isinstance(album_id, str) or not album_id:
+            return None
+        with closing(self.db.connect()) as db:
+            return db.execute(
+                "SELECT id FROM web_jobs WHERE kind='embed-album' AND payload->>'album_id'=? "
+                "AND state NOT IN ('done','failed','cancelled') ORDER BY created_at DESC LIMIT 1",
+                (album_id,),
+            ).fetchone()
+
+    def diagnose_staged_album(self, job_id, revision):
+        # xmin identifies the committed row version, including progress and
+        # payload changes. No lock or database session spans artwork I/O.
+        with closing(self.db.connect()) as db:
+            row = db.execute(
+                "SELECT payload FROM web_jobs WHERE id=? AND kind='embed-album' AND xmin::text=?",
+                (job_id, revision),
+            ).fetchone()
+        if row is None:
+            return None
+        settings = self.services.runtime.cfg
+        result = self.services.staged_album_diagnostic(row["payload"])
+        with closing(self.db.connect()) as db:
+            current = db.execute(
+                "SELECT 1 FROM web_jobs WHERE id=? AND kind='embed-album' AND xmin::text=?",
+                (job_id, revision),
+            ).fetchone()
+        if current is None or self.services.runtime.cfg is not settings:
+            return None
+        return result
 
     def control_state(self):
         with self.control_lock:

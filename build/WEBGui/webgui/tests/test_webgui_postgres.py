@@ -2387,8 +2387,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 (staged["cover_width"], staged["cover_height"]),
             )
 
-        first_projection = self.services.staged_album_projection(staged)
-        self.assertTrue(first_projection["staged_valid"])
+        first_projection = self.services.staged_album_status(staged)
         first_handle = first_projection["cover"]
         self.assertEqual(
             self.services.catalog.image_bytes(first_handle), full_cover.read_bytes()
@@ -2419,7 +2418,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             item for item in self.queue.list() if item["id"] == result["id"]
         )
         self.assertEqual(restored["state"], "staged")
-        self.assertTrue(restored["payload"]["staged_valid"])
+        self.assertNotIn("staged_valid", restored["payload"])
+        self.assertEqual(
+            self.queue.diagnose_staged_album(restored["id"], restored["revision"]),
+            {"preview_error": "", "prepared_error": ""},
+        )
         self.assertNotEqual(restored["payload"]["cover"], first_handle)
         self.assertEqual(
             restarted.catalog.image_bytes(restored["payload"]["cover"]),
@@ -2476,6 +2479,73 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 0,
             )
 
+    def test_job_status_and_identity_reads_skip_artwork_and_library_validation(self):
+        staged = self.services.stage_album(self.payload())
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job_id = self.queue.enqueue("embed-album", staged, staged=True)["id"]
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "UPDATE web_jobs SET progress=%s WHERE id=%s",
+                (Jsonb({"completed": 1, "total": 2}), job_id),
+            )
+
+        with (
+            patch.object(self.services.catalog, "temporary_cache", self.runtime.cache),
+            patch.object(Path, "read_bytes", side_effect=AssertionError("artwork read")),
+            patch.object(self.services, "album_files", side_effect=AssertionError("Album enumeration")),
+            patch.object(self.services, "validate_staged_album", side_effect=AssertionError("deep validation")),
+        ):
+            for _ in range(2):
+                status, = self.queue.list()
+                self.assertEqual((status["id"], status["state"]), (job_id, "staged"))
+                self.assertEqual(status["progress"], {"completed": 1, "total": 2})
+                self.assertTrue(status["payload"]["cover"].startswith("/api/image/p."))
+                self.assertEqual(status["payload"]["sha256"], staged["sha256"])
+                self.assertNotIn("staged_valid", status["payload"])
+            self.assertTrue(self.queue.has_unfinished_jobs())
+            self.assertEqual(self.queue.find_live_album_job(staged["album_id"])["id"], job_id)
+            self.queue.action("cancel", job_id)
+            self.assertFalse(self.queue.has_unfinished_jobs())
+            self.assertIsNone(self.queue.find_live_album_job(staged["album_id"]))
+
+    def test_inflight_job_diagnostic_rejects_superseded_committed_revision(self):
+        staged = self.services.stage_album(self.payload())
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job_id = self.queue.enqueue("embed-album", staged, staged=True)["id"]
+        status, = self.queue.list()
+        checked, release = threading.Event(), threading.Event()
+        diagnose = self.services.staged_album_diagnostic
+
+        def delayed(payload):
+            result = diagnose(payload)
+            checked.set()
+            if not release.wait(10):
+                raise AssertionError("diagnostic barrier was not released")
+            return result
+
+        with patch.object(self.services, "staged_album_diagnostic", side_effect=delayed):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(self.queue.diagnose_staged_album, job_id, status["revision"])
+                try:
+                    self.assertTrue(checked.wait(10))
+                    with closing(self.db.connect()) as db, db:
+                        db.raw.execute(
+                            "UPDATE web_jobs SET progress=%s WHERE id=%s",
+                            (Jsonb({"completed": 1, "total": 2}), job_id),
+                        )
+                    self.queue.action("cancel", job_id)
+                finally:
+                    release.set()
+                self.assertIsNone(pending.result(timeout=10))
+
+        current, = self.queue.list()
+        self.assertNotEqual(current["revision"], status["revision"])
+        self.assertEqual(current["state"], "cancelled")
+        self.assertEqual(current["progress"], {"completed": 1, "total": 2})
+        self.assertIsNone(self.queue.diagnose_staged_album(job_id, status["revision"]))
+
     def test_album_embedding_rejects_malformed_ids_at_stage_retry_and_execution(self):
         staged = self.services.stage_album(self.payload())
         self.queue = JobQueue(self.services)
@@ -2495,9 +2565,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.services.embed_album(
                 {"album_id": self.row["album_key"], "image": self.services.catalog.image(self.cover)}
             )
-        projection = self.services.staged_album_projection(staged)
-        self.assertFalse(projection["staged_valid"])
-        self.assertIn("valid MusicBrainz Release ID", projection["staged_error"])
+        diagnostic = self.services.staged_album_diagnostic(staged)
+        self.assertIn("valid MusicBrainz Release ID", diagnostic["prepared_error"])
         self.queue.action("start", kind="embed-album")
         failed = next(item for item in self.queue.list() if item["id"] == queued["id"])
         self.assertEqual(failed["state"], "failed")
@@ -2544,9 +2613,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         restored = next(
             item for item in self.queue.list() if item["id"] == result["id"]
         )
-        self.assertFalse(restored["payload"]["staged_valid"])
+        self.assertEqual(restored["state"], "staged")
+        diagnostic = self.queue.diagnose_staged_album(restored["id"], restored["revision"])
         self.assertRegex(
-            restored["payload"]["staged_error"],
+            diagnostic["prepared_error"],
             "(now COMP Fallback|no longer indexed)",
         )
         self.queue.action("start", kind="embed-album")
@@ -2655,6 +2725,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.config, self.url, token="restart-test-token", start_worker=True
         )
         with TestClient(first_app) as client:
+            denied = client.get("/api/jobs/staged-album-diagnostic", params={"id": "job", "revision": "1"})
+            self.assertEqual(denied.status_code, 401, denied.text)
             status = client.get("/api/status").json()
             client.headers["X-SPLINED-CSRF"] = status["csrf"]
             setup = client.post(
@@ -2684,8 +2756,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             first_jobs = client.get("/api/jobs").json()
             first = next(item for item in first_jobs if item["id"] == staged.json()["id"])
             first_cover = first["payload"]["cover"]
-            self.assertTrue(first["payload"]["staged_valid"])
+            self.assertNotIn("staged_valid", first["payload"])
             self.assertEqual(client.get(first_cover).status_code, 200)
+            diagnostic = client.get("/api/jobs/staged-album-diagnostic", params={
+                "id": first["id"], "revision": first["revision"],
+            })
+            self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+            self.assertEqual(diagnostic.json()["diagnostic"], {"preview_error": "", "prepared_error": ""})
+            with patch.object(first_app.state.context.jobs, "list", side_effect=AssertionError("whole queue read")):
+                duplicate = client.post("/api/jobs", json={
+                    "kind": "embed-album", "payload": {"album_id": self.row["album_key"]},
+                })
+                context = first_app.state.context
+                config = client.get("/api/settings").json()["config"]
+                config["database"]["url"] = self.url + "&application_name=splined_fixture_target"
+                with patch.object(context, "explicit_url", ""), patch(
+                    "webgui.server.Database", side_effect=AssertionError("database opened before queue guard")
+                ):
+                    blocked = client.post("/api/settings", json={"config": config})
+            self.assertEqual(duplicate.status_code, 200, duplicate.text)
+            self.assertEqual(duplicate.json(), {"id": first["id"], "already_queued": True})
+            self.assertEqual(blocked.status_code, 400, blocked.text)
+            self.assertIn("Finish or remove queued work", blocked.json()["error"])
             # A page refresh reads the same staged identity and current handle.
             refreshed = client.get("/api/jobs").json()
             self.assertEqual(
@@ -2713,7 +2805,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             restored_jobs = client.get("/api/jobs").json()
             restored = next(item for item in restored_jobs if item["id"] == first["id"])
             restored_cover = restored["payload"]["cover"]
-            self.assertTrue(restored["payload"]["staged_valid"])
+            self.assertNotIn("staged_valid", restored["payload"])
+            diagnostic = client.get("/api/jobs/staged-album-diagnostic", params={
+                "id": restored["id"], "revision": restored["revision"],
+            })
+            self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+            self.assertEqual(diagnostic.json()["diagnostic"], {"preview_error": "", "prepared_error": ""})
             # The WebGUI access token now supplies one restart-stable signing
             # key. An already-open browser and a durable staged job therefore
             # retain the same authorized path handle across server recreation.

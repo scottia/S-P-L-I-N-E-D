@@ -1127,7 +1127,9 @@ class Catalog:
                 raise
         return db
 
-    def image(self, source: Path | bytes | None) -> str | None:
+    def image(
+        self, source: Path | bytes | None, *, snapshot_temporary: bool = True
+    ) -> str | None:
         if source is None:
             return None
         if isinstance(source, Path):
@@ -1139,7 +1141,8 @@ class Catalog:
             # Publish immutable bytes into the session preview cache before
             # returning a browser handle so active previews do not pin workdirs.
             if (
-                self.temporary_cache is not None
+                snapshot_temporary
+                and self.temporary_cache is not None
                 and inside(source, self.temporary_cache)
                 and not inside(source, self.temporary_cache / "web-images")
             ):

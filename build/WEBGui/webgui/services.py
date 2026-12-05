@@ -3765,12 +3765,16 @@ class Services:
             "tracks": len(files),
         }
 
-    def _staged_artwork_bytes(self, payload, file_field, hash_field):
+    def _staged_artwork_path(self, payload, file_field):
         name = str(payload.get(file_field, "")).strip()
         directory = self.runtime.cache / "staged-artwork"
         path = directory / name
         if not name or path.name != name or not inside(path, directory):
             raise ValueError("Staged artwork is unavailable")
+        return path
+
+    def _staged_artwork_bytes(self, payload, file_field, hash_field):
+        path = self._staged_artwork_path(payload, file_field)
         try:
             body = path.read_bytes()
         except OSError as error:
@@ -3853,27 +3857,34 @@ class Services:
                 raise ValueError("Staged artwork is unreadable") from error
         return row, files, source
 
-    def staged_album_projection(self, payload, *, validate=True):
+    def staged_album_status(self, payload):
         projected = dict(payload)
-        projected["cover"] = None
+        preview_field = "cover_file" if payload.get("cover_file") else "prepared_file"
         try:
-            if payload.get("cover_file"):
-                preview, _ = self._staged_artwork_bytes(
-                    payload, "cover_file", "cover_sha256"
-                )
-            else:
-                preview, _ = self._staged_artwork_bytes(
-                    payload, "prepared_file", "sha256"
-                )
-            projected["cover"] = self.catalog.image(preview)
-            if validate:
-                self.validate_staged_album(payload)
-            projected["staged_valid"] = True
-            projected["staged_error"] = ""
-        except (KeyError, OSError, ValueError) as error:
-            projected["staged_valid"] = not validate
-            projected["staged_error"] = str(error) if validate else ""
+            # Staged previews live with the job, even when the configured
+            # temporary and persistent cache roots coincide.
+            preview = self._staged_artwork_path(payload, preview_field)
+            projected["cover"] = self.catalog.image(preview, snapshot_temporary=False)
+        except (OSError, ValueError):
+            projected["cover"] = None
         return projected
+
+    def staged_album_diagnostic(self, payload):
+        preview_field, digest_field = (
+            ("cover_file", "cover_sha256")
+            if payload.get("cover_file")
+            else ("prepared_file", "sha256")
+        )
+        preview_error = prepared_error = ""
+        try:
+            self._staged_artwork_bytes(payload, preview_field, digest_field)
+        except (KeyError, OSError, ValueError) as error:
+            preview_error = str(error)
+        try:
+            self.validate_staged_album(payload)
+        except (KeyError, OSError, ValueError) as error:
+            prepared_error = str(error)
+        return {"preview_error": preview_error, "prepared_error": prepared_error}
 
     def remove_staged_artwork(self, payload):
         directory = self.runtime.cache / "staged-artwork"
