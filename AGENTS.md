@@ -61,7 +61,7 @@ written rule as technically enforced unless its GitHub protection is verified.
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
 
-+## 3. Owner-approved Media Classification — both Windows and WebGUI
+## 3. Owner-approved Media Classification — both Windows and WebGUI
 
 [Media State](schema/media-state-classification.json), [COMP](schema/comp-report-policy.json)
 and [Lifecycle](schema/lifecycle-policy.json) define functional evidence.

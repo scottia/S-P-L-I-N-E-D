@@ -1,11 +1,11 @@
 # Media Classification and Shared Settings
 
-+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work.
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work.
 > [POLICY-REGISTER.md](POLICY-REGISTER.md) records approved requirements,
 > [POLICY-INDEX.md](POLICY-INDEX.md) maps source and tests, and
 > [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and its limits.
 
-+The owner-approved v3.0.39 Rev. 3 presentation model is shared by Windows and
+The owner-approved v3.0.39 Rev. 3 presentation model is shared by Windows and
 WebGUI. The [Media Classification Settings contract](../schema/media-classification-settings.json)
 defines the current labels, reset values and display rules. Media State, COMP
 and Lifecycle define the functional evidence. See `ART-COLOR-001..006`,
@@ -161,7 +161,7 @@ existing customizations through normal Config v5 load/save and migration.
 text document containing TOML. This portable Config v5 transfer is separate
 from the existing Windows backup/restore archive workflow.
 
-+The filename is `SPLINED-Settings-v<running application version>.SPL`. The
+The filename is `SPLINED-Settings-v<running application version>.SPL`. The
 filename stamp identifies the exporting build. The file header independently
 identifies the portable format and Config v5 compatibility.
 
@@ -193,7 +193,7 @@ completion criteria, error meaning, database authority, batch pinning,
 coordination, and AUDIO-INTEGRITY. Media Classification owns only configurable
 presentation conditions, colors, and ranks.
 
-+Renderers evaluate functional evidence first. They apply sharing, enabled
+Renderers evaluate functional evidence first. They apply sharing, enabled
 conditions and user ranks, then project the winner or applicable fixed dots
 through the configured color or the neutral treatment for that surface.
 
