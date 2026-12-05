@@ -4695,6 +4695,37 @@ test("late Artist metadata cannot replace an already scoped COMP report", async 
   assert.equal(state.compAlbums[0].tracks.length, 102);
 });
 
+test("explicit Artist refresh posts and its late biography stays with the original selection", async () => {
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const state = {artist: {id: "first"}, artistMetadataRequest: 0};
+  let posts = 0;
+  const context = load(artistMetadataFunction, {
+    state,
+    api: async url => {
+      assert.equal(url, "/api/artist/metadata?id=first");
+      return {biography: "Current biography."};
+    },
+    post: async (url, payload) => {
+      assert.equal(url, "/api/artist/metadata/refresh");
+      assert.equal(payload.id, "first");
+      posts++;
+      return delayed;
+    },
+    renderLibrary() {}, renderHero() {}, renderSources() {},
+  });
+  await context.loadArtistMetadata("first");
+  assert.equal(state.artistMetadata.biography, "Current biography.");
+  assert.equal(posts, 0);
+  const pending = context.loadArtistMetadata("first", true);
+  assert.equal(posts, 1);
+  state.artist = {id: "second"};
+  state.artistMetadata = {biography: "Second Artist biography."};
+  release({biography: "Restored first Artist biography."});
+  await pending;
+  assert.equal(state.artistMetadata.biography, "Second Artist biography.");
+});
+
 test("late COMP response cannot leak tracks into a newly selected Artist", async () => {
   let resolveFirst;
   const firstReady = new Promise(resolve => { resolveFirst = resolve; });

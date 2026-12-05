@@ -4706,6 +4706,12 @@ pub struct SharedArtistBiographies {
     pool: sqlx::PgPool,
 }
 
+pub struct SharedArtistBiography {
+    pub profile: UnknownArtistBiography,
+    key: String,
+    revision: String,
+}
+
 impl SharedArtistBiographies {
     pub fn connect(config: &Config) -> Result<Option<Self>, String> {
         let Some(url) = crate::override_coordination::coordination_database_url(config)? else {
@@ -4741,7 +4747,7 @@ impl SharedArtistBiographies {
         &self,
         artist: &str,
         mbid: &str,
-    ) -> Result<Option<(String, UnknownArtistBiography)>, String> {
+    ) -> Result<Option<SharedArtistBiography>, String> {
         use sqlx::Row;
 
         let identity = artist_projection_identity(artist);
@@ -4750,7 +4756,7 @@ impl SharedArtistBiographies {
         let owners = [artist_key(artist, mbid), artist_key(artist, "")];
         let rows = self.runtime.block_on(
             sqlx::query(
-                "SELECT b.selection_id,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
+                "SELECT b.selection_id,b.xmin::text AS revision,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
                  FROM unknown_artist_biographies b LEFT JOIN artists a ON a.artist_key=b.selection_id
                  WHERE b.selection_id IN ($1,$2,$3,$4)
                  ORDER BY CASE b.selection_id WHEN $1 THEN 0 WHEN $2 THEN 1 WHEN $3 THEN 2 ELSE 3 END",
@@ -4763,69 +4769,97 @@ impl SharedArtistBiographies {
                 || selection_id == credit
                 || owner.is_some_and(|owner| artist_projection_identity(&owner) == identity))
             .then(|| {
-                (
-                    selection_id,
-                    UnknownArtistBiography {
+                SharedArtistBiography {
+                    key: selection_id,
+                    revision: row.get("revision"),
+                    profile: UnknownArtistBiography {
                         generated: row.get("generated"),
                         original: row.get("original"),
                         related_artist: row.get("related_artist_name"),
                         active: row.get("active"),
                     },
-                )
+                }
             })
         }))
     }
 
     pub fn save(
         &self,
-        key: &str,
+        artist: &str,
+        before: Option<&SharedArtistBiography>,
         profile: &UnknownArtistBiography,
         related_mbid: &str,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let related_id = if profile.related_artist.is_empty() {
             String::new()
         } else {
             artist_key(&profile.related_artist, related_mbid)
         };
-        self.runtime.block_on(sqlx::query(
+        let canonical = shared_artist_biography_key(artist);
+        let key = before.map_or(canonical.as_str(), |row| row.key.as_str());
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+            lock_shared_biography(&mut transaction, &canonical).await?;
+            let saved = if let Some(before) = before {
+                sqlx::query(
+                    "UPDATE unknown_artist_biographies SET generated=$2,
+                     original=CASE WHEN active THEN original ELSE $3 END,
+                     related_artist_id=$4,related_artist_name=$5,active=TRUE
+                     WHERE selection_id=$1 AND xmin::text=$6
+                     AND ($1=$7 OR NOT EXISTS(
+                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$7
+                     ))",
+                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
+                    .bind(&profile.related_artist).bind(&before.revision).bind(&canonical)
+                    .execute(&mut *transaction).await?
+            } else {
+                sqlx::query(
             "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_id,related_artist_name)
              VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated,
-             original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
-             related_artist_id=excluded.related_artist_id,related_artist_name=excluded.related_artist_name,active=TRUE",
-        ).bind(key).bind(&profile.generated).bind(&profile.original).bind(related_id)
-            .bind(&profile.related_artist).execute(&self.pool))
-            .map_err(|_| "Could not save the shared Artist biography.".to_string())?;
-        Ok(())
+             ON CONFLICT(selection_id) DO NOTHING",
+                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
+                    .bind(&profile.related_artist).execute(&mut *transaction).await?
+            };
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(saved.rows_affected() == 1)
+        }).map_err(|_| "Could not save the shared Artist biography.".to_string())
     }
 
     pub fn restore(
         &self,
-        key: &str,
-        profile: &UnknownArtistBiography,
+        artist: &str,
+        before: &SharedArtistBiography,
         replacement: &str,
     ) -> Result<Option<UnknownArtistBiography>, String> {
-        let biography = if profile.original.trim().is_empty() {
+        let profile = &before.profile;
+        let biography = if !profile.active || profile.original.trim().is_empty() {
             replacement
         } else {
             &profile.original
         };
-        if !profile.active || biography.trim().is_empty() {
+        if biography.trim().is_empty() {
             return Ok(None);
         }
-        let updated = self
-            .runtime
-            .block_on(
+        let canonical = shared_artist_biography_key(artist);
+        let updated = self.runtime.block_on(async {
+                let mut transaction = self.pool.begin().await?;
+                lock_shared_biography(&mut transaction, &canonical).await?;
+                let updated =
                 sqlx::query(
                     "UPDATE unknown_artist_biographies SET active=FALSE,original=$1
-             WHERE selection_id=$2 AND active AND generated=$3 AND original=$4",
+                     WHERE selection_id=$2 AND xmin::text=$3
+                     AND ($2=$4 OR NOT EXISTS(
+                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$4
+                     ))",
                 )
                 .bind(biography)
-                .bind(key)
-                .bind(&profile.generated)
-                .bind(&profile.original)
-                .execute(&self.pool),
-            )
+                .bind(&before.key)
+                .bind(&before.revision)
+                .bind(&canonical)
+                .execute(&mut *transaction).await?;
+                transaction.commit().await?;
+                Ok::<_, sqlx::Error>(updated)
+            })
             .map_err(|_| "Could not restore the shared Artist biography.".to_string())?;
         Ok(
             (updated.rows_affected() == 1).then(|| UnknownArtistBiography {
@@ -4835,6 +4869,19 @@ impl SharedArtistBiographies {
             }),
         )
     }
+}
+
+// Share the same short transaction lock with WebGUI to serialize absent rows
+// and legacy aliases. Never hold it across a provider request.
+async fn lock_shared_biography(
+    connection: &mut sqlx::PgConnection,
+    canonical: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(canonical)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 pub fn shared_artist_biography_key(artist: &str) -> String {
@@ -8884,20 +8931,32 @@ mod tests {
             related_artist: "Release Owner".into(),
             active: true,
         };
-        store.save(legacy_key, &profile, "").unwrap();
-        let (loaded_key, loaded) = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(loaded_key, legacy_key);
-        assert_eq!(loaded, profile);
+        store.runtime.block_on(sqlx::query(
+            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_name)
+             VALUES ($1,$2,$3,$4)",
+        ).bind(legacy_key).bind(&profile.generated).bind(&profile.original)
+            .bind(&profile.related_artist).execute(&store.pool)).unwrap();
+        let loaded = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(loaded.key, legacy_key);
+        assert_eq!(loaded.profile, profile);
         let replacement = UnknownArtistBiography {
             generated: "Updated in Windows.".into(),
             original: profile.generated.clone(),
             ..profile.clone()
         };
-        store.save(&loaded_key, &replacement, "").unwrap();
-        let (_, saved) = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(saved.original, profile.original);
-        assert_eq!(saved.generated, replacement.generated);
-        let restored = store.restore(&loaded_key, &saved, "").unwrap().unwrap();
+        assert!(store.save(artist, Some(&loaded), &replacement, "").unwrap());
+        let saved = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(saved.profile.original, profile.original);
+        assert_eq!(saved.profile.generated, replacement.generated);
+        let peer = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
+        let identical_save = peer.load(artist, "").unwrap().unwrap();
+        assert!(peer.save(artist, Some(&identical_save), &saved.profile, "").unwrap());
+        assert!(store.restore(artist, &saved, "Late provider").unwrap().is_none());
+        assert!(!store.save(artist, Some(&saved), &replacement, "").unwrap());
+        let current = store.load(artist, "").unwrap().unwrap();
+        assert!(current.profile.active);
+        assert_ne!(current.revision, saved.revision);
+        let restored = store.restore(artist, &current, "").unwrap().unwrap();
         assert!(!restored.active);
         assert_eq!(restored.original, profile.original);
     }

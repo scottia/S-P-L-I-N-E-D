@@ -1290,8 +1290,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             headers={"Cache-Control": "private, max-age=86400"},
         )
 
-    @app.get("/api/artist/metadata")
-    def artist_metadata(id: str, refresh: bool = False):
+    def artist_metadata_response(id: str, *, refresh: bool):
         services = context.require()
         result = services.catalog.artist_metadata(id, refresh=refresh)
         if result.get("reason"):
@@ -1313,6 +1312,14 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 request_status="unavailable",
             )
         return result
+
+    @app.get("/api/artist/metadata")
+    def artist_metadata(id: str):
+        return artist_metadata_response(id, refresh=False)
+
+    @app.post("/api/artist/metadata/refresh")
+    def refresh_artist_metadata(payload: dict):
+        return artist_metadata_response(str(payload.get("id", "")), refresh=True)
 
     @app.get("/api/artist/comp-report")
     def comp_report(id: str):

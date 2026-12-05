@@ -136,7 +136,7 @@ def artist(id: str):
 
 
 @app.get("/api/artist/metadata")
-def artist_metadata(id: str, refresh: bool = False):
+def artist_metadata(id: str):
     return {
         "artist": ARTIST,
         "comp_albums": [],
@@ -145,6 +145,11 @@ def artist_metadata(id: str, refresh: bool = False):
         "similar": [{"name": "Signal Coast", "local_id": "", "image": "", "provider_id": "provider-signal-coast"}],
         "top_songs": ["Recovery", "Trace", "Reconcile"],
     }
+
+
+@app.post("/api/artist/metadata/refresh")
+def refresh_artist_metadata(payload: dict):
+    return artist_metadata(str(payload.get("id", "")))
 
 
 @app.get("/api/album")

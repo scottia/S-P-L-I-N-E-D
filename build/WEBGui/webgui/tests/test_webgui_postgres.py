@@ -1,6 +1,7 @@
 """Integration tests use a dedicated PostgreSQL schema and generated silent audio."""
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import timezone
@@ -1744,7 +1745,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(client.get("/api/artist/metadata", params={"id": guest_id}).json()["biography"], biography["biography"])
             verified = {"biography": "Verified Guest Credit provider biography.", "source": "fixture"}
             with patch("webgui.catalog.discover_artist_profile", return_value=verified):
-                refreshed = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+                passive = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+                self.assertEqual(passive.json()["biography"], biography["biography"])
+                self.assertTrue(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
+                refused = client.post("/api/artist/metadata/refresh", json={"id": guest_id})
+                self.assertEqual(refused.status_code, 403)
+                client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+                refreshed = client.post("/api/artist/metadata/refresh", json={"id": guest_id})
+                self.assertEqual(refreshed.status_code, 200, refreshed.text)
             self.assertEqual(refreshed.json()["biography"], verified["biography"])
             self.assertNotIn("biography_related_id", refreshed.json())
             self.assertFalse(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
@@ -1758,6 +1766,92 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(overview["metadata"]["biography"], "Updated biography from Windows.")
             client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
             self.assertTrue(client.post(route, json={"artist_id": guest_id}).json()["review_required"])
+
+    def test_newer_shared_saves_survive_delayed_provider_refresh(self):
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        artist_name = "Test Artist"
+        original = "Preserved original biography."
+        catalog._save_artist_profile(artist_id, {"biography": original})
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        route = "/api/artist/metadata/refresh"
+        with TestClient(app) as client:
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            saved = client.post("/api/artist/unknown-profile", json={"artist_id": artist_id, "replace": True})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            for identical in (True, False):
+                with self.subTest(identical=identical):
+                    before = catalog._unknown_artist_biography(artist_id, artist_name)
+                    started, finish = threading.Event(), threading.Event()
+                    latest_text = before["generated"] if identical else "New explicit shared biography."
+
+                    def delayed_provider(*_args):
+                        started.set()
+                        if not finish.wait(10):
+                            raise AssertionError("test provider never released")
+                        return {"biography": "Stale provider biography.", "source": "fixture"}
+
+                    # Exercise the real metadata loader with deterministic
+                    # provider output, even when an original can be restored.
+                    with (
+                        patch.object(type(catalog), "_stored_artist_profile", return_value=None),
+                        patch("webgui.catalog.discover_artist_profile", side_effect=delayed_provider),
+                        ThreadPoolExecutor(max_workers=1) as pool,
+                    ):
+                        response = pool.submit(client.post, route, json={"id": artist_id})
+                        try:
+                            self.assertTrue(started.wait(10))
+                            with closing(self.db.connect()) as db, db:
+                                db.execute(
+                                    "UPDATE unknown_artist_biographies SET generated=? WHERE selection_id=?",
+                                    (latest_text, before["selection_id"]),
+                                )
+                        finally:
+                            finish.set()
+                        reply = response.result(timeout=10)
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    self.assertEqual(reply.json()["biography"], latest_text)
+                    after = catalog._unknown_artist_biography(artist_id, artist_name)
+                    self.assertNotEqual(after["revision"], before["revision"])
+                    self.assertTrue(after["active"])
+                    self.assertEqual(after["generated"], latest_text)
+                    self.assertEqual(catalog._stored_artist_profile(artist_id)["biography"], original)
+
+            with patch("webgui.catalog.discover_artist_profile", return_value=None):
+                restored = client.post(route, json={"id": artist_id})
+            self.assertEqual(restored.json()["biography"], original)
+            self.assertFalse(catalog._unknown_artist_biography(artist_id, artist_name)["active"])
+
+    def test_slow_replacement_keeps_the_newer_committed_biography(self):
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        artist_name = "Test Artist"
+        catalog._save_artist_profile(artist_id, {"biography": "Original."})
+        catalog.unknown_artist_profile(artist_id, replace=True)
+        started, finish = threading.Event(), threading.Event()
+        evidence = catalog._unknown_biography_evidence
+
+        def delayed_evidence(artist_id):
+            started.set()
+            if not finish.wait(10):
+                raise AssertionError("test replacement never released")
+            return evidence(artist_id)
+
+        with patch.object(catalog, "_unknown_biography_evidence", side_effect=delayed_evidence), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(catalog.unknown_artist_profile, artist_id, replace=True)
+            try:
+                self.assertTrue(started.wait(10))
+                before = catalog._unknown_artist_biography(artist_id, artist_name)
+                with closing(self.db.connect()) as db, db:
+                    db.execute(
+                        "UPDATE unknown_artist_biographies SET generated=? WHERE selection_id=?",
+                        ("Newer explicit replacement.", before["selection_id"]),
+                    )
+                newer = catalog._unknown_artist_biography(artist_id, artist_name)
+            finally:
+                finish.set()
+            self.assertEqual(pending.result(timeout=10)["metadata"]["biography"], newer["generated"])
+        self.assertEqual(catalog._unknown_artist_biography(artist_id, artist_name), newer)
 
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"
