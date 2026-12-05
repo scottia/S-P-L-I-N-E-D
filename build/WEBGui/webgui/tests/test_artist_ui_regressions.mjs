@@ -3230,7 +3230,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
     {id: "album-1", kind: "embed-album", state: "staged", payload: {
       album_id: "psychedelic", artist: "13th Floor Elevators", name: "The Psychedelic Sounds of the 13th Floor Elevators",
       cover: "/cover.jpg", cover_width: 1800, cover_height: 1800, embedded_side: 1200, tracks: 21,
-      staged_valid: true, staged_error: "", preferred_size: true,
+      preferred_size: true,
     }, progress: {}},
     {id: "comp-1", kind: "comp", state: "waiting", payload: {name: "Billboard 1994"}, progress: {}},
     {id: "scan-1", kind: "scan", state: "paused", payload: {name: "Artist scan"}, progress: {}},
@@ -3283,6 +3283,45 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   state.jobs[0].progress.completed = 2;
   assert.equal(context.renderQueue(), "");
   assert.match(elements.embedQueueStatus.textContent, /Embedding 2\/21 tracks/);
+});
+
+test("a staged review ignores late diagnostics and keeps the newest durable job error", async () => {
+  const makeNode = (tag, className = "", text = "") => ({
+    tag, className, text, textContent: text, children: [],
+    append(...children) { this.children.push(...children); },
+    setAttribute() {},
+  });
+  const body = makeNode("div"), drawer = {open: true};
+  body.contains = child => body.children.includes(child);
+  const elements = {dialogBody: body, workspaceDialog: drawer};
+  const state = {jobs: [{id: "job", kind: "embed-album", state: "staged",
+    revision: "10", progress: {}, payload: {name: "Album"}}]};
+  let respond, refresh;
+  const context = load(renderQueueFunction, {
+    state, $: id => elements[id], node: makeNode, URLSearchParams,
+    dialog: () => body, clear: node => { node.children = []; },
+    actionButton(label, callback) {
+      if (label === "Refresh diagnostics") refresh = callback;
+      return {};
+    },
+    api: () => new Promise(resolve => { respond = resolve; }),
+  });
+  const review = context.reviewStagedAlbum("job");
+  state.jobs = [{...state.jobs[0], revision: "11", state: "failed",
+    error: "Current authoritative failure", progress: {completed: 1}}];
+  respond({id: "job", revision: "10", diagnostic: {preview_error: "Old check", prepared_error: ""}});
+  await review;
+  const [, status, jobError, diagnostics] = body.children;
+  assert.equal(status.textContent, "failed");
+  assert.equal(jobError.textContent, "Current authoritative failure");
+  assert.match(diagnostics.children[0].text, /unverified/);
+
+  const explicit = refresh();
+  respond({id: "job", revision: "11", diagnostic: {preview_error: "Staged artwork is unavailable", prepared_error: ""}});
+  await explicit;
+  assert.match(diagnostics.children[0].text, /Staged artwork is unavailable/);
+  assert.match(diagnostics.children[1].text, /verified at last check/);
+  assert.equal(jobError.textContent, "Current authoritative failure");
 });
 
 test("EMBED All Albums stages only identified Artist Albums with saved covers", async () => {
