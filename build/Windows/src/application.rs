@@ -408,6 +408,58 @@ pub struct LibraryState {
     expanded_library_category: Option<String>,
 }
 
+pub(crate) struct CatalogProjectionSettings {
+    artist_separator_regex: String,
+    category_paths_configured: bool,
+    various_artist_path: String,
+    soundtracks_path: String,
+    curated_compilations_path: String,
+}
+
+/// Contains only snapshot-derived state until installation reconciles the live library.
+pub(crate) struct PreparedCatalogProjection(LibraryState);
+
+impl CatalogProjectionSettings {
+    pub(crate) fn matches(&self, library: &LibraryState) -> bool {
+        self.artist_separator_regex == library.artist_separator_regex
+            && self.category_paths_configured == library.category_paths_configured
+            && self.various_artist_path == library.various_artist_path
+            && self.soundtracks_path == library.soundtracks_path
+            && self.curated_compilations_path == library.curated_compilations_path
+    }
+
+    fn prepare_snapshot(
+        &self,
+        snapshot: MediaSnapshot,
+    ) -> Result<PreparedCatalogProjection, String> {
+        let mut refreshed =
+            LibraryState::from_snapshot_evidence(snapshot, &self.artist_separator_regex)?;
+        refreshed.category_paths_configured = self.category_paths_configured;
+        refreshed.various_artist_path.clone_from(&self.various_artist_path);
+        refreshed.soundtracks_path.clone_from(&self.soundtracks_path);
+        refreshed
+            .curated_compilations_path
+            .clone_from(&self.curated_compilations_path);
+        refreshed.resolve_artist_catalog();
+        Ok(PreparedCatalogProjection(refreshed))
+    }
+
+    pub(crate) fn prepare_publication(
+        &self,
+        snapshot: MediaSnapshot,
+    ) -> Result<PreparedCatalogProjection, String> {
+        // Category overrides and Artist inventory must come from the pinned read.
+        // A legacy snapshot would fall back to separate database queries.
+        if snapshot.artist_catalog.is_none() {
+            return Err("The pinned SQLite snapshot has no Artist catalog inventory.".into());
+        }
+        let projection = self.prepare_snapshot(snapshot)?;
+        // Populate the existing grouping and alias caches from catalog evidence alone.
+        projection.0.artists();
+        Ok(projection)
+    }
+}
+
 /// The file-list order is shared with WebGUI. Compare digit runs numerically
 /// without converting them to an integer or relying on the system locale.
 pub fn compare_media_names(left: &str, right: &str) -> std::cmp::Ordering {
@@ -3678,7 +3730,26 @@ impl LibraryState {
         }
     }
 
+    pub(crate) fn catalog_projection_settings(&self) -> CatalogProjectionSettings {
+        CatalogProjectionSettings {
+            artist_separator_regex: self.artist_separator_regex.clone(),
+            category_paths_configured: self.category_paths_configured,
+            various_artist_path: self.various_artist_path.clone(),
+            soundtracks_path: self.soundtracks_path.clone(),
+            curated_compilations_path: self.curated_compilations_path.clone(),
+        }
+    }
+
     pub fn replace_snapshot(&mut self, snapshot: MediaSnapshot) -> Result<(), String> {
+        let projection = self
+            .catalog_projection_settings()
+            .prepare_snapshot(snapshot)?;
+        self.install_prepared_catalog(projection);
+        Ok(())
+    }
+
+    pub(crate) fn install_prepared_catalog(&mut self, projection: PreparedCatalogProjection) {
+        let PreparedCatalogProjection(mut refreshed) = projection;
         let prior_cover_paths = self
             .albums
             .iter()
@@ -3741,17 +3812,7 @@ impl LibraryState {
         let artist_artwork_paths = self.artist_artwork_paths.clone();
         let album_artwork_paths = self.album_artwork_paths.clone();
         let artist_navidrome_ids = self.artist_navidrome_ids.clone();
-        let category_paths_configured = self.category_paths_configured;
-        let various_artist_path = self.various_artist_path.clone();
-        let soundtracks_path = self.soundtracks_path.clone();
-        let curated_compilations_path = self.curated_compilations_path.clone();
         let expanded_library_category = self.expanded_library_category.clone();
-        let mut refreshed = Self::from_snapshot_evidence(snapshot, &self.artist_separator_regex)?;
-        refreshed.category_paths_configured = category_paths_configured;
-        refreshed.various_artist_path = various_artist_path;
-        refreshed.soundtracks_path = soundtracks_path;
-        refreshed.curated_compilations_path = curated_compilations_path;
-        refreshed.resolve_artist_catalog();
         refreshed.view = view;
         refreshed.status_filter = status_filter;
         refreshed.status_filters = status_filters;
@@ -3860,7 +3921,6 @@ impl LibraryState {
                 std::mem::take(&mut self.artist_classification_statuses);
         }
         *self = refreshed;
-        Ok(())
     }
 }
 
