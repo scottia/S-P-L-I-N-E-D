@@ -879,7 +879,7 @@ class Services:
         )
         return event
 
-    def audit_in_transaction(self, raw, action, subject="", details=None, **values):
+    def audit_in_transaction(self, raw, action, subject="", details=None, *, defer_fallback=False, **values):
         """Insert an event in the caller's transaction without making work visible first."""
         event = self._audit_event(action, subject, details, **values)
         with self._audit_lock:
@@ -891,11 +891,19 @@ class Services:
                     row = self._insert_audit_event(raw, event)
                 self._audit_events_written += 1
             except Exception as insertion_error:
+                outcome = "" if defer_fallback else "; event retained locally"
                 core.runtime_log(
                     "error",
-                    "webgui.audit postgresql insertion failed; event retained locally "
+                    f"webgui.audit postgresql insertion failed{outcome} "
                     + core._redact_log_message(sanitize_text(insertion_error)),
                 )
+                if defer_fallback:
+                    # The caller can publish the local record after its work commits.
+                    def retain(error=insertion_error):
+                        with self._audit_lock:
+                            return self._append_audit_fallback(event, error)
+
+                    return retain
                 return self._append_audit_fallback(event, insertion_error)
         return int(row["id"] if isinstance(row, dict) else row[0])
 

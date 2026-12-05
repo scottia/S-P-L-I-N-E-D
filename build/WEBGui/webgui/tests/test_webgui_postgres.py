@@ -955,6 +955,184 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"job {job_id} did not reach the expected state: {item}")
 
+    def test_worker_terminal_audit_matches_committed_queue_state(self):
+        with closing(self.db.connect()) as db:
+            track = db.execute("SELECT track_key FROM tracks ORDER BY track_key LIMIT 1").fetchone()
+        scope = {
+            "artist_id": self.row["artist_key"],
+            "album_id": self.row["album_key"],
+            "track_key": track["track_key"],
+        }
+        correlation = {"action_id": "terminal-action", "trace_id": "terminal-trace"}
+        result = {"completed": 1}
+        for control, outcome, state, transition in (
+            (None, "return", "done", "completed"),
+            (None, "fail", "failed", "failed"),
+            (None, "interrupt", "paused", "paused"),
+            ("cancel", "return", "cancelled", None),
+            ("pause", "return", "paused", None),
+            ("cancel", "fail", "cancelled", None),
+            ("cancel", "interrupt", "cancelled", None),
+        ):
+            with self.subTest(control=control, outcome=outcome):
+                processing = threading.Event()
+                finish = threading.Event()
+
+                def process(_payload, _adapter):
+                    processing.set()
+                    if not finish.wait(10):
+                        raise TimeoutError("test did not release the worker")
+                    if outcome == "fail":
+                        raise ValueError("fixture processing failure")
+                    if outcome == "interrupt":
+                        raise core.InteractionReturn()
+                    return result
+
+                with patch.object(self.services, "run_scan", side_effect=process):
+                    queue = JobQueue(self.services)
+                    try:
+                        job_id = queue.enqueue("scan", {**scope, "_audit": correlation})["id"]
+                        self.assertTrue(processing.wait(10), "worker did not claim the fixture")
+                        if control:
+                            queue.action(control, job_id)
+                    finally:
+                        finish.set()
+                        queue.close()
+                    self.assertFalse(queue.thread.is_alive())
+
+                with closing(self.db.connect()) as db:
+                    row = db.execute("SELECT state,result,error FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+                    events = list(db.execute(
+                        "SELECT * FROM web_audit WHERE job_id=? AND stage='worker' ORDER BY id",
+                        (job_id,),
+                    ))
+                self.assertEqual(row["state"], state)
+                self.assertEqual(row["result"], result if state == "done" else None)
+                self.assertEqual(row["error"], "fixture processing failure" if state == "failed" else "")
+                transitions = [event for event in events if event["action"] == "job-transition"]
+                self.assertEqual(
+                    [event["request_status"] for event in transitions],
+                    ["running", transition] if transition else ["running"],
+                )
+                if transition:
+                    self.assertEqual(transitions[-1]["state_from"], "running")
+                    self.assertEqual(transitions[-1]["state_to"], state)
+                    if state == "done":
+                        self.assertEqual(transitions[-1]["details"]["result"], result)
+                    if state == "failed":
+                        self.assertEqual(transitions[-1]["error"], row["error"])
+                diagnostics = [event for event in events if event["action"] == "job-error"]
+                self.assertEqual(len(diagnostics), int(control == "cancel" and outcome == "fail"))
+                for event in diagnostics:
+                    self.assertEqual(event["request_status"], "superseded")
+                    self.assertEqual((event["state_from"], event["state_to"]), ("", ""))
+                    self.assertEqual(event["severity"], "error")
+                    self.assertEqual(event["error"], "fixture processing failure")
+                for event in events:
+                    self.assertEqual(event["action_id"], correlation["action_id"])
+                    self.assertEqual(event["trace_id"], correlation["trace_id"])
+                    self.assertEqual(event["scope"], scope)
+                queue.action("remove", job_id)
+
+    def test_worker_audits_only_the_retry_after_a_superseded_attempt(self):
+        first_started, second_started = threading.Event(), threading.Event()
+        first_finish, second_finish = threading.Event(), threading.Event()
+
+        def process(_payload, _adapter):
+            if not first_started.is_set():
+                first_started.set()
+                if not first_finish.wait(10):
+                    raise TimeoutError("test did not release the first attempt")
+                return {"attempt": "old"}
+            second_started.set()
+            if not second_finish.wait(10):
+                raise TimeoutError("test did not release the retry")
+            return {"attempt": "retry"}
+
+        with patch.object(self.services, "run_scan", side_effect=process):
+            queue = JobQueue(self.services)
+            try:
+                job_id = queue.enqueue("scan", {"album_ids": [self.row["album_key"]]})["id"]
+                self.assertTrue(first_started.wait(10))
+                queue.action("pause", job_id)
+                queue.action("retry", job_id)
+                first_finish.set()
+                self.assertTrue(second_started.wait(10), "superseded work overwrote the queued retry")
+                with closing(self.db.connect()) as db:
+                    self.assertEqual(db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()["state"], "running")
+                    self.assertIsNone(db.execute(
+                        "SELECT id FROM web_audit WHERE job_id=? AND state_to='done'", (job_id,),
+                    ).fetchone())
+            finally:
+                first_finish.set()
+                second_finish.set()
+                queue.close()
+        self.assertFalse(queue.thread.is_alive())
+        self.assertFalse(queue._finish_job(job_id, "done", result={"attempt": "duplicate"}))
+        with closing(self.db.connect()) as db:
+            row = db.execute("SELECT state,result FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+            events = list(db.execute(
+                "SELECT state_to,details FROM web_audit WHERE job_id=? AND stage='worker' ORDER BY id",
+                (job_id,),
+            ))
+        self.assertEqual(row["state"], "done")
+        self.assertEqual(row["result"], {"attempt": "retry"})
+        self.assertEqual([event["state_to"] for event in events], ["running", "running", "done"])
+        self.assertEqual(events[-1]["details"]["result"], row["result"])
+
+    def test_worker_terminal_audit_shares_commit_and_defers_local_fallback(self):
+        insert_audit = self.services._insert_audit_event
+        for use_fallback in (False, True):
+            with self.subTest(use_fallback=use_fallback):
+                inserting, release = threading.Event(), threading.Event()
+                fallback_states = []
+
+                def insert(raw, event, **kwargs):
+                    if event["state_to"] == "done":
+                        inserting.set()
+                        if not release.wait(10):
+                            raise TimeoutError("test did not release the audit insert")
+                        if use_fallback:
+                            raise RuntimeError("fixture audit insertion failure")
+                    return insert_audit(raw, event, **kwargs)
+
+                append_fallback = self.services._append_audit_fallback
+
+                def append(event, error):
+                    with closing(self.db.connect()) as db:
+                        row = db.execute("SELECT state FROM web_jobs WHERE id=?", (event["job_id"],)).fetchone()
+                        fallback_states.append(row["state"])
+                    return append_fallback(event, error)
+
+                with (
+                    patch.object(self.services, "run_scan", return_value={"completed": 1}),
+                    patch.object(self.services, "_insert_audit_event", side_effect=insert),
+                    patch.object(self.services, "_append_audit_fallback", side_effect=append),
+                ):
+                    queue = JobQueue(self.services)
+                    try:
+                        job_id = queue.enqueue("scan", {})["id"]
+                        self.assertTrue(inserting.wait(10))
+                        with closing(self.db.connect()) as db:
+                            self.assertEqual(db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()["state"], "running")
+                            self.assertIsNone(db.execute(
+                                "SELECT id FROM web_audit WHERE job_id=? AND state_to='done'", (job_id,),
+                            ).fetchone())
+                    finally:
+                        release.set()
+                        queue.close()
+                self.assertFalse(queue.thread.is_alive())
+                self.assertEqual(fallback_states, ["done"] if use_fallback else [])
+                self.services.audit("terminal-test-checkpoint")  # Flush any local fallback.
+                with closing(self.db.connect()) as db:
+                    row = db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+                    events = list(db.execute(
+                        "SELECT recovered_from_fallback FROM web_audit WHERE job_id=? AND state_to='done'",
+                        (job_id,),
+                    ))
+                self.assertEqual(row["state"], "done")
+                self.assertEqual([event["recovered_from_fallback"] for event in events], [use_fallback])
+
     def test_waiting_scan_does_not_block_explicit_writes_or_album_embedding(self):
         self.queue = JobQueue(self.services)
 
@@ -3250,6 +3428,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(rows["durable"]["error"], "Interrupted by server restart")
         self.assertEqual(rows["queued-scan"]["state"], "paused")
         self.assertEqual(rows["queued-scan"]["error"], "Interrupted by server restart")
+        with patch.object(self.services, "run_scan", return_value={"resumed": True}):
+            self.queue.action("retry", "queued-scan")
+            resumed = self.wait_for_job("queued-scan", lambda item: item["state"] == "done")
+        with closing(self.db.connect()) as db:
+            worker_events = list(db.execute(
+                "SELECT job_id,state_to,details FROM web_audit "
+                "WHERE job_id IN ('durable','queued-scan') AND stage='worker' ORDER BY id"
+            ))
+        self.assertEqual(resumed["error"], "")
+        self.assertEqual([(event["job_id"], event["state_to"]) for event in worker_events], [
+            ("queued-scan", "running"), ("queued-scan", "done"),
+        ])
+        self.assertEqual(worker_events[-1]["details"]["result"], resumed["result"])
         self.assertFalse(prepared_image.exists())
         self.assertFalse(prepared_manifest.exists())
         with self.assertRaises(ValueError):
@@ -6702,6 +6893,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     wait_for_embedded_art(self.files[0])
                     wait_for_embedded_art(second_batch_track)
                     expect(page.locator(".queue-card.state-done")).to_have_count(2)
+                    with closing(self.db.connect()) as db:
+                        completed = list(db.execute(
+                            "SELECT job.payload->>'album_id' AS album_id,audit.state_from,audit.state_to "
+                            "FROM web_jobs AS job JOIN web_audit AS audit ON audit.job_id=job.id "
+                            "WHERE job.kind='embed-album' AND job.state='done' "
+                            "AND audit.action='job-transition' AND audit.request_status='completed'"
+                        ))
+                    self.assertCountEqual(
+                        [(row["album_id"], row["state_from"], row["state_to"]) for row in completed],
+                        [(album_id, "running", "done") for album_id in batch_ids],
+                    )
                     page.locator("#findTab").click()
                     page.locator("#artistList [data-artist-id]", has_text="Test Artist").click()
                     page.wait_for_function(
