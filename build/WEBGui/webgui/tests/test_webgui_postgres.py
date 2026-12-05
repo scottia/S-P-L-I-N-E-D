@@ -160,6 +160,57 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 ).fetchone(),
             )
 
+    def test_portable_settings_download_uses_running_version(self):
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
+            saved = client.get("/api/settings").json()
+            colors = saved["config"]["media_classification"]["colors"]
+            colors["artist_default"] = ["#123456"]
+            updated = client.post("/api/settings", json=saved, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+
+            exports = []
+            for version in (core.VERSION, "9.8.7"):
+                with patch.object(core, "VERSION", version):
+                    status = client.get("/api/status")
+                    self.assertEqual(status.status_code, 200, status.text)
+                    self.assertEqual(status.json()["version"], version)
+                    exported = client.get("/api/settings/export")
+                    self.assertEqual(exported.status_code, 200, exported.text)
+                    self.assertEqual(
+                        exported.headers["content-disposition"],
+                        f'attachment; filename="SPLINED-Settings-v{version}.SPL"',
+                    )
+                    exports.append(exported.content)
+
+            self.assertEqual(exports[0], exports[1])
+            header, body = exports[0].decode("utf-8").split("\n", 1)
+            self.assertEqual(header, "SPLINED-SETTINGS/1")
+            portable = tomllib.loads(body)
+            self.assertEqual(portable["config_version"], 5)
+            config = portable["config"]
+            self.assertNotIn("database", config)
+            self.assertNotIn("credentials", config)
+            self.assertNotIn("music_library", config["library"])
+            self.assertNotIn("cache_dir", config["scan"])
+
+            colors["artist_default"] = ["#345678"]
+            updated = client.post("/api/settings", json=saved, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+            restored = client.post("/api/settings/import", content=exports[0], headers=headers)
+            self.assertEqual(restored.status_code, 200, restored.text)
+            restored_config = restored.json()["config"]
+            self.assertEqual(
+                restored_config["media_classification"]["colors"]["artist_default"], ["#123456"],
+            )
+            self.assertEqual(
+                restored_config["library"]["music_library"], self.cfg["library"]["music_library"],
+            )
+            self.assertEqual(
+                restored_config["credentials"]["credential_dir"], self.cfg["credentials"]["credential_dir"],
+            )
+
     def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
         app = create_app(self.config, self.url, token="", start_worker=False)
         with TestClient(app) as client:

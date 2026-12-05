@@ -2678,7 +2678,7 @@ function renderBackupSettings(host, saved, contract, onRestored, advanced = fals
   const layout = node("div", "backup-layout"), backup = node("section", "backup-column"), restore = node("section", "backup-column");
   backup.append(node("h4", "", "↑ Export Settings"), node("p", "settings-subcopy", "Export compatible Config v5 preferences, including Media Classification, themes, artwork, embedding, enhancements, sources, and portable interface preferences. Credentials, authentication, PostgreSQL data, and client-specific paths are excluded."));
   const contents = node("div", "archive-contents"); for (const label of ["Portable Config V5", "Media Classification & Banners", "Themes & Enhancements", "Artwork & Embedding", "Source Preferences"]) contents.append(node("span", "", "●  " + label)); backup.append(contents);
-  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "SPLINED-Settings-v3.0.39.SPL";
+  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "";
   const shared = node("button", "operation-button full-action", "Download Shared Settings Contract"); shared.type = "button"; shared.addEventListener("click", () => downloadJsonFile("splined-settings-ui.json", contract));
   const backupActions = node("div", "backup-actions"); backupActions.append(safe, shared); backup.append(backupActions);
   settingsHelp(backup, "Will this preserve sliders, panes, and banner colors?", "Banner colors, frame colors, enhancement presets, and other WebGUI settings are included. Browser pane sizes remain device-local. Provider credentials remain in the credential volume and are not downloaded.");
