@@ -37,7 +37,7 @@ use regex::Regex;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{
     Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
-    named_params, params,
+    TransactionState, named_params, params,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2287,6 +2287,190 @@ fn normalized_network_unc(path: &Path) -> Option<String> {
 
 pub fn media_snapshot(config: &Config, refresh: bool) -> Result<MediaSnapshot, String> {
     media_snapshot_inner(config, refresh, false, false, None)
+}
+
+#[derive(Debug)]
+pub(crate) enum CatalogPublicationError {
+    Busy,
+    Unavailable(String),
+}
+
+impl From<rusqlite::Error> for CatalogPublicationError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::Busy,
+            _ => Self::Unavailable(error.to_string()),
+        }
+    }
+}
+
+type CatalogGeneration = (String, String);
+
+fn publication_generation(connection: &Connection) -> rusqlite::Result<Option<CatalogGeneration>> {
+    connection
+        .query_row(
+            "SELECT active_generation_id, maintenance_generation_id
+             FROM catalog_index_state WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+}
+
+fn publication_data_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "data_version", |row| row.get(0))
+}
+
+pub(crate) struct CatalogSnapshotSource {
+    connection: Connection,
+    // Keep the UNC adapter and SQLite's open database handle on the same
+    // file for both comparisons. The Windows VFS denies delete-sharing on
+    // that handle, so replacement cannot redirect this connection.
+    _access: DatabasePathAccess,
+    client_lock_path: Option<PathBuf>,
+    behavior: TransactionBehavior,
+    version: i64,
+    generation: Option<CatalogGeneration>,
+}
+
+pub(crate) struct CatalogPublicationGuard<'a> {
+    _transaction: Transaction<'a>,
+    _client_lock: Option<fs::File>,
+}
+
+impl CatalogSnapshotSource {
+    pub(crate) fn read(config: &Config) -> Result<(Self, MediaSnapshot), CatalogPublicationError> {
+        use CatalogPublicationError::Unavailable;
+
+        let db_path = database_path(&config.scan.cache_dir);
+        let shared = config.scan.sqlite_shared;
+        let mut access = DatabasePathAccess::new(&db_path, shared, config.scan.windows_client_lock)
+            .map_err(Unavailable)?;
+        let flags = if shared {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        };
+        let mut connection =
+            Connection::open_with_flags(access.path(), flags).map_err(|error| {
+                if !shared
+                    && matches!(
+                        error.sqlite_error_code(),
+                        Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
+                    )
+                {
+                    Unavailable(
+                        "A writable SQLite connection is required to guard WAL publication.".into(),
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
+        connection.busy_timeout(Duration::ZERO)?;
+        if !shared {
+            if connection.is_readonly(MAIN_DB)? {
+                return Err(Unavailable(
+                    "A read-only WAL connection cannot guard catalog publication.".into(),
+                ));
+            }
+            // This connection reserves a transaction but never writes. Leave
+            // WAL checkpointing to connections that already own that work.
+            connection.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+        }
+        attach_sql_trace(&mut connection, access.path()).map_err(Unavailable)?;
+        database_audit::attach(&mut connection);
+        let version = publication_data_version(&connection)?;
+        let transaction = connection.unchecked_transaction()?;
+        let schema: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if schema != SCHEMA_VERSION {
+            return Err(Unavailable(incompatible_schema(schema)));
+        }
+        let journal: String =
+            transaction.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if journal != if shared { "delete" } else { "wal" } {
+            return Err(Unavailable(format!(
+                "Unexpected SQLite journal mode for publication: {journal}."
+            )));
+        }
+        let signature = read_signature(&transaction).map_err(Unavailable)?;
+        let check_separator =
+            crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex)
+                .is_none();
+        validate_signature_fields(config, signature.as_ref(), check_separator)
+            .map_err(Unavailable)?;
+        let Some(canonical_root) = signature
+            .as_ref()
+            .and_then(|value| value["library_root"].as_str())
+        else {
+            return Err(Unavailable(
+                "No established SQLite catalog is available for publication.".into(),
+            ));
+        };
+        let library_root = config.library.music_library.trim();
+        let mapper = PathMapper::new(canonical_root, library_root).map_err(Unavailable)?;
+        let generation = publication_generation(&transaction)?;
+        let snapshot =
+            load_pinned_snapshot(&transaction, &db_path, &mapper).map_err(Unavailable)?;
+        transaction.rollback()?;
+        if snapshot.albums.is_empty() {
+            return Err(Unavailable(
+                "No established SQLite catalog is available for publication.".into(),
+            ));
+        }
+        let client_lock_path = access._shared_lock.take().map(|_| db_path);
+        Ok((
+            Self {
+                connection,
+                _access: access,
+                client_lock_path,
+                behavior: if shared {
+                    TransactionBehavior::Deferred
+                } else {
+                    TransactionBehavior::Immediate
+                },
+                version,
+                generation,
+            },
+            snapshot,
+        ))
+    }
+
+    pub(crate) fn guard(
+        &self,
+    ) -> Result<Option<CatalogPublicationGuard<'_>>, CatalogPublicationError> {
+        let client_lock = self
+            .client_lock_path
+            .as_deref()
+            .map(claim_shared_database)
+            .transpose()
+            .map_err(|_| CatalogPublicationError::Busy)?;
+        let transaction = Transaction::new_unchecked(&self.connection, self.behavior)?;
+        // In DELETE this SELECT pins a new read transaction and prevents a
+        // writer from committing. In WAL verify that BEGIN IMMEDIATE really
+        // reserved the writer; a read-only connection can accept the SQL.
+        let generation = publication_generation(&transaction)?;
+        let expected = if matches!(self.behavior, TransactionBehavior::Immediate) {
+            TransactionState::Write
+        } else {
+            TransactionState::Read
+        };
+        if transaction.transaction_state(Some(MAIN_DB))? != expected {
+            return Err(CatalogPublicationError::Unavailable(
+                "SQLite did not establish the required catalog publication guard.".into(),
+            ));
+        }
+        if generation != self.generation || publication_data_version(&transaction)? != self.version
+        {
+            return Ok(None);
+        }
+        Ok(Some(CatalogPublicationGuard {
+            _transaction: transaction,
+            _client_lock: client_lock,
+        }))
+    }
 }
 
 /// Load the configured catalog while completing first-run Setup. Setup is an
@@ -4706,6 +4890,12 @@ pub struct SharedArtistBiographies {
     pool: sqlx::PgPool,
 }
 
+pub struct SharedArtistBiography {
+    pub profile: UnknownArtistBiography,
+    key: String,
+    revision: String,
+}
+
 impl SharedArtistBiographies {
     pub fn connect(config: &Config) -> Result<Option<Self>, String> {
         let Some(url) = crate::override_coordination::coordination_database_url(config)? else {
@@ -4741,7 +4931,7 @@ impl SharedArtistBiographies {
         &self,
         artist: &str,
         mbid: &str,
-    ) -> Result<Option<(String, UnknownArtistBiography)>, String> {
+    ) -> Result<Option<SharedArtistBiography>, String> {
         use sqlx::Row;
 
         let identity = artist_projection_identity(artist);
@@ -4750,7 +4940,7 @@ impl SharedArtistBiographies {
         let owners = [artist_key(artist, mbid), artist_key(artist, "")];
         let rows = self.runtime.block_on(
             sqlx::query(
-                "SELECT b.selection_id,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
+                "SELECT b.selection_id,b.xmin::text AS revision,b.generated,b.original,b.related_artist_name,b.active,a.artist_name
                  FROM unknown_artist_biographies b LEFT JOIN artists a ON a.artist_key=b.selection_id
                  WHERE b.selection_id IN ($1,$2,$3,$4)
                  ORDER BY CASE b.selection_id WHEN $1 THEN 0 WHEN $2 THEN 1 WHEN $3 THEN 2 ELSE 3 END",
@@ -4763,69 +4953,97 @@ impl SharedArtistBiographies {
                 || selection_id == credit
                 || owner.is_some_and(|owner| artist_projection_identity(&owner) == identity))
             .then(|| {
-                (
-                    selection_id,
-                    UnknownArtistBiography {
+                SharedArtistBiography {
+                    key: selection_id,
+                    revision: row.get("revision"),
+                    profile: UnknownArtistBiography {
                         generated: row.get("generated"),
                         original: row.get("original"),
                         related_artist: row.get("related_artist_name"),
                         active: row.get("active"),
                     },
-                )
+                }
             })
         }))
     }
 
     pub fn save(
         &self,
-        key: &str,
+        artist: &str,
+        before: Option<&SharedArtistBiography>,
         profile: &UnknownArtistBiography,
         related_mbid: &str,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let related_id = if profile.related_artist.is_empty() {
             String::new()
         } else {
             artist_key(&profile.related_artist, related_mbid)
         };
-        self.runtime.block_on(sqlx::query(
+        let canonical = shared_artist_biography_key(artist);
+        let key = before.map_or(canonical.as_str(), |row| row.key.as_str());
+        self.runtime.block_on(async {
+            let mut transaction = self.pool.begin().await?;
+            lock_shared_biography(&mut transaction, &canonical).await?;
+            let saved = if let Some(before) = before {
+                sqlx::query(
+                    "UPDATE unknown_artist_biographies SET generated=$2,
+                     original=CASE WHEN active THEN original ELSE $3 END,
+                     related_artist_id=$4,related_artist_name=$5,active=TRUE
+                     WHERE selection_id=$1 AND xmin::text=$6
+                     AND ($1=$7 OR NOT EXISTS(
+                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$7
+                     ))",
+                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
+                    .bind(&profile.related_artist).bind(&before.revision).bind(&canonical)
+                    .execute(&mut *transaction).await?
+            } else {
+                sqlx::query(
             "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_id,related_artist_name)
              VALUES($1,$2,$3,$4,$5)
-             ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated,
-             original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original ELSE excluded.original END,
-             related_artist_id=excluded.related_artist_id,related_artist_name=excluded.related_artist_name,active=TRUE",
-        ).bind(key).bind(&profile.generated).bind(&profile.original).bind(related_id)
-            .bind(&profile.related_artist).execute(&self.pool))
-            .map_err(|_| "Could not save the shared Artist biography.".to_string())?;
-        Ok(())
+             ON CONFLICT(selection_id) DO NOTHING",
+                ).bind(key).bind(&profile.generated).bind(&profile.original).bind(&related_id)
+                    .bind(&profile.related_artist).execute(&mut *transaction).await?
+            };
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(saved.rows_affected() == 1)
+        }).map_err(|_| "Could not save the shared Artist biography.".to_string())
     }
 
     pub fn restore(
         &self,
-        key: &str,
-        profile: &UnknownArtistBiography,
+        artist: &str,
+        before: &SharedArtistBiography,
         replacement: &str,
     ) -> Result<Option<UnknownArtistBiography>, String> {
-        let biography = if profile.original.trim().is_empty() {
+        let profile = &before.profile;
+        let biography = if !profile.active || profile.original.trim().is_empty() {
             replacement
         } else {
             &profile.original
         };
-        if !profile.active || biography.trim().is_empty() {
+        if biography.trim().is_empty() {
             return Ok(None);
         }
-        let updated = self
-            .runtime
-            .block_on(
+        let canonical = shared_artist_biography_key(artist);
+        let updated = self.runtime.block_on(async {
+                let mut transaction = self.pool.begin().await?;
+                lock_shared_biography(&mut transaction, &canonical).await?;
+                let updated =
                 sqlx::query(
                     "UPDATE unknown_artist_biographies SET active=FALSE,original=$1
-             WHERE selection_id=$2 AND active AND generated=$3 AND original=$4",
+                     WHERE selection_id=$2 AND xmin::text=$3
+                     AND ($2=$4 OR NOT EXISTS(
+                         SELECT 1 FROM unknown_artist_biographies WHERE selection_id=$4
+                     ))",
                 )
                 .bind(biography)
-                .bind(key)
-                .bind(&profile.generated)
-                .bind(&profile.original)
-                .execute(&self.pool),
-            )
+                .bind(&before.key)
+                .bind(&before.revision)
+                .bind(&canonical)
+                .execute(&mut *transaction).await?;
+                transaction.commit().await?;
+                Ok::<_, sqlx::Error>(updated)
+            })
             .map_err(|_| "Could not restore the shared Artist biography.".to_string())?;
         Ok(
             (updated.rows_affected() == 1).then(|| UnknownArtistBiography {
@@ -4835,6 +5053,19 @@ impl SharedArtistBiographies {
             }),
         )
     }
+}
+
+// Share the same short transaction lock with WebGUI to serialize absent rows
+// and legacy aliases. Never hold it across a provider request.
+async fn lock_shared_biography(
+    connection: &mut sqlx::PgConnection,
+    canonical: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(canonical)
+        .execute(connection)
+        .await?;
+    Ok(())
 }
 
 pub fn shared_artist_biography_key(artist: &str) -> String {
@@ -7318,7 +7549,14 @@ fn load_snapshot(
     let transaction = connection
         .unchecked_transaction()
         .map_err(db_error("pin Select Media inventory"))?;
-    let connection = &transaction;
+    load_pinned_snapshot(&transaction, db_path, mapper)
+}
+
+fn load_pinned_snapshot(
+    connection: &Connection,
+    db_path: &Path,
+    mapper: &PathMapper,
+) -> Result<MediaSnapshot, String> {
     let compilation_tracks = load_compilation_track_snapshots(connection, mapper)?;
 
     let mut statement = connection.prepare(
@@ -8277,6 +8515,41 @@ fn db_error(context: &'static str) -> impl FnOnce(rusqlite::Error) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn read_only_wal_transaction_cannot_guard_catalog_publication() {
+        let fixture = tempfile::tempdir().unwrap();
+        let db = fixture.path().join("splined.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.pragma_update(None, "journal_mode", "wal").unwrap();
+        writer.execute_batch(
+            "CREATE TABLE catalog_index_state (
+                singleton INTEGER PRIMARY KEY, active_generation_id TEXT, maintenance_generation_id TEXT);
+             INSERT INTO catalog_index_state VALUES (1, 'fixture-generation', '');",
+        ).unwrap();
+        let connection = open_read_only_connection(&db).unwrap();
+        let version = publication_data_version(&connection).unwrap();
+        let generation = publication_generation(&connection).unwrap();
+        let source = CatalogSnapshotSource {
+            connection,
+            _access: DatabasePathAccess::new(&db, false, false).unwrap(),
+            client_lock_path: None,
+            behavior: TransactionBehavior::Immediate,
+            version,
+            generation,
+        };
+        assert!(matches!(
+            source.guard(),
+            Err(CatalogPublicationError::Unavailable(_))
+        ));
+        assert!(source.connection.is_autocommit());
+        writer
+            .execute(
+                "UPDATE catalog_index_state SET active_generation_id='updated' WHERE singleton=1",
+                [],
+            )
+            .unwrap();
+    }
+
     fn id3_test_frame(id: &str, value: &str) -> Vec<u8> {
         let mut payload = vec![3];
         payload.extend_from_slice(value.as_bytes());
@@ -8884,20 +9157,32 @@ mod tests {
             related_artist: "Release Owner".into(),
             active: true,
         };
-        store.save(legacy_key, &profile, "").unwrap();
-        let (loaded_key, loaded) = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(loaded_key, legacy_key);
-        assert_eq!(loaded, profile);
+        store.runtime.block_on(sqlx::query(
+            "INSERT INTO unknown_artist_biographies(selection_id,generated,original,related_artist_name)
+             VALUES ($1,$2,$3,$4)",
+        ).bind(legacy_key).bind(&profile.generated).bind(&profile.original)
+            .bind(&profile.related_artist).execute(&store.pool)).unwrap();
+        let loaded = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(loaded.key, legacy_key);
+        assert_eq!(loaded.profile, profile);
         let replacement = UnknownArtistBiography {
             generated: "Updated in Windows.".into(),
             original: profile.generated.clone(),
             ..profile.clone()
         };
-        store.save(&loaded_key, &replacement, "").unwrap();
-        let (_, saved) = store.load(artist, "").unwrap().unwrap();
-        assert_eq!(saved.original, profile.original);
-        assert_eq!(saved.generated, replacement.generated);
-        let restored = store.restore(&loaded_key, &saved, "").unwrap().unwrap();
+        assert!(store.save(artist, Some(&loaded), &replacement, "").unwrap());
+        let saved = store.load(artist, "").unwrap().unwrap();
+        assert_eq!(saved.profile.original, profile.original);
+        assert_eq!(saved.profile.generated, replacement.generated);
+        let peer = SharedArtistBiographies::connect_url(&url).unwrap().unwrap();
+        let identical_save = peer.load(artist, "").unwrap().unwrap();
+        assert!(peer.save(artist, Some(&identical_save), &saved.profile, "").unwrap());
+        assert!(store.restore(artist, &saved, "Late provider").unwrap().is_none());
+        assert!(!store.save(artist, Some(&saved), &replacement, "").unwrap());
+        let current = store.load(artist, "").unwrap().unwrap();
+        assert!(current.profile.active);
+        assert_ne!(current.revision, saved.revision);
+        let restored = store.restore(artist, &current, "").unwrap().unwrap();
         assert!(!restored.active);
         assert_eq!(restored.original, profile.original);
     }

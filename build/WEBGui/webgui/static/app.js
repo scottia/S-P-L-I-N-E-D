@@ -83,7 +83,7 @@ const state = {
   fx: {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}}, fit: {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}},
   theme: "default", compare: new Set(), graphicalEnhancement: normalizeGraphicalEnhancement(),
   artworkRange: {min: 1200, ideal: 1800, max: 2400, ladder: 3600},
-  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, searchRequest: 0,
+  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, pendingArtistSelection: null, searchRequest: 0,
   jobs: [], launchActive: false, launchStopping: false, launchAbort: null,
   activeCompLaunch: "", writePending: false,
   pendingMusicBrainzExisting: null,
@@ -561,6 +561,11 @@ function artistAlbumReprocessable(album) {
   // selection may be reviewed again.  A user-selected identified Album stays
   // actionable when it is complete, bypassed, timed out, or overridden.
   return validMusicBrainzId(album?.album_mbid);
+}
+function selectedArtistBatchAlbumIds() {
+  const eligible = new Set((state.artist?.albums || [])
+    .filter(artistAlbumReprocessable).map(album => album.id));
+  return [...state.mediaSelected].filter(id => eligible.has(id));
 }
 function albumEmbeddingEligible(album) {
   return validMusicBrainzId(album?.album_mbid) && Number(album?.tracks || 0) > 0;
@@ -2093,10 +2098,10 @@ function compTrackStatusCounts(tracks) {
 }
 
 function compPendingCount(report, pending, render) {
-  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "0 blue");
+  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "Needs artwork: 0");
   const filtered = state.compPendingOnly;
   const count = node("button", "comp-count-blue comp-pending-count",
-    pending + " blue" + (filtered ? " · Show all tracks" : ""));
+    "Needs artwork: " + pending + (filtered ? " · Show all tracks" : ""));
   count.type = "button";
   count.title = filtered ? "Show all COMP tracks" : "Show only tracks that need artwork";
   count.setAttribute("aria-pressed", String(filtered));
@@ -2185,20 +2190,20 @@ function renderFallbackOverview() {
   const heading = node("strong", "", "COMP Report · " + (album?.name || ""));
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = !state.compRepairEnabled || !state.fallbackTracks.some(item => normalizedCompTrackStatus(item) === "purple" && item.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable purple thumbnails in this full Fallback album" : "No purple thumbnails identified";
+  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing in this full Fallback album" : "No tracks need thumbnail repair";
   repair.addEventListener("click", () => runAction(repairFallback));
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review every blue or Windows-overridden track in this fallback album";
+  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review tracks that need artwork or are overridden by Windows in this Fallback album";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   toolbar.append(preview, heading, compReportSaveControl(repair, processing),
     compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
-    node("span", "comp-count-green", `${green} green`),
-    node("span", "comp-count-purple", `${purple} purple`),
+    node("span", "comp-count-green", `Completed: ${green}`),
+    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
     compPendingCount(report, blue, renderHero),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
@@ -2297,16 +2302,16 @@ function renderArtistCompReport() {
   preview.type = "button"; preview.title = "Preview existing embedded track art";
   preview.setAttribute("aria-label", "Preview existing embedded track art");
   preview.setAttribute("aria-pressed", String(state.compPreviewMode));
-  preview.addEventListener("click", () => { state.compPreviewMode = !state.compPreviewMode; renderArtistCompReport(); setStatus(state.compPreviewMode ? "COMP preview on · choose any green track" : "COMP preview off"); });
+  preview.addEventListener("click", () => { state.compPreviewMode = !state.compPreviewMode; renderArtistCompReport(); setStatus(state.compPreviewMode ? "COMP preview on · choose a completed track" : "COMP preview off"); });
   const heading = node("strong", "", "COMP Report · " + (state.artist?.name || "Artist"));
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = state.compBusy || !state.compRepairEnabled || !tracks.some(track => normalizedCompTrackStatus(track) === "purple" && track.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable purple thumbnails across this Artist's COMP albums" : "No purple thumbnails identified";
+  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing across this Artist's COMP albums" : "No tracks need thumbnail repair";
   repair.addEventListener("click", repairArtistComp);
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.compPreviewMode || !reprocessable || state.compBusy;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.compPreviewMode ? "Turn off saved-art preview mode before launching" : "Review this Artist's blue and Windows-overridden COMP tracks";
+  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.compPreviewMode ? "Turn off saved-art preview mode before launching" : "Review this Artist's COMP tracks that need artwork or are overridden by Windows";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
   close.addEventListener("click", closeArtistCompReport);
@@ -2315,8 +2320,8 @@ function renderArtistCompReport() {
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
-    node("span", "comp-count-green", `${green} green`),
-    node("span", "comp-count-purple", `${purple} purple`),
+    node("span", "comp-count-green", `Completed: ${green}`),
+    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
     compPendingCount(report, blue, renderArtistCompReport),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
@@ -2971,14 +2976,21 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   const fallbackCompLaunch = !decision && state.editorMode === "fallback";
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
+  const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
+    && state.editorMode === "artist" && state.workspace !== "enhance";
+  const awaitingArtist = state.pendingArtistSelection?.request === state.selectionRequest
+    && !!state.pendingArtistSelection;
+  const emptyArtistBatch = artistBatchLaunch && !awaitingArtist && !selectedArtistBatchAlbumIds().length;
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
-  $("searchButton").title = processing ? "Click to stop the active processing run" : "";
+  $("searchButton").title = processing ? "Click to stop the active processing run"
+    : emptyArtistBatch && state.artist ? "Select at least one identified Album for this Artist" : "";
   $("searchButton").disabled = skipping ? Boolean(state.writePending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
-    : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length : !state.artist && !state.album;
+    : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length
+    : artistBatchLaunch ? awaitingArtist || emptyArtistBatch : !state.artist && !state.album;
 }
 function renderCandidates() {
   const decision = activeArtworkDecision();
@@ -3688,24 +3700,28 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
   }
 }
 async function chooseArtist(id, select = true) {
+  if (!select && (state.artist || state.pendingArtistSelection?.request === state.selectionRequest)) return;
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
     setStatus("COMP processing is active · press STOP PROCESS before selecting another Artist", "busy");
     renderCandidateLaunchControl();
     return;
   }
-  await cancelActiveCompWork();
   const request = ++state.selectionRequest;
-  ++state.searchRequest; ++state.artistMetadataRequest;
-  clearFocusCandidates(); resetFocusAdjustments();
-  state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-  state.editorMode = "artist"; state.workspace = "find";
-  // Preserve the file-list DOM and its decoded thumbnails while the Overview
-  // loads. Rebuilding every Artist row here caused a visible image flash and
-  // restarted the viewport loading queue on every selection.
-  renderHero(); renderSources(); renderCandidates(); renderWorkspace();
-  setStatus("Loading artist and existing artwork…", "busy");
+  // Own the explicit selection before yielding. Library refreshes can see
+  // the empty overview below while its Albums are still loading.
+  const pending = select ? {request, selectAlbums: true} : null;
+  if (pending) state.pendingArtistSelection = pending;
   try {
+    await cancelActiveCompWork();
+    if (request !== state.selectionRequest) return;
+    ++state.searchRequest; ++state.artistMetadataRequest;
+    clearFocusCandidates(); resetFocusAdjustments();
+    state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
+    state.editorMode = "artist"; state.workspace = "find";
+    // Preserve the file-list DOM and its decoded thumbnails during loading.
+    renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    setStatus("Loading artist and existing artwork…", "busy");
     const overview = await api("/api/artist/overview?id=" + encodeURIComponent(id));
     if (request !== state.selectionRequest) return;
     const artist = overview.artist, compAlbums = overview.comp_albums;
@@ -3713,7 +3729,8 @@ async function chooseArtist(id, select = true) {
     const listedArtist = state.artists.find(item => item.id === artist.id);
     if (listedArtist && artist.portrait) listedArtist.portrait = artist.portrait;
     state.album = null; state.editorMode = "artist"; state.workspace = "find";
-    if (select) markSelectedArtist(artist);
+    if (pending?.selectAlbums) markSelectedArtist(artist);
+    if (pending && state.pendingArtistSelection === pending) state.pendingArtistSelection = null;
     state.candidates = state.artist.local_candidates || []; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false;
@@ -3734,6 +3751,12 @@ async function chooseArtist(id, select = true) {
         void loadArtistMetadata(artist.id);
     }, 0);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
+  finally {
+    if (pending && state.pendingArtistSelection === pending) {
+      state.pendingArtistSelection = null;
+      if (request === state.selectionRequest) renderCandidateLaunchControl();
+    }
+  }
 }
 async function chooseAlbum(id, toggleFallback = false) {
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
@@ -3825,7 +3848,9 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
 async function loadArtistMetadata(id, refresh = false) {
   const request = ++state.artistMetadataRequest;
   try {
-    const metadata = await api("/api/artist/metadata?id=" + encodeURIComponent(id) + (refresh ? "&refresh=true" : ""));
+    const metadata = refresh
+      ? await post("/api/artist/metadata/refresh", {id})
+      : await api("/api/artist/metadata?id=" + encodeURIComponent(id));
     if (request !== state.artistMetadataRequest || state.artist?.id !== id) return;
     if (metadata.artist?.id === id) {
       state.artist = metadata.artist;
@@ -3963,7 +3988,11 @@ for (const [buttonId, disposition] of [["candidateIncludeSource", "included"], [
 for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia", "filtered"], ["selectNoMedia", "none"]]) {
   $(buttonId).addEventListener("click", () => {
     if (state.mediaFilterLocked) return;
-    if (mode === "none") state.mediaSelected.clear();
+    if (mode === "none") {
+      state.mediaSelected.clear();
+      if (state.pendingArtistSelection?.request === state.selectionRequest)
+        state.pendingArtistSelection.selectAlbums = false;
+    }
     else {
       const items = state.libraryMode === "artists" ? (state.artist?.albums || []) : state.album ? [state.album] : [];
       if (!items.length) { setStatus("Choose an artist or album before selecting media", "error"); return; }
@@ -3974,7 +4003,8 @@ for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia
       for (const item of items.filter(mediaMatches)) state.mediaSelected.add(item.id);
       if (state.libraryMode === "artists" && state.mediaSelected.size) state.mediaSelected.add(state.artist.id);
     }
-    renderLibrary(); setStatus("Selected " + state.mediaSelected.size + " library items for review");
+    renderLibrary(); renderCandidateLaunchControl();
+    setStatus("Selected " + state.mediaSelected.size + " library items for review");
   });
 }
 for (const [kind, id] of [["media", "mediaFilterLock"], ["candidate", "candidateFilterLock"]]) {
@@ -4019,6 +4049,7 @@ for (const [buttonId, name] of [["findTab", "find"], ["enhanceTab", "enhance"], 
     }
     state.workspace = name;
     renderWorkspace();
+    renderCandidateLaunchControl();
     // The overview footer is ordinary scrollable content. When the operator
     // returns from another workspace, start the Artist Overview at its top
     // instead of restoring a stale bottom position that makes the footer look

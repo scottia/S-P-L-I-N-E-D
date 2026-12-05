@@ -11,7 +11,7 @@ historical evidence separately from current behavior.
 - [Windows application guide](windows-guide.md) — Artist/Album selection, artwork, COMP workflow and operator actions.
 - [Windows source/build guide](windows-build-guide.md) — Rust/Slint crate, local validation and packaging.
 - [Windows SQLite catalog and indexer](splined-media-database.md) — identity, refresh, generations, state, schema upgrade and sharing.
-- [SQLite v2→v3 upgrade safeguards](windows-schema-upgrade-preparedness.md) — operator preparation and backup.
+- [Historical SQLite v2→v3 upgrade safeguards](windows-schema-upgrade-preparedness.md) — operator preparation and backup.
 - [Microsoft Store](windows-store.md) — Store-managed distribution, distinct from portable ZIP.
 
 ## WebGUI — `build/WEBGui/`
@@ -25,10 +25,12 @@ historical evidence separately from current behavior.
 - [Approved policy register](POLICY-REGISTER.md) — **owner-authoritative** Artist/Album rankings, dots, visual safeguards and review boundaries.
 - [Shared Windows/WebGUI lifecycle](lifecycle-policy.md) — [lifecycle-policy.json](../schema/lifecycle-policy.json) common behavior outcomes, native activation requirements, separate SQLite/PostgreSQL authority, WebGUI refinements and remaining validation gates.
 - [Policy and indexer source map](POLICY-INDEX.md) — each canonical contract's actual Windows/WebGUI consumers and tests.
+- [Documentation alignment inventory](documentation-alignment-inventory.md) — DOC-01/DOC-02 review status, changed guidance and outstanding source conflicts.
 - [Canonical policy and validation ledger](SCHEMA-VALIDATION.md) — packaging,
   loading, policy authority, raw versus effective content, CI and installed
-  acceptance. Includes the PR #413 Media State reconciliation and Windows Artist evidence.
+  acceptance. Includes the historical PR #413 evidence and the accepted engineering remediations through PR #441.
 - [Artist/Album state policy delivery](media-state-classification-policy.md) and [COMP report policy](comp-report-policy.md) — operational handling of the protected media-state and COMP JSON contracts. Neither creates a second rulebook.
+- [Media Classification Settings](media-classification-settings.md) — editable baselines, sharing, ranks and fixed DOT positions.
 - [Config v5 reference](config-v5-reference.md) and [source policies/ranges](source-policies-range-types.md) — settings and candidate/artwork rules.
 - [Credentials/providers](credentials-providers.md), [MusicBrainz OAuth](musicbrainz-oauth.md) and [OAuth validation](oauth-validation.md).
 

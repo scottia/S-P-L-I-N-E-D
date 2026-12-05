@@ -23,7 +23,11 @@ policy.
 definitions. Config v5 Media Classification Settings owns their enabled
 presentation, colors, and rank. The Rev. 3 baseline is Cyan rank 1, Orange
 rank 2, Purple rank 3, Green rank 4, and Red rank 5. Moving Green to rank 5
-changes applicable presentation immediately without recompilation. OVERRIDE
+changes the priority of applicable conditions without recompilation. The
+pending COMP Album NAME starts at Vivid Magenta rank 2 in the Album NAME
+group. It is separate from the Cyan pending Track condition and the ordinary
+Album NAME Cyan default. See [Media Classification Settings](media-classification-settings.md).
+OVERRIDE
 is sharing-only and non-rankable.
 
 Windows evaluates track status in `compilation_report_track_status` and

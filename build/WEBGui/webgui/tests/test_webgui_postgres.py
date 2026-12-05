@@ -1,6 +1,7 @@
 """Integration tests use a dedicated PostgreSQL schema and generated silent audio."""
 
 from __future__ import annotations
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
 from datetime import timezone
@@ -157,6 +158,57 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     "SELECT policy,revision,updated_at,updated_by "
                     "FROM comp_report_policy WHERE singleton"
                 ).fetchone(),
+            )
+
+    def test_portable_settings_download_uses_running_version(self):
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
+            saved = client.get("/api/settings").json()
+            colors = saved["config"]["media_classification"]["colors"]
+            colors["artist_default"] = ["#123456"]
+            updated = client.post("/api/settings", json=saved, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+
+            exports = []
+            for version in (core.VERSION, "9.8.7"):
+                with patch.object(core, "VERSION", version):
+                    status = client.get("/api/status")
+                    self.assertEqual(status.status_code, 200, status.text)
+                    self.assertEqual(status.json()["version"], version)
+                    exported = client.get("/api/settings/export")
+                    self.assertEqual(exported.status_code, 200, exported.text)
+                    self.assertEqual(
+                        exported.headers["content-disposition"],
+                        f'attachment; filename="SPLINED-Settings-v{version}.SPL"',
+                    )
+                    exports.append(exported.content)
+
+            self.assertEqual(exports[0], exports[1])
+            header, body = exports[0].decode("utf-8").split("\n", 1)
+            self.assertEqual(header, "SPLINED-SETTINGS/1")
+            portable = tomllib.loads(body)
+            self.assertEqual(portable["config_version"], 5)
+            config = portable["config"]
+            self.assertNotIn("database", config)
+            self.assertNotIn("credentials", config)
+            self.assertNotIn("music_library", config["library"])
+            self.assertNotIn("cache_dir", config["scan"])
+
+            colors["artist_default"] = ["#345678"]
+            updated = client.post("/api/settings", json=saved, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+            restored = client.post("/api/settings/import", content=exports[0], headers=headers)
+            self.assertEqual(restored.status_code, 200, restored.text)
+            restored_config = restored.json()["config"]
+            self.assertEqual(
+                restored_config["media_classification"]["colors"]["artist_default"], ["#123456"],
+            )
+            self.assertEqual(
+                restored_config["library"]["music_library"], self.cfg["library"]["music_library"],
+            )
+            self.assertEqual(
+                restored_config["credentials"]["credential_dir"], self.cfg["credentials"]["credential_dir"],
             )
 
     def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
@@ -902,6 +954,184 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 return item
             time.sleep(0.05)
         self.fail(f"job {job_id} did not reach the expected state: {item}")
+
+    def test_worker_terminal_audit_matches_committed_queue_state(self):
+        with closing(self.db.connect()) as db:
+            track = db.execute("SELECT track_key FROM tracks ORDER BY track_key LIMIT 1").fetchone()
+        scope = {
+            "artist_id": self.row["artist_key"],
+            "album_id": self.row["album_key"],
+            "track_key": track["track_key"],
+        }
+        correlation = {"action_id": "terminal-action", "trace_id": "terminal-trace"}
+        result = {"completed": 1}
+        for control, outcome, state, transition in (
+            (None, "return", "done", "completed"),
+            (None, "fail", "failed", "failed"),
+            (None, "interrupt", "paused", "paused"),
+            ("cancel", "return", "cancelled", None),
+            ("pause", "return", "paused", None),
+            ("cancel", "fail", "cancelled", None),
+            ("cancel", "interrupt", "cancelled", None),
+        ):
+            with self.subTest(control=control, outcome=outcome):
+                processing = threading.Event()
+                finish = threading.Event()
+
+                def process(_payload, _adapter):
+                    processing.set()
+                    if not finish.wait(10):
+                        raise TimeoutError("test did not release the worker")
+                    if outcome == "fail":
+                        raise ValueError("fixture processing failure")
+                    if outcome == "interrupt":
+                        raise core.InteractionReturn()
+                    return result
+
+                with patch.object(self.services, "run_scan", side_effect=process):
+                    queue = JobQueue(self.services)
+                    try:
+                        job_id = queue.enqueue("scan", {**scope, "_audit": correlation})["id"]
+                        self.assertTrue(processing.wait(10), "worker did not claim the fixture")
+                        if control:
+                            queue.action(control, job_id)
+                    finally:
+                        finish.set()
+                        queue.close()
+                    self.assertFalse(queue.thread.is_alive())
+
+                with closing(self.db.connect()) as db:
+                    row = db.execute("SELECT state,result,error FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+                    events = list(db.execute(
+                        "SELECT * FROM web_audit WHERE job_id=? AND stage='worker' ORDER BY id",
+                        (job_id,),
+                    ))
+                self.assertEqual(row["state"], state)
+                self.assertEqual(row["result"], result if state == "done" else None)
+                self.assertEqual(row["error"], "fixture processing failure" if state == "failed" else "")
+                transitions = [event for event in events if event["action"] == "job-transition"]
+                self.assertEqual(
+                    [event["request_status"] for event in transitions],
+                    ["running", transition] if transition else ["running"],
+                )
+                if transition:
+                    self.assertEqual(transitions[-1]["state_from"], "running")
+                    self.assertEqual(transitions[-1]["state_to"], state)
+                    if state == "done":
+                        self.assertEqual(transitions[-1]["details"]["result"], result)
+                    if state == "failed":
+                        self.assertEqual(transitions[-1]["error"], row["error"])
+                diagnostics = [event for event in events if event["action"] == "job-error"]
+                self.assertEqual(len(diagnostics), int(control == "cancel" and outcome == "fail"))
+                for event in diagnostics:
+                    self.assertEqual(event["request_status"], "superseded")
+                    self.assertEqual((event["state_from"], event["state_to"]), ("", ""))
+                    self.assertEqual(event["severity"], "error")
+                    self.assertEqual(event["error"], "fixture processing failure")
+                for event in events:
+                    self.assertEqual(event["action_id"], correlation["action_id"])
+                    self.assertEqual(event["trace_id"], correlation["trace_id"])
+                    self.assertEqual(event["scope"], scope)
+                queue.action("remove", job_id)
+
+    def test_worker_audits_only_the_retry_after_a_superseded_attempt(self):
+        first_started, second_started = threading.Event(), threading.Event()
+        first_finish, second_finish = threading.Event(), threading.Event()
+
+        def process(_payload, _adapter):
+            if not first_started.is_set():
+                first_started.set()
+                if not first_finish.wait(10):
+                    raise TimeoutError("test did not release the first attempt")
+                return {"attempt": "old"}
+            second_started.set()
+            if not second_finish.wait(10):
+                raise TimeoutError("test did not release the retry")
+            return {"attempt": "retry"}
+
+        with patch.object(self.services, "run_scan", side_effect=process):
+            queue = JobQueue(self.services)
+            try:
+                job_id = queue.enqueue("scan", {"album_ids": [self.row["album_key"]]})["id"]
+                self.assertTrue(first_started.wait(10))
+                queue.action("pause", job_id)
+                queue.action("retry", job_id)
+                first_finish.set()
+                self.assertTrue(second_started.wait(10), "superseded work overwrote the queued retry")
+                with closing(self.db.connect()) as db:
+                    self.assertEqual(db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()["state"], "running")
+                    self.assertIsNone(db.execute(
+                        "SELECT id FROM web_audit WHERE job_id=? AND state_to='done'", (job_id,),
+                    ).fetchone())
+            finally:
+                first_finish.set()
+                second_finish.set()
+                queue.close()
+        self.assertFalse(queue.thread.is_alive())
+        self.assertFalse(queue._finish_job(job_id, "done", result={"attempt": "duplicate"}))
+        with closing(self.db.connect()) as db:
+            row = db.execute("SELECT state,result FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+            events = list(db.execute(
+                "SELECT state_to,details FROM web_audit WHERE job_id=? AND stage='worker' ORDER BY id",
+                (job_id,),
+            ))
+        self.assertEqual(row["state"], "done")
+        self.assertEqual(row["result"], {"attempt": "retry"})
+        self.assertEqual([event["state_to"] for event in events], ["running", "running", "done"])
+        self.assertEqual(events[-1]["details"]["result"], row["result"])
+
+    def test_worker_terminal_audit_shares_commit_and_defers_local_fallback(self):
+        insert_audit = self.services._insert_audit_event
+        for use_fallback in (False, True):
+            with self.subTest(use_fallback=use_fallback):
+                inserting, release = threading.Event(), threading.Event()
+                fallback_states = []
+
+                def insert(raw, event, **kwargs):
+                    if event["state_to"] == "done":
+                        inserting.set()
+                        if not release.wait(10):
+                            raise TimeoutError("test did not release the audit insert")
+                        if use_fallback:
+                            raise RuntimeError("fixture audit insertion failure")
+                    return insert_audit(raw, event, **kwargs)
+
+                append_fallback = self.services._append_audit_fallback
+
+                def append(event, error):
+                    with closing(self.db.connect()) as db:
+                        row = db.execute("SELECT state FROM web_jobs WHERE id=?", (event["job_id"],)).fetchone()
+                        fallback_states.append(row["state"])
+                    return append_fallback(event, error)
+
+                with (
+                    patch.object(self.services, "run_scan", return_value={"completed": 1}),
+                    patch.object(self.services, "_insert_audit_event", side_effect=insert),
+                    patch.object(self.services, "_append_audit_fallback", side_effect=append),
+                ):
+                    queue = JobQueue(self.services)
+                    try:
+                        job_id = queue.enqueue("scan", {})["id"]
+                        self.assertTrue(inserting.wait(10))
+                        with closing(self.db.connect()) as db:
+                            self.assertEqual(db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()["state"], "running")
+                            self.assertIsNone(db.execute(
+                                "SELECT id FROM web_audit WHERE job_id=? AND state_to='done'", (job_id,),
+                            ).fetchone())
+                    finally:
+                        release.set()
+                        queue.close()
+                self.assertFalse(queue.thread.is_alive())
+                self.assertEqual(fallback_states, ["done"] if use_fallback else [])
+                self.services.audit("terminal-test-checkpoint")  # Flush any local fallback.
+                with closing(self.db.connect()) as db:
+                    row = db.execute("SELECT state FROM web_jobs WHERE id=?", (job_id,)).fetchone()
+                    events = list(db.execute(
+                        "SELECT recovered_from_fallback FROM web_audit WHERE job_id=? AND state_to='done'",
+                        (job_id,),
+                    ))
+                self.assertEqual(row["state"], "done")
+                self.assertEqual([event["recovered_from_fallback"] for event in events], [use_fallback])
 
     def test_waiting_scan_does_not_block_explicit_writes_or_album_embedding(self):
         self.queue = JobQueue(self.services)
@@ -1744,7 +1974,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(client.get("/api/artist/metadata", params={"id": guest_id}).json()["biography"], biography["biography"])
             verified = {"biography": "Verified Guest Credit provider biography.", "source": "fixture"}
             with patch("webgui.catalog.discover_artist_profile", return_value=verified):
-                refreshed = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+                passive = client.get("/api/artist/metadata", params={"id": guest_id, "refresh": "true"})
+                self.assertEqual(passive.json()["biography"], biography["biography"])
+                self.assertTrue(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
+                refused = client.post("/api/artist/metadata/refresh", json={"id": guest_id})
+                self.assertEqual(refused.status_code, 403)
+                client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+                refreshed = client.post("/api/artist/metadata/refresh", json={"id": guest_id})
+                self.assertEqual(refreshed.status_code, 200, refreshed.text)
             self.assertEqual(refreshed.json()["biography"], verified["biography"])
             self.assertNotIn("biography_related_id", refreshed.json())
             self.assertFalse(catalog._unknown_artist_biography(guest_id, "Guest Credit")["active"])
@@ -1758,6 +1995,92 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(overview["metadata"]["biography"], "Updated biography from Windows.")
             client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
             self.assertTrue(client.post(route, json={"artist_id": guest_id}).json()["review_required"])
+
+    def test_newer_shared_saves_survive_delayed_provider_refresh(self):
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        artist_name = "Test Artist"
+        original = "Preserved original biography."
+        catalog._save_artist_profile(artist_id, {"biography": original})
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        route = "/api/artist/metadata/refresh"
+        with TestClient(app) as client:
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            saved = client.post("/api/artist/unknown-profile", json={"artist_id": artist_id, "replace": True})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            for identical in (True, False):
+                with self.subTest(identical=identical):
+                    before = catalog._unknown_artist_biography(artist_id, artist_name)
+                    started, finish = threading.Event(), threading.Event()
+                    latest_text = before["generated"] if identical else "New explicit shared biography."
+
+                    def delayed_provider(*_args):
+                        started.set()
+                        if not finish.wait(10):
+                            raise AssertionError("test provider never released")
+                        return {"biography": "Stale provider biography.", "source": "fixture"}
+
+                    # Exercise the real metadata loader with deterministic
+                    # provider output, even when an original can be restored.
+                    with (
+                        patch.object(type(catalog), "_stored_artist_profile", return_value=None),
+                        patch("webgui.catalog.discover_artist_profile", side_effect=delayed_provider),
+                        ThreadPoolExecutor(max_workers=1) as pool,
+                    ):
+                        response = pool.submit(client.post, route, json={"id": artist_id})
+                        try:
+                            self.assertTrue(started.wait(10))
+                            with closing(self.db.connect()) as db, db:
+                                db.execute(
+                                    "UPDATE unknown_artist_biographies SET generated=? WHERE selection_id=?",
+                                    (latest_text, before["selection_id"]),
+                                )
+                        finally:
+                            finish.set()
+                        reply = response.result(timeout=10)
+                    self.assertEqual(reply.status_code, 200, reply.text)
+                    self.assertEqual(reply.json()["biography"], latest_text)
+                    after = catalog._unknown_artist_biography(artist_id, artist_name)
+                    self.assertNotEqual(after["revision"], before["revision"])
+                    self.assertTrue(after["active"])
+                    self.assertEqual(after["generated"], latest_text)
+                    self.assertEqual(catalog._stored_artist_profile(artist_id)["biography"], original)
+
+            with patch("webgui.catalog.discover_artist_profile", return_value=None):
+                restored = client.post(route, json={"id": artist_id})
+            self.assertEqual(restored.json()["biography"], original)
+            self.assertFalse(catalog._unknown_artist_biography(artist_id, artist_name)["active"])
+
+    def test_slow_replacement_keeps_the_newer_committed_biography(self):
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        artist_name = "Test Artist"
+        catalog._save_artist_profile(artist_id, {"biography": "Original."})
+        catalog.unknown_artist_profile(artist_id, replace=True)
+        started, finish = threading.Event(), threading.Event()
+        evidence = catalog._unknown_biography_evidence
+
+        def delayed_evidence(artist_id):
+            started.set()
+            if not finish.wait(10):
+                raise AssertionError("test replacement never released")
+            return evidence(artist_id)
+
+        with patch.object(catalog, "_unknown_biography_evidence", side_effect=delayed_evidence), ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(catalog.unknown_artist_profile, artist_id, replace=True)
+            try:
+                self.assertTrue(started.wait(10))
+                before = catalog._unknown_artist_biography(artist_id, artist_name)
+                with closing(self.db.connect()) as db, db:
+                    db.execute(
+                        "UPDATE unknown_artist_biographies SET generated=? WHERE selection_id=?",
+                        ("Newer explicit replacement.", before["selection_id"]),
+                    )
+                newer = catalog._unknown_artist_biography(artist_id, artist_name)
+            finally:
+                finish.set()
+            self.assertEqual(pending.result(timeout=10)["metadata"]["biography"], newer["generated"])
+        self.assertEqual(catalog._unknown_artist_biography(artist_id, artist_name), newer)
 
     def test_artist_comp_report_is_scoped_while_full_fallback_keeps_every_track(self):
         comp = self.root / "music" / "Compilations" / "Billboard Fixture"
@@ -2064,8 +2387,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 (staged["cover_width"], staged["cover_height"]),
             )
 
-        first_projection = self.services.staged_album_projection(staged)
-        self.assertTrue(first_projection["staged_valid"])
+        first_projection = self.services.staged_album_status(staged)
         first_handle = first_projection["cover"]
         self.assertEqual(
             self.services.catalog.image_bytes(first_handle), full_cover.read_bytes()
@@ -2096,7 +2418,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             item for item in self.queue.list() if item["id"] == result["id"]
         )
         self.assertEqual(restored["state"], "staged")
-        self.assertTrue(restored["payload"]["staged_valid"])
+        self.assertNotIn("staged_valid", restored["payload"])
+        self.assertEqual(
+            self.queue.diagnose_staged_album(restored["id"], restored["revision"]),
+            {"preview_error": "", "prepared_error": ""},
+        )
         self.assertNotEqual(restored["payload"]["cover"], first_handle)
         self.assertEqual(
             restarted.catalog.image_bytes(restored["payload"]["cover"]),
@@ -2153,6 +2479,73 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 0,
             )
 
+    def test_job_status_and_identity_reads_skip_artwork_and_library_validation(self):
+        staged = self.services.stage_album(self.payload())
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job_id = self.queue.enqueue("embed-album", staged, staged=True)["id"]
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "UPDATE web_jobs SET progress=%s WHERE id=%s",
+                (Jsonb({"completed": 1, "total": 2}), job_id),
+            )
+
+        with (
+            patch.object(self.services.catalog, "temporary_cache", self.runtime.cache),
+            patch.object(Path, "read_bytes", side_effect=AssertionError("artwork read")),
+            patch.object(self.services, "album_files", side_effect=AssertionError("Album enumeration")),
+            patch.object(self.services, "validate_staged_album", side_effect=AssertionError("deep validation")),
+        ):
+            for _ in range(2):
+                status, = self.queue.list()
+                self.assertEqual((status["id"], status["state"]), (job_id, "staged"))
+                self.assertEqual(status["progress"], {"completed": 1, "total": 2})
+                self.assertTrue(status["payload"]["cover"].startswith("/api/image/p."))
+                self.assertEqual(status["payload"]["sha256"], staged["sha256"])
+                self.assertNotIn("staged_valid", status["payload"])
+            self.assertTrue(self.queue.has_unfinished_jobs())
+            self.assertEqual(self.queue.find_live_album_job(staged["album_id"])["id"], job_id)
+            self.queue.action("cancel", job_id)
+            self.assertFalse(self.queue.has_unfinished_jobs())
+            self.assertIsNone(self.queue.find_live_album_job(staged["album_id"]))
+
+    def test_inflight_job_diagnostic_rejects_superseded_committed_revision(self):
+        staged = self.services.stage_album(self.payload())
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job_id = self.queue.enqueue("embed-album", staged, staged=True)["id"]
+        status, = self.queue.list()
+        checked, release = threading.Event(), threading.Event()
+        diagnose = self.services.staged_album_diagnostic
+
+        def delayed(payload):
+            result = diagnose(payload)
+            checked.set()
+            if not release.wait(10):
+                raise AssertionError("diagnostic barrier was not released")
+            return result
+
+        with patch.object(self.services, "staged_album_diagnostic", side_effect=delayed):
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                pending = executor.submit(self.queue.diagnose_staged_album, job_id, status["revision"])
+                try:
+                    self.assertTrue(checked.wait(10))
+                    with closing(self.db.connect()) as db, db:
+                        db.raw.execute(
+                            "UPDATE web_jobs SET progress=%s WHERE id=%s",
+                            (Jsonb({"completed": 1, "total": 2}), job_id),
+                        )
+                    self.queue.action("cancel", job_id)
+                finally:
+                    release.set()
+                self.assertIsNone(pending.result(timeout=10))
+
+        current, = self.queue.list()
+        self.assertNotEqual(current["revision"], status["revision"])
+        self.assertEqual(current["state"], "cancelled")
+        self.assertEqual(current["progress"], {"completed": 1, "total": 2})
+        self.assertIsNone(self.queue.diagnose_staged_album(job_id, status["revision"]))
+
     def test_album_embedding_rejects_malformed_ids_at_stage_retry_and_execution(self):
         staged = self.services.stage_album(self.payload())
         self.queue = JobQueue(self.services)
@@ -2172,9 +2565,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.services.embed_album(
                 {"album_id": self.row["album_key"], "image": self.services.catalog.image(self.cover)}
             )
-        projection = self.services.staged_album_projection(staged)
-        self.assertFalse(projection["staged_valid"])
-        self.assertIn("valid MusicBrainz Release ID", projection["staged_error"])
+        diagnostic = self.services.staged_album_diagnostic(staged)
+        self.assertIn("valid MusicBrainz Release ID", diagnostic["prepared_error"])
         self.queue.action("start", kind="embed-album")
         failed = next(item for item in self.queue.list() if item["id"] == queued["id"])
         self.assertEqual(failed["state"], "failed")
@@ -2221,9 +2613,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         restored = next(
             item for item in self.queue.list() if item["id"] == result["id"]
         )
-        self.assertFalse(restored["payload"]["staged_valid"])
+        self.assertEqual(restored["state"], "staged")
+        diagnostic = self.queue.diagnose_staged_album(restored["id"], restored["revision"])
         self.assertRegex(
-            restored["payload"]["staged_error"],
+            diagnostic["prepared_error"],
             "(now COMP Fallback|no longer indexed)",
         )
         self.queue.action("start", kind="embed-album")
@@ -2332,6 +2725,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.config, self.url, token="restart-test-token", start_worker=True
         )
         with TestClient(first_app) as client:
+            denied = client.get("/api/jobs/staged-album-diagnostic", params={"id": "job", "revision": "1"})
+            self.assertEqual(denied.status_code, 401, denied.text)
             status = client.get("/api/status").json()
             client.headers["X-SPLINED-CSRF"] = status["csrf"]
             setup = client.post(
@@ -2361,8 +2756,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             first_jobs = client.get("/api/jobs").json()
             first = next(item for item in first_jobs if item["id"] == staged.json()["id"])
             first_cover = first["payload"]["cover"]
-            self.assertTrue(first["payload"]["staged_valid"])
+            self.assertNotIn("staged_valid", first["payload"])
             self.assertEqual(client.get(first_cover).status_code, 200)
+            diagnostic = client.get("/api/jobs/staged-album-diagnostic", params={
+                "id": first["id"], "revision": first["revision"],
+            })
+            self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+            self.assertEqual(diagnostic.json()["diagnostic"], {"preview_error": "", "prepared_error": ""})
+            with patch.object(first_app.state.context.jobs, "list", side_effect=AssertionError("whole queue read")):
+                duplicate = client.post("/api/jobs", json={
+                    "kind": "embed-album", "payload": {"album_id": self.row["album_key"]},
+                })
+                context = first_app.state.context
+                config = client.get("/api/settings").json()["config"]
+                config["database"]["url"] = self.url + "&application_name=splined_fixture_target"
+                with patch.object(context, "explicit_url", ""), patch(
+                    "webgui.server.Database", side_effect=AssertionError("database opened before queue guard")
+                ):
+                    blocked = client.post("/api/settings", json={"config": config})
+            self.assertEqual(duplicate.status_code, 200, duplicate.text)
+            self.assertEqual(duplicate.json(), {"id": first["id"], "already_queued": True})
+            self.assertEqual(blocked.status_code, 400, blocked.text)
+            self.assertIn("Finish or remove queued work", blocked.json()["error"])
             # A page refresh reads the same staged identity and current handle.
             refreshed = client.get("/api/jobs").json()
             self.assertEqual(
@@ -2390,7 +2805,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             restored_jobs = client.get("/api/jobs").json()
             restored = next(item for item in restored_jobs if item["id"] == first["id"])
             restored_cover = restored["payload"]["cover"]
-            self.assertTrue(restored["payload"]["staged_valid"])
+            self.assertNotIn("staged_valid", restored["payload"])
+            diagnostic = client.get("/api/jobs/staged-album-diagnostic", params={
+                "id": restored["id"], "revision": restored["revision"],
+            })
+            self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+            self.assertEqual(diagnostic.json()["diagnostic"], {"preview_error": "", "prepared_error": ""})
             # The WebGUI access token now supplies one restart-stable signing
             # key. An already-open browser and a durable staged job therefore
             # retain the same authorized path handle across server recreation.
@@ -3105,6 +3525,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(rows["durable"]["error"], "Interrupted by server restart")
         self.assertEqual(rows["queued-scan"]["state"], "paused")
         self.assertEqual(rows["queued-scan"]["error"], "Interrupted by server restart")
+        with patch.object(self.services, "run_scan", return_value={"resumed": True}):
+            self.queue.action("retry", "queued-scan")
+            resumed = self.wait_for_job("queued-scan", lambda item: item["state"] == "done")
+        with closing(self.db.connect()) as db:
+            worker_events = list(db.execute(
+                "SELECT job_id,state_to,details FROM web_audit "
+                "WHERE job_id IN ('durable','queued-scan') AND stage='worker' ORDER BY id"
+            ))
+        self.assertEqual(resumed["error"], "")
+        self.assertEqual([(event["job_id"], event["state_to"]) for event in worker_events], [
+            ("queued-scan", "running"), ("queued-scan", "done"),
+        ])
+        self.assertEqual(worker_events[-1]["details"]["result"], resumed["result"])
         self.assertFalse(prepared_image.exists())
         self.assertFalse(prepared_manifest.exists())
         with self.assertRaises(ValueError):
@@ -6406,11 +6839,73 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
                     # One Artist launch stages both Albums and the cards
                     # survive a real browser reload.
+                    page.wait_for_function(
+                        "() => state.libraryReady && !!state.artist && state.artists.some(artist => artist.name === 'Test Artist')"
+                    )
                     expect(page.locator("#mediaFilter")).to_be_hidden()
                     page.locator("#mediaFilterToggle").click()
                     expect(page.locator("#mediaFilter")).to_be_visible()
-                    page.locator("#artistSearch").fill("Test Artist")
-                    page.locator("#artistList button", has_text="Test Artist").click()
+                    # Deliver the filtered list while the explicit click's
+                    # Artist Overview is still in flight. On the old code the
+                    # list launches passive autofocus and supersedes the click.
+                    list_pattern = "**/api/artists?**"
+                    overview_pattern = "**/api/artist/overview?**"
+                    held_list, held_overview = [], []
+
+                    def artist_search_response(url):
+                        return (urlsplit(url).path == "/api/artists"
+                                and dict(parse_qsl(urlsplit(url).query)).get("q") == "Test Artist")
+
+                    def hold_artist_list(route):
+                        if artist_search_response(route.request.url) and not held_list:
+                            held_list.append(route)
+                        else:
+                            route.continue_()
+
+                    def hold_artist_overview(route):
+                        if not held_overview:
+                            held_overview.append(route)
+                        else:
+                            route.continue_()
+
+                    page.route(list_pattern, hold_artist_list)
+                    page.route(overview_pattern, hold_artist_overview)
+                    with page.expect_request(lambda request: artist_search_response(request.url)):
+                        page.locator("#artistSearch").fill("Test Artist")
+                    artist_row = page.locator("#artistList [data-artist-id]", has_text="Test Artist")
+                    with page.expect_request(lambda request: urlsplit(request.url).path == "/api/artist/overview"):
+                        artist_row.click()
+                    page.wait_for_function("() => state.artist === null")
+                    generation = page.evaluate("state.selectionRequest")
+                    held_list[0].continue_()
+                    page.wait_for_function(
+                        "() => state.artists.length === 1 && state.artists[0].name === 'Test Artist'"
+                    )
+                    self.assertEqual(page.evaluate("state.selectionRequest"), generation)
+                    expect(page.locator("#searchButton")).to_be_disabled()
+                    held_overview[0].continue_()
+                    page.unroute(list_pattern, hold_artist_list)
+                    page.unroute(overview_pattern, hold_artist_overview)
+                    expect(page.locator("#artistName")).to_have_text("Test Artist")
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    batch_albums = page.evaluate(
+                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name}))"
+                    )
+                    self.assertEqual({album["name"] for album in batch_albums}, {"Test Album", "Test Album Two"})
+                    batch_ids = {album["id"] for album in batch_albums}
+                    self.assertEqual(
+                        set(page.evaluate("() => [...state.mediaSelected].filter(id => id !== state.artist.id)")),
+                        batch_ids,
+                    )
+                    page.locator("#selectNoMedia").click()
+                    expect(page.locator("#searchButton")).to_be_disabled()
+                    self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
+                    page.locator("#enhanceTab").click()
+                    self.assertTrue(page.locator("#searchButton").is_enabled())
+                    page.locator("#findTab").click()
+                    self.assertTrue(page.locator("#searchButton").is_disabled())
+                    artist_row.click()
+                    expect(page.locator("#searchButton")).to_be_enabled()
                     portrait = "#artistList [data-artist-id] img.library-thumb"
                     cover = "#albumGrid .album-card-picture img"
                     page.wait_for_function(
@@ -6432,7 +6927,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         [portrait, cover],
                     ))
-                    page.locator("#searchButton").click()
+                    with page.expect_request(
+                        lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
+                    ) as queued_batch:
+                        page.locator("#searchButton").click()
+                    self.assertEqual(set(queued_batch.value.post_data_json["payload"]["album_ids"]), batch_ids)
                     for album_name in ("Test Album", "Test Album Two"):
                         page.wait_for_function(
                             """name => state.queuedDecision?.jobKind === "scan" &&
@@ -6440,6 +6939,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                             arg=album_name,
                         )
                         page.locator("#candidateGrid .candidate-image-button").first.click()
+                        if album_name == "Test Album":
+                            page.locator("#enhanceTab").click()
+                            page.locator('button[data-group="filters"]').click()
+                            page.locator("#filtersGroup label", has_text="Vivid Color").locator("input").press("ArrowRight")
+                            self.assertGreater(page.evaluate('state.fx.album["Vivid Color"]'), 0)
                         expect(page.locator("#embedBatchButton")).to_be_enabled()
                         page.locator("#embedBatchButton").click()
                     expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
@@ -6482,6 +6986,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#embedQueue")).not_to_contain_text(
                         "Billboard Hot 100 Singles of 1994"
                     )
+                    page.locator("#startStaged").click()
+                    wait_for_embedded_art(self.files[0])
+                    wait_for_embedded_art(second_batch_track)
+                    expect(page.locator(".queue-card.state-done")).to_have_count(2)
+                    with closing(self.db.connect()) as db:
+                        completed = list(db.execute(
+                            "SELECT job.payload->>'album_id' AS album_id,audit.state_from,audit.state_to "
+                            "FROM web_jobs AS job JOIN web_audit AS audit ON audit.job_id=job.id "
+                            "WHERE job.kind='embed-album' AND job.state='done' "
+                            "AND audit.action='job-transition' AND audit.request_status='completed'"
+                        ))
+                    self.assertCountEqual(
+                        [(row["album_id"], row["state_from"], row["state_to"]) for row in completed],
+                        [(album_id, "running", "done") for album_id in batch_ids],
+                    )
+                    page.locator("#findTab").click()
+                    page.locator("#artistList [data-artist-id]", has_text="Test Artist").click()
+                    page.wait_for_function(
+                        "() => state.artist?.name === 'Test Artist' && state.mediaSelected.has(state.artist.id)"
+                    )
+                    self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
+                    expect(page.locator("#searchButton")).to_be_disabled()
 
                     # Artist report: the top LAUNCH COMP stays scoped to the
                     # one 10,000 Maniacs track and presents simulated MB 100%.

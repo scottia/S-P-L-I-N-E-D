@@ -2242,7 +2242,7 @@ test("Artist COMP renders all album groups and previews only the selected curren
   assert.ok(!displayed().classList.values.includes("opposing-track-override"));
   assert.equal(report.children[0].children[2].text, "SAVE COMP");
   assert.equal(report.children.find(item => item.className.includes("comp-report-counts"))
-    .children.find(item => item.className === "comp-count-green").text, "3 green");
+    .children.find(item => item.className === "comp-count-green").text, "Completed: 3");
   swap().listeners.click();
   assert.ok(displayed().classList.values.includes("opposing-track-override"));
   assert.equal(report.children[0].children[2].text, "REPAIR COMP");
@@ -2916,6 +2916,55 @@ test("Artist navigation cannot replace an active COMP batch", async () => {
   assert.match(statuses[0], /STOP PROCESS/);
 });
 
+test("the latest explicit Artist selection owns its Albums across passive and out-of-order responses", async () => {
+  const waiters = new Map();
+  const arrived = new Map();
+  const state = {selectionRequest: 0, searchRequest: 0, artistMetadataRequest: 0, artists: [], mediaSelected: new Set()};
+  const context = load(chooseArtistFunction, {
+    state,
+    cancelActiveCompWork: async () => {},
+    clearFocusCandidates() {}, resetFocusAdjustments() {},
+    renderHero() {}, renderSources() {}, renderCandidates() {}, renderWorkspace() {}, renderAll() {},
+    setStatus() {}, resetCandidateFilters() {}, updateSourceCounts() {}, auditEvent() {},
+    precompileArtistCompReport() {}, requestAnimationFrame() {}, setTimeout() {},
+    api: url => {
+      const id = decodeURIComponent(url.split("id=")[1]);
+      return new Promise(resolve => {
+        waiters.set(id, resolve);
+        arrived.get(id)?.();
+      });
+    },
+    markSelectedArtist(artist) {
+      state.mediaSelected.clear();
+      for (const album of artist.albums) state.mediaSelected.add(album.id);
+    },
+  });
+  const start = (id, select = true) => {
+    const requested = new Promise(resolve => arrived.set(id, resolve));
+    return {requested, selection: context.chooseArtist(id, select)};
+  };
+  const initial = start("initial", false);
+  await initial.requested;
+  const first = start("first");
+  await first.requested;
+  const latest = start("latest");
+  await latest.requested;
+  const latePassive = context.chooseArtist("late-passive", false);
+  assert.deepEqual([...waiters.keys()], ["initial", "first", "latest"]);
+
+  const respond = id => waiters.get(id)({
+    artist: {id, name: id, albums: [{id: `${id}-one`}, {id: `${id}-two`}]},
+    comp_albums: [],
+  });
+  respond("latest");
+  await latest.selection;
+  respond("first");
+  respond("initial");
+  await Promise.all([first.selection, initial.selection, latePassive]);
+  assert.equal(state.artist.id, "latest");
+  assert.deepEqual([...state.mediaSelected], ["latest-one", "latest-two"]);
+});
+
 test("Album navigation cannot replace an active COMP batch", async () => {
   const statuses = [];
   let cancelled = false;
@@ -3181,7 +3230,7 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
     {id: "album-1", kind: "embed-album", state: "staged", payload: {
       album_id: "psychedelic", artist: "13th Floor Elevators", name: "The Psychedelic Sounds of the 13th Floor Elevators",
       cover: "/cover.jpg", cover_width: 1800, cover_height: 1800, embedded_side: 1200, tracks: 21,
-      staged_valid: true, staged_error: "", preferred_size: true,
+      preferred_size: true,
     }, progress: {}},
     {id: "comp-1", kind: "comp", state: "waiting", payload: {name: "Billboard 1994"}, progress: {}},
     {id: "scan-1", kind: "scan", state: "paused", payload: {name: "Artist scan"}, progress: {}},
@@ -3234,6 +3283,45 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   state.jobs[0].progress.completed = 2;
   assert.equal(context.renderQueue(), "");
   assert.match(elements.embedQueueStatus.textContent, /Embedding 2\/21 tracks/);
+});
+
+test("a staged review ignores late diagnostics and keeps the newest durable job error", async () => {
+  const makeNode = (tag, className = "", text = "") => ({
+    tag, className, text, textContent: text, children: [],
+    append(...children) { this.children.push(...children); },
+    setAttribute() {},
+  });
+  const body = makeNode("div"), drawer = {open: true};
+  body.contains = child => body.children.includes(child);
+  const elements = {dialogBody: body, workspaceDialog: drawer};
+  const state = {jobs: [{id: "job", kind: "embed-album", state: "staged",
+    revision: "10", progress: {}, payload: {name: "Album"}}]};
+  let respond, refresh;
+  const context = load(renderQueueFunction, {
+    state, $: id => elements[id], node: makeNode, URLSearchParams,
+    dialog: () => body, clear: node => { node.children = []; },
+    actionButton(label, callback) {
+      if (label === "Refresh diagnostics") refresh = callback;
+      return {};
+    },
+    api: () => new Promise(resolve => { respond = resolve; }),
+  });
+  const review = context.reviewStagedAlbum("job");
+  state.jobs = [{...state.jobs[0], revision: "11", state: "failed",
+    error: "Current authoritative failure", progress: {completed: 1}}];
+  respond({id: "job", revision: "10", diagnostic: {preview_error: "Old check", prepared_error: ""}});
+  await review;
+  const [, status, jobError, diagnostics] = body.children;
+  assert.equal(status.textContent, "failed");
+  assert.equal(jobError.textContent, "Current authoritative failure");
+  assert.match(diagnostics.children[0].text, /unverified/);
+
+  const explicit = refresh();
+  respond({id: "job", revision: "11", diagnostic: {preview_error: "Staged artwork is unavailable", prepared_error: ""}});
+  await explicit;
+  assert.match(diagnostics.children[0].text, /Staged artwork is unavailable/);
+  assert.match(diagnostics.children[1].text, /verified at last check/);
+  assert.equal(jobError.textContent, "Current authoritative failure");
 });
 
 test("EMBED All Albums stages only identified Artist Albums with saved covers", async () => {
@@ -3315,7 +3403,8 @@ test("lazy thumbnail hydration updates matching artists and rerenders", async ()
 test("Artist LAUNCH reprocesses every explicitly selected identified release and preserves selection", async () => {
   const calls = [];
   const selected = new Set(["artist-1", "own", "featured", "complete", "bypassed", "timeout", "comp"]);
-  const context = load(launchArtistFunction, {
+  const batchAlbumIds = between(appSource, "function selectedArtistBatchAlbumIds", "function albumEmbeddingEligible");
+  const context = load(batchAlbumIds + launchArtistFunction, {
     state: {
       artist: {id: "artist-1", portrait: "artist", albums: [
         {id: "own", album_mbid: "release-own", status: "incomplete", tracks: 2, embedded: 0, cover: "cover", cover_found: true},
@@ -3341,6 +3430,9 @@ test("Artist LAUNCH reprocesses every explicitly selected identified release and
   assert.equal(calls[0][1].payload.artist_id, "artist-1");
   assert.deepEqual([...calls[0][1].payload.album_ids], ["own", "featured", "complete", "bypassed", "timeout"]);
   assert.deepEqual([...selected], ["artist-1", "own", "featured", "complete", "bypassed", "timeout", "comp"]);
+  selected.clear();
+  await assert.rejects(context.launchArtist(), /Select at least one identified Album/);
+  assert.equal(calls.length, 1);
 });
 
 test("single Album overview is limited to the global Albums library", () => {
@@ -4695,6 +4787,37 @@ test("late Artist metadata cannot replace an already scoped COMP report", async 
   assert.equal(state.compAlbums[0].tracks.length, 102);
 });
 
+test("explicit Artist refresh posts and its late biography stays with the original selection", async () => {
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  const state = {artist: {id: "first"}, artistMetadataRequest: 0};
+  let posts = 0;
+  const context = load(artistMetadataFunction, {
+    state,
+    api: async url => {
+      assert.equal(url, "/api/artist/metadata?id=first");
+      return {biography: "Current biography."};
+    },
+    post: async (url, payload) => {
+      assert.equal(url, "/api/artist/metadata/refresh");
+      assert.equal(payload.id, "first");
+      posts++;
+      return delayed;
+    },
+    renderLibrary() {}, renderHero() {}, renderSources() {},
+  });
+  await context.loadArtistMetadata("first");
+  assert.equal(state.artistMetadata.biography, "Current biography.");
+  assert.equal(posts, 0);
+  const pending = context.loadArtistMetadata("first", true);
+  assert.equal(posts, 1);
+  state.artist = {id: "second"};
+  state.artistMetadata = {biography: "Second Artist biography."};
+  release({biography: "Restored first Artist biography."});
+  await pending;
+  assert.equal(state.artistMetadata.biography, "Second Artist biography.");
+});
+
 test("late COMP response cannot leak tracks into a newly selected Artist", async () => {
   let resolveFirst;
   const firstReady = new Promise(resolve => { resolveFirst = resolve; });
@@ -4952,9 +5075,11 @@ test("the COMP pending filter displays the counted pending track and restores al
     assert.match(row.children[2].text, /pending artwork/i);
     const complete = report.children.find(item => item.classes.has("complete"));
     assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
+    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1");
     report.querySelector(".comp-pending-count").click();
     assert.equal(focused, true);
     assert.equal(report.querySelector(".comp-pending-count").getAttribute("aria-pressed"), "true");
+    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1 · Show all tracks");
     assert.deepEqual(report.children.filter(item => item.className === "fallback-track")
       .map(item => item.children[1].text), [pendingFile]);
     report.querySelector(".comp-pending-count").click();

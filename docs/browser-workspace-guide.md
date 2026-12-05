@@ -61,7 +61,7 @@ Sections** is one workspace-wide state.
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
   live Album Status Key. The fixed Status DOT list puts the single Dark Grey
-  Override dot at position 2 when sharing is on. With sharing off, the nine
+  OVERRIDE DOT at position 2 when sharing is on. Dark Grey is its single-swatch baseline. With sharing off, the nine
   visible rows are numbered consecutively.
 - **Artwork & Embedding** shows fixed filename stems and formats, preservation,
   embedded size, optional sample output, Enhancement Defaults/presets,
@@ -86,7 +86,12 @@ bounded PostgreSQL event history.
 
 ## Artwork workflow
 
-1. Select an artist or album. **LAUNCH** on an artist queues review of its selected eligible albums; in an album view it searches that album's configured sources. **Artist Art** opens portrait and banner search. **MusicBrainz** searches alternate releases and lets you choose which release's artwork to inspect.
+1. Select an Artist or Album. **LAUNCH** on an explicit Artist selection opens
+   review of the selected eligible identified Albums. Let the Overview load
+   and check the selection before launching. A single Album's **LAUNCH**
+   searches that Album's sources. **MusicBrainz** opens direct release review
+   independently of the Artist batch. **Artist Art** opens portrait and
+   banner search. Unidentified fallback work uses its own COMP controls.
 2. Choose a candidate or **Upload Art**. In Enhancements, use Filters, Fitment, and Detailed to prepare the image. Wheel to zoom and drag to position artist artwork. Proposed component radios choose what is previewed and written. Both radios allow writing the portrait and banner together; Themed Packaging applies shared adjustments.
 
 Saved Artist Art is reloaded immediately after **WRITE Artist Art**. Browser image handles include the saved file version, so the Artist Overview portrait and banner cannot reuse stale pixels after an overwrite. An existing current package can be filtered, fitted, upscaled, and written directly without starting another search. **LAUNCH** explicitly searches the configured artist-image-capable sources: Local Files, Fanart.tv, Navidrome, Deezer, Last.fm, and Discogs. Album-only sources are not advertised as artist-image searches.
@@ -135,7 +140,28 @@ The Media Library Artist status uses the same owned/identified Album boundary as
 
 Each queue card shows the staged cover, Artist and Album, completed/total tracks, preferred embedded size, original cover dimensions, state, and errors. **Pause After Album** lets the current Album finish and gates the next Album; **Resume Queue** clears that gate. **Pause ALL Albums** gates new Albums and pauses a running Album after its current track; **Resume All Albums** requeues paused Album work. **Retry** revalidates the staged Album before queuing it. **Remove All** is rejected while an Album is running or waiting.
 
-PostgreSQL keeps queue order, progress, and state. The persistent cache keeps separate hashed snapshots of the full staged cover and the exact preferred-size thumbnail. Queue reads issue a new authorized image handle for the current server process instead of persisting a signed preview URL; stored snapshot names and Album paths are never accepted as unrestricted image requests. Therefore a browser refresh, new authenticated session, server restart, container recreation with the same volumes, and incremental or full index refresh retain staged work and its preview. Interrupted running work returns as paused. If an Album was removed, relocated, changed identity, or became COMP during a refresh, the card reports the invalidation and the job cannot start or retry until it is removed and the current Album is staged. Active Album work is retrieved independently of the mixed-job history window, so unrelated COMP, scan, and completed work cannot hide it. Completion is recorded only after every target track's artwork bytes and dimensions are verified. Catalog indexing and scan maintenance remain in status and logs; they are never presented as Album Track Embedding work.
+PostgreSQL retains queue order, progress, persisted errors and terminal
+outcome. The persistent cache holds separately hashed full-cover and
+preferred-size snapshots. Routine queue status uses authorized preview
+references without reading and hashing both snapshots on every poll.
+
+Choose **Review** on one Album job for fresh, separate preview and prepared
+artwork checks. Use **Refresh diagnostics** to repeat them. The dialog
+identifies unverified or superseded evidence separately from a diagnostic
+error and from a recorded job failure. A missing preview can coexist with an
+eligible prepared thumbnail. Start, individual Retry or Resume, and the
+worker use fresh validation before writes. **Resume All Albums** returns
+paused work to the queue and the worker checks it again. An invalid prepared
+image, changed identity or path, newly COMP Album, or unavailable Tracks
+prevents embedding.
+
+Browser reload and a restarted service with the same PostgreSQL and persistent
+cache can restore staged work. Interrupted running Album jobs return paused.
+Active Album work stays visible independently of mixed-job history. Completion
+requires verified Track artwork readback. Worker terminal transitions and their
+audit entries commit together. **STOP PROCESS** cancels the active Album
+review or COMP operation. Embedding Center has its own Album queue controls
+for Pause, Resume, Retry and Remove. Previously verified work remains recorded.
 
 An interactive scan that is waiting for an artwork decision keeps configuration and library paths stable, but it does not reserve the media-write lock. The shared **WRITE Cover / WRITE Artist Art / EMBED Comp** control and the separate **EMBED Batch** staging control therefore remain responsive. Actual file writes are still serialized, and queued execution retains its existing order.
 
@@ -143,7 +169,7 @@ An interactive scan that is waiting for an artwork decision keeps configuration 
 albums. Fallback and V/A OST sort file-list names numerically where titles
 contain numbers. Select a Fallback Album to open its COMP Report for the full
 Album. The **+ / −** control beside **Move Album** expands or collapses its
-track list. Select the blue count to show only tracks that need artwork.
+track list. Select the needs-artwork count to show only Tracks with that condition.
 Select **Show all tracks** to restore the full report. A released **V/A OST**
 Album opens the standard Album Overview. **EMBED Album** at the bottom
 stages the saved folder cover. **EMBED Batch** in Selected Artwork stages
@@ -196,6 +222,36 @@ Album; where no supported readable cover exists, the card uses the music-note
 fallback rather than a blank thumbnail. COMP track-art authority is unchanged.
 
 Normal and COMP embedding write exact square JPEG thumbnails at `output.embedded_thumbnail_size` (default 1200). Audio container metadata and non-front artwork are preserved. Failed writes are reported; queued jobs do not report success merely because they were staged.
+
+Use **SWAP COMP** to preview a presentation transfer for selected Tracks
+with eligible opposing evidence. **SAVE COMP** commits the decision
+against the current verified write and revision. The original writer,
+artwork digest and media remain intact. See the [COMP policy guide](comp-report-policy.md).
+
+## Artist Overview and UNKNOWN biography
+
+Artist Overview uses indexed owned Albums, local aliases and credited
+appearances. The visible grouping retains distinct Album and Track identities.
+Saved portraits and banners are separate Artist Art components and can be
+written individually or together.
+
+In **Artist Art Enhancements**, **UNKNOWN** stages the bundled portrait and
+banner for preview and optional **WRITE Artist Art**. If biography text is
+missing, it saves a generated biography using verified Album and credit
+evidence. When an existing biography is present, **REVIEW BIOGRAPHY** keeps
+it and returns to the Overview while preserving the staged art.
+**REPLACE BIOGRAPHY** saves the generated text and keeps the original.
+**Cancel** dismisses the prompt without replacing the text.
+The generated **here** link opens the related Artist within WebGUI when
+a relationship is resolved. Windows presents the related name in its text.
+
+**Refresh Artist Info** is the explicit restoration action. It restores the
+preserved biography or accepts a valid provider biography. If neither is
+available, the generated text remains. Passive metadata loading preserves the
+active UNKNOWN decision. An older fetch cannot overwrite a newer explicit
+decision, and the action leaves saved Artist Art alone. Coordinated Windows
+and WebGUI can share the biography through authorized PostgreSQL access.
+See [catalog authority](catalog-authority.md).
 
 ## Browsing and display
 
@@ -258,4 +314,7 @@ credential values.
 
 Run one WebGUI application process per catalog. Loopback operation may omit an access token; network binding requires one. Use HTTPS through a reverse proxy for remote access. The service rejects cross-origin writes and requires a session request token for mutations.
 
-The browser tab uses `/favicon.ico`. Help includes **Save SPLINED dashboard icon**, which downloads the separate 1024×1024 PNG at `/assets/splined-dashboard-icon.png` for dashboards and launchers.
+The header **Help** opens this guide on the published `main` branch. The
+deployed server also serves a short guide at `/guide`, with a return link
+and the dashboard icon at `/assets/splined-dashboard-icon.png`. The browser
+tab uses `/favicon.ico`.

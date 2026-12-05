@@ -39,6 +39,7 @@ function field(host, title, value = "", type = "text") {
   input.value = value; label.append(input); host.append(label); return input;
 }
 function dialog(title, kind = "") {
+  stagedAlbumReview = null;
   $("dialogTitle").textContent = title; clear($("dialogBody"));
   $("workspaceDialog").classList.toggle("settings-dialog", kind === "settings");
   $("settingsFullscreen").hidden = kind !== "settings";
@@ -616,8 +617,8 @@ function skipAlbumSearch() {
   setStatus("Album search skipped · " + name);
 }
 async function launchArtist() {
-  if (!state.artist) return;
-  const ids = [...state.mediaSelected].filter(id => state.artist.albums.some(album => album.id === id && artistAlbumReprocessable(album)));
+  if (!state.artist || (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest)) return;
+  const ids = selectedArtistBatchAlbumIds();
   if (!ids.length) throw new Error("Select at least one identified Album for this Artist");
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
   const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
@@ -1225,16 +1226,15 @@ function renderQueue() {
     const side = Number(job.result?.side || job.payload?.embedded_side || 0);
     const detail = [stateLabel, total ? `${completed}/${total} tracks` : "", side ? `embedded ${side} × ${side}` : ""].filter(Boolean).join(" · ");
     const preferred = job.state === "done" && job.result?.verified || !!job.payload?.preferred_size;
-    const card = node("div", "queue-card state-" + job.state + (preferred ? " preferred-size" : "") + (job.payload?.staged_valid === false ? " invalid" : "")), copy = node("div", "row-copy");
+    const card = node("div", "queue-card state-" + job.state + (preferred ? " preferred-size" : "")), copy = node("div", "row-copy");
     if (job.payload?.cover) card.append(image(job.payload.cover, "queue-cover", (job.payload?.name || "Album") + " staged cover"));
     copy.append(node("strong", "", title), node("small", "", detail));
     if (job.payload?.cover_width && job.payload?.cover_height)
       copy.append(node("small", "queue-resolution", `staged cover resolution ${job.payload.cover_width} × ${job.payload.cover_height}`));
     if (preferred) copy.append(node("small", "queue-preferred", "Preferred embedded size detected · explicit embed will still replace it"));
     if (job.state === "done") copy.append(node("p", "operation-success", `Completed write · ${total} tracks verified`));
-    if (job.payload?.staged_error) copy.append(node("p", "operation-error", job.payload.staged_error));
     if (job.error) copy.append(node("p", "operation-error", job.error)); card.append(copy);
-    if (["staged", "waiting", "done", "failed"].includes(job.state)) actionButton("Review", () => reviewJob(job.id), card);
+    actionButton("Review", () => reviewStagedAlbum(job.id), card);
     if (["failed", "paused"].includes(job.state)) actionButton(job.state === "failed" ? "Retry" : "Resume", () => queueAction("retry", job.id), card);
     if (["running", "waiting", "queued"].includes(job.state)) actionButton("Pause", () => queueAction("pause", job.id), card);
     else actionButton("Remove", () => queueAction("remove", job.id), card);
@@ -1276,8 +1276,73 @@ function renderQueue() {
   const summary = activity ? `${activity} · ${queueCounts}` : queueCounts;
   $("embedQueueStatus").textContent = summary;
   $("embedQueueFooter").textContent = summary;
+  if (stagedAlbumReview) renderStagedAlbumReview(stagedAlbumReview);
   return waitingStatus;
 };
+let stagedAlbumReview = null;
+function currentStagedReviewJob(review) {
+  if (stagedAlbumReview !== review || !$("workspaceDialog").open
+      || !$("dialogBody").contains(review.diagnostics)) return null;
+  return (state.jobs || []).find(job => job.id === review.id && job.kind === "embed-album");
+}
+function renderStagedAlbumReview(review) {
+  const job = currentStagedReviewJob(review);
+  if (!job) review.result = null;
+  else if (review.result?.revision !== job.revision) review.result = null;
+  review.refresh.disabled = !job || review.pending;
+  if (review.retry) review.retry.hidden = !["failed", "paused"].includes(job?.state);
+  review.status.textContent = job
+    ? [job.state === "done" ? "Completed" : job.state, job.progress?.message].filter(Boolean).join(" · ")
+    : "This job is no longer in the queue.";
+  review.jobError.textContent = job?.error || "";
+  review.jobError.hidden = !job?.error;
+  clear(review.diagnostics);
+  const diagnostic = review.result?.diagnostic;
+  if (!diagnostic) {
+    review.diagnostics.append(node("p", "", review.pending ? "Checking staged artwork…" : "Staged artwork diagnostics are unverified."));
+    if (review.result?.requestError)
+      review.diagnostics.append(node("p", "operation-error", review.result.requestError));
+    return;
+  }
+  for (const [label, error] of [["Preview artwork", diagnostic.preview_error], ["Prepared artwork and Album", diagnostic.prepared_error]]) {
+    review.diagnostics.append(node("p", error ? "operation-error" : "", label + (error ? " · " + error : " · verified at last check")));
+  }
+}
+async function refreshStagedAlbumDiagnostic(review) {
+  const job = currentStagedReviewJob(review);
+  if (!job || !job.revision || review.pending) return;
+  review.result = null;
+  review.pending = true;
+  renderStagedAlbumReview(review);
+  try {
+    const query = new URLSearchParams({id: job.id, revision: job.revision});
+    const result = await api("/api/jobs/staged-album-diagnostic?" + query, {cache: "no-store"});
+    if (result.id === job.id && result.revision === job.revision
+        && currentStagedReviewJob(review)?.revision === result.revision) review.result = result;
+  } catch (error) {
+    if (currentStagedReviewJob(review)?.revision === job.revision)
+      review.result = {revision: job.revision, requestError: error.message};
+  } finally {
+    review.pending = false;
+    if (stagedAlbumReview === review && $("dialogBody").contains(review.diagnostics))
+      renderStagedAlbumReview(review);
+  }
+}
+async function reviewStagedAlbum(id) {
+  const job = (state.jobs || []).find(item => item.id === id && item.kind === "embed-album");
+  if (!job) return;
+  state.reviewJobId = null;
+  const body = dialog("Staged Album diagnostics");
+  const status = node("p", "", ""), jobError = node("p", "operation-error", "");
+  const diagnostics = node("div");
+  diagnostics.setAttribute("aria-live", "polite");
+  body.append(node("p", "", job.payload?.name || "Album"), status, jobError, diagnostics);
+  const review = {id, status, jobError, diagnostics, pending: false, result: null};
+  review.refresh = actionButton("Refresh diagnostics", () => refreshStagedAlbumDiagnostic(review), body);
+  review.retry = actionButton("Resume", () => queueAction("retry", id), body);
+  stagedAlbumReview = review;
+  await refreshStagedAlbumDiagnostic(review);
+}
 async function refreshCompletedAlbum(albumId) {
   if (!albumId) return;
   const selection = state.selectionRequest;
@@ -2678,7 +2743,7 @@ function renderBackupSettings(host, saved, contract, onRestored, advanced = fals
   const layout = node("div", "backup-layout"), backup = node("section", "backup-column"), restore = node("section", "backup-column");
   backup.append(node("h4", "", "↑ Export Settings"), node("p", "settings-subcopy", "Export compatible Config v5 preferences, including Media Classification, themes, artwork, embedding, enhancements, sources, and portable interface preferences. Credentials, authentication, PostgreSQL data, and client-specific paths are excluded."));
   const contents = node("div", "archive-contents"); for (const label of ["Portable Config V5", "Media Classification & Banners", "Themes & Enhancements", "Artwork & Embedding", "Source Preferences"]) contents.append(node("span", "", "●  " + label)); backup.append(contents);
-  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "SPLINED-Settings-v3.0.39.SPL";
+  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "";
   const shared = node("button", "operation-button full-action", "Download Shared Settings Contract"); shared.type = "button"; shared.addEventListener("click", () => downloadJsonFile("splined-settings-ui.json", contract));
   const backupActions = node("div", "backup-actions"); backupActions.append(safe, shared); backup.append(backupActions);
   settingsHelp(backup, "Will this preserve sliders, panes, and banner colors?", "Banner colors, frame colors, enhancement presets, and other WebGUI settings are included. Browser pane sizes remain device-local. Provider credentials remain in the credential volume and are not downloaded.");
@@ -3111,6 +3176,9 @@ $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl)
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));
 $("workspaceDialog").addEventListener("cancel", () => { state.reviewJobId = null; });
+$("workspaceDialog").addEventListener("close", () => {
+  if (!$("workspaceDialog").open) stagedAlbumReview = null;
+});
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
 $("bypassButton").addEventListener("click", () => runAction(async () => {
   if (!state.album) return;

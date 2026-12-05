@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod biography_layout;
+#[cfg(test)]
+mod single_album_launch_tests;
 
 use futures_util::{StreamExt, stream};
 use image::AnimationDecoder;
@@ -67,7 +69,7 @@ use splined_core::media_database::{
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
     persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
     restore_unknown_artist_biography, save_album_category_override, save_artist_art_identity,
-    save_unknown_artist_biography, shared_artist_biography_key, upgrade_database_schema,
+    save_unknown_artist_biography, upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
     PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
@@ -1400,6 +1402,7 @@ fn schedule_artist_overview_biography(
     weak: &slint::Weak<AppWindow>,
     request_revision: u64,
     inventory_revision: u64,
+    biography_revision: u64,
     artist: &str,
     biography: String,
     external_url: String,
@@ -1415,7 +1418,9 @@ fn schedule_artist_overview_biography(
     let weak = weak.clone();
     let artist = artist.to_string();
     let _ = slint::invoke_from_event_loop(move || {
-        if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision {
+        if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision
+            || ARTIST_BIOGRAPHY_ACTIONS.revision() != biography_revision
+        {
             return;
         }
         let changed = state
@@ -2284,6 +2289,7 @@ fn hydrate_navidrome_thumbnails(
                 &weak,
                 request_revision,
                 inventory_revision,
+                biography_revision,
                 artist,
                 profile.biography.clone(),
                 profile.external_url.clone(),
@@ -2435,7 +2441,7 @@ fn hydrate_navidrome_thumbnails(
         // Shared biography I/O follows publication of the local Artist and
         // Albums. It never delays the initial workspace or scans the library.
         let mut biography_store = None;
-        let mut shared_biography_key = None;
+        let mut shared_biography = None;
         if let Some(artist) = requested_artist.as_deref() {
             match SharedArtistBiographies::connect(&config).and_then(|store| {
                 let selected = store
@@ -2445,11 +2451,13 @@ fn hydrate_navidrome_thumbnails(
                     .flatten();
                 Ok((store, selected))
             }) {
-                Ok((store, Some((shared_key, profile)))) => {
+                Ok((store, Some(snapshot))) => {
                     biography_store = store;
-                    shared_biography_key = Some(shared_key);
+                    let profile = snapshot.profile.clone();
+                    shared_biography = Some(snapshot);
                     unknown_profile = Some(profile.clone());
                     let key = artist_projection_identity(artist);
+                    let artist_cache_key = artist.trim().to_lowercase();
                     let state = Arc::clone(&state);
                     let weak = weak.clone();
                     let _ = slint::invoke_from_event_loop(move || {
@@ -2463,12 +2471,18 @@ fn hydrate_navidrome_thumbnails(
                             if app.operation_busy {
                                 return;
                             }
+                            if !profile.active {
+                                app.artist_overview_biography = profile.original.clone();
+                                if let Some(cached) = app.artist_overview_cache.get_mut(&artist_cache_key) {
+                                    cached.biography = profile.original.clone();
+                                }
+                            }
                             app.unknown_artist_biographies.insert(key, profile);
                         }
                         refresh_weak(&weak, &state);
                     });
                 }
-                Ok((_, None)) => {}
+                Ok((store, None)) => biography_store = store,
                 Err(error) => {
                     if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
                         log.record(format!(
@@ -2487,6 +2501,7 @@ fn hydrate_navidrome_thumbnails(
             .collect::<HashSet<_>>();
         let requested_for_local = requested_artist.clone();
         let has_unknown_profile = unknown_profile.is_some();
+        let shares_biography = biography_store.is_some();
         let biography_refresh_config = refresh_artist_info.then(|| config.clone());
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
             let credential_path =
@@ -2575,16 +2590,19 @@ fn hydrate_navidrome_thumbnails(
                             .map(|hint| hint.musicbrainz_id.clone())
                             .unwrap_or_default()
                     };
-                    schedule_artist_overview_biography(
-                        &biography_state,
-                        &biography_weak,
-                        request_revision,
-                        inventory_revision,
-                        local_artist,
-                        info.biography.clone(),
-                        info.external_url.clone(),
-                        musicbrainz_id,
-                    );
+                    if !shares_biography {
+                        schedule_artist_overview_biography(
+                            &biography_state,
+                            &biography_weak,
+                            request_revision,
+                            inventory_revision,
+                            biography_revision,
+                            local_artist,
+                            info.biography.clone(),
+                            info.external_url.clone(),
+                            musicbrainz_id,
+                        );
+                    }
                     Some(info)
                 } else {
                     None
@@ -3048,9 +3066,14 @@ fn hydrate_navidrome_thumbnails(
                                         })
                                 })
                         },
-                        || match (biography_store.as_ref(), shared_biography_key.as_deref()) {
-                            (Some(store), Some(key)) => {
-                                store.restore(key, profile, provider_biography)
+                        || match (biography_store.as_ref(), shared_biography.as_ref()) {
+                            (Some(store), Some(snapshot)) => {
+                                store.restore(artist, snapshot, provider_biography)
+                            }
+                            (Some(store), None)
+                                if store.load(artist, &biography_artist_mbid)?.is_some() =>
+                            {
+                                Ok(None)
                             }
                             _ => restore_unknown_artist_biography(
                                 config,
@@ -3077,6 +3100,24 @@ fn hydrate_navidrome_thumbnails(
         } else {
             None
         };
+        let latest_shared_biography = biography_store.as_ref().and_then(|store| {
+            let artist = requested_for_local.as_deref()?;
+            match store.load(artist, &biography_artist_mbid) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
+                        log.record(format!(
+                            "shared-artist-biography-read-failed artist={artist} error={error}"
+                        ));
+                    }
+                    shared_biography
+                }
+            }
+        });
+        let projected = latest_shared_biography
+            .zip(requested_for_local.as_deref())
+            .map(|(snapshot, artist)| (artist_projection_identity(artist), snapshot.profile))
+            .or(restored);
         if full_refresh {
             FULL_THUMBNAIL_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
         }
@@ -3093,14 +3134,24 @@ fn hydrate_navidrome_thumbnails(
             }
             if !full_refresh && let Ok(mut app) = state.lock() {
                 if ARTIST_BIOGRAPHY_ACTIONS.revision() == biography_revision {
-                    if let Some((key, profile)) = restored
+                    if let Some((key, profile)) = projected
                         && overview_artist_name(&app)
                             .is_some_and(|artist| artist_projection_identity(artist) == key)
                     {
+                        let biography = if profile.active {
+                            &profile.generated
+                        } else {
+                            &profile.original
+                        };
                         if let Ok((_, _, _, Some(metadata))) = &mut result {
-                            metadata.biography = profile.original.clone();
+                            metadata.biography = biography.clone();
                         }
-                        app.artist_overview_biography = profile.original.clone();
+                        app.artist_overview_biography = biography.clone();
+                        if let Some(artist) = requested_for_local.as_deref()
+                            && let Some(cached) = app.artist_overview_cache.get_mut(&artist.trim().to_lowercase())
+                        {
+                            cached.biography = biography.clone();
+                        }
                         app.unknown_artist_biographies.insert(key, profile);
                     }
                 } else if let Ok((_, _, _, Some(metadata))) = &mut result {
@@ -4769,6 +4820,9 @@ fn apply_album_coordination_states(
     }
     app.album_override_writers = writers;
     let invalidated = refresh_coordinated_album_artwork(app, &changed_albums);
+    if changed {
+        app.library.note_catalog_evidence_changed();
+    }
     *previous = states.clone();
     (changed, invalidated)
 }
@@ -5145,6 +5199,9 @@ async fn refresh_comp_report_authority_with_pool(
             if !was_recorded {
                 mark_artist_album_evidence(&track.album_path);
             }
+            if !was_recorded || opposing.is_some() {
+                app.library.note_catalog_evidence_changed();
+            }
         }
     }
     if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
@@ -5165,8 +5222,14 @@ fn apply_unresolved_shared_comp_write(
     let previous = app
         .comp_track_postgres_completion
         .insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
-    app.comp_track_report_events
+    let previous_event = app
+        .comp_track_report_events
         .insert(path.into(), event.clone());
+    if previous != Some(PostgresCompCompletion::UnresolvedWrite)
+        || previous_event.as_ref() != Some(event)
+    {
+        app.library.note_catalog_evidence_changed();
+    }
     app.comp_track_override_events.remove(path);
     app.comp_track_override_writers.remove(path);
     if let Some(album) = app
@@ -5364,6 +5427,9 @@ fn apply_track_coordination_states(
     if app.comp_track_override_events != events {
         changed = true;
         app.comp_track_override_events = events;
+    }
+    if app.comp_track_report_events != report_events {
+        app.library.note_catalog_evidence_changed();
     }
     app.comp_track_report_events = report_events;
     *previous = accepted;
@@ -8575,9 +8641,8 @@ fn unknown_artist_action(
                     }
                     (None, None)
                 });
-            let shared_key = shared.as_ref().map(|(key, _)| key.clone());
-            let existing = match shared {
-                Some((_, profile)) => Some(profile),
+            let existing = match shared.as_ref() {
+                Some(saved) => Some(saved.profile.clone()),
                 None => load_unknown_artist_biography(&config, &artist)?
                     .or_else(|| displayed.filter(|_| store.is_none())),
             };
@@ -8600,8 +8665,10 @@ fn unknown_artist_action(
             };
             if !review {
                 if let Some(store) = store {
-                    let key = shared_key.unwrap_or_else(|| shared_artist_biography_key(&artist));
-                    store.save(&key, &profile, &related_mbid)?;
+                    store.save(&artist, shared.as_ref(), &profile, &related_mbid)?;
+                    let current = store.load(&artist, &artist_mbid)?
+                        .map(|saved| saved.profile);
+                    return Ok((review, paths, current));
                 } else {
                     save_unknown_artist_biography(&config, &artist, &profile)?;
                 }
@@ -29487,11 +29554,17 @@ fn schedule_artist_album_embedded_checks(
                     album.snapshot.album_key == album_key && album.snapshot.path == path
                 })
             {
+                let mut evidence_changed = false;
                 if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
+                    evidence_changed = album.opposing_override != (writer == "webgui");
                     album.opposing_override = writer == "webgui";
                 }
                 if let Some((cover, info)) = cover {
                     let snapshot = &mut album.snapshot;
+                    evidence_changed |= !snapshot.has_local_artwork
+                        || Path::new(&snapshot.cover_path) != cover
+                        || snapshot.cover_width != i64::from(info.width)
+                        || snapshot.cover_height != i64::from(info.height);
                     snapshot.cover_path = cover.to_string_lossy().into_owned();
                     snapshot.cover_name = cover
                         .file_name()
@@ -29504,8 +29577,14 @@ fn schedule_artist_album_embedded_checks(
                     snapshot.has_local_artwork = true;
                 }
                 if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    app.album_override_writers
-                        .insert(album_key.to_ascii_lowercase(), writer.into());
+                    evidence_changed |= app
+                        .album_override_writers
+                        .insert(album_key.to_ascii_lowercase(), writer.into())
+                        .as_deref()
+                        != Some(writer);
+                }
+                if evidence_changed {
+                    app.library.note_catalog_evidence_changed();
                 }
             }
             // PostgreSQL's count was verified at WebGUI's preferred size.

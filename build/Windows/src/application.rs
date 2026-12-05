@@ -359,6 +359,7 @@ pub struct LibraryState {
     /// track also happened to be in its original queue.
     pub selection_epoch: u64,
     pub artist_inventory_revision: u64,
+    catalog_evidence_revision: u64,
     /// Read-only artwork projected from Navidrome into the Windows UI. These
     /// paths always point at SPLINED's local thumbnail cache; the music
     /// library and Navidrome storage are never modified.
@@ -405,6 +406,58 @@ pub struct LibraryState {
     curated_compilations_path: String,
     category_overrides: HashMap<String, String>,
     expanded_library_category: Option<String>,
+}
+
+pub(crate) struct CatalogProjectionSettings {
+    artist_separator_regex: String,
+    category_paths_configured: bool,
+    various_artist_path: String,
+    soundtracks_path: String,
+    curated_compilations_path: String,
+}
+
+/// Contains only snapshot-derived state until installation reconciles the live library.
+pub(crate) struct PreparedCatalogProjection(LibraryState);
+
+impl CatalogProjectionSettings {
+    pub(crate) fn matches(&self, library: &LibraryState) -> bool {
+        self.artist_separator_regex == library.artist_separator_regex
+            && self.category_paths_configured == library.category_paths_configured
+            && self.various_artist_path == library.various_artist_path
+            && self.soundtracks_path == library.soundtracks_path
+            && self.curated_compilations_path == library.curated_compilations_path
+    }
+
+    fn prepare_snapshot(
+        &self,
+        snapshot: MediaSnapshot,
+    ) -> Result<PreparedCatalogProjection, String> {
+        let mut refreshed =
+            LibraryState::from_snapshot_evidence(snapshot, &self.artist_separator_regex)?;
+        refreshed.category_paths_configured = self.category_paths_configured;
+        refreshed.various_artist_path.clone_from(&self.various_artist_path);
+        refreshed.soundtracks_path.clone_from(&self.soundtracks_path);
+        refreshed
+            .curated_compilations_path
+            .clone_from(&self.curated_compilations_path);
+        refreshed.resolve_artist_catalog();
+        Ok(PreparedCatalogProjection(refreshed))
+    }
+
+    pub(crate) fn prepare_publication(
+        &self,
+        snapshot: MediaSnapshot,
+    ) -> Result<PreparedCatalogProjection, String> {
+        // Category overrides and Artist inventory must come from the pinned read.
+        // A legacy snapshot would fall back to separate database queries.
+        if snapshot.artist_catalog.is_none() {
+            return Err("The pinned SQLite snapshot has no Artist catalog inventory.".into());
+        }
+        let projection = self.prepare_snapshot(snapshot)?;
+        // Populate the existing grouping and alias caches from catalog evidence alone.
+        projection.0.artists();
+        Ok(projection)
+    }
 }
 
 /// The file-list order is shared with WebGUI. Compare digit runs numerically
@@ -531,6 +584,7 @@ impl LibraryState {
             artist_run_scope_active: false,
             selection_epoch: 0,
             artist_inventory_revision: 0,
+            catalog_evidence_revision: 0,
             artist_artwork_paths: HashMap::new(),
             album_artwork_paths,
             artist_navidrome_ids: HashMap::new(),
@@ -650,6 +704,7 @@ impl LibraryState {
             artist_run_scope_active: false,
             selection_epoch: 0,
             artist_inventory_revision: 0,
+            catalog_evidence_revision: 0,
             artist_artwork_paths: HashMap::new(),
             album_artwork_paths: HashMap::new(),
             artist_navidrome_ids: HashMap::new(),
@@ -2911,9 +2966,21 @@ impl LibraryState {
     }
 
     pub fn mark_album_classification_evidence(&mut self, album_index: usize) {
+        self.note_catalog_evidence_changed();
         self.artist_classification_index
             .dirty_album_paths
             .insert(self.albums[album_index].snapshot.path.to_lowercase());
+    }
+
+    pub fn note_catalog_evidence_changed(&mut self) {
+        self.catalog_evidence_revision = self.catalog_evidence_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn catalog_publication_revision(&self) -> (u64, u64) {
+        (
+            self.artist_inventory_revision,
+            self.catalog_evidence_revision,
+        )
     }
 
     pub fn set_album_artwork_path(&mut self, album_key: &str, path: &Path) {
@@ -3663,7 +3730,26 @@ impl LibraryState {
         }
     }
 
+    pub(crate) fn catalog_projection_settings(&self) -> CatalogProjectionSettings {
+        CatalogProjectionSettings {
+            artist_separator_regex: self.artist_separator_regex.clone(),
+            category_paths_configured: self.category_paths_configured,
+            various_artist_path: self.various_artist_path.clone(),
+            soundtracks_path: self.soundtracks_path.clone(),
+            curated_compilations_path: self.curated_compilations_path.clone(),
+        }
+    }
+
     pub fn replace_snapshot(&mut self, snapshot: MediaSnapshot) -> Result<(), String> {
+        let projection = self
+            .catalog_projection_settings()
+            .prepare_snapshot(snapshot)?;
+        self.install_prepared_catalog(projection);
+        Ok(())
+    }
+
+    pub(crate) fn install_prepared_catalog(&mut self, projection: PreparedCatalogProjection) {
+        let PreparedCatalogProjection(mut refreshed) = projection;
         let prior_cover_paths = self
             .albums
             .iter()
@@ -3726,17 +3812,7 @@ impl LibraryState {
         let artist_artwork_paths = self.artist_artwork_paths.clone();
         let album_artwork_paths = self.album_artwork_paths.clone();
         let artist_navidrome_ids = self.artist_navidrome_ids.clone();
-        let category_paths_configured = self.category_paths_configured;
-        let various_artist_path = self.various_artist_path.clone();
-        let soundtracks_path = self.soundtracks_path.clone();
-        let curated_compilations_path = self.curated_compilations_path.clone();
         let expanded_library_category = self.expanded_library_category.clone();
-        let mut refreshed = Self::from_snapshot_evidence(snapshot, &self.artist_separator_regex)?;
-        refreshed.category_paths_configured = category_paths_configured;
-        refreshed.various_artist_path = various_artist_path;
-        refreshed.soundtracks_path = soundtracks_path;
-        refreshed.curated_compilations_path = curated_compilations_path;
-        refreshed.resolve_artist_catalog();
         refreshed.view = view;
         refreshed.status_filter = status_filter;
         refreshed.status_filters = status_filters;
@@ -3773,6 +3849,7 @@ impl LibraryState {
         refreshed.artist_run_scope_active = artist_run_scope_active;
         refreshed.selection_epoch = selection_epoch;
         refreshed.artist_inventory_revision = artist_inventory_revision.wrapping_add(1);
+        refreshed.catalog_evidence_revision = self.catalog_evidence_revision;
         refreshed.artist_artwork_paths = artist_artwork_paths;
         refreshed.artist_art_presence = self.artist_art_presence.clone();
         refreshed.album_artwork_paths = album_artwork_paths;
@@ -3844,7 +3921,6 @@ impl LibraryState {
                 std::mem::take(&mut self.artist_classification_statuses);
         }
         *self = refreshed;
-        Ok(())
     }
 }
 
@@ -6127,6 +6203,7 @@ impl ApplicationState {
                 let written = action.eq_ignore_ascii_case("EmbeddedReplaced")
                     || action.eq_ignore_ascii_case("EmbeddedExisting");
                 if written {
+                    self.library.note_catalog_evidence_changed();
                     for album in &mut self.library.albums {
                         for track in &mut album.snapshot.compilation_tracks {
                             if track.path.eq_ignore_ascii_case(&track_path) {

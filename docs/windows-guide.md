@@ -230,6 +230,14 @@ A saved per-Album category takes priority over configured roots. Assign
 Fallback group. Both clients use the same numeric-aware Album title ordering in
 **V/A OST** and **Fallback**.
 
+### Artist Overview and credits
+
+The Overview groups locally evidenced Artist aliases into one visible Artist
+row and can show owned Albums, credited appearances and matching COMP Tracks.
+An appearance retains its original Album and Track identities. Saved Artist
+Art and provider details can enrich that overview. Read about [catalog
+ownership and identity](catalog-authority.md).
+
 ### Select work
 
 - Click an Album for an exclusive selection.
@@ -238,7 +246,7 @@ Fallback group. Both clients use the same numeric-aware Album title ordering in
 - Use **All**, **Filtered**, and **None** for deliberate bulk selection.
 - Bypassed Albums need an explicit one-run override.
 - Active timeouts remain protected.
-- Fully green Albums are skipped by an Artist-wide launch unless you select an
+- Albums with verified applicable completion are skipped by an Artist-wide launch unless you select an
   Album explicitly.
 
 Artist names use the same stable literal ordering as the browser: a visible
@@ -357,6 +365,13 @@ The center workspace keeps its tasks separate:
 
 ### Regular Album cover
 
+For one ordinary Artist Album, click the Album itself and use **LAUNCH**.
+An absent MusicBrainz Release ID on an ordinary Artist Album does not prevent
+entry to this review or to direct **MusicBrainz** review. Choose the direct
+MusicBrainz control to inspect releases without starting an Artist-wide
+queue. Curated/Fallback COMP selections use the selected Track scope.
+Album Track Embedding has a separate eligibility check.
+
 1. Select an Album and choose **LAUNCH**.
 2. Review the source cards and Candidate Artwork. Source, type, policy, and
    range filters operate on the already discovered results; changing a filter
@@ -436,6 +451,26 @@ Changing the portrait does not replace a dedicated banner. The Artist match
 editor can save confirmed MusicBrainz identity, biography, and profile URL in
 `splined.db`; it does not rewrite music tags.
 
+#### UNKNOWN Artist package and biography
+
+With an Artist selected, open **Artist Art Enhancements** and choose
+**UNKNOWN**. SPLINED stages the bundled portrait and banner for preview.
+**WRITE Artist Art** saves the selected components separately. UNKNOWN is
+available even for an Artist who already has artwork or a biography.
+
+When biography text is absent, UNKNOWN saves a generated biography based on
+verified Album and credit evidence. When one exists, **REVIEW BIOGRAPHY**
+opens the Overview and keeps the current text and staged art.
+**REPLACE BIOGRAPHY** saves the generated text and preserves the original.
+**Cancel** dismisses the prompt without replacing the text. Windows uses
+its existing biography block and names related Artists in the text.
+
+Use **Refresh Artist Info** to restore the preserved biography or obtain a
+valid provider biography. With neither available, the generated text remains.
+This action leaves the portrait and banner alone. Standalone Windows stores
+UNKNOWN biographies in SQLite. Authorized PostgreSQL coordination can share
+the decision with WebGUI. An older refresh cannot replace a newer decision.
+
 ### Editing and enlargement
 
 Album and Artist enhancement workspaces provide fitment plus Picture, Sharpen,
@@ -500,9 +535,9 @@ at the bottom opens the embedding workspace and can use the saved folder cover
 when no prepared artwork is available.
 
 - Select a track to review its own candidates and MusicBrainz result.
-- Select the blue count to show only tracks that need artwork. Select
+- Select the needs-artwork count to show only Tracks with that condition. Select
   **Show all tracks** to restore the full report.
-- **LAUNCH COMP** processes pending blue tracks in sequence.
+- **LAUNCH COMP** processes eligible pending Tracks in sequence.
 - **EMBED Comp** writes only the selected track's prepared thumbnail.
 - **REPAIR COMP** resizes readable, completed thumbnails that do not match the
   configured preference. It does not search for new artwork or change the
@@ -533,10 +568,10 @@ idle.
 This behavior is the Windows implementation of the approved WebGUI Artist/COMP
 contract from `a922128`:
 
-- restored regular Albums remain orange **Processed** until an explicit
-  validation is active; unknown cached state is not painted cyan;
-- cyan **Validating** is limited to an actual focused-Album or requested bulk
-  validation, and a focused Artist Album validates only that Album;
+- restored regular Albums retain processed evidence until verification
+  changes it. Unknown cached state does not establish completion or failure;
+- validation feedback belongs to the actual focused Album or requested bulk
+  validation. A focused Artist Album operation validates only that Album;
 - selected-Artist COMP cards and rows update from track-scoped completion and
   verified dimensions immediately after each successful write;
 - Artist selection prepares the indexed COMP scope without opening the report
@@ -545,10 +580,16 @@ contract from `a922128`:
 - MusicBrainz release alternatives and matching existing embedded artwork stay
   available when one release has no usable cover.
 
-Artist-wide **LAUNCH COMP** repairs eligible purple tracks first, then processes
-remaining non-green tracks; completed green tracks are skipped. Every bulk
+Artist-wide **LAUNCH COMP** repairs eligible size-mismatched Tracks first,
+then processes remaining eligible work. Verified completed Tracks are skipped. Every bulk
 repair or write still requires its confirmation. Track progress remains in
 SQLite so a later session can resume.
+
+**SWAP COMP** previews a reversible presentation transfer for selected Tracks
+with eligible verified opposing evidence. **SAVE COMP** records that decision
+against the current verified write and revision. The original writer and
+digest remain recorded, and the save does not rewrite media. See the
+[COMP policy guide](comp-report-policy.md).
 
 ### Pause or stop work
 
@@ -631,7 +672,10 @@ enhancements, and sources. They exclude credentials, authentication secrets,
 connection details, endpoints, configuration locations, and client-specific
 paths. Validation completes before activation.
 
-This portable transfer does not replace the existing backup/restore workflow.
+The suggested filename is `SPLINED-Settings-v<running application version>.SPL`.
+The portable file header identifies its separate format and Config v5
+compatibility. Choose the Windows archive, database backup or snapshot below
+according to the recovery purpose.
 Windows keeps four backup types separate. Select **SAVE Backup Preferences**
 to persist only the selected paths, schedules, retention limits, and backup
 options; SAVE does not create an artifact.
@@ -739,7 +783,7 @@ making those logs application authority.
 | Navidrome is unavailable | Test the credential; success requires `ping.view` |
 | Artist portrait/banner is missing after a move | Verify V/A / OST Artist Images Directory and the Artist-specific files |
 | EMBED queue is empty | Stage work with **EMBED Batch**, **EMBED Album**, or **EMBED All Albums**; opening the tab does not stage |
-| COMP track stays blue | Select the track or use **LAUNCH COMP**; a folder cover is not track artwork |
+| COMP track still needs artwork | Select the track or use **LAUNCH COMP**; a folder cover is not track artwork |
 | COMP track is purple | Preview it and use **REPAIR COMP** when the saved image is readable but off-preference |
 | Store state appears empty | Inspect the package family's `LocalState\SPLINED`, not the read-only installation directory |
 | Portable state appears empty | Confirm you launched the intended extracted `splined.exe` beside its `data` folder |

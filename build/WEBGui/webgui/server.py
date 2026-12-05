@@ -338,10 +338,7 @@ class Context:
             previous = str(self.settings()["config"].get("scan", {}).get(field, core.DEFAULT_ARTIST_SEPARATOR_REGEX))
             if selected != previous:
                 parse_artist_separator(selected)
-            if self.jobs and any(
-                item["state"] not in {"done", "failed", "cancelled"}
-                for item in self.jobs.list()
-            ):
+            if self.jobs and self.jobs.has_unfinished_jobs():
                 raise ValueError(
                     "Finish or remove queued work before changing databases"
                 )
@@ -930,7 +927,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return Response(
             content=body,
             media_type="text/plain; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="SPLINED-Settings-v3.0.39.SPL"'},
+            headers={"Content-Disposition": f'attachment; filename="SPLINED-Settings-v{core.VERSION}.SPL"'},
         )
 
     @app.post("/api/settings/import")
@@ -1290,8 +1287,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             headers={"Cache-Control": "private, max-age=86400"},
         )
 
-    @app.get("/api/artist/metadata")
-    def artist_metadata(id: str, refresh: bool = False):
+    def artist_metadata_response(id: str, *, refresh: bool):
         services = context.require()
         result = services.catalog.artist_metadata(id, refresh=refresh)
         if result.get("reason"):
@@ -1313,6 +1309,14 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 request_status="unavailable",
             )
         return result
+
+    @app.get("/api/artist/metadata")
+    def artist_metadata(id: str):
+        return artist_metadata_response(id, refresh=False)
+
+    @app.post("/api/artist/metadata/refresh")
+    def refresh_artist_metadata(payload: dict):
+        return artist_metadata_response(str(payload.get("id", "")), refresh=True)
 
     @app.get("/api/artist/comp-report")
     def comp_report(id: str):
@@ -1548,6 +1552,17 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "pause_all_albums": False,
         }
 
+    @app.get("/api/jobs/staged-album-diagnostic")
+    def staged_album_diagnostic(id: str, revision: str):
+        context.require()
+        queue = context.jobs
+        result = queue.diagnose_staged_album(id, revision) if queue else None
+        return {
+            "id": id,
+            "revision": revision,
+            "diagnostic": result if context.jobs is queue else None,
+        }
+
     @app.post("/api/jobs")
     def stage_job(request: Request, payload: dict):
         services = context.require()
@@ -1561,16 +1576,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.jobs:
             raise ValueError("The job worker is unavailable")
         if kind == "embed-album":
-            old = next(
-                (
-                    job
-                    for job in context.jobs.list()
-                    if job["kind"] == kind
-                    and job["payload"].get("album_id") == payload.get("album_id")
-                    and job["state"] not in {"done", "failed", "cancelled"}
-                ),
-                None,
-            )
+            old = context.jobs.find_live_album_job(payload.get("album_id"))
             if old:
                 services.audit(
                     "job-deduplicated",

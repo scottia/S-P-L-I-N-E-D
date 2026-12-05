@@ -216,6 +216,7 @@ class JobQueue:
         error="",
         raw=None,
         job=None,
+        defer_fallback=False,
     ):
         try:
             row = job
@@ -245,7 +246,8 @@ class JobQueue:
             )
             if raw is not None:
                 arguments = (raw, *arguments)
-            audit(
+            options = {"defer_fallback": True} if raw is not None and defer_fallback else {}
+            return audit(
                 *arguments,
                 severity=severity,
                 action_id=str(correlation.get("action_id") or ""),
@@ -257,6 +259,7 @@ class JobQueue:
                 state_from=state_from,
                 state_to=state_to,
                 error=error,
+                **options,
             )
         except Exception as audit_error:
             core.runtime_log(
@@ -269,7 +272,7 @@ class JobQueue:
         with closing(self.db.connect()) as db:
             rows = list(
                 db.execute(
-                    "SELECT * FROM web_jobs WHERE "
+                    "SELECT *, xmin::text AS revision FROM web_jobs WHERE "
                     "state NOT IN ('done','failed','cancelled') "
                     "OR (kind='embed-album' AND state='failed') "
                     "OR id IN (SELECT id FROM web_jobs ORDER BY created_at DESC LIMIT 200) "
@@ -278,12 +281,47 @@ class JobQueue:
             )
         for row in rows:
             if row["kind"] == "embed-album":
-                row["payload"] = self.services.staged_album_projection(
-                    row["payload"], validate=row["state"] not in {"done", "cancelled"}
-                )
+                row["payload"] = self.services.staged_album_status(row["payload"])
             row["created_at"] = row["created_at"].isoformat()
             row["updated_at"] = row["updated_at"].isoformat()
         return rows
+
+    def has_unfinished_jobs(self):
+        with closing(self.db.connect()) as db:
+            return db.execute(
+                "SELECT 1 FROM web_jobs WHERE state NOT IN ('done','failed','cancelled') LIMIT 1"
+            ).fetchone() is not None
+
+    def find_live_album_job(self, album_id):
+        if not isinstance(album_id, str) or not album_id:
+            return None
+        with closing(self.db.connect()) as db:
+            return db.execute(
+                "SELECT id FROM web_jobs WHERE kind='embed-album' AND payload->>'album_id'=? "
+                "AND state NOT IN ('done','failed','cancelled') ORDER BY created_at DESC LIMIT 1",
+                (album_id,),
+            ).fetchone()
+
+    def diagnose_staged_album(self, job_id, revision):
+        # xmin identifies the committed row version, including progress and
+        # payload changes. No lock or database session spans artwork I/O.
+        with closing(self.db.connect()) as db:
+            row = db.execute(
+                "SELECT payload FROM web_jobs WHERE id=? AND kind='embed-album' AND xmin::text=?",
+                (job_id, revision),
+            ).fetchone()
+        if row is None:
+            return None
+        settings = self.services.runtime.cfg
+        result = self.services.staged_album_diagnostic(row["payload"])
+        with closing(self.db.connect()) as db:
+            current = db.execute(
+                "SELECT 1 FROM web_jobs WHERE id=? AND kind='embed-album' AND xmin::text=?",
+                (job_id, revision),
+            ).fetchone()
+        if current is None or self.services.runtime.cfg is not settings:
+            return None
+        return result
 
     def control_state(self):
         with self.control_lock:
@@ -755,6 +793,36 @@ class JobQueue:
                 (block_albums,),
             ).fetchone()
 
+    def _finish_job(self, job_id, state, *, result=None, error=None):
+        completed = state == "done"
+        with closing(self.db.connect()) as db, db:
+            # A pause followed by Retry leaves the row queued for a new claim.
+            # Only the current running or waiting attempt can finish it.
+            row = db.raw.execute(
+                "WITH active AS (SELECT id,state FROM web_jobs WHERE id=%s "
+                "AND state IN ('running','waiting') FOR UPDATE) "
+                "UPDATE web_jobs AS job SET state=%s, "
+                "result=CASE WHEN %s THEN %s ELSE job.result END, "
+                "progress=CASE WHEN %s THEN job.progress-'prompt' ELSE job.progress END, "
+                "error=COALESCE(%s,job.error),updated_at=now() "
+                "FROM active WHERE job.id=active.id "
+                "RETURNING active.state AS previous_state,job.kind,job.payload",
+                (job_id, state, completed, Jsonb(result), completed, "" if completed else error),
+            ).fetchone()
+            if row is None:
+                return False
+            fallback = self.audit_job(
+                job_id, "job-transition", stage="worker",
+                state_from=row["previous_state"], state_to=state,
+                request_status="completed" if completed else state,
+                details={"result": result} if completed else None,
+                severity="error" if state == "failed" else "info", error=error or "",
+                raw=db.raw, job=row, defer_fallback=True,
+            )
+        if callable(fallback):
+            fallback()
+        return True
+
     def run(self):
         try:
             while not self.stopped.is_set():
@@ -808,61 +876,25 @@ class JobQueue:
                             result = self.services.run_comp(payload, adapter)
                         elif kind == "scan":
                             result = self.services.run_scan(payload, adapter)
-                    with closing(self.db.connect()) as db, db:
-                        db.raw.execute(
-                            "UPDATE web_jobs SET state='done',result=%s,"
-                            "progress=progress-'prompt',error='',updated_at=now() "
-                            "WHERE id=%s AND state NOT IN ('cancelled','paused')",
-                            (Jsonb(result), job["id"]),
-                        )
-                    self.audit_job(
-                        job["id"],
-                        "job-transition",
-                        stage="worker",
-                        state_from="running",
-                        state_to="done",
-                        request_status="completed",
-                        details={"result": result},
-                    )
+                    self._finish_job(job["id"], "done", result=result)
                 except indexer.GenerationInterrupted:
                     # Preserve the running job and building generation. The
                     # next worker expires the old lease and requeues this exact
                     # job before resuming its durable Album checkpoints.
                     pass
                 except (core.InteractionCancelled, core.InteractionReturn):
-                    with closing(self.db.connect()) as db, db:
-                        db.execute(
-                            "UPDATE web_jobs SET state='paused',updated_at=now() WHERE id=? AND state NOT IN ('cancelled','paused')",
-                            (job["id"],),
-                        )
-                    self.audit_job(
-                        job["id"],
-                        "job-transition",
-                        stage="worker",
-                        state_from="running",
-                        state_to="paused",
-                        request_status="paused",
-                    )
+                    self._finish_job(job["id"], "paused")
                 except Exception as error:
                     message = core._redact_log_message(str(error))[:2000]
                     core.runtime_log(
                         "error",
                         f"webgui.job failed id={job['id']} kind={job['kind']} error={message}",
                     )
-                    with closing(self.db.connect()) as db, db:
-                        db.execute(
-                            "UPDATE web_jobs SET state='failed',error=?,updated_at=now() WHERE id=? AND state NOT IN ('cancelled','paused')",
-                            (message, job["id"]),
+                    if not self._finish_job(job["id"], "failed", error=message):
+                        self.audit_job(
+                            job["id"], "job-error", stage="worker",
+                            request_status="superseded", severity="error", error=message,
+                            job=job,
                         )
-                    self.audit_job(
-                        job["id"],
-                        "job-transition",
-                        stage="worker",
-                        state_from="running",
-                        state_to="failed",
-                        request_status="failed",
-                        severity="error",
-                        error=message,
-                    )
         finally:
             self.lease.close()

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -1127,7 +1127,9 @@ class Catalog:
                 raise
         return db
 
-    def image(self, source: Path | bytes | None) -> str | None:
+    def image(
+        self, source: Path | bytes | None, *, snapshot_temporary: bool = True
+    ) -> str | None:
         if source is None:
             return None
         if isinstance(source, Path):
@@ -1139,7 +1141,8 @@ class Catalog:
             # Publish immutable bytes into the session preview cache before
             # returning a browser handle so active previews do not pin workdirs.
             if (
-                self.temporary_cache is not None
+                snapshot_temporary
+                and self.temporary_cache is not None
                 and inside(source, self.temporary_cache)
                 and not inside(source, self.temporary_cache / "web-images")
             ):
@@ -4093,10 +4096,14 @@ class Catalog:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def _save_artist_profile(self, artist_id: str, profile: dict[str, str]) -> None:
+    def _save_artist_profile(self, artist_id: str, profile: dict[str, str], *, connection=None) -> None:
         if not isinstance(self.database, Database):
             return
-        with closing(self.database.connect()) as db, db:
+        if connection is None:
+            with closing(self.database.connect()) as db, db:
+                self._save_artist_profile(artist_id, profile, connection=db)
+            return
+        with nullcontext(connection) as db:
             if db.execute(
                 "SELECT 1 FROM artists WHERE artist_key=?", (artist_id,)
             ).fetchone() is None:
@@ -4119,24 +4126,45 @@ class Catalog:
                 ),
             )
 
-    def _unknown_artist_biography(self, artist_id: str, artist_name: str = ""):
+    def _unknown_artist_biography(self, artist_id: str, artist_name: str = "", *, connection=None):
         if not isinstance(getattr(self, "database", None), Database):
             return None
         shared_key = "biography:" + normalized_artist_identity(artist_name) if artist_name else artist_id
-        with closing(self.database.connect()) as db:
+        with (nullcontext(connection) if connection is not None else closing(self.database.connect())) as db:
             return db.execute(
-                "SELECT * FROM unknown_artist_biographies WHERE selection_id IN (?,?) "
-                "ORDER BY CASE WHEN selection_id=? THEN 0 ELSE 1 END LIMIT 1",
+                "SELECT *,xmin::text AS revision FROM unknown_artist_biographies WHERE selection_id IN (?,?) "
+                "ORDER BY CASE WHEN selection_id=? THEN 0 ELSE 1 END LIMIT 1"
+                + (" FOR UPDATE" if connection is not None else ""),
                 (shared_key, artist_id, shared_key),
             ).fetchone()
+
+    @staticmethod
+    def _lock_unknown_biography(db, artist_name):
+        # Windows uses the same transaction-scoped lock. No provider work
+        # runs under it, including for Artists whose biography row is absent.
+        key = "biography:" + normalized_artist_identity(artist_name)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", (key,))
+        return key
+
+    @staticmethod
+    def _biography_revision(profile):
+        return (profile["selection_id"], profile["revision"]) if profile else None
+
+    @contextmanager
+    def _artist_metadata_commit(self, artist_name):
+        if not isinstance(getattr(self, "database", None), Database):
+            yield None
+            return
+        with closing(self.database.connect()) as db, db:
+            self._lock_unknown_biography(db, artist_name)
+            yield db
 
     @staticmethod
     def _with_unknown_biography(metadata, profile):
         if not profile:
             return metadata
         if not profile["active"]:
-            current = (metadata or {}).get("biography") if not (metadata or {}).get("pending") else ""
-            return {**(metadata or {}), "biography": current or profile["original"]}
+            return {**(metadata or {}), "biography": profile["original"] or (metadata or {}).get("biography", "")}
         return {
             **(metadata or {}),
             "biography": profile["generated"],
@@ -4201,29 +4229,37 @@ class Catalog:
         artist = self.artist(artist_id, require_eligible=True)
         artist_id = str(artist["id"])
         artist_name = str(artist["name"])
-        with self._artist_metadata_lock(artist_id):
-            seed = self.artist_metadata_seed(artist_id, artist_name)
-            if seed is None:
-                seed = self._load_artist_metadata(artist_id)
-            existing = str(seed.get("biography") or "")
-            if existing.strip() and not replace:
+        before = self._unknown_artist_biography(artist_id, artist_name)
+        seed = self.artist_metadata_seed(artist_id, artist_name)
+        if seed is None:
+            seed = self.artist_metadata(artist_id)
+        existing = str(seed.get("biography") or "")
+        if existing.strip() and not replace:
+            return {"review_required": True}
+        name, owned, appearances, related = self._unknown_biography_evidence(artist_id)
+        original = before["original"] if before and before["active"] else existing
+        generated = self._compose_unknown_biography(name, owned, appearances, related)
+        with closing(self.database.connect()) as db, db:
+            key = self._lock_unknown_biography(db, artist_name)
+            current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+            if self._biography_revision(current) == self._biography_revision(before):
+                if before:
+                    db.execute(
+                        "UPDATE unknown_artist_biographies SET generated=?,original=?,related_artist_id=?,"
+                        "related_artist_name=?,active=TRUE WHERE selection_id=? AND xmin::text=?",
+                        (generated, original, related.get("id", ""), related.get("name", ""),
+                         before["selection_id"], before["revision"]),
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO unknown_artist_biographies "
+                        "(selection_id,generated,original,related_artist_id,related_artist_name) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(selection_id) DO NOTHING",
+                        (key, generated, original, related.get("id", ""), related.get("name", "")),
+                    )
+            elif not replace and current:
                 return {"review_required": True}
-            previous = self._unknown_artist_biography(artist_id, artist_name)
-            name, owned, appearances, related = self._unknown_biography_evidence(artist_id)
-            original = previous["original"] if previous and previous["active"] else existing
-            generated = self._compose_unknown_biography(name, owned, appearances, related)
-            key = previous["selection_id"] if previous else "biography:" + normalized_artist_identity(name)
-            with closing(self.database.connect()) as db, db:
-                db.execute(
-                    "INSERT INTO unknown_artist_biographies "
-                    "(selection_id,generated,original,related_artist_id,related_artist_name) VALUES(?,?,?,?,?) "
-                    "ON CONFLICT(selection_id) DO UPDATE SET generated=excluded.generated, "
-                    "original=CASE WHEN unknown_artist_biographies.active THEN unknown_artist_biographies.original "
-                    "ELSE excluded.original END, related_artist_id=excluded.related_artist_id, "
-                    "related_artist_name=excluded.related_artist_name, active=TRUE",
-                    (key, generated, original, related.get("id", ""), related.get("name", "")),
-                )
-            return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id, artist_name)}
+        return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id, artist_name)}
 
     def artist_metadata_seed(self, artist_id: str, artist_name: str = "") -> dict[str, object] | None:
         """Return immediately displayable cached biography data for Artist Overview."""
@@ -4263,44 +4299,57 @@ class Catalog:
         # Recheck the cache after acquiring the per-Artist lock. A concurrent
         # request may have completed the same expensive provider refresh while
         # this caller was waiting.
+        artist = self.artist(artist_id, require_eligible=True)
+        artist_name = str(artist["name"])
+        before = self._unknown_artist_biography(artist_id, artist_name)
         with self._artist_metadata_lock(artist_id):
             with self.lock:
                 if refresh:
-                    self.metadata_cache.pop(artist_id, None)
                     self.appearance_cache.pop(artist_id, None)
                 cached = self.metadata_cache.get(artist_id)
-            if cached is not None:
-                result = {
-                    **cached,
-                    "artist": self.artist(artist_id, require_eligible=True),
-                }
+            if not refresh and cached is not None:
+                current = self._unknown_artist_biography(artist_id, artist_name)
+                return self._with_unknown_biography({**cached, "artist": artist}, current)
+
+            needs_provider_biography = refresh and before and (
+                not before["active"] or not before["original"].strip()
+            )
+            if needs_provider_biography:
+                result = self._load_artist_metadata(artist_id, prefer_provider=True)
             else:
                 result = self._load_artist_metadata(artist_id)
-            artist_name = str((result.get("artist") or {}).get("name") or "")
-            profile = self._unknown_artist_biography(artist_id, artist_name)
-            if refresh and profile and profile["active"]:
-                restored = profile["original"] or str(result.get("biography") or "").strip()
-                if restored:
-                    with closing(self.database.connect()) as db, db:
+            provider_biography = result.pop("_provider_biography", "")
+            with self._artist_metadata_commit(artist_name) as db:
+                current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+                if self._biography_revision(current) != self._biography_revision(before):
+                    # Keep non-biography metadata in the response while using
+                    # the newer decision for biography and leaving caches alone.
+                    return self._with_unknown_biography({**result, "biography": ""}, current)
+                if refresh and current:
+                    original = current["original"] if current["active"] else ""
+                    restored = original if original.strip() else provider_biography
+                    if restored:
                         updated = db.execute(
                             "UPDATE unknown_artist_biographies SET active=FALSE,original=? "
-                            "WHERE selection_id=? AND active AND generated=? AND original=?",
-                            (restored, profile["selection_id"], profile["generated"], profile["original"]),
+                            "WHERE selection_id=? AND xmin::text=?",
+                            (restored, current["selection_id"], current["revision"]),
                         ).rowcount
-                    if not updated:
-                        return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
-                    with self.lock:
-                        if artist_id in self.metadata_cache:
-                            self.metadata_cache[artist_id]["biography"] = restored
+                        current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+                        if not updated:
+                            return self._with_unknown_biography({**result, "biography": ""}, current)
+                        provider_biography = restored
+                        result["biography"] = restored
+                if db is not None and provider_biography and not (current and current["active"]):
                     self._save_artist_profile(artist_id, {
-                        **result, "biography": restored,
-                        "musicbrainz_id": str(result.get("artist", {}).get("mbid") or ""),
-                        "lookup_name": str(result.get("artist", {}).get("name") or ""),
-                    })
-                    return {**result, "biography": restored}
-            return self._with_unknown_biography(result, profile)
+                        **result, "biography": provider_biography,
+                        "musicbrainz_id": str(result.get("musicbrainz_id") or artist.get("mbid") or ""),
+                        "lookup_name": str(result.get("lookup_name") or artist_name),
+                    }, connection=db)
+            with self.lock:
+                self.metadata_cache[artist_id] = result
+            return self._with_unknown_biography(result, current)
 
-    def _load_artist_metadata(self, artist_id: str) -> dict[str, object]:
+    def _load_artist_metadata(self, artist_id: str, *, prefer_provider: bool = False) -> dict[str, object]:
         artist = self.artist(artist_id, require_eligible=True)
         stored_profile = self._stored_artist_profile(artist_id)
         result: dict[str, object] = {"source": "unavailable", "biography": "", "similar": [], "top_songs": []}
@@ -4397,24 +4446,15 @@ class Catalog:
                     if not projected:
                         result["similar_reason"] = "Navidrome returned no Similar Artists for this Artist"
                     result["source"] = "Navidrome"
-                    if str(result.get("biography") or "").strip():
-                        self._save_artist_profile(
-                            artist_id,
-                            {
-                                "lookup_name": str(artist["name"]),
-                                "musicbrainz_id": str(artist.get("mbid") or ""),
-                                "biography": str(result["biography"]),
-                                "external_url": str(info.get("lastFmUrl") or ""),
-                                "source": "Navidrome",
-                            },
-                        )
+                    result["_provider_biography"] = result["biography"]
+                    result["external_url"] = str(info.get("lastFmUrl") or "")
                 else:
                     result["reason"] = "Artist was not found in Navidrome"
             except (OSError, ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
                 result["reason"] = "Navidrome metadata is unavailable for this artist"
         if not result["similar"] and not result.get("similar_reason"):
             result["similar_reason"] = result.get("reason") or "Similar Artists are unavailable"
-        if not str(result.get("biography") or "").strip() and stored_profile:
+        if not prefer_provider and not str(result.get("biography") or "").strip() and stored_profile:
             result.update(stored_profile)
             result.pop("reason", None)
         if not str(result.get("biography") or "").strip():
@@ -4429,13 +4469,14 @@ class Catalog:
             if profile:
                 result.update(profile)
                 result.pop("reason", None)
-                self._save_artist_profile(artist_id, profile)
+                result["_provider_biography"] = str(profile.get("biography") or "").strip()
+        if prefer_provider and not str(result.get("biography") or "").strip() and stored_profile:
+            result.update(stored_profile)
+            result.pop("reason", None)
         # Biography presentation must not wait behind the optional provider
         # song/appearance traversal. Indexed/stored appearances already feed
         # the Overview; a deliberate appearance refresh remains independent
         # instead of holding this response for as many as twenty song pages.
-        with self.lock:
-            self.metadata_cache[artist_id] = result
         projected_artist = artist
         if result.get("genres"):
             projected_artist["genres"] = sorted(set(projected_artist.get("genres", [])) | set(result["genres"]))
