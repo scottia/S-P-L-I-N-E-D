@@ -1,0 +1,1 @@
+Align descriptive metadata in the protected Lifecycle JSON with current functional-evidence and presentation precedence, automated protection, and verified activation history. Preserve every behavioral requirement and the existing validation boundary.
