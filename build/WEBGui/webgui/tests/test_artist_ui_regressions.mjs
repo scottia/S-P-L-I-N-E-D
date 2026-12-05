@@ -2242,7 +2242,7 @@ test("Artist COMP renders all album groups and previews only the selected curren
   assert.ok(!displayed().classList.values.includes("opposing-track-override"));
   assert.equal(report.children[0].children[2].text, "SAVE COMP");
   assert.equal(report.children.find(item => item.className.includes("comp-report-counts"))
-    .children.find(item => item.className === "comp-count-green").text, "3 green");
+    .children.find(item => item.className === "comp-count-green").text, "Completed: 3");
   swap().listeners.click();
   assert.ok(displayed().classList.values.includes("opposing-track-override"));
   assert.equal(report.children[0].children[2].text, "REPAIR COMP");
@@ -5075,9 +5075,11 @@ test("the COMP pending filter displays the counted pending track and restores al
     assert.match(row.children[2].text, /pending artwork/i);
     const complete = report.children.find(item => item.classes.has("complete"));
     assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
+    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1");
     report.querySelector(".comp-pending-count").click();
     assert.equal(focused, true);
     assert.equal(report.querySelector(".comp-pending-count").getAttribute("aria-pressed"), "true");
+    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1 · Show all tracks");
     assert.deepEqual(report.children.filter(item => item.className === "fallback-track")
       .map(item => item.children[1].text), [pendingFile]);
     report.querySelector(".comp-pending-count").click();

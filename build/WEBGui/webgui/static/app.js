@@ -2098,10 +2098,10 @@ function compTrackStatusCounts(tracks) {
 }
 
 function compPendingCount(report, pending, render) {
-  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "0 blue");
+  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "Needs artwork: 0");
   const filtered = state.compPendingOnly;
   const count = node("button", "comp-count-blue comp-pending-count",
-    pending + " blue" + (filtered ? " · Show all tracks" : ""));
+    "Needs artwork: " + pending + (filtered ? " · Show all tracks" : ""));
   count.type = "button";
   count.title = filtered ? "Show all COMP tracks" : "Show only tracks that need artwork";
   count.setAttribute("aria-pressed", String(filtered));
@@ -2190,20 +2190,20 @@ function renderFallbackOverview() {
   const heading = node("strong", "", "COMP Report · " + (album?.name || ""));
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = !state.compRepairEnabled || !state.fallbackTracks.some(item => normalizedCompTrackStatus(item) === "purple" && item.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable purple thumbnails in this full Fallback album" : "No purple thumbnails identified";
+  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing in this full Fallback album" : "No tracks need thumbnail repair";
   repair.addEventListener("click", () => runAction(repairFallback));
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review every blue or Windows-overridden track in this fallback album";
+  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review tracks that need artwork or are overridden by Windows in this Fallback album";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   toolbar.append(preview, heading, compReportSaveControl(repair, processing),
     compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
-    node("span", "comp-count-green", `${green} green`),
-    node("span", "comp-count-purple", `${purple} purple`),
+    node("span", "comp-count-green", `Completed: ${green}`),
+    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
     compPendingCount(report, blue, renderHero),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
@@ -2302,16 +2302,16 @@ function renderArtistCompReport() {
   preview.type = "button"; preview.title = "Preview existing embedded track art";
   preview.setAttribute("aria-label", "Preview existing embedded track art");
   preview.setAttribute("aria-pressed", String(state.compPreviewMode));
-  preview.addEventListener("click", () => { state.compPreviewMode = !state.compPreviewMode; renderArtistCompReport(); setStatus(state.compPreviewMode ? "COMP preview on · choose any green track" : "COMP preview off"); });
+  preview.addEventListener("click", () => { state.compPreviewMode = !state.compPreviewMode; renderArtistCompReport(); setStatus(state.compPreviewMode ? "COMP preview on · choose a completed track" : "COMP preview off"); });
   const heading = node("strong", "", "COMP Report · " + (state.artist?.name || "Artist"));
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = state.compBusy || !state.compRepairEnabled || !tracks.some(track => normalizedCompTrackStatus(track) === "purple" && track.repairable);
-  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable purple thumbnails across this Artist's COMP albums" : "No purple thumbnails identified";
+  repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing across this Artist's COMP albums" : "No tracks need thumbnail repair";
   repair.addEventListener("click", repairArtistComp);
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.compPreviewMode || !reprocessable || state.compBusy;
-  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.compPreviewMode ? "Turn off saved-art preview mode before launching" : "Review this Artist's blue and Windows-overridden COMP tracks";
+  launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.compPreviewMode ? "Turn off saved-art preview mode before launching" : "Review this Artist's COMP tracks that need artwork or are overridden by Windows";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
   close.addEventListener("click", closeArtistCompReport);
@@ -2320,8 +2320,8 @@ function renderArtistCompReport() {
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
-    node("span", "comp-count-green", `${green} green`),
-    node("span", "comp-count-purple", `${purple} purple`),
+    node("span", "comp-count-green", `Completed: ${green}`),
+    node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
     compPendingCount(report, blue, renderArtistCompReport),
     node("span", "comp-count-override", `${overridden} overridden`),
   );

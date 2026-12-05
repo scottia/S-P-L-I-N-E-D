@@ -161,6 +161,26 @@ Published release material records its own asset and source revision. For a
 specific installed version use About and confirm the actual distribution
 channel.
 
+## COMP report terminology follow-up
+
+Draft [PR #444](https://github.com/scottia/S-P-L-I-N-E-D/pull/444) takes the
+merged PR #442 baseline (`6848c6d`) and uses **Needs artwork**,
+**Needs thumbnail repair**, and **Completed** in both clients' Artist and
+Fallback COMP reports. The [Windows view](../build/Windows/ui/app.slint),
+[WebGUI renderer](../build/WEBGui/webgui/static/app.js), and
+[WebGUI Fallback explanation](../build/WEBGui/webgui/static/index.html) show
+the functional conditions while retaining the existing status tokens,
+counts, accessible controls, filter scope and configured presentation
+(`VISUAL-003`, `STATE-POLICY-002/004`, `LIFE-005/006`).
+
+The canonical validators, 111 repository tests and 169 WebGUI JavaScript
+regressions passed locally. Edge used the actual WebGUI renderer and disposable
+in-memory report data to exercise both reports. It verified all three counts,
+the zero-pending indicator, keyboard activation, show-all restoration, focus
+and selection retention, and a customized pending track color. The draft PR
+records exact-head CI and native Windows evidence. Fixture checks are separate
+from installed-client acceptance.
+
 ## Current review gate and historical evidence
 
 The [ordinary PR workflow](../.github/workflows/validate.yml) runs the
