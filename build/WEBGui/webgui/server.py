@@ -930,7 +930,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return Response(
             content=body,
             media_type="text/plain; charset=utf-8",
-            headers={"Content-Disposition": 'attachment; filename="SPLINED-Settings-v3.0.39.SPL"'},
+            headers={"Content-Disposition": f'attachment; filename="SPLINED-Settings-v{core.VERSION}.SPL"'},
         )
 
     @app.post("/api/settings/import")
