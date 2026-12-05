@@ -4820,6 +4820,9 @@ fn apply_album_coordination_states(
     }
     app.album_override_writers = writers;
     let invalidated = refresh_coordinated_album_artwork(app, &changed_albums);
+    if changed {
+        app.library.note_catalog_evidence_changed();
+    }
     *previous = states.clone();
     (changed, invalidated)
 }
@@ -5196,6 +5199,9 @@ async fn refresh_comp_report_authority_with_pool(
             if !was_recorded {
                 mark_artist_album_evidence(&track.album_path);
             }
+            if !was_recorded || opposing.is_some() {
+                app.library.note_catalog_evidence_changed();
+            }
         }
     }
     if let Some(log) = UI_DEBUG_LOG_HANDLE.get() {
@@ -5216,8 +5222,14 @@ fn apply_unresolved_shared_comp_write(
     let previous = app
         .comp_track_postgres_completion
         .insert(path.into(), PostgresCompCompletion::UnresolvedWrite);
-    app.comp_track_report_events
+    let previous_event = app
+        .comp_track_report_events
         .insert(path.into(), event.clone());
+    if previous != Some(PostgresCompCompletion::UnresolvedWrite)
+        || previous_event.as_ref() != Some(event)
+    {
+        app.library.note_catalog_evidence_changed();
+    }
     app.comp_track_override_events.remove(path);
     app.comp_track_override_writers.remove(path);
     if let Some(album) = app
@@ -5415,6 +5427,9 @@ fn apply_track_coordination_states(
     if app.comp_track_override_events != events {
         changed = true;
         app.comp_track_override_events = events;
+    }
+    if app.comp_track_report_events != report_events {
+        app.library.note_catalog_evidence_changed();
     }
     app.comp_track_report_events = report_events;
     *previous = accepted;
@@ -29539,11 +29554,17 @@ fn schedule_artist_album_embedded_checks(
                     album.snapshot.album_key == album_key && album.snapshot.path == path
                 })
             {
+                let mut evidence_changed = false;
                 if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
+                    evidence_changed = album.opposing_override != (writer == "webgui");
                     album.opposing_override = writer == "webgui";
                 }
                 if let Some((cover, info)) = cover {
                     let snapshot = &mut album.snapshot;
+                    evidence_changed |= !snapshot.has_local_artwork
+                        || Path::new(&snapshot.cover_path) != cover
+                        || snapshot.cover_width != i64::from(info.width)
+                        || snapshot.cover_height != i64::from(info.height);
                     snapshot.cover_path = cover.to_string_lossy().into_owned();
                     snapshot.cover_name = cover
                         .file_name()
@@ -29556,8 +29577,14 @@ fn schedule_artist_album_embedded_checks(
                     snapshot.has_local_artwork = true;
                 }
                 if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    app.album_override_writers
-                        .insert(album_key.to_ascii_lowercase(), writer.into());
+                    evidence_changed |= app
+                        .album_override_writers
+                        .insert(album_key.to_ascii_lowercase(), writer.into())
+                        .as_deref()
+                        != Some(writer);
+                }
+                if evidence_changed {
+                    app.library.note_catalog_evidence_changed();
                 }
             }
             // PostgreSQL's count was verified at WebGUI's preferred size.

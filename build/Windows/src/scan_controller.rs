@@ -1,17 +1,18 @@
 //! In-process Rust scan orchestration for the Windows application.
 
 use crate::application::{ApplicationState, RunPhase, ScanTarget};
-use crate::config::resolve_sources;
+use crate::config::{Config, resolve_sources};
 use crate::gui_events::{self, ScanContext};
 use crate::media_database::{
-    DatabaseResetResult, MediaSnapshot, SCHEMA_VERSION, media_snapshot,
-    media_snapshot_with_progress, reset_media_database,
+    CatalogPublicationError, CatalogSnapshotSource, DatabaseResetResult, MediaSnapshot,
+    SCHEMA_VERSION, media_snapshot_with_progress, reset_media_database,
 };
 use crate::scan_runtime::run_scan_library_read_report;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, TryLockError, mpsc};
+use std::time::{Duration, Instant};
 
 pub type ProcessingDebugSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
@@ -103,6 +104,194 @@ struct TargetRunRequest<'a> {
     sources: &'a [String],
     target: &'a ScanTarget,
     auto_ideal: bool,
+}
+
+fn same_catalog_config(left: &Config, right: &Config) -> bool {
+    left.library == right.library
+        && left.scan.cache_dir == right.scan.cache_dir
+        && left.scan.sqlite_shared == right.scan.sqlite_shared
+        && left.scan.windows_client_lock == right.scan.windows_client_lock
+        && left.scan.artist_separator_regex == right.scan.artist_separator_regex
+        && left.scan.postgres_coordination == right.scan.postgres_coordination
+        && left.output.file_name == right.output.file_name
+}
+
+#[derive(PartialEq, Eq)]
+struct ResidentCatalog {
+    database: String,
+    canonical_root: String,
+    local_root: String,
+}
+
+impl ResidentCatalog {
+    fn capture(app: &ApplicationState) -> Self {
+        Self {
+            database: app.library.database_path.clone(),
+            canonical_root: app.library.canonical_root.clone(),
+            local_root: app.library.local_root.clone(),
+        }
+    }
+
+    fn accepts(&self, snapshot: &MediaSnapshot) -> bool {
+        self.database == snapshot.database_path
+            && self.canonical_root == snapshot.canonical_root
+            && self.local_root == snapshot.local_root
+    }
+
+    fn is_current(&self, app: &ApplicationState) -> bool {
+        self.database == app.library.database_path
+            && self.canonical_root == app.library.canonical_root
+            && self.local_root == app.library.local_root
+    }
+}
+
+const CATALOG_PUBLICATION_WINDOW: Duration = Duration::from_secs(4);
+const CATALOG_PUBLICATION_RETRY: Duration = Duration::from_millis(15);
+const CATALOG_PUBLICATION_MAX_READS: usize = 3;
+
+#[cfg(test)]
+#[path = "catalog_publication_tests.rs"]
+mod catalog_publication_tests;
+
+/// A successful target has already committed and emitted its runtime evidence.
+/// Reconcile its indexed view without transferring that evidence to a newer
+/// catalog or confusing the current UI selection with the processing target.
+fn publish_completed_target(
+    state: &Mutex<ApplicationState>,
+    refreshing: &AtomicBool,
+    config: &Config,
+    target: &ScanTarget,
+) -> Result<(), String> {
+    let (resident, mut revision) = {
+        let mut app = state
+            .lock()
+            .map_err(|_| "Application state is unavailable.")?;
+        if !same_catalog_config(config, &app.config) {
+            return Ok(());
+        }
+        app.library.mark_target_completed(target);
+        (
+            ResidentCatalog::capture(&app),
+            app.library.catalog_publication_revision(),
+        )
+    };
+    let started = Instant::now();
+    let mut reads = 0;
+    let mut pending = None;
+    let mut retried_read_error = false;
+    let mut retried = false;
+    let mut waiting_for_app = false;
+    loop {
+        if retried && (gui_events::cancelled() || started.elapsed() >= CATALOG_PUBLICATION_WINDOW) {
+            break;
+        }
+        if waiting_for_app {
+            // UI synchronization can hold state for much longer than a
+            // retry interval. Poll state alone after a miss to give other
+            // SQLite clients access while the UI finishes.
+            match state.try_lock() {
+                Ok(_) => waiting_for_app = false,
+                Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::WaitingForApp,
+                    );
+                    std::thread::sleep(CATALOG_PUBLICATION_RETRY);
+                    continue;
+                }
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err("Application state is unavailable.".into());
+                }
+            }
+        }
+        if pending.is_none() {
+            #[cfg(test)]
+            catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Reading);
+            match CatalogSnapshotSource::read(config) {
+                Ok((source, snapshot)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Read);
+                    if !resident.accepts(&snapshot) {
+                        return Err("The SQLite catalog or its path mapping changed.".into());
+                    }
+                    pending = Some((source, Some(snapshot)));
+                    reads += 1;
+                }
+                Err(CatalogPublicationError::Busy) => {}
+                // A failure during the pinned bulk read can surface through
+                // the existing loader's diagnostic string. Allow one fresh
+                // connection for recovery, without rebuilding the index.
+                Err(CatalogPublicationError::Unavailable(reason)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::ReadFailed,
+                    );
+                    if retried_read_error || gui_events::cancelled() {
+                        return Err(reason);
+                    }
+                    retried_read_error = true;
+                }
+            }
+        }
+        let mut superseded = false;
+        if let Some((source, snapshot)) = &mut pending {
+            match source.guard() {
+                Ok(Some(guard)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Guarded,
+                    );
+                    // Several UI/catalog paths take application state before
+                    // SQLite. Never wait in the opposite order. Move only
+                    // the guarded installation under both locks.
+                    match state.try_lock() {
+                        Err(TryLockError::WouldBlock) => waiting_for_app = true,
+                        Err(TryLockError::Poisoned(_)) => {
+                            return Err("Application state is unavailable.".into());
+                        }
+                        Ok(mut app) => {
+                            if !same_catalog_config(config, &app.config)
+                                || !resident.is_current(&app)
+                            {
+                                return Ok(());
+                            }
+                            let current = app.library.catalog_publication_revision();
+                            if current != revision {
+                                superseded = true;
+                                revision = current;
+                            } else if !refreshing.load(Ordering::SeqCst) {
+                                let snapshot =
+                                    snapshot.take().expect("guarded publication has a snapshot");
+                                let result = app.library.replace_snapshot(snapshot);
+                                drop(app);
+                                drop(guard);
+                                return result;
+                            }
+                        }
+                    }
+                    drop(guard);
+                }
+                Ok(None) => superseded = true,
+                Err(CatalogPublicationError::Busy) => {}
+                Err(CatalogPublicationError::Unavailable(reason)) => return Err(reason),
+            }
+        }
+        if superseded {
+            pending = None;
+            #[cfg(test)]
+            catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Rejected);
+        }
+        // STOP can arrive after a verified commit. Allow the current
+        // nonblocking publication attempt, then yield without further work.
+        if gui_events::cancelled() || (superseded && reads >= CATALOG_PUBLICATION_MAX_READS) {
+            break;
+        }
+        retried = true;
+        #[cfg(test)]
+        catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Retry);
+        std::thread::sleep(CATALOG_PUBLICATION_RETRY);
+    }
+    Err("A current SQLite snapshot could not be published after the target committed.".into())
 }
 
 struct CompilationQueueGuard {
@@ -394,6 +583,7 @@ impl ScanController {
 
         let state = Arc::clone(&self.state);
         let running = Arc::clone(&self.running);
+        let refreshing = Arc::clone(&self.refreshing);
         let musicbrainz_requested = Arc::clone(&self.musicbrainz_requested);
         let notices = self.notices.clone();
         let debug = self.debug.clone();
@@ -416,6 +606,7 @@ impl ScanController {
             };
 
             let mut selection_changed = false;
+            let mut catalog_publication_error = None;
             for target in queue {
                 if gui_events::cancelled() {
                     break;
@@ -505,12 +696,8 @@ impl ScanController {
                     ),
                 );
 
-                if let Ok(mut app) = state.lock() {
-                    app.library.mark_target_completed(&target);
-                    if let Ok(snapshot) = media_snapshot(&base_config, false) {
-                        let _ = app.library.replace_snapshot(snapshot);
-                    }
-                }
+                catalog_publication_error =
+                    publish_completed_target(&state, &refreshing, &base_config, &target).err();
                 let _ = notices.send(ControllerNotice::StateChanged);
             }
 
@@ -546,10 +733,17 @@ impl ScanController {
                     format!("Run complete · {} completed", app.run_completed)
                 };
                 app.operation_busy = false;
-                app.operation_status = app.service_status.clone();
+                app.operation_status = if let Some(error) = catalog_publication_error {
+                    app.push_log(format!(
+                        "Catalog view retained: {error} Reopen SPLINED or use Refresh DB when the catalog is available."
+                    ));
+                    format!("{} · Catalog view needs reload", app.service_status)
+                } else {
+                    app.service_status.clone()
+                };
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
-                } else if selection_changed {
+                } else if selection_changed || app.operation_status != app.service_status {
                     "orange".to_string()
                 } else {
                     "green".to_string()
