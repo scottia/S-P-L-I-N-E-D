@@ -37,7 +37,7 @@ use regex::Regex;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{
     Connection, ErrorCode, MAIN_DB, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
-    named_params, params,
+    TransactionState, named_params, params,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -2287,6 +2287,190 @@ fn normalized_network_unc(path: &Path) -> Option<String> {
 
 pub fn media_snapshot(config: &Config, refresh: bool) -> Result<MediaSnapshot, String> {
     media_snapshot_inner(config, refresh, false, false, None)
+}
+
+#[derive(Debug)]
+pub(crate) enum CatalogPublicationError {
+    Busy,
+    Unavailable(String),
+}
+
+impl From<rusqlite::Error> for CatalogPublicationError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => Self::Busy,
+            _ => Self::Unavailable(error.to_string()),
+        }
+    }
+}
+
+type CatalogGeneration = (String, String);
+
+fn publication_generation(connection: &Connection) -> rusqlite::Result<Option<CatalogGeneration>> {
+    connection
+        .query_row(
+            "SELECT active_generation_id, maintenance_generation_id
+             FROM catalog_index_state WHERE singleton=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+}
+
+fn publication_data_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "data_version", |row| row.get(0))
+}
+
+pub(crate) struct CatalogSnapshotSource {
+    connection: Connection,
+    // Keep the UNC adapter and SQLite's open database handle on the same
+    // file for both comparisons. The Windows VFS denies delete-sharing on
+    // that handle, so replacement cannot redirect this connection.
+    _access: DatabasePathAccess,
+    client_lock_path: Option<PathBuf>,
+    behavior: TransactionBehavior,
+    version: i64,
+    generation: Option<CatalogGeneration>,
+}
+
+pub(crate) struct CatalogPublicationGuard<'a> {
+    _transaction: Transaction<'a>,
+    _client_lock: Option<fs::File>,
+}
+
+impl CatalogSnapshotSource {
+    pub(crate) fn read(config: &Config) -> Result<(Self, MediaSnapshot), CatalogPublicationError> {
+        use CatalogPublicationError::Unavailable;
+
+        let db_path = database_path(&config.scan.cache_dir);
+        let shared = config.scan.sqlite_shared;
+        let mut access = DatabasePathAccess::new(&db_path, shared, config.scan.windows_client_lock)
+            .map_err(Unavailable)?;
+        let flags = if shared {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        };
+        let mut connection =
+            Connection::open_with_flags(access.path(), flags).map_err(|error| {
+                if !shared
+                    && matches!(
+                        error.sqlite_error_code(),
+                        Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly)
+                    )
+                {
+                    Unavailable(
+                        "A writable SQLite connection is required to guard WAL publication.".into(),
+                    )
+                } else {
+                    error.into()
+                }
+            })?;
+        connection.busy_timeout(Duration::ZERO)?;
+        if !shared {
+            if connection.is_readonly(MAIN_DB)? {
+                return Err(Unavailable(
+                    "A read-only WAL connection cannot guard catalog publication.".into(),
+                ));
+            }
+            // This connection reserves a transaction but never writes. Leave
+            // WAL checkpointing to connections that already own that work.
+            connection.set_db_config(
+                rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+                true,
+            )?;
+        }
+        attach_sql_trace(&mut connection, access.path()).map_err(Unavailable)?;
+        database_audit::attach(&mut connection);
+        let version = publication_data_version(&connection)?;
+        let transaction = connection.unchecked_transaction()?;
+        let schema: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if schema != SCHEMA_VERSION {
+            return Err(Unavailable(incompatible_schema(schema)));
+        }
+        let journal: String =
+            transaction.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if journal != if shared { "delete" } else { "wal" } {
+            return Err(Unavailable(format!(
+                "Unexpected SQLite journal mode for publication: {journal}."
+            )));
+        }
+        let signature = read_signature(&transaction).map_err(Unavailable)?;
+        let check_separator =
+            crate::artist_separator::ArtistSeparator::warning(&config.scan.artist_separator_regex)
+                .is_none();
+        validate_signature_fields(config, signature.as_ref(), check_separator)
+            .map_err(Unavailable)?;
+        let Some(canonical_root) = signature
+            .as_ref()
+            .and_then(|value| value["library_root"].as_str())
+        else {
+            return Err(Unavailable(
+                "No established SQLite catalog is available for publication.".into(),
+            ));
+        };
+        let library_root = config.library.music_library.trim();
+        let mapper = PathMapper::new(canonical_root, library_root).map_err(Unavailable)?;
+        let generation = publication_generation(&transaction)?;
+        let snapshot =
+            load_pinned_snapshot(&transaction, &db_path, &mapper).map_err(Unavailable)?;
+        transaction.rollback()?;
+        if snapshot.albums.is_empty() {
+            return Err(Unavailable(
+                "No established SQLite catalog is available for publication.".into(),
+            ));
+        }
+        let client_lock_path = access._shared_lock.take().map(|_| db_path);
+        Ok((
+            Self {
+                connection,
+                _access: access,
+                client_lock_path,
+                behavior: if shared {
+                    TransactionBehavior::Deferred
+                } else {
+                    TransactionBehavior::Immediate
+                },
+                version,
+                generation,
+            },
+            snapshot,
+        ))
+    }
+
+    pub(crate) fn guard(
+        &self,
+    ) -> Result<Option<CatalogPublicationGuard<'_>>, CatalogPublicationError> {
+        let client_lock = self
+            .client_lock_path
+            .as_deref()
+            .map(claim_shared_database)
+            .transpose()
+            .map_err(|_| CatalogPublicationError::Busy)?;
+        let transaction = Transaction::new_unchecked(&self.connection, self.behavior)?;
+        // In DELETE this SELECT pins a new read transaction and prevents a
+        // writer from committing. In WAL verify that BEGIN IMMEDIATE really
+        // reserved the writer; a read-only connection can accept the SQL.
+        let generation = publication_generation(&transaction)?;
+        let expected = if matches!(self.behavior, TransactionBehavior::Immediate) {
+            TransactionState::Write
+        } else {
+            TransactionState::Read
+        };
+        if transaction.transaction_state(Some(MAIN_DB))? != expected {
+            return Err(CatalogPublicationError::Unavailable(
+                "SQLite did not establish the required catalog publication guard.".into(),
+            ));
+        }
+        if generation != self.generation || publication_data_version(&transaction)? != self.version
+        {
+            return Ok(None);
+        }
+        Ok(Some(CatalogPublicationGuard {
+            _transaction: transaction,
+            _client_lock: client_lock,
+        }))
+    }
 }
 
 /// Load the configured catalog while completing first-run Setup. Setup is an
@@ -7365,7 +7549,14 @@ fn load_snapshot(
     let transaction = connection
         .unchecked_transaction()
         .map_err(db_error("pin Select Media inventory"))?;
-    let connection = &transaction;
+    load_pinned_snapshot(&transaction, db_path, mapper)
+}
+
+fn load_pinned_snapshot(
+    connection: &Connection,
+    db_path: &Path,
+    mapper: &PathMapper,
+) -> Result<MediaSnapshot, String> {
     let compilation_tracks = load_compilation_track_snapshots(connection, mapper)?;
 
     let mut statement = connection.prepare(
@@ -8323,6 +8514,41 @@ fn db_error(context: &'static str) -> impl FnOnce(rusqlite::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_wal_transaction_cannot_guard_catalog_publication() {
+        let fixture = tempfile::tempdir().unwrap();
+        let db = fixture.path().join("splined.db");
+        let writer = Connection::open(&db).unwrap();
+        writer.pragma_update(None, "journal_mode", "wal").unwrap();
+        writer.execute_batch(
+            "CREATE TABLE catalog_index_state (
+                singleton INTEGER PRIMARY KEY, active_generation_id TEXT, maintenance_generation_id TEXT);
+             INSERT INTO catalog_index_state VALUES (1, 'fixture-generation', '');",
+        ).unwrap();
+        let connection = open_read_only_connection(&db).unwrap();
+        let version = publication_data_version(&connection).unwrap();
+        let generation = publication_generation(&connection).unwrap();
+        let source = CatalogSnapshotSource {
+            connection,
+            _access: DatabasePathAccess::new(&db, false, false).unwrap(),
+            client_lock_path: None,
+            behavior: TransactionBehavior::Immediate,
+            version,
+            generation,
+        };
+        assert!(matches!(
+            source.guard(),
+            Err(CatalogPublicationError::Unavailable(_))
+        ));
+        assert!(source.connection.is_autocommit());
+        writer
+            .execute(
+                "UPDATE catalog_index_state SET active_generation_id='updated' WHERE singleton=1",
+                [],
+            )
+            .unwrap();
+    }
 
     fn id3_test_frame(id: &str, value: &str) -> Vec<u8> {
         let mut payload = vec![3];
