@@ -3825,7 +3825,9 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
 async function loadArtistMetadata(id, refresh = false) {
   const request = ++state.artistMetadataRequest;
   try {
-    const metadata = await api("/api/artist/metadata?id=" + encodeURIComponent(id) + (refresh ? "&refresh=true" : ""));
+    const metadata = refresh
+      ? await post("/api/artist/metadata/refresh", {id})
+      : await api("/api/artist/metadata?id=" + encodeURIComponent(id));
     if (request !== state.artistMetadataRequest || state.artist?.id !== id) return;
     if (metadata.artist?.id === id) {
       state.artist = metadata.artist;
