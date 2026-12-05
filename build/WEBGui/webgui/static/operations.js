@@ -616,8 +616,8 @@ function skipAlbumSearch() {
   setStatus("Album search skipped · " + name);
 }
 async function launchArtist() {
-  if (!state.artist) return;
-  const ids = [...state.mediaSelected].filter(id => state.artist.albums.some(album => album.id === id && artistAlbumReprocessable(album)));
+  if (!state.artist || (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest)) return;
+  const ids = selectedArtistBatchAlbumIds();
   if (!ids.length) throw new Error("Select at least one identified Album for this Artist");
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
   const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
