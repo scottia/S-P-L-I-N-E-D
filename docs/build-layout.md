@@ -47,10 +47,10 @@ When the committed version is occupied, the workflow creates an immutable
 temporary candidate that stamps `build/Windows/Cargo.toml`, its lockfile and
 Windows package manifests, plus `build/WEBGui/webgui/backend/splined.py`. It
 never writes that stamp to a protected branch. The Windows job compiles with
-`--manifest-path build/Windows/Cargo.toml`; the WebGUI jobs run the relocated
-Python tests, Node syntax checks, and Docker build using
-`build/WEBGui/Dockerfile`. Publication uses the exact smoke-tested image with
-its candidate revision label instead of rebuilding it.
+`--manifest-path build/Windows/Cargo.toml`; the WebGUI release builds and
+smoke-tests the image using `build/WEBGui/Dockerfile`. Python and JavaScript
+source tests belong to applicable PR validation. Official release jobs
+consume validated promotion provenance and publish the exact smoke-tested image.
 
 Docs and release source packages are distinct from the GHCR runtime image.
 The image is controlled by `.dockerignore` and the Dockerfile COPY inputs.

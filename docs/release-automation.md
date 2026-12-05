@@ -36,6 +36,12 @@ The official workflows never submit to Partner Center. The Store result is a
 validated local draft artifact for independent review. Existing recovery tools
 remain separate from this normal release path.
 
+GitHub Releases contain the selected release files and notes. GHCR distributes
+the smoke-tested WebGUI image for WebGUI targets. The offline Windows Store
+review bundle is an input to a separately owner-controlled Store submission.
+A tag or bundle cannot establish the live installed package version.
+The owner accepted the existing release governance under P2-05.
+
 Workflow 20 remains a `/dev` and PR evaluation path only. Its artifacts are
 marked `release_eligible: false` and cannot satisfy any official-release stage.
 

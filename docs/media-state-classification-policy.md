@@ -1,6 +1,11 @@
 # Media State functional policy
 
-> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior. The owner-approved [Media Classification Settings](media-classification-settings.md) specification supersedes earlier presentation restrictions.
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work and
+> [POLICY-REGISTER.md](POLICY-REGISTER.md) defines approved behavior.
+> [POLICY-INDEX.md](POLICY-INDEX.md) maps source and tests, and
+> [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and its limits.
+> The owner-approved [Media Classification Settings](media-classification-settings.md)
+> specification supersedes earlier presentation restrictions.
 >
 > **Applicable references:** [functional Media State contract](../schema/media-state-classification.json), [Media Classification Settings contract](../schema/media-classification-settings.json), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
 
@@ -28,6 +33,12 @@ The Config v5 contract in
 [`media-classification-settings.json`](../schema/media-classification-settings.json)
 owns the Rev. 3 baseline, ranking, enable/disable state, WebP options, mixed
 colors, blinking-dot presentation, banners, and Album Status Key.
+
+The [presentation guide](media-classification-settings.md) lists the exact
+current baselines. In particular, pending COMP Album NAME (Vivid Magenta),
+ordinary Album NAME default (Cyan) and pending COMP Track NAME (Cyan) are three
+separate configurable conditions. Unmatched name evidence uses theme text.
+Palette, ranks and visible override controls do not determine write authority.
 
 ## Evidence and hydration
 

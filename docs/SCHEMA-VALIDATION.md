@@ -20,9 +20,12 @@ definition.
 | [COMP Report](../schema/comp-report-policy.json) | [Rust reader](../build/Windows/src/comp_report_policy.rs). Windows starts from a validated local policy or the embedded default. The coordinated check validates both snapshots, then saves a newer COMP policy locally and activates it when idle. A COMP operation uses a pinned snapshot. | [Python reader](../build/WEBGui/webgui/comp_report_policy.py). Application initialization loads the `comp_report_policy` singleton after migrations. Supported older classifications normalize from the packaged JSON in memory. A load can return corrected effective JSON while retaining the original stored JSON and revision. A deliberate Settings save writes validated policy and advances its revision. Each COMP batch pins the effective policy and revision. |
 | [Lifecycle](../schema/lifecycle-policy.json) | [Rust reader](../build/Windows/src/lifecycle_policy.rs) validates the embedded file once when [Windows starts](../build/Windows/src/main.rs), before catalog and database work. | [Python reader](../build/WEBGui/webgui/lifecycle_policy.py) validates the packaged file before the application [creates its runtime context](../build/WEBGui/webgui/server.py). The result is cached in that process. Lifecycle has no database row, revision, mirror, or network delivery. |
 
-The other shared contracts are [SQLite DDL](../schema/media.sql) and
-[Config v5 settings](../schema/settings-ui.json). They have structural validator
-coverage. Windows SQLite retains authority for designated synchronized fields,
+The other shared contracts include [SQLite DDL](../schema/media.sql),
+[Config v5 settings](../schema/settings-ui.json), and the separate
+[Media Classification presentation inventory](../schema/media-classification-settings.json).
+The [presentation guide](media-classification-settings.md) documents the
+configurable baselines and fixed DOT positions. Structural and renderer tests
+are distinct from installed checks. Windows SQLite retains authority for designated synchronized fields,
 while WebGUI PostgreSQL owns its catalog-specific jobs, audit, validation and
 coordination data. Policy reconciliation updates a policy record within this
 boundary. See [catalog authority](catalog-authority.md).
@@ -44,14 +47,16 @@ boundary. See [catalog authority](catalog-authority.md).
   and any Windows in-memory or local fallback. Ignore object order and
   equivalent optional serialization defaults, and preserve ranked array order.
 
-## Proposed Media State reconciliation and Windows classification — Draft PR #413
+## Historical Media State reconciliation and Windows classification — merged PR #413
 
-[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) remains a Draft.
-The original reconciliation was validated at the implementation head below. The demonstrated row
+[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) merged to
+`dev` at `c2f62ee3889954fb6d4396aa48a73dc647b4bd92` on December 1, 2026.
+The following measurements and version comparisons belong to the historical
+implementation head, not to the current application release. The demonstrated row
 already had a compatible v2 layout, so the older-shape upgrade passed through
 its outdated Artist and Album descriptions and Green Artist label.
 
-The proposed WebGUI loader recognizes a reviewed predecessor by the joint
+The merged WebGUI loader recognizes a reviewed predecessor by the joint
 signature of those three fields. It validates the row, takes the replacements
 from the packaged canonical JSON, revalidates the result, and commits it using
 the existing PostgreSQL revision update before activation. It changes only
@@ -87,7 +92,7 @@ editor and retain their existing save authority.
 
 | Evidence | Result and boundary |
 | --- | --- |
-| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and current Draft. WebGUI Docker and Workflow 20 package from those checked-in sources. A `3.0.38` owner evaluation build remains pending. |
+| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and the reviewed branch. WebGUI Docker and Workflow 20 package from those checked-in sources. The original owner evaluation target was `3.0.38`. |
 | Media State on disposable PostgreSQL | The prior validate-only path reproduced revision 6 remaining unchanged. The PR path corrected both descriptions and the Green label in the raw PostgreSQL row at revision 7, before the first Settings request. The Settings response matched the corrected row. Restart, reload and an already-current row caused no further update. Preference survival and invalid/unknown inputs were checked. |
 | COMP on disposable PostgreSQL | The current COMP row and revision stayed unchanged during Media State reconciliation. A separate older COMP fixture normalized the effective Settings payload while the independently queried stored payload and revision 3 remained unchanged. Focused COMP tests cover canonical validation and batch pinning. |
 | Windows reader compatibility | A native Rust harness compiled the reconciliation-baseline Media State and COMP readers, fetched revision 7 and revision 3 from the disposable database and activated both in memory. The harness checked the corrected text, preserved preferences and unchanged raw rows. This covers the reader and activation code, while full installed Windows startup remains a separate check. |
@@ -97,17 +102,17 @@ editor and retain their existing save authority.
 | Windows Artist evidence | The native regression exercises two Artists, a cold unclassified row, selection without reclassification, genuine Red, verified Green, temporary hydration, and verified Purple. Album hydration revisits the affected Artist once and preserves the other Artist. |
 | Implementation-head CI | [Run 46695211382](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382) passed for `45ac0dda5fcb248e435284a70f06c7b811588d79`. The [canonical review gate](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813176473) and [WebGUI Python/PostgreSQL, JS and Docker smoke job](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813635773) passed. The Windows job is advisory. For the documentation head, see the checks on [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413/checks). |
 
-### Lifecycle assessment for the proposed correction
+### Historical lifecycle assessment at the PR #413 revision
 
 | Requirement | Verified boundary and remaining evidence |
 | --- | --- |
 | `LIFE-002` | Windows derives the initial status from resident indexed evidence. Existing viewport and selection hydration continue after catalog presentation. WebGUI uses its existing policy load before catalog readiness. |
 | `LIFE-003` | A local completion invalidates the affected Album check. Hydration affects its Artist dependencies. WebGUI uses the existing singleton transaction. Lock contention and installed workload timing require separate measurement. |
-| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and ranks genuine Red ahead of lower-priority evidence. Album names, dots, card frames and COMP tracks retain their independent presentation rules. |
+| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and applied the then-tested Red precedence. Current presentation follows Config v5 ranks. Album names, dots, card frames and COMP tracks retain their independent presentation rules. |
 | `LIFE-008` | Policy persistence is scoped to the existing PostgreSQL Media State row. Windows projects SQLite catalog, local verification and authorized coordination evidence in memory under existing field ownership. |
 | `LIFE-009`, `STATE-POLICY-001..003` | Disposable WebGUI startup and Settings, native Windows policy and Artist projection tests, and canonical validation exercise the clients' native delivery and classification. Installed equivalence remains an owner acceptance item. |
 
-## Installed-client acceptance and open work
+## Historical PR #413 installed evaluation plan
 
 - A pre-evaluation read-only observation confirmed the deployed WebGUI
   `3.0.37` effective Media State matched persisted revision 6 semantically.
@@ -128,6 +133,33 @@ editor and retain their existing save authority.
 - Confirm both Settings editors show canonical source text for their default
   and display active values after an intentional customization. WebGUI and
   Windows Settings describe the Windows in-memory activation route.
+
+## Merged engineering audit remediations
+
+Source was rechecked at `dev` commit `9909d5bd0c9f31b5111cff7bb565e46ef27f4f77`.
+Numbers below are the observations from each cited revision and fixture.
+A merged implementation, a passing test or a published build alone does
+not record installed acceptance. The linked PRs retain detailed timings,
+native/browser distinctions, local limitations and exact validation heads.
+
+| Audit item / merged PR | Source result and evidence | Acceptance boundary |
+| --- | --- | --- |
+| P1-01 · [#433](https://github.com/scottia/S-P-L-I-N-E-D/pull/433) · `24f2d2d` | Native Slint single-Album LAUNCH and direct MusicBrainz fixtures reached review, including ordinary Albums without a Release ID. STOP preserved the expected 24 untouched Track files. 620 core and 164 application tests passed with one optional PostgreSQL fixture ignored. | The portable 3.0.42 build started and indexed the fixture. Interactive installed testing was blocked by a disconnected desktop. Live provider and installed interaction evidence is separate. |
+| P1-03 · [#434](https://github.com/scottia/S-P-L-I-N-E-D/pull/434) · `19746af` | Windows lockfile advances `rustls-webpki` to `0.103.16` for [RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html). Native Windows and loopback valid/invalid certificate fixtures covered the relevant paths. | Local test trust and public provider lookup do not establish that a specific installed deployment is vulnerable or that every authenticated provider was exercised. |
+| P1-02 / P2-06 · [#435](https://github.com/scottia/S-P-L-I-N-E-D/pull/435) · `1c9efba` | Protected the shared UNKNOWN decision with revision checks and made WebGUI restoration explicit POST. Disposable PostgreSQL replay covered identical and different overlapping saves in both client directions. Native Windows, browser and required CI evidence are reported in the PR. | Paired installed-client verification remains separate. The original broad local sweep reported an unrelated catalog interruption error and a rendered case that passed on Edge retry. |
+| P1-04 · [#436](https://github.com/scottia/S-P-L-I-N-E-D/pull/436) · `130a038` | Explicit Artist selection retains eligible Album IDs while passive requests finish. Controlled Edge response order reproduced the old failure. Four final Edge repeats passed. GitHub's Chrome and Docker smoke path passed. | One further repeat passed functional assertions and hit a Windows socket reset in teardown. This is fixture/browser evidence, separate from deployed acceptance. |
+| P2-01 · [#437](https://github.com/scottia/S-P-L-I-N-E-D/pull/437) · `04e3d0b` | Portable Settings download names use the running WebGUI version. Edge checked development and two runner stamps. Native Windows decoded the WebGUI download and WebGUI imported the Windows export on disposable fixtures. | Portable format and machine-local settings were checked separately. The broader local run retained incidental runtime-log and catalog-interruption failures and focused passing reruns in the PR. |
+| P2-04 · [#438](https://github.com/scottia/S-P-L-I-N-E-D/pull/438) · `9be2513` | PostgreSQL commits worker terminal transitions and their audit together when the state actually changes. Deterministic Cancel/Pause races, rendered fixtures and 458 local Python cases supported the correction. | The tests compare actual state and audit. They do not infer an artwork failure from the earlier audit discrepancy. |
+| P2-02 Phase 1 · [#439](https://github.com/scottia/S-P-L-I-N-E-D/pull/439) · `01c2927` | Moved the SQLite read out of the state mutex. The owner-sized local WAL median mutex hold was 425.2 → 201.4 ms, mapped DELETE 431.6 → 203.4 ms. All 80 writer trials completed. The mapped writer-at-read-start median rose 44.4 → 234.9 ms. | Optimized disposable local, mapped and UNC evidence applies only to those configurations. The supplemental multi-Track controller probe ended before its terminal result. Native regressions and publication replays supplied separate evidence. |
+| P2-02 Phase 2 · [#440](https://github.com/scottia/S-P-L-I-N-E-D/pull/440) · `1f23321` | Moved Artist reprojection before the final SQLite guard and outside the application mutex. At accepted head `e1b9ac8`, the owner accepted the measured tradeoff as an **OWNER-ACCEPTED PERFORMANCE EXCEPTION** to the no-material-regression criterion. | Forced concurrent writes and supersession added bounded publication cost. Coupled invalidations can repeat construction, and UI synchronization costs remain. The PR retains adverse distributions and operation counts. Installed behavior and production share performance are independent. |
+| P2-03 · [#441](https://github.com/scottia/S-P-L-I-N-E-D/pull/441) · `9909d5b` | Routine status and on-demand staged diagnostics are separate. In disposable 64-job fixtures, local status median fell 1,024 → 165 ms and mapped 12,685 → 551 ms. The 765 sampled successful status responses had no deep verification. Explicit review and write boundaries still verify. | Native-host WebGUI, Edge and disposable PostgreSQL were exercised. Mapped completion-triggered Album refresh retained a 10.45 s median in that separate phase. These figures do not measure deployed Docker or production NAS workloads. |
+
+P2-05 is **OWNER ACCEPTED — NO CHANGE REQUIRED**. The existing official release
+responsibilities, independent Store distribution and owner-controlled Workflow
+20 evaluation remain documented in [release automation](release-automation.md).
+Published release material records its own asset and source revision. For a
+specific installed version use About and confirm the actual distribution
+channel.
 
 ## Current review gate and historical evidence
 

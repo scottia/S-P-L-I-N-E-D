@@ -38,6 +38,10 @@ save covers, Artist Art, or embedded track artwork.
   music-library artwork.
 - ✍️ **Write mode** — permits configured cover, Artist Art, and embedded-track
   changes; runtime and policy determine when a manual decision is needed.
+- **UNKNOWN Artist package** — stage the bundled portrait and banner,
+  review or replace a biography, and restore Artist information in the
+  [Windows guide](docs/windows-guide.md#unknown-artist-package-and-biography)
+  or [WebGUI guide](docs/browser-workspace-guide.md#artist-overview-and-unknown-biography).
 - 🧪 **Review samples** — can write optional sample images outside Album folders
   for comparison.
 - 🛡️ **Persistent history and bypass** — retains completed, incomplete, timeout,
@@ -64,6 +68,10 @@ following its portable instructions.
 | **Microsoft Store** | Native Windows application; Store-managed installation and updates; SQLite | [Install SPLINED](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) · [Store guide](docs/windows-store.md) |
 | **Windows Portable** | Native Windows application in an extracted folder; portable settings; SQLite | [Windows portable instructions](release/README-WINDOWS.txt) · [Releases](https://github.com/scottia/S-P-L-I-N-E-D/releases) |
 | **Ubuntu WebGUI / Docker** | Python/browser application; PostgreSQL and persistent mounted files | [Docker deployment](docs/webgui-docker-deployment.md) · [WebGUI guide](docs/browser-workspace-guide.md) |
+
+Check the running version in **About**. GitHub Releases distribute release
+files and notes, GHCR serves the WebGUI image, and the Microsoft Store
+manages its installed package independently.
 
 After installation, configure the runtime's music-library view, persistent
 state, cache, and provider credentials. Build or refresh the catalog, then

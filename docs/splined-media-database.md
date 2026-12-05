@@ -342,6 +342,32 @@ LOADING ALBUM STATUS         = warm read of an existing usable database
 The only normal color changes during a session are the result of visible
 SPLINED actions, such as processing an Album or adding/removing a bypass.
 
+### Established catalog publication after processing
+
+After a verified target commits, Windows reads the established SQLite
+snapshot in a pinned transaction outside the application state mutex.
+It ends that read and any optional shared-client lock before preparing the
+Artist projection. A short publication guard then validates the prepared
+candidate before installation. Local WAL uses a genuine writer reservation
+without writing through the guard. Shared DELETE uses a pinned read guard
+that prevents a concurrent writer from committing through final publication.
+
+The guarded check uses catalog and maintenance generation, same-connection
+`PRAGMA data_version`, catalog/path configuration, and current application
+publication/projection inputs. Same-generation writes can supersede the
+candidate. Installation takes the application mutex only if immediately
+available. It releases the SQLite guard when application state is occupied
+and uses bounded retries. Changed or unreadable evidence retains the last
+valid resident catalog and verified completion. Read-only WAL cannot
+provide that writer guard and uses the existing reload-required path.
+STOP allows a verified commit to remain counted without starting more work.
+
+These paths apply to publication after processing of an established catalog.
+They do not change explicit Refresh, first-run Setup, schema, storage mode,
+or Windows ownership. See [#439](https://github.com/scottia/S-P-L-I-N-E-D/pull/439),
+[#440](https://github.com/scottia/S-P-L-I-N-E-D/pull/440), and the
+[dated benchmark evidence](SCHEMA-VALIDATION.md#merged-engineering-audit-remediations).
+
 ## Explicit Refresh
 
 **Refresh DB** is the Windows external-library reconciliation boundary. Windows
@@ -532,6 +558,11 @@ inventory fields so a stale or unreadable path does not produce a blank card.
 An opposing COMP event updates only the matching indexed track authority and
 thumbnail. Neither path performs a full library scan or converts a track event
 into Album-level OVERRIDE state.
+
+The [catalog authority guide](catalog-authority.md#shared-unknown-biographies)
+describes separate shared UNKNOWN biography decisions and revision-checked
+restoration. The PostgreSQL biography and WebGUI queue tables do not replace
+the Windows-owned synchronized catalog fields.
 
 ## Runtime state
 

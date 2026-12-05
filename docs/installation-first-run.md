@@ -155,11 +155,12 @@ Complete Settings with server-visible paths, configure provider credentials,
 and run the first full library refresh. Start in Read mode.
 
 PostgreSQL owns the WebGUI catalog and persistent queue; Windows continues to
-use its independent SQLite store. The optional SQLite snapshot import is a
-one-time server-side initialization aid, not live sharing or synchronization.
-It does not rewrite or preflight stored music paths, so prefer a fresh index
-unless the snapshot is disposable and already uses the server's path
-namespace. See the [WebGUI guide](browser-workspace-guide.md).
+use its independent SQLite store. The optional import bootstraps an empty PostgreSQL catalog from a server-visible
+SQLite snapshot. It keeps the stored path namespace. Separately, Advanced
+SQLite Reconciliation compares a stable Windows snapshot against an existing
+PostgreSQL catalog and maps the source root to the WebGUI root for safe changes.
+Use the [WebGUI guide](browser-workspace-guide.md#data-recovery-and-deployment)
+and [catalog authority](catalog-authority.md) to choose the appropriate path.
 
 ## Safe validation
 

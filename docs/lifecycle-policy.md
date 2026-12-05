@@ -70,7 +70,7 @@ pass.
 | `LIFE-003` | Index batch bounds, generation claims, cancellation and a bounded PostgreSQL policy check | Periodic-poll, action-refresh, single-flight and thumbnail-queue browser tests | Measure work under slow providers, database contention and repeated selection. |
 | `LIFE-004` | Scan queue, explicit COMP target, cancellation and recovery tests | Durable COMP submission, duplicate-selection, STOP and queue-decision browser tests | Installed restart and stale-decision behavior remains to be measured. |
 | `LIFE-005` | Target completion, failed-target recovery, index cancellation and published-catalog tests | Status ownership, verified COMP readback and refresh cancellation tests | Confirm installed progress and verified completion under delay and cancellation. |
-| `LIFE-006` | Draft #413 exercises cold, verified incomplete, verified complete, transient hydration and wrong-size Artist evidence through one indexed projection. Existing override and independent Album-row tests still apply. | Ranked classification and partial-hydration browser tests | Reproduce the reported Windows Red-to-Green behavior and verify the corrected path on the installed candidate. |
+| `LIFE-006` | Merged PR #413 exercised cold, verified incomplete, verified complete, transient hydration and wrong-size Artist evidence through one indexed projection. Existing override and independent Album-row tests still apply. | Ranked classification and partial-hydration browser tests | Reproduce the reported Windows Red-to-Green behavior and verify the corrected path on the installed candidate. |
 | `LIFE-007` | Explicit COMP target, selected MusicBrainz result, shared COMP policy and focused media-writer safeguard tests | Preferred-size COMP, pinned result/track, typed Album view and focused writer safeguard tests | Installed search, COMP and write-path equivalence remains to be measured. |
 | `LIFE-008` | SQLite generation ownership, resume/cancel and published-catalog preservation tests | `catalog_authority.py` field ownership and PostgreSQL refresh completion/cancellation tests | Keep the earlier-major reminder investigation and its ownership boundary separate from policy delivery. |
 | `LIFE-009` | Native lifecycle loader negatives plus focused Rust behavior tests above | Native lifecycle loader negatives plus focused Python/browser tests above | Installed-client acceptance still requires measurements for the affected workflows. |
@@ -79,9 +79,10 @@ pass.
 
 The shared lifecycle contract **supplements**, and never replaces:
 
-- [Artist/Album state classification](media-state-classification-policy.md),
-  including independently ranked Artist names, Album names, simultaneous
-  status dots and Blue Pending Artwork frames while preserving verified evidence during loading. Unmatched evidence assigns no default color;
+- [Artist/Album functional evidence](media-state-classification-policy.md) and
+  [Config v5 Media Classification](media-classification-settings.md).
+  Preserve verified evidence during loading and project it through the active
+  Settings for each surface. Unmatched NAME evidence uses ordinary theme text;
 - [COMP report policy](comp-report-policy.md), its pinned results, percentage
   bands, authoritative completion and selected-Track rules;
 - `AUDIO-INTEGRITY-001..006`, requiring fail-closed front-artwork-only
@@ -90,9 +91,9 @@ The shared lifecycle contract **supplements**, and never replaces:
   fields, PostgreSQL-owned validation/jobs/audit, and append-only
   coordination history.
 
-An operation showing Green or `completed` must have the applicable verified
-evidence. A partially hydrated UI or an invalid old queue decision cannot
-replace it with a fabricated default or green completion.
+A completed operation requires the applicable verified evidence. Hydration
+and stale decisions cannot manufacture completion. Configurable colors
+present the evidence without defining the operation's outcome.
 
 ## Source activation versus behavioral parity
 
@@ -124,11 +125,17 @@ contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320)
 activated the readers. [#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307)
 and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) are merged
 historical reviews. The [validation ledger](SCHEMA-VALIDATION.md) records
-current loader tests, the assessment of Draft PR #413 against
+current loader tests, the historical assessment of merged PR #413 against
 `LIFE-002/003/006/008/009`, and what remains to verify on installed clients.
 It also identifies protected metadata that still describes historical gate and
 PR states. Current repository validation uses the automated canonical review
 gate.
+
+The [merged remediation ledger](SCHEMA-VALIDATION.md#merged-engineering-audit-remediations)
+records the exact reviewed heads for single-Album LAUNCH, biography revision
+guards, Artist selection, terminal audits, catalog publication and job
+diagnostics. Evidence from native, browser, database and installed checks
+is recorded separately.
 
 ## Future implementation and review
 

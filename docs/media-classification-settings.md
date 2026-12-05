@@ -1,67 +1,155 @@
 # Media Classification and Shared Settings
 
-> **Owner-approved specification:** v3.0.39 Rev. 3. This document and
-> [`schema/media-classification-settings.json`](../schema/media-classification-settings.json)
-> supersede earlier fixed-color, forbidden-color, fixed-dot-order, and
-> hard-coded presentation-ranking instructions. Media State, COMP, and
-> Lifecycle policies remain authoritative for functional definitions and
-> engineering behavior.
+> **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work.
+> [POLICY-REGISTER.md](POLICY-REGISTER.md) records approved requirements,
+> [POLICY-INDEX.md](POLICY-INDEX.md) maps source and tests, and
+> [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and its limits.
 
-Windows and WebGUI expose the same compact Media Classification workspace.
-The section appears directly above Artwork. Existing controls are relocated,
-not duplicated. Media Classification uses the existing OLED Chroma Wheel,
-Hue Range, and Brightness controls for every editable presentation swatch.
-Artwork owns Enhancement Defaults, named enhancement presets, Resolution
-Range, and artwork/embedding behavior.
+The owner-approved v3.0.39 Rev. 3 presentation model is shared by Windows and
+WebGUI. The [Media Classification Settings contract](../schema/media-classification-settings.json)
+defines the current labels, reset values and display rules. Media State, COMP
+and Lifecycle define the functional evidence. See `ART-COLOR-001..006`,
+`ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004` and `LIFE-006`.
+
+In **Settings → Media Classification**, select an editable swatch and adjust
+it with the OLED Chroma Wheel, Hue Range and Brightness. These controls apply
+to presentation. Artwork settings own enhancement and image-processing choices.
 
 ## Presentation groups
 
-Rank 1 is highest. Rank controls are present only for ranked classifications.
-DOTS, BANNERS, and OVERRIDE are non-rankable.
+Rank 1 is highest. For Artist NAME, Album NAME, Album FRAME and COMP Track NAME,
+the first enabled applicable ranked condition supplies the presentation after
+any applicable sharing-only override. Ordinary Album and COMP Album NAME
+conditions have separate settings within the Album NAME group. The Album NAME
+COMP condition starts at rank 2 in **Vivid Magenta** (`#FB46EC`). The ordinary
+Album NAME default and the COMP Track NAME default each start at rank 1 in
+**Cyan** (`#21D8FF`) and can be edited independently.
 
-| Group | Baseline ranked order | Presentation |
-| --- | --- | --- |
-| Artist file-list name | Default Cyan; Missing Art Yellow; Mismatched Purple; Complete Green | One enabled highest-ranked applicable classification |
-| Album name | Default Cyan; Missing Art Yellow; Cover Present Orange; Mismatched Purple; Complete Green; Error Red | One enabled highest-ranked applicable classification; optional WebP conditions where shown |
-| Album cover frame | Default Cyan; Thumbnail Check Orange/Purple; COMP Check Green/Purple; Mismatched Purple; Cover Present Orange/Blue; Error Red; Complete Green | One enabled highest-ranked applicable frame; mixed-color frames are retained |
-| Album status dot | Default Cyan; Override Grey/Orange; Thumbnail Check Orange/Purple; COMP Check Green/Purple; Mismatched Purple; Cover Present Orange; Animated WebP Blue; Error Red; Complete WebP Green/Blue; Complete Green | Every enabled applicable dot; configured mixed dots blink |
-| COMP report track | Default Cyan rank 1; Cover Present Orange rank 2; Mismatched Purple rank 3; Complete Green rank 4; Error Red rank 5 | One enabled highest-ranked applicable classification |
-| Album card banner | COMPILED, FEATURED ON, SOUNDTRACK, VARIOUS, ARTIST, and sharing-only OVERRIDE | Configurable name, background, frame, and letters; non-rankable |
+The tables show the default ranks and colors. DOT positions show
+the numbers in the Settings list with sharing ON and OFF. Each table uses the
+contract's condition labels.
 
-The exact baseline keys, labels, colors, mixed pairs, blink flags, WebP options,
-and six banners are serialized in the shared schema. Changing supported
-colors, enabled conditions, or ranks is a Config v5 Settings operation and
-does not require a source change or recompilation. Moving COMP Green from rank
-4 to rank 5 therefore changes which applicable COMP state wins immediately.
+### Artist File-List Colored Ranking Classification
 
-Every rankable row has a configurable color, Enable control, and standard
-Baseline Reset. Reset restores that row's owner baseline. Each of the five
-classification surfaces has Disable Color; it neutralizes only that surface's
-presentation and retains its states, chosen colors, enabled rows, ranks, and
-evidence. Neutral presentation follows the active Dark, Chalk, or Light theme.
+| Condition | Baseline rank | Baseline swatch | Treatment |
+| --- | --- | --- | --- |
+| DEFAULT: NO Artist Art, No Albums processed | 1 | Cyan `#21D8FF` | Single swatch |
+| Missing Artist or Album Art | 2 | Yellow `#F4CC4D` | Single swatch |
+| Mismatched Embedded Album Thumbnails | 3 | Purple `#7C4DFF` | Single swatch |
+| All Artist Albums processed | 4 | Green `#32DDA0` | Single swatch |
 
-## Album Status Key
+### Album Name Status Definition
 
-The key preserves the four illustrated columns in this order: **STATUS DOTS**,
-**ALBUM CARD FRAMES**, **BANNERS**, and **COMP TRACK ROWS**. It uses the same
-current Settings colors, mixed treatments, blinking dots, enabled rows, ranks,
-fixed orders, and live inventory counts as the client surface. It never derives
-state from a color.
+| Condition | Baseline rank | Baseline swatch | Treatment |
+| --- | --- | --- | --- |
+| DEFAULT: No Album Cover Art | 1 | Cyan `#21D8FF` | Single swatch |
+| DEFAULT COMP: No Embedded Art / Unprocessed | 2 | Vivid Magenta `#FB46EC` | Single swatch |
+| Missing Artist/Album Art or optional WebP | 3 | Yellow `#F4CC4D` | Optional WebP |
+| Album Cover.* or optional WebP present | 4 | Orange `#EFA54E` | Optional WebP |
+| Mismatched Embedded Album Thumbnails | 5 | Purple `#7C4DFF` | Single swatch |
+| All Artist Albums processed | 6 | Green `#32DDA0` | Single swatch |
+| OVERRIDE in opposing app | Unranked | Dark Grey `#6B737B` | Sharing only |
+| Incomplete / Error | 7 | Red `#FF5268` | Single swatch |
 
-Sharing OFF removes every OVERRIDE control, classification, banner, and key
-entry. The underlying coordination record and preferences remain unchanged.
+### Album Card FRAME Definition
 
-## OVERRIDE and sharing
+| Condition | Baseline rank | Baseline swatch | Treatment |
+| --- | --- | --- | --- |
+| DEFAULT: No cover art | 1 | Cyan `#21D8FF` | Single swatch |
+| Overridden in opposing app | Unranked | Dark Grey `#6B737B` / Orange `#EFA54E` | Sharing only |
+| In Process / Thumbnail Check | 2 | Orange `#EFA54E` / Purple `#7C4DFF` | Mixed frame |
+| COMP Embedding Track Check | 3 | Green `#32DDA0` / Purple `#7C4DFF` | Mixed frame |
+| Thumbnail Check: Mismatched Thumbnails | 4 | Purple `#7C4DFF` | Single swatch |
+| In Process: Album Cover.* | 5 | Orange `#EFA54E` / Blue `#3478FF` | Mixed frame |
+| ERROR: Incomplete, error, or not embeddable | 6 | Red `#FF5268` | Single swatch |
+| COMPLETE: Processed, no embedded errors | 7 | Green `#32DDA0` | Single swatch |
 
-The Media Classification sharing switch controls optional portable/shared
-presentation settings and OVERRIDE visibility. It does not manufacture
-opposing-client evidence. An actual OVERRIDE is rendered only when the existing
-coordination layer has a verified opposing-writer record applicable to that
-Album or COMP track.
+### Album Card Status DOT Definition
 
-Independent override precedence, saved preferences, coordination revisions,
-SWAP COMP, SAVE COMP, and artwork-processing behavior remain intact. Toggling
-sharing never creates, edits, or deletes a coordination record.
+| Condition | Fixed position ON / OFF | Baseline swatch | Treatment |
+| --- | --- | --- | --- |
+| DEFAULT: No cover art | 1 / 1 | Cyan `#21D8FF` | Single swatch |
+| Overridden in opposing app | 2 / Hidden | Dark Grey `#6B737B` | Sharing only |
+| In Process / Thumbnail Check | 3 / 2 | Orange `#EFA54E` / Purple `#7C4DFF` | Blinking pair |
+| COMP Embedding Track Check | 4 / 3 | Green `#32DDA0` / Purple `#7C4DFF` | Blinking pair |
+| Mismatched Embedded Thumbnails | 5 / 4 | Purple `#7C4DFF` | Single swatch |
+| In Process: Album Cover.* or optional WebP | 6 / 5 | Orange `#EFA54E` | Optional WebP |
+| Animated cover.webp | 7 / 6 | Blue `#3478FF` | Single swatch |
+| Error: Incomplete, error, or not embeddable | 8 / 7 | Red `#FF5268` | Single swatch |
+| COMPLETE: Processed WebP | 9 / 8 | Green `#32DDA0` / Blue `#3478FF` | Blinking pair |
+| COMPLETE: Embedded, no errors | 10 / 9 | Green `#32DDA0` | Single swatch |
+
+### Curated Compilations COMP Report Track Ranking Classification
+
+| Condition | Baseline rank | Baseline swatch | Treatment |
+| --- | --- | --- | --- |
+| DEFAULT: No Embedded Art / Unprocessed | 1 | Cyan `#21D8FF` | Single swatch |
+| Processed: Album Cover.* present | 2 | Orange `#EFA54E` | Single swatch |
+| Mismatched Embedded Album Thumbnails | 3 | Purple `#7C4DFF` | Single swatch |
+| All applicable covers/tracks complete or overridden | 4 | Green `#32DDA0` | Single swatch |
+| Overridden in opposing app | Unranked | Dark Grey `#6B737B` | Sharing only |
+| Incomplete / Error | 5 | Red `#FF5268` | Single swatch |
+
+### Album Card Banner Customization
+
+The fixed Settings order is **COMPILED**, **FEATURED ON**, **SOUNDTRACK**,
+**VARIOUS**, **ARTIST**, and the sharing-only **OVERRIDE**. Each banner can
+customize its displayed name, background, frame and letters. The schema records
+the default swatches and the frame/letter linking and color harmony options.
+Banners describe an Album relationship or verified opposing write.
+
+| Position | Banner | Background | Frame | Letters |
+| --- | --- | --- | --- | --- |
+| 1 | COMPILED | `#3478FF` | `#D9AD43` | `#D9AD43` |
+| 2 | FEATURED ON | `#B8875D` | `#008B8B` | `#008B8B` |
+| 3 | SOUNDTRACK | `#4B0082` | `#B49B00` | `#B49B00` |
+| 4 | VARIOUS | `#654321` | `#32DDA0` | `#32DDA0` |
+| 5 | ARTIST | `#006B3C` | `#D9AD43` | `#D9AD43` |
+| 6 (sharing ON only) | OVERRIDE | `#D3D3D3` | `#FFFFFF` | `#FF344F` |
+
+### Enable, Disable Color and Baseline Reset
+
+- **Enable** determines whether a condition participates in presentation.
+  It does not change the condition's evidence. Each surface uses its own
+  conditions. An unmatched Artist or Album NAME uses ordinary theme text.
+  Red does not apply as an automatic fallback.
+- **Disable Color** applies independently to the five classification surfaces.
+  They render theme-aware neutral colors and keep the saved palette, Enable
+  selections, ranks, and functional evidence. DOTS can still show that a
+  condition applies with the neutral treatment.
+- **Baseline Reset** restores the row's default swatch or color pair. It does
+  not reset its Enable selection or rank. For example, resetting the pending
+  COMP Album NAME swatch restores `#FB46EC` even after moving the condition
+  to another rank.
+- Optional WebP toggles are off at baseline. They extend the listed
+  presentation condition only. Separate animated WebP evidence and static
+  cover requirements still apply.
+
+## Sharing and the Album Status Key
+
+Sharing is OFF by default. When ON, OVERRIDE rows for NAME, FRAME and COMP
+Track appear before ranked rows with no editable rank. They take precedence
+when enabled and supported by verified opposing-application evidence. The
+existing ranked rows keep their saved rank numbers when sharing changes.
+
+The OVERRIDE DOT has fixed position 2 with sharing ON. Its single, steady
+swatch resets to Dark Grey (`#6B737B`). The Grey/Orange pair belongs to the
+OVERRIDE FRAME. Sharing OFF hides OVERRIDE rows and the banner, and packs the
+nine remaining fixed DOT positions from 1 to 9. For example, Thumbnail Check
+moves from position 3 to 2 without altering a rank. Applicable enabled dots
+appear together, in fixed order, even when a different condition supplies
+the Album NAME or FRAME.
+
+The Album Status Key uses four columns, **STATUS DOTS**, **ALBUM CARD FRAMES**,
+**BANNERS**, and **COMP TRACK ROWS**. It projects active colors, enabled
+conditions, treatments and counts. Sharing OFF hides the OVERRIDE entries
+there too. Verify the same changes against the Settings lists and actual
+card or report; a preview swatch by itself is presentation.
+
+Save through **Save Media Classification**. Coordinated sharing requires
+authorized access to the same PostgreSQL service. Standalone Windows serves
+its local preferences. Sharing and palette edits do not grant catalog or
+artwork ownership or create opposing-writer events.
 
 ## Persistence and portable `.SPL`
 
@@ -72,6 +160,10 @@ existing customizations through normal Config v5 load/save and migration.
 **IMPORT SETTINGS** and **EXPORT SETTINGS** use a versioned, non-JSON `.SPL`
 text document containing TOML. This portable Config v5 transfer is separate
 from the existing Windows backup/restore archive workflow.
+
+The filename is `SPLINED-Settings-v<running application version>.SPL`. The
+filename stamp identifies the exporting build. The file header independently
+identifies the portable format and Config v5 compatibility.
 
 Portable `.SPL` includes compatible user preferences across:
 
@@ -101,14 +193,9 @@ completion criteria, error meaning, database authority, batch pinning,
 coordination, and AUDIO-INTEGRITY. Media Classification owns only configurable
 presentation conditions, colors, and ranks.
 
-Renderers follow this sequence:
-
-1. read indexed and verified functional evidence;
-2. determine every applicable semantic condition;
-3. hide sharing-only OVERRIDE presentation when sharing is off;
-4. filter disabled rows and neutralized surfaces;
-5. apply the user-configured rank to rankable groups;
-6. render the configured theme-aware color, mixed frame, or blinking dot.
+Renderers evaluate functional evidence first. They apply sharing, enabled
+conditions and user ranks, then project the winner or applicable fixed dots
+through the configured color or the neutral treatment for that surface.
 
 No source may reverse that sequence or infer semantic state from the resulting
 display color.
