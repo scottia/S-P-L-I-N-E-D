@@ -180,9 +180,29 @@ fn publish_completed_target(
     let mut pending = None;
     let mut retried_read_error = false;
     let mut retried = false;
+    let mut waiting_for_app = false;
     loop {
         if retried && (gui_events::cancelled() || started.elapsed() >= CATALOG_PUBLICATION_WINDOW) {
             break;
+        }
+        if waiting_for_app {
+            // UI synchronization can hold state for much longer than a
+            // retry interval. Poll state alone after a miss to give other
+            // SQLite clients access while the UI finishes.
+            match state.try_lock() {
+                Ok(_) => waiting_for_app = false,
+                Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::WaitingForApp,
+                    );
+                    std::thread::sleep(CATALOG_PUBLICATION_RETRY);
+                    continue;
+                }
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err("Application state is unavailable.".into());
+                }
+            }
         }
         if pending.is_none() {
             #[cfg(test)]
@@ -225,7 +245,7 @@ fn publish_completed_target(
                     // SQLite. Never wait in the opposite order. Move only
                     // the guarded installation under both locks.
                     match state.try_lock() {
-                        Err(TryLockError::WouldBlock) => {}
+                        Err(TryLockError::WouldBlock) => waiting_for_app = true,
                         Err(TryLockError::Poisoned(_)) => {
                             return Err("Application state is unavailable.".into());
                         }

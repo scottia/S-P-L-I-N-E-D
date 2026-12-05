@@ -17,6 +17,7 @@ pub(super) enum Stage {
     Guarded,
     Rejected,
     Retry,
+    WaitingForApp,
 }
 
 type Hook = Box<dyn FnMut(Stage)>;
@@ -370,8 +371,9 @@ fn windows_catalog_publication_releases_guard_before_retrying_a_busy_application
         fixture.commit_album(0);
         let (guarded, on_guarded) = Gate::new(Stage::Guarded);
         let (retrying, on_retrying) = Gate::new(Stage::Retry);
+        let (waiting, on_waiting) = Gate::new(Stage::WaitingForApp);
         let (rejected, on_rejected) = Gate::new(Stage::Rejected);
-        let mut hooks = [on_guarded, on_retrying, on_rejected];
+        let mut hooks = [on_guarded, on_retrying, on_waiting, on_rejected];
         let worker = fixture.run(&fixture.ordinary[0], move |stage| {
             for hook in &mut hooks {
                 hook(stage);
@@ -405,9 +407,17 @@ fn windows_catalog_publication_releases_guard_before_retrying_a_busy_application
                 [&fixture.ordinary[0].album_key],
             )
             .unwrap();
+        retrying.proceed();
+        waiting.wait();
+        writer
+            .execute(
+                "UPDATE albums SET selected_source='latest' WHERE album_key=?1",
+                [&fixture.ordinary[0].album_key],
+            )
+            .unwrap();
         app.library.note_catalog_evidence_changed();
         drop(app);
-        retrying.proceed();
+        waiting.proceed();
         rejected.wait();
         rejected.proceed();
         worker.join().unwrap().unwrap();
@@ -418,7 +428,7 @@ fn windows_catalog_publication_releases_guard_before_retrying_a_busy_application
             .iter()
             .find(|album| album.snapshot.album_key == fixture.ordinary[0].album_key)
             .unwrap();
-        assert_eq!(album.snapshot.selected_source.as_deref(), Some("newer"));
+        assert_eq!(album.snapshot.selected_source.as_deref(), Some("latest"));
     }
 }
 
