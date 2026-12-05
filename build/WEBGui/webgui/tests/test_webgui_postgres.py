@@ -6500,11 +6500,69 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
                     # One Artist launch stages both Albums and the cards
                     # survive a real browser reload.
+                    page.wait_for_function(
+                        "() => state.libraryReady && !!state.artist && state.artists.some(artist => artist.name === 'Test Artist')"
+                    )
                     expect(page.locator("#mediaFilter")).to_be_hidden()
                     page.locator("#mediaFilterToggle").click()
                     expect(page.locator("#mediaFilter")).to_be_visible()
-                    page.locator("#artistSearch").fill("Test Artist")
-                    page.locator("#artistList button", has_text="Test Artist").click()
+                    # Deliver the filtered list while the explicit click's
+                    # Artist Overview is still in flight. On the old code the
+                    # list launches passive autofocus and supersedes the click.
+                    list_pattern = "**/api/artists?**"
+                    overview_pattern = "**/api/artist/overview?**"
+                    held_list, held_overview = [], []
+
+                    def artist_search_response(url):
+                        return (urlsplit(url).path == "/api/artists"
+                                and dict(parse_qsl(urlsplit(url).query)).get("q") == "Test Artist")
+
+                    def hold_artist_list(route):
+                        if artist_search_response(route.request.url) and not held_list:
+                            held_list.append(route)
+                        else:
+                            route.continue_()
+
+                    def hold_artist_overview(route):
+                        if not held_overview:
+                            held_overview.append(route)
+                        else:
+                            route.continue_()
+
+                    page.route(list_pattern, hold_artist_list)
+                    page.route(overview_pattern, hold_artist_overview)
+                    with page.expect_request(lambda request: artist_search_response(request.url)):
+                        page.locator("#artistSearch").fill("Test Artist")
+                    artist_row = page.locator("#artistList [data-artist-id]", has_text="Test Artist")
+                    with page.expect_request(lambda request: urlsplit(request.url).path == "/api/artist/overview"):
+                        artist_row.click()
+                    page.wait_for_function("() => state.artist === null")
+                    generation = page.evaluate("state.selectionRequest")
+                    held_list[0].continue_()
+                    page.wait_for_function(
+                        "() => state.artists.length === 1 && state.artists[0].name === 'Test Artist'"
+                    )
+                    self.assertEqual(page.evaluate("state.selectionRequest"), generation)
+                    expect(page.locator("#searchButton")).to_be_disabled()
+                    held_overview[0].continue_()
+                    page.unroute(list_pattern, hold_artist_list)
+                    page.unroute(overview_pattern, hold_artist_overview)
+                    expect(page.locator("#artistName")).to_have_text("Test Artist")
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    batch_albums = page.evaluate(
+                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name}))"
+                    )
+                    self.assertEqual({album["name"] for album in batch_albums}, {"Test Album", "Test Album Two"})
+                    batch_ids = {album["id"] for album in batch_albums}
+                    self.assertEqual(
+                        set(page.evaluate("() => [...state.mediaSelected].filter(id => id !== state.artist.id)")),
+                        batch_ids,
+                    )
+                    page.locator("#selectNoMedia").click()
+                    expect(page.locator("#searchButton")).to_be_disabled()
+                    self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
+                    artist_row.click()
+                    expect(page.locator("#searchButton")).to_be_enabled()
                     portrait = "#artistList [data-artist-id] img.library-thumb"
                     cover = "#albumGrid .album-card-picture img"
                     page.wait_for_function(
@@ -6526,7 +6584,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         [portrait, cover],
                     ))
-                    page.locator("#searchButton").click()
+                    with page.expect_request(
+                        lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
+                    ) as queued_batch:
+                        page.locator("#searchButton").click()
+                    self.assertEqual(set(queued_batch.value.post_data_json["payload"]["album_ids"]), batch_ids)
                     for album_name in ("Test Album", "Test Album Two"):
                         page.wait_for_function(
                             """name => state.queuedDecision?.jobKind === "scan" &&
@@ -6534,6 +6596,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                             arg=album_name,
                         )
                         page.locator("#candidateGrid .candidate-image-button").first.click()
+                        if album_name == "Test Album":
+                            page.locator("#enhanceTab").click()
+                            page.locator('button[data-group="filters"]').click()
+                            page.locator("#filtersGroup label", has_text="Vivid Color").locator("input").press("ArrowRight")
+                            self.assertGreater(page.evaluate('state.fx.album["Vivid Color"]'), 0)
                         expect(page.locator("#embedBatchButton")).to_be_enabled()
                         page.locator("#embedBatchButton").click()
                     expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
@@ -6576,6 +6643,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#embedQueue")).not_to_contain_text(
                         "Billboard Hot 100 Singles of 1994"
                     )
+                    page.locator("#startStaged").click()
+                    wait_for_embedded_art(self.files[0])
+                    wait_for_embedded_art(second_batch_track)
+                    expect(page.locator(".queue-card.state-done")).to_have_count(2)
+                    page.locator("#findTab").click()
+                    page.locator("#artistList [data-artist-id]", has_text="Test Artist").click()
+                    page.wait_for_function(
+                        "() => state.artist?.name === 'Test Artist' && state.mediaSelected.has(state.artist.id)"
+                    )
+                    self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
+                    expect(page.locator("#searchButton")).to_be_disabled()
 
                     # Artist report: the top LAUNCH COMP stays scoped to the
                     # one 10,000 Maniacs track and presents simulated MB 100%.

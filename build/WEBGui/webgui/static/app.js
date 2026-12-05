@@ -83,7 +83,7 @@ const state = {
   fx: {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}}, fit: {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}},
   theme: "default", compare: new Set(), graphicalEnhancement: normalizeGraphicalEnhancement(),
   artworkRange: {min: 1200, ideal: 1800, max: 2400, ladder: 3600},
-  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, searchRequest: 0,
+  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, pendingArtistSelection: null, searchRequest: 0,
   jobs: [], launchActive: false, launchStopping: false, launchAbort: null,
   activeCompLaunch: "", writePending: false,
   pendingMusicBrainzExisting: null,
@@ -561,6 +561,11 @@ function artistAlbumReprocessable(album) {
   // selection may be reviewed again.  A user-selected identified Album stays
   // actionable when it is complete, bypassed, timed out, or overridden.
   return validMusicBrainzId(album?.album_mbid);
+}
+function selectedArtistBatchAlbumIds() {
+  const eligible = new Set((state.artist?.albums || [])
+    .filter(artistAlbumReprocessable).map(album => album.id));
+  return [...state.mediaSelected].filter(id => eligible.has(id));
 }
 function albumEmbeddingEligible(album) {
   return validMusicBrainzId(album?.album_mbid) && Number(album?.tracks || 0) > 0;
@@ -2971,14 +2976,21 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   const fallbackCompLaunch = !decision && state.editorMode === "fallback";
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
+  const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
+    && state.editorMode === "artist" && state.workspace !== "enhance";
+  const awaitingArtist = state.pendingArtistSelection?.request === state.selectionRequest
+    && !!state.pendingArtistSelection;
+  const emptyArtistBatch = artistBatchLaunch && !awaitingArtist && !selectedArtistBatchAlbumIds().length;
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
-  $("searchButton").title = processing ? "Click to stop the active processing run" : "";
+  $("searchButton").title = processing ? "Click to stop the active processing run"
+    : emptyArtistBatch && state.artist ? "Select at least one identified Album for this Artist" : "";
   $("searchButton").disabled = skipping ? Boolean(state.writePending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
-    : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length : !state.artist && !state.album;
+    : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length
+    : artistBatchLaunch ? awaitingArtist || emptyArtistBatch : !state.artist && !state.album;
 }
 function renderCandidates() {
   const decision = activeArtworkDecision();
@@ -3688,24 +3700,28 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
   }
 }
 async function chooseArtist(id, select = true) {
+  if (!select && (state.artist || state.pendingArtistSelection?.request === state.selectionRequest)) return;
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
     setStatus("COMP processing is active · press STOP PROCESS before selecting another Artist", "busy");
     renderCandidateLaunchControl();
     return;
   }
-  await cancelActiveCompWork();
   const request = ++state.selectionRequest;
-  ++state.searchRequest; ++state.artistMetadataRequest;
-  clearFocusCandidates(); resetFocusAdjustments();
-  state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-  state.editorMode = "artist"; state.workspace = "find";
-  // Preserve the file-list DOM and its decoded thumbnails while the Overview
-  // loads. Rebuilding every Artist row here caused a visible image flash and
-  // restarted the viewport loading queue on every selection.
-  renderHero(); renderSources(); renderCandidates(); renderWorkspace();
-  setStatus("Loading artist and existing artwork…", "busy");
+  // Own the explicit selection before yielding. Library refreshes can see
+  // the empty overview below while its Albums are still loading.
+  const pending = select ? {request, selectAlbums: true} : null;
+  if (pending) state.pendingArtistSelection = pending;
   try {
+    await cancelActiveCompWork();
+    if (request !== state.selectionRequest) return;
+    ++state.searchRequest; ++state.artistMetadataRequest;
+    clearFocusCandidates(); resetFocusAdjustments();
+    state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
+    state.editorMode = "artist"; state.workspace = "find";
+    // Preserve the file-list DOM and its decoded thumbnails during loading.
+    renderHero(); renderSources(); renderCandidates(); renderWorkspace();
+    setStatus("Loading artist and existing artwork…", "busy");
     const overview = await api("/api/artist/overview?id=" + encodeURIComponent(id));
     if (request !== state.selectionRequest) return;
     const artist = overview.artist, compAlbums = overview.comp_albums;
@@ -3713,7 +3729,8 @@ async function chooseArtist(id, select = true) {
     const listedArtist = state.artists.find(item => item.id === artist.id);
     if (listedArtist && artist.portrait) listedArtist.portrait = artist.portrait;
     state.album = null; state.editorMode = "artist"; state.workspace = "find";
-    if (select) markSelectedArtist(artist);
+    if (pending?.selectAlbums) markSelectedArtist(artist);
+    if (pending && state.pendingArtistSelection === pending) state.pendingArtistSelection = null;
     state.candidates = state.artist.local_candidates || []; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false;
@@ -3734,6 +3751,12 @@ async function chooseArtist(id, select = true) {
         void loadArtistMetadata(artist.id);
     }, 0);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
+  finally {
+    if (pending && state.pendingArtistSelection === pending) {
+      state.pendingArtistSelection = null;
+      if (request === state.selectionRequest) renderCandidateLaunchControl();
+    }
+  }
 }
 async function chooseAlbum(id, toggleFallback = false) {
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
@@ -3965,7 +3988,11 @@ for (const [buttonId, disposition] of [["candidateIncludeSource", "included"], [
 for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia", "filtered"], ["selectNoMedia", "none"]]) {
   $(buttonId).addEventListener("click", () => {
     if (state.mediaFilterLocked) return;
-    if (mode === "none") state.mediaSelected.clear();
+    if (mode === "none") {
+      state.mediaSelected.clear();
+      if (state.pendingArtistSelection?.request === state.selectionRequest)
+        state.pendingArtistSelection.selectAlbums = false;
+    }
     else {
       const items = state.libraryMode === "artists" ? (state.artist?.albums || []) : state.album ? [state.album] : [];
       if (!items.length) { setStatus("Choose an artist or album before selecting media", "error"); return; }
@@ -3976,7 +4003,8 @@ for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia
       for (const item of items.filter(mediaMatches)) state.mediaSelected.add(item.id);
       if (state.libraryMode === "artists" && state.mediaSelected.size) state.mediaSelected.add(state.artist.id);
     }
-    renderLibrary(); setStatus("Selected " + state.mediaSelected.size + " library items for review");
+    renderLibrary(); renderCandidateLaunchControl();
+    setStatus("Selected " + state.mediaSelected.size + " library items for review");
   });
 }
 for (const [kind, id] of [["media", "mediaFilterLock"], ["candidate", "candidateFilterLock"]]) {
