@@ -4049,6 +4049,7 @@ for (const [buttonId, name] of [["findTab", "find"], ["enhanceTab", "enhance"], 
     }
     state.workspace = name;
     renderWorkspace();
+    renderCandidateLaunchControl();
     // The overview footer is ordinary scrollable content. When the operator
     // returns from another workspace, start the Artist Overview at its top
     // instead of restoring a stale bottom position that makes the footer look

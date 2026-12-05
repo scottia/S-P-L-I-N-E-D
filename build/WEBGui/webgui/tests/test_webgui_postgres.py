@@ -6561,6 +6561,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#selectNoMedia").click()
                     expect(page.locator("#searchButton")).to_be_disabled()
                     self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
+                    page.locator("#enhanceTab").click()
+                    self.assertTrue(page.locator("#searchButton").is_enabled())
+                    page.locator("#findTab").click()
+                    self.assertTrue(page.locator("#searchButton").is_disabled())
                     artist_row.click()
                     expect(page.locator("#searchButton")).to_be_enabled()
                     portrait = "#artistList [data-artist-id] img.library-thumb"
