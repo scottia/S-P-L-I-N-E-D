@@ -108,12 +108,15 @@ struct TargetRunRequest<'a> {
 struct CompilationQueueGuard {
     selection_epoch: u64,
     artist_report: Option<(String, u64)>,
+    direct_musicbrainz: bool,
 }
 
 impl CompilationQueueGuard {
-    fn capture(app: &ApplicationState) -> Self {
+    fn capture(app: &ApplicationState, direct_musicbrainz: bool) -> Self {
         let artist_report =
-            (app.library.view == crate::application::LibraryView::Artists
+            (!direct_musicbrainz
+                && app.library.focused_album_key.is_none()
+                && app.library.view == crate::application::LibraryView::Artists
                 && !app.library.show_tracks
                 && !app.compilation_report_artist.is_empty()
                 && app.library.focused_artist.as_deref().is_some_and(|artist| {
@@ -128,6 +131,7 @@ impl CompilationQueueGuard {
         Self {
             selection_epoch: app.library.selection_epoch,
             artist_report,
+            direct_musicbrainz,
         }
     }
 
@@ -136,10 +140,11 @@ impl CompilationQueueGuard {
             return true;
         };
         if app.library.selection_epoch != self.selection_epoch
-            || !app
-                .library
-                .selected_compilation_track_paths
-                .contains(&track.to_ascii_lowercase())
+            || (!self.direct_musicbrainz
+                && !app
+                    .library
+                    .selected_compilation_track_paths
+                    .contains(&track.to_ascii_lowercase()))
         {
             return false;
         }
@@ -369,7 +374,7 @@ impl ScanController {
                 queue,
                 state.launch_mode,
                 !open_musicbrainz && state.auto_scan_enabled,
-                CompilationQueueGuard::capture(&state),
+                CompilationQueueGuard::capture(&state, open_musicbrainz),
             )
         };
         self.musicbrainz_requested
@@ -410,6 +415,7 @@ impl ScanController {
                 }
             };
 
+            let mut selection_changed = false;
             for target in queue {
                 if gui_events::cancelled() {
                     break;
@@ -430,6 +436,7 @@ impl ScanController {
                         if let Ok(mut app) = state.lock() {
                             app.push_log("COMP track list stopped because the selection changed; completed tracks remain green.".to_string());
                         }
+                        selection_changed = true;
                         break;
                     }
                 }
@@ -516,12 +523,17 @@ impl ScanController {
                 app.selected_candidate = None;
                 if cancelled {
                     app.push_log("SPLINED run stopped by the operator.".to_string());
-                } else if app.last_error.is_none() {
+                } else if !selection_changed && app.last_error.is_none() {
                     app.push_log("SPLINED run completed.".to_string());
                 }
                 app.service_status = if cancelled {
                     format!(
                         "Stopped · {} of {} completed",
+                        app.run_completed, app.run_total
+                    )
+                } else if selection_changed {
+                    format!(
+                        "Selection changed · {} of {} completed",
                         app.run_completed, app.run_total
                     )
                 } else if app.run_failed > 0 || app.last_error.is_some() {
@@ -537,6 +549,8 @@ impl ScanController {
                 app.operation_status = app.service_status.clone();
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
+                } else if selection_changed {
+                    "orange".to_string()
                 } else {
                     "green".to_string()
                 };
@@ -544,7 +558,7 @@ impl ScanController {
                 // completed run. Keep the focused Artist/Album and current
                 // cover visible so the user can retry or choose another
                 // action instead of landing on an empty Artist Overview.
-                if app.last_error.is_none() && app.run_failed == 0 {
+                if !selection_changed && app.last_error.is_none() && app.run_failed == 0 {
                     app.clear_completed_workspace(cancelled);
                 } else {
                     app.completion_message.clear();
@@ -558,7 +572,7 @@ impl ScanController {
             debug_record(
                 &debug,
                 format!(
-                    "processing-finished cancelled={cancelled} completed={completed} failed={failed}"
+                    "processing-finished cancelled={cancelled} selection_changed={selection_changed} completed={completed} failed={failed}"
                 ),
             );
             running.store(false, Ordering::SeqCst);
@@ -1131,7 +1145,7 @@ mod tests {
                     .to_ascii_lowercase(),
             );
         }
-        let guard = CompilationQueueGuard::capture(&app);
+        let guard = CompilationQueueGuard::capture(&app, false);
         assert!(guard.allows(&app, &first));
         app.library.mark_target_completed(&first);
         assert!(guard.allows(&app, &second));
@@ -1143,12 +1157,61 @@ mod tests {
         app.compilation_report_generation -= 1;
         app.library.focused_artist = Some("Aerosmith".into());
         assert!(!guard.allows(&app, &second));
-        app.compilation_report_artist.clear();
         app.library.focused_album_key = Some("first".into());
-        let single_album = CompilationQueueGuard::capture(&app);
+        app.compilation_report_artist = "Aerosmith".into();
+        let single_album = CompilationQueueGuard::capture(&app, false);
+        assert!(single_album.artist_report.is_none());
         assert!(!single_album.allows(&app, &second));
         app.library.focused_album_key = Some("second".into());
+        app.compilation_report_generation += 1;
         assert!(single_album.allows(&app, &second));
+    }
+
+    #[test]
+    fn direct_musicbrainz_reaches_the_pinned_comp_track_from_album_focus() {
+        let mut app = state_without_selection();
+        let track = "C:/missing/album/one.mp3";
+        app.library.albums[0].snapshot.album_mbid.clear();
+        app.library.albums[0].snapshot.compilation_tracks = vec![MediaTrackSnapshot {
+            path: track.into(),
+            title: "One".into(),
+            artist: "Artist".into(),
+            embedded_artwork_recorded: false,
+        }];
+        app.library.focused_album_key = Some("album".into());
+        assert!(app.library.selected_compilation_track_paths.is_empty());
+        let pinned = musicbrainz_review_target(&app).unwrap();
+        assert_eq!(pinned.compilation_track_path.as_deref(), Some(track));
+        assert!(!CompilationQueueGuard::capture(&app, false).allows(&app, &pinned));
+        let direct = CompilationQueueGuard::capture(&app, true);
+        app.library.selection_epoch += 1;
+        assert!(!direct.allows(&app, &pinned));
+        app.library.selection_epoch -= 1;
+
+        let state = Arc::new(Mutex::new(app));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&events);
+        let (controller, notices) = ScanController::new_with_debug(
+            state,
+            Some(Arc::new(move |event| captured.lock().unwrap().push(event))),
+        );
+        controller.open_musicbrainz().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while controller.is_running() && std::time::Instant::now() < deadline {
+            let _ = notices.recv_timeout(Duration::from_millis(100));
+        }
+        assert!(!controller.is_running());
+        let events = events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.contains("processing-target-start") && event.contains(track))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.contains("processing-comp-queue-aborted"))
+        );
     }
 
     #[test]
