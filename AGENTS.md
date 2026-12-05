@@ -61,55 +61,35 @@ written rule as technically enforced unless its GitHub protection is verified.
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
 
-## 3. Owner-approved media-state policy — both Windows and WebGUI
++## 3. Owner-approved Media Classification — both Windows and WebGUI
 
-The **single** behavioral contract is
-`schema/media-state-classification.json`; its owner-approved meaning and
-full evidence requirements are in `docs/POLICY-REGISTER.md`. The same
-rules govern standalone SQLite, shared/network SQLite, and WebGUI with
-PostgreSQL coordination. No mode-specific color policy is permitted.
+[Media State](schema/media-state-classification.json), [COMP](schema/comp-report-policy.json)
+and [Lifecycle](schema/lifecycle-policy.json) define functional evidence.
+[Config v5 Media Classification](schema/media-classification-settings.json)
+defines the configurable presentation for both clients across all supported
+database topologies. The [Policy Register](docs/POLICY-REGISTER.md) records
+the December 2 decision that supersedes the earlier fixed palette and ranks.
+Use the [Media Classification guide](docs/media-classification-settings.md)
+for exact baseline labels, ranks, colors and visible positions.
 
-| Display surface | Highest → lowest priority | No matching category |
-| --- | --- | --- |
-| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | No default classification |
-| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | No default classification |
-| Album CARD status dots | **Dark Grey > Red > Yellow > Purple > Orange > Green > Blue** | Show every applicable dot, in order |
-
-- Keep Artist and Album names visible during hydration and retain any
-  verified classification. Unknown, undefined or unmatched evidence
-  assigns no status color. Red and substitute colors are prohibited as defaults.
-- **Red:** verified applicable Albums remaining to process for an Artist,
-  including COMP/Fallback. An Album name or dot requires actual
-  Incomplete/Error evidence.
-- Artist NAME classification excludes White, Dark Grey, Orange, Gold and
-  Blue. Album NAME classification excludes White and Blue.
-  Processed/Bypassed/Override filters and COMP Track colors do not confer
-  those name colors.
-- **Yellow:** missing applicable `artist.*` or `banner.*` Artist Art,
-  or ordinary static Album `cover.*`, **excluding `cover.webp`**.
-- **Purple:** Album/track/COMP track embedding issues. For Album names,
-  evaluate missing, below-preferred-size and above-preferred-size
-  thumbnails against the configured preferred embedded size.
-- **Green:** verified applicable artwork/tracks complete or overridden,
-  without a higher-ranked deficiency. An Album opposing override
-  selects the **higher-ranked Dark Grey NAME**, even if a Green
-  completion status dot is independently applicable. Artists aggregate
-  Album/Track/COMP evidence; never copy one Album's NAME color as the
-  Artist name.
-- `Unprocessed` is a **MEDIA FILTER numeric count only**. Do not turn
-  the raw internal `unprocessed` label into a NAME category/status dot
-  or independent Red-error evidence. Count it from its intended
-  inventory, separately from ranked name-color classification.
-- An animated `cover.webp` adds the auxiliary **Blue Album dot only**:
-  it cannot satisfy the static-cover requirement or turn a NAME Blue.
-- All applicable Album status dots are displayed simultaneously in
-  canonical priority order, even when the Album NAME selects only
-  one color. Preserve the owner's accepted card frames, banners and
-  Blue/Green/Purple COMP-track row colors independently.
-
-These rankings and separations have **already been approved**. Never
-request new approval merely to restate or document them; investigate
-implementation drift independently against the exact policy.
+- Evaluate indexed and verified evidence first. Preserve known evidence
+  during loading and use theme text for unmatched Artist and Album names.
+  Apply error presentation only to a defined error condition. Red is never
+  an automatic fallback.
+- Artist NAME aggregates applicable Artist, Album, Track and COMP evidence.
+  Album NAME, FRAME, DOT and BANNER and COMP Track NAME each use their own
+  conditions. Keep the ordinary Album NAME Cyan baseline separate from
+  the pending COMP Album NAME Vivid Magenta and the pending COMP Track NAME
+  Cyan baseline. Raw Unprocessed filter counts are independent inventory.
+- Use saved Enable and rank settings for rankable conditions. Dots and
+  banners use fixed order, and sharing-only OVERRIDE has no editable rank.
+  Show applicable enabled dots together. The OVERRIDE DOT is a single
+  non-blinking swatch with a Dark Grey baseline at position 2 when sharing
+  is on. Hide sharing-only rows and compact DOT positions when sharing is off.
+- Preserve verified opposing-writer evidence, configurable mixed/blinking
+  treatments, the explicit WebP options and independent static-cover evidence.
+  Disable Color changes the surface to its theme-aware neutral presentation.
+  Baseline Reset restores its swatches. Neither action changes processing state.
 
 ## 3a. Owner-approved Artist presentation and physical Art
 
@@ -246,8 +226,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   saving a transfer requires the selected verified track event and current
   revision. Preserve the original writer, digest, media and catalog authority.
   A later verified write supersedes a prior transfer. An opposing Album
-  override retains its applicable Dark Grey frame; a completed COMP Album
-  may show its configured Green frame only when all applicable tracks qualify
+  override retains its configured OVERRIDE frame. A completed COMP Album
+  may show its configured completion frame only when all applicable tracks qualify
   and no remaining opposing override prevents it. Preserve other applicable
   evidence and independent name/dot/banner semantics; never relabel a track
   or Album merely to manufacture completion.

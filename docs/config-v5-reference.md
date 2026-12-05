@@ -99,8 +99,13 @@ It stores `version`, `sharing_enabled`, banner behavior, per-surface Disable
 Color flags, per-row Enable values, contiguous ranks for rankable rows, one or
 two `#RRGGBB` colors per row, explicit WebP options, and banner names/colors.
 
-Rank 1 is highest. DOTS, BANNERS, and OVERRIDE have fixed positions outside
-the ranked order. To share presentation settings and show verified opposing-app
+Rank 1 is highest within each rankable surface. DOTS and BANNERS use fixed
+order. OVERRIDE rows have no saved rank. Sharing makes the verified override
+eligible and visible and compacts fixed DOT positions when off. It leaves
+ordinary saved ranks in place. The three independent default entries are
+ordinary Album NAME Cyan, pending COMP Album NAME Vivid Magenta and pending
+COMP Track NAME Cyan. Baseline Reset restores swatches, and Disable Color keeps
+the saved presentation preferences and uses the active neutral theme treatment. To share presentation settings and show verified opposing-app
 overrides, enable **Share Media Classification Settings** and choose
 **Save Media Classification** in both clients connected to the same PostgreSQL
 database. Sharing controls presentation and preferences. Existing coordination
@@ -462,7 +467,10 @@ preferences for Media Classification, banners, themes, artwork, embedding,
 enhancements, and sources. It excludes credentials, authentication material,
 database connections, endpoints, configuration locations, and client-specific
 paths. Both clients validate size, header/version, TOML shape, allowed sections,
-and values before activation.
+and values before activation. The suggested
+`SPLINED-Settings-v<running application version>.SPL` filename follows the
+version shown in About, including runner-stamped evaluation builds. The
+portable format and Config v5 version are identified inside the file.
 
 The existing backup/restore archive workflow remains separate and may include
 explicitly selected Config v5, interface, credential, or recovery categories,

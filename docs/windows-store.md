@@ -32,8 +32,8 @@ product. These values are exact release inputs:
 | Package family name | `Psycotix.SPLINED_8pvn5te36e43t` |
 | Store ID | `9P8G4GMBBVBS` |
 
-The checked-in `windows/package/Package.appxmanifest` is the authoritative
-production manifest. Its application ID remains `SPLINED`, display name is
+The checked-in [production manifest](../build/Windows/package/Package.appxmanifest)
+is `build/Windows/package/Package.appxmanifest`. Its application ID remains `SPLINED`, display name is
 `SPLINED`, target device family is `Windows.Desktop`, and architecture is
 `x64`. It retains the `.spl` file association and `runFullTrust` capability.
 Release provisioning writes only the package Identity version to the generated
@@ -41,6 +41,11 @@ SPLINED release version plus `.0`; it must never rewrite the operating-system
 version gates. The Store package is guarded at `Windows.Desktop`
 `MinVersion="10.0.17763.0"` and `MaxVersionTested="10.0.26100.0"`.
 Packaging fails if either value changes unexpectedly.
+
+The public listing confirms the distribution channel. Verify a particular
+live version in Microsoft Store or the authorized Partner Center account.
+A GitHub release tag, a GHCR image version, and an offline Store review
+bundle are evidence for distinct outputs.
 
 ## Runtime architecture
 

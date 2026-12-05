@@ -4,8 +4,12 @@
 >
 > **Applicable references:** [SQLite DDL](../schema/media.sql), [catalog authority](catalog-authority.md), `SAFE-001`, `LIFE-008..009`, and `GUARD-001..004`; historical migration preparation is not authorization for a new migration.
 
-Windows database schema changes are explicit startup maintenance, not a
-library refresh. The first 2.0.36 Catalog Index Coordinator build advances the
+This page records the historical 2.0.36 v2→v3 upgrade path. Current Windows
+catalog schema is v3. The guarded publication changes in PRs #439 and #440
+use the existing schema. An index refresh is catalog work, separate from the
+supported startup schema upgrade. See [current publication and refresh](splined-media-database.md#established-catalog-publication-after-processing).
+
+Windows schema upgrades run as explicit startup maintenance. The first 2.0.36 Catalog Index Coordinator build advances the
 native catalog from schema v2 to v3 through an additive, one-way migration.
 
 ## What the operator sees
@@ -67,4 +71,3 @@ completion screen. Do not copy the v2 `user_version` onto a v3 database.
 
 An unsupported schema other than v2 is never converted automatically. Windows
 leaves it unchanged and uses the existing Setup/error path for diagnosis.
-
