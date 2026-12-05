@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod biography_layout;
+#[cfg(test)]
+mod single_album_launch_tests;
 
 use futures_util::{StreamExt, stream};
 use image::AnimationDecoder;
