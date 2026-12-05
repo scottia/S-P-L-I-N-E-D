@@ -162,7 +162,7 @@ fn publish_completed_target(
     config: &Config,
     target: &ScanTarget,
 ) -> Result<(), String> {
-    let (resident, mut revision) = {
+    let (resident, mut revision, mut projection_settings) = {
         let mut app = state
             .lock()
             .map_err(|_| "Application state is unavailable.")?;
@@ -173,6 +173,7 @@ fn publish_completed_target(
         (
             ResidentCatalog::capture(&app),
             app.library.catalog_publication_revision(),
+            app.library.catalog_projection_settings(),
         )
     };
     let started = Instant::now();
@@ -214,7 +215,18 @@ fn publish_completed_target(
                     if !resident.accepts(&snapshot) {
                         return Err("The SQLite catalog or its path mapping changed.".into());
                     }
-                    pending = Some((source, Some(snapshot)));
+                    // The pinned read and optional shared-client lock have already
+                    // ended. Prepare from that evidence before acquiring the guard.
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Preparing,
+                    );
+                    let projection = projection_settings.prepare_publication(snapshot)?;
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Prepared,
+                    );
+                    pending = Some((source, Some(projection)));
                     reads += 1;
                 }
                 Err(CatalogPublicationError::Busy) => {}
@@ -234,7 +246,7 @@ fn publish_completed_target(
             }
         }
         let mut superseded = false;
-        if let Some((source, snapshot)) = &mut pending {
+        if let Some((source, projection)) = &mut pending {
             match source.guard() {
                 Ok(Some(guard)) => {
                     #[cfg(test)]
@@ -256,16 +268,18 @@ fn publish_completed_target(
                                 return Ok(());
                             }
                             let current = app.library.catalog_publication_revision();
-                            if current != revision {
+                            if current != revision || !projection_settings.matches(&app.library) {
                                 superseded = true;
                                 revision = current;
+                                projection_settings = app.library.catalog_projection_settings();
                             } else if !refreshing.load(Ordering::SeqCst) {
-                                let snapshot =
-                                    snapshot.take().expect("guarded publication has a snapshot");
-                                let result = app.library.replace_snapshot(snapshot);
+                                let projection = projection
+                                    .take()
+                                    .expect("guarded publication has a prepared projection");
+                                app.library.install_prepared_catalog(projection);
                                 drop(app);
                                 drop(guard);
-                                return result;
+                                return Ok(());
                             }
                         }
                     }

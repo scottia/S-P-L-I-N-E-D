@@ -1,7 +1,8 @@
 use super::*;
 use crate::media_database::{
-    CompilationArtworkApplication, database_path, media_snapshot, media_snapshot_incremental,
-    record_album_outcome, record_compilation_artwork_application, save_album_category_override,
+    CompilationArtworkApplication, claim_shared_database, database_path, media_snapshot,
+    media_snapshot_incremental, record_album_outcome, record_compilation_artwork_application,
+    save_album_category_override,
 };
 use rusqlite::Connection;
 use std::cell::RefCell;
@@ -13,6 +14,8 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 pub(super) enum Stage {
     Reading,
     Read,
+    Preparing,
+    Prepared,
     ReadFailed,
     Guarded,
     Rejected,
@@ -258,25 +261,27 @@ fn assert_current_evidence(fixture: &Fixture, expected_tracks: usize) {
 fn same_generation_race(fixture: &Fixture) {
     let before = fixture.generation();
     fixture.commit_album(0);
-    let (reading, on_reading) = Gate::new(Stage::Reading);
-    let (candidate, on_candidate) = Gate::new(Stage::Read);
+    let (preparing, on_preparing) = Gate::new(Stage::Preparing);
+    let (candidate, on_candidate) = Gate::new(Stage::Prepared);
     let (rejected, on_rejected) = Gate::new(Stage::Rejected);
-    let mut hooks = [on_reading, on_candidate, on_rejected];
+    let mut hooks = [on_preparing, on_candidate, on_rejected];
     let worker = fixture.run(&fixture.ordinary[0], move |stage| {
         for hook in &mut hooks {
             hook(stage);
         }
     });
-    reading.wait();
+    preparing.wait();
     {
         let mut app = fixture
             .state
             .try_lock()
-            .expect("application state must be free during read");
+            .expect("application state must be free during projection");
         app.library.focus_album(&fixture.ordinary[1].album_key);
         app.library.set_artist_filter("Artist");
     }
-    reading.proceed();
+    let writer = fixture.db();
+    writer.execute_batch("BEGIN EXCLUSIVE; ROLLBACK").unwrap();
+    preparing.proceed();
     candidate.wait();
     save_album_category_override(&fixture.config, &fixture.ordinary[1].album_key, "fallback")
         .unwrap();
@@ -316,13 +321,43 @@ fn windows_catalog_publication_rejects_same_generation_album_and_comp_writes() {
 }
 
 #[test]
+fn windows_catalog_preparation_releases_the_optional_shared_client_lock() {
+    let mut fixture = Fixture::new(true, None);
+    fixture.config.scan.windows_client_lock = true;
+    fixture.state.lock().unwrap().config.scan.windows_client_lock = true;
+    fixture.commit_album(0);
+    let (preparing, hook) = Gate::new(Stage::Preparing);
+    let worker = fixture.run(&fixture.ordinary[0], hook);
+    preparing.wait();
+    let peer_guard = claim_shared_database(&database_path(&fixture.config.scan.cache_dir))
+        .expect("projection must not hold the shared client lock");
+    assert!(fixture.state.try_lock().is_ok());
+    drop(peer_guard);
+    preparing.proceed();
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn windows_catalog_preparation_rejects_a_snapshot_without_pinned_artist_inventory() {
+    let fixture = Fixture::new(false, None);
+    let (_, mut snapshot) = CatalogSnapshotSource::read(&fixture.config).unwrap();
+    snapshot.artist_catalog = None;
+    let settings = fixture.state.lock().unwrap().library.catalog_projection_settings();
+    let result = settings.prepare_publication(snapshot);
+    assert!(matches!(result, Err(error) if error.contains("no Artist catalog inventory")));
+    fixture.commit_album(0);
+    fixture.run(&fixture.ordinary[0], |_| {}).join().unwrap().unwrap();
+    assert_eq!(fixture.state.lock().unwrap().run_completed, 1);
+}
+
+#[test]
 fn windows_catalog_publication_rejects_other_clients_full_and_incremental_refreshes() {
     let fixture = Fixture::new(false, None);
     let library = Path::new(&fixture.config.library.music_library);
     for (full, title) in [(true, "New Full"), (false, "New Incremental")] {
         fixture.commit_album(0);
         let before = fixture.generation();
-        let (read, on_read) = Gate::new(Stage::Read);
+        let (read, on_read) = Gate::new(Stage::Prepared);
         let (rejected, on_rejected) = Gate::new(Stage::Rejected);
         let mut hooks = [on_read, on_rejected];
         let worker = fixture.run(&fixture.ordinary[0], move |stage| {
@@ -527,7 +562,7 @@ fn windows_catalog_publication_recovers_from_an_unavailable_read_and_skips_chang
     failed.proceed();
     worker.join().unwrap().unwrap();
 
-    let (read, on_read) = Gate::new(Stage::Read);
+    let (read, on_read) = Gate::new(Stage::Prepared);
     let worker = fixture.run(&fixture.ordinary[0], on_read);
     read.wait();
     let revision;
@@ -548,7 +583,7 @@ fn windows_catalog_publication_recovers_from_an_unavailable_read_and_skips_chang
 fn windows_catalog_publication_reconciles_newer_in_memory_evidence() {
     let fixture = Fixture::new(false, None);
     fixture.commit_album(0);
-    let (read, on_read) = Gate::new(Stage::Read);
+    let (read, on_read) = Gate::new(Stage::Preparing);
     let (rejected, on_rejected) = Gate::new(Stage::Rejected);
     let mut hooks = [on_read, on_rejected];
     let worker = fixture.run(&fixture.ordinary[0], move |stage| {
@@ -583,6 +618,53 @@ fn windows_catalog_publication_reconciles_newer_in_memory_evidence() {
         Some(&track.path) == comp.compilation_track_path.as_ref() && track.embedded_artwork_recorded
     }));
     assert_eq!(app.run_completed, 1);
+}
+
+#[test]
+fn windows_catalog_publication_keeps_the_new_separator_when_settings_change_during_preparation() {
+    let fixture = Fixture::new(false, None);
+    fixture.commit_album(0);
+    let (preparing, hook) = Gate::new(Stage::Preparing);
+    let worker = fixture.run(&fixture.ordinary[0], hook);
+    preparing.wait();
+    let expected_revision = {
+        let mut app = fixture.state.try_lock().unwrap();
+        app.config.scan.artist_separator_regex = r"\s+with\s+".into();
+        app.library.focus_album(&fixture.ordinary[1].album_key);
+        app.library.catalog_publication_revision()
+    };
+    preparing.proceed();
+    worker.join().unwrap().unwrap();
+    let app = fixture.state.lock().unwrap();
+    assert_eq!(app.config.scan.artist_separator_regex, r"\s+with\s+");
+    assert_eq!(app.library.catalog_publication_revision(), expected_revision);
+    assert_eq!(app.library.focused_album_key.as_ref(), Some(&fixture.ordinary[1].album_key));
+    assert_eq!(app.run_completed, 1);
+}
+
+#[test]
+fn windows_catalog_publication_preserves_committed_comp_when_stopped_before_installation() {
+    for stage in [Stage::Preparing, Stage::Guarded] {
+        let fixture = Fixture::new(false, None);
+        fixture.commit_comp(0);
+        let target = &fixture.comp[0];
+        let (controller, _) = ScanController::new(Arc::clone(&fixture.state));
+        controller.running.store(true, Ordering::SeqCst);
+        gui_events::reset_cancel();
+        let (before_install, hook) = Gate::new(stage);
+        let worker = fixture.run(target, hook);
+        before_install.wait();
+        controller.stop();
+        let cancelled = gui_events::cancelled();
+        before_install.proceed();
+        let result = worker.join().unwrap();
+        controller.running.store(false, Ordering::SeqCst);
+        gui_events::reset_cancel();
+        assert!(cancelled);
+        result.unwrap();
+        assert_current_evidence(&fixture, 1);
+        assert_eq!(fixture.state.lock().unwrap().phase, RunPhase::Stopping);
+    }
 }
 
 #[cfg(windows)]
