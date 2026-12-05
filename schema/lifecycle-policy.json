@@ -12,7 +12,7 @@
   },
   "contract_relationships": {
     "webgui_refinements": "WEB-LIFE-001..009 remain WebGUI-specific refinements of matching LIFE-001..009 shared outcomes",
-    "media_state": "schema/media-state-classification.json remains the authoritative Artist/Album color and status-dot policy",
+    "media_state": "schema/media-state-classification.json defines Artist and Album functional evidence. Preserve verified evidence during loading. Config v5 projects the evidence using schema/media-classification-settings.json, saved Enable settings, colors and ranks, and fixed dot and banner order. Unmatched Artist and Album NAME evidence uses theme text.",
     "comp": "schema/comp-report-policy.json remains the independent COMP policy",
     "artwork_integrity": "AUDIO-INTEGRITY-001..006 in docs/POLICY-REGISTER.md remain binding",
     "catalog_authority": "Windows SQLite owns designated synchronized Artist/Album/Track fields; PostgreSQL retains its separately owned operational/derived state"
@@ -22,7 +22,7 @@
     "windows_runtime_loader": "implemented: native Rust/Slint startup loads and validates the canonical JSON before catalog/database startup",
     "webgui_runtime_loader": "implemented: Python/browser startup loads and validates the canonical JSON before catalog/database startup",
     "automatic_sqlite_postgresql_sync": "not provided by JSON",
-    "independent_json_protection_gate": "active: independent canonical-policy diff gate rejects add/change/delete/rename; intentional revisions require separate owner-reviewed authorization"
+    "independent_json_protection_gate": "active: the required Canonical policy JSON review gate runs the diff verifier from the trusted base and canonical validators against the proposed head. Protected revisions must modify existing ordinary JSON blobs without additions, deletions, renames, type or mode changes, or changes to the validation boundary in the same PR."
   },
   "requirements": [
     {
@@ -164,9 +164,9 @@
   "activation_requirements": {
     "runtime_consumers": "Both Windows Rust/Slint and WebGUI Python/browser must load and validate the exact shared JSON and associate applicable LIFE-001..009 outcomes with their native behavior; schema_version, policy_id, rule IDs, runtime applicability and refinements must fail closed on invalid input.",
     "source_binding": "Each accepted LIFE-00x outcome must have a source-path and focused test mapping for the appropriate runtime. Reading a JSON file without applying its acceptance rules is not evidence of behavior enforcement.",
-    "protection_gate": "After this JSON is introduced into the accepted base, add schema/lifecycle-policy.json to the independent canonical-policy change gate, and test add/change/delete/rename rejection. Never bypass the gate to land a first version or weaken existing two-JSON coverage.",
+    "protection_gate": "Historical activation added schema/lifecycle-policy.json to the existing protected set alongside Media State and COMP. Current revisions follow the automated trusted-base diff check and canonical validation without bypassing the gate or weakening existing coverage.",
     "performance_and_authority": "No new startup network wait, filesystem inventory, cross-client database replication, shared SQLite/PostgreSQL schema, implicit write, or revision mirroring. Preserve Windows-owned fields and WebGUI-owned operational state.",
     "activation_evidence": "Document green focused Rust and Python validation, relevant WebGUI/browser/Slint acceptance for changed behavior, CI, and actual deployed parity only where observed. Keep unverified client aspects open.",
-    "downstream_prs": "Only after the shared contract is promoted to the applicable current dev base and activation evidence is recorded, update Draft PRs #307 and #314 to reference LIFE-001..009; WebGUI retains WEB-LIFE-001..009 refinements; do not merge workstreams or make Windows code changes under WebGUI-only authority."
+    "downstream_prs": "Historical activation follow-ups #307 and #314 are merged into dev. Current reviews apply LIFE-001..009 to equivalent supported operations, with WEB-LIFE-001..009 retained as WebGUI-specific refinements within their existing runtime scope."
   }
 }
