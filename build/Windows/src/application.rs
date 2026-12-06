@@ -1767,6 +1767,23 @@ impl LibraryState {
             .is_some_and(|status| status == "albumsComplete")
     }
 
+    fn artist_file_list_matches_status(&self, artist: &str) -> bool {
+        let status = self
+            .artist_classification_statuses
+            .get(&artist_projection_identity(artist))
+            .map(String::as_str);
+        let filter = match status {
+            Some("albumsComplete") => StatusFilter::ArtistComplete,
+            Some("incomplete") => StatusFilter::Incomplete,
+            Some("processed") => StatusFilter::Processed,
+            Some("bypassed") => StatusFilter::Bypassed,
+            Some("partial") => StatusFilter::PartialTimeout,
+            Some("overridden") => StatusFilter::Overridden,
+            _ => StatusFilter::Unprocessed,
+        };
+        self.status_filters.contains(&filter)
+    }
+
     fn artist_matches_active_status(&self, artist: &str, indices: &[usize]) -> bool {
         self.status_filters
             .iter()
@@ -2260,6 +2277,7 @@ impl LibraryState {
                 let lookups = self.artist_presentation_lookups();
                 let text = self.text_filter.trim().to_ascii_lowercase();
                 let album_title = self.album_filter.trim().to_ascii_lowercase();
+                let searching_albums = !album_title.is_empty();
                 let mut rows = Vec::new();
                 let mut sorted = artists.iter().collect::<Vec<_>>();
                 sorted.sort_by_cached_key(|(artist, _)| {
@@ -2269,15 +2287,20 @@ impl LibraryState {
                     )
                 });
                 for (artist, indices) in sorted {
-                    if !self.artist_matches_typed_search(artist, &lookups) {
+                    // The Artist file list filters its Artist rows by the
+                    // published classification, while Album Search filters
+                    // the matching Albums.
+                    if !self.artist_matches_typed_search(artist, &lookups)
+                        || (!searching_albums && !self.artist_file_list_matches_status(artist))
+                    {
                         continue;
                     }
                     // COMP fallback folders are reviewed by track in the
                     // overview/report, not as Artist albums in the sidebar.
                     let artist_album_indices = self.artist_album_indices(indices);
-                    let partial_timeout =
-                        self.status_filters.contains(&StatusFilter::PartialTimeout)
-                            && self.artist_inventory_is_partial(&artist_album_indices);
+                    let partial_timeout = searching_albums
+                        && self.status_filters.contains(&StatusFilter::PartialTimeout)
+                        && self.artist_inventory_is_partial(&artist_album_indices);
                     let visible = artist_album_indices
                         .iter()
                         .copied()
@@ -2287,11 +2310,10 @@ impl LibraryState {
                                 artist,
                                 &text,
                                 &album_title,
-                            ) && self.album_matches_artist_filters(
-                                &self.albums[*index],
-                                artist,
-                                partial_timeout,
-                            )
+                            ) && (!searching_albums
+                                || self.album_matches_artist_filters(
+                                    &self.albums[*index], artist, partial_timeout,
+                                ))
                         })
                         .collect::<Vec<_>>();
                     if visible.is_empty() {
@@ -7869,7 +7891,11 @@ mod tests {
         assert_eq!(artist.secondary, "( 2 Albums )");
         assert!(!artist.secondary.contains(r"C:\Music"));
 
-        state.set_status_filter(StatusFilter::Processed);
+        state.artist_classification_statuses.insert(
+            artist_projection_identity("Alpha"),
+            "partial".to_string(),
+        );
+        state.set_status_filter(StatusFilter::PartialTimeout);
         let artist = state
             .rows()
             .into_iter()
@@ -8328,7 +8354,7 @@ mod tests {
     }
 
     #[test]
-    fn expanded_artist_children_honor_album_states_not_the_artist_aggregate() {
+    fn expanded_artist_shows_its_albums_when_its_published_status_matches() {
         let mut state = artist_library();
         state.albums.extend([
             AlbumEntry {
@@ -8364,6 +8390,10 @@ mod tests {
             StatusFilter::PartialTimeout,
             StatusFilter::Overridden,
         ]);
+        state.artist_classification_statuses.insert(
+            artist_projection_identity("Alpha"),
+            "partial".into(),
+        );
         assert!(state.toggle_artist_scope("Alpha"));
 
         let rows = state.rows();
@@ -8372,12 +8402,12 @@ mod tests {
                 .any(|row| row.kind == "artist" && row.primary == "Alpha")
         );
         assert!(
-            !rows
+            rows
                 .iter()
                 .any(|row| row.kind == "album-child" && row.primary == "Done")
         );
         assert!(
-            !rows
+            rows
                 .iter()
                 .any(|row| row.kind == "album-child" && row.primary == "Fresh")
         );
@@ -8393,6 +8423,8 @@ mod tests {
             rows.iter()
                 .any(|row| row.kind == "album-child" && row.primary == "Resume")
         );
+        state.toggle_status_filter(StatusFilter::PartialTimeout);
+        assert!(!state.rows().iter().any(|row| row.key == "Alpha"));
     }
 
     #[test]
@@ -8458,6 +8490,12 @@ mod tests {
                 .iter()
                 .any(|row| row.kind == "artist" && row.primary == "Alpha")
         );
+        state.set_status_filter(StatusFilter::All);
+        state.toggle_status_filter(StatusFilter::ArtistComplete);
+        assert!(state.status_filter_enabled(StatusFilter::Processed));
+        assert!(!state.rows().iter().any(|row| row.key == "Alpha"));
+        state.toggle_status_filter(StatusFilter::ArtistComplete);
+        assert!(state.rows().iter().any(|row| row.key == "Alpha"));
     }
 
     #[test]

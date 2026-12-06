@@ -4293,31 +4293,46 @@ fn prepare_artist_art_png_with_fit(
     horizontal: f32,
     vertical: f32,
 ) -> Result<Vec<u8>, String> {
-    const SIZE: u32 = 1024;
     let decoded = image::load_from_memory(source)
         .map_err(|error| format!("Unable to decode selected Artist Art: {error}"))?;
+    let thumbnail = framed_artist_portrait(&decoded, 1024, output, zoom, horizontal, vertical);
+    let mut encoded = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(thumbnail)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|error| format!("Unable to encode round Artist Art thumbnail: {error}"))?;
+    Ok(encoded.into_inner())
+}
+
+fn framed_artist_portrait(
+    decoded: &image::DynamicImage,
+    size: u32,
+    output: Option<&splined_core::config::OutputConfig>,
+    zoom: f32,
+    horizontal: f32,
+    vertical: f32,
+) -> image::RgbaImage {
     let source_side = decoded.width().min(decoded.height());
     let zoom = zoom.clamp(0.5, 8.0);
     let mut thumbnail = if zoom < 1.0 {
         let framed = image::imageops::crop_imm(
-            &decoded,
+            decoded,
             (decoded.width() - source_side) / 2,
             (decoded.height() - source_side) / 2,
             source_side,
             source_side,
         )
         .to_image();
-        let reduced_side = ((SIZE as f32 * zoom).round() as u32).clamp(1, SIZE);
+        let reduced_side = ((size as f32 * zoom).round() as u32).clamp(1, size);
         let reduced = image::imageops::resize(
             &framed,
             reduced_side,
             reduced_side,
             image::imageops::FilterType::Lanczos3,
         );
-        let mut canvas = image::RgbaImage::from_pixel(SIZE, SIZE, image::Rgba([0, 0, 0, 255]));
-        let x = ((SIZE - reduced_side) as f32 / 2.0 + horizontal.clamp(-0.4, 0.4) * SIZE as f32)
+        let mut canvas = image::RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
+        let x = ((size - reduced_side) as f32 / 2.0 + horizontal.clamp(-0.4, 0.4) * size as f32)
             .round() as i64;
-        let y = ((SIZE - reduced_side) as f32 / 2.0 + vertical.clamp(-0.4, 0.4) * SIZE as f32)
+        let y = ((size - reduced_side) as f32 / 2.0 + vertical.clamp(-0.4, 0.4) * size as f32)
             .round() as i64;
         image::imageops::overlay(&mut canvas, &reduced, x, y);
         canvas
@@ -4332,26 +4347,22 @@ fn prepare_artist_art_png_with_fit(
             .clamp(0.0, (decoded.height() - crop_side) as f32)
             .round() as u32;
         let framed =
-            image::imageops::crop_imm(&decoded, crop_x, crop_y, crop_side, crop_side).to_image();
-        image::imageops::resize(&framed, SIZE, SIZE, image::imageops::FilterType::Lanczos3)
+            image::imageops::crop_imm(decoded, crop_x, crop_y, crop_side, crop_side).to_image();
+        image::imageops::resize(&framed, size, size, image::imageops::FilterType::Lanczos3)
     };
     if let Some(output) = output {
         thumbnail =
             apply_selected_image_adjustments(image::DynamicImage::ImageRgba8(thumbnail), output)
                 .to_rgba8();
     }
-    let center = (SIZE as f32 - 1.0) / 2.0;
+    let center = (size as f32 - 1.0) / 2.0;
     let radius = center - 0.25;
     for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
         let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
         let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
         pixel.0[3] = (pixel.0[3] as f32 * coverage).round() as u8;
     }
-    let mut encoded = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(thumbnail)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode round Artist Art thumbnail: {error}"))?;
-    Ok(encoded.into_inner())
+    thumbnail
 }
 
 fn artist_art_destination(
@@ -23601,7 +23612,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     };
     ui.set_artist_overview_has_artwork(!artist_artwork_path.trim().is_empty());
     ui.set_artist_overview_artwork(load_scaled_image(artist_overview_thumbnail_path, 320));
-    ui.set_selected_artwork_artist_art(load_scaled_image(&artist_artwork_path, 1400));
+    ui.set_selected_artwork_artist_art(load_round_artist_preview(
+        &artist_artwork_path,
+        1400,
+        (1.0, 0.0, 0.0),
+    ));
     let artist_artwork_draft = state.artist_artwork_draft_path.clone();
     ui.set_artist_overview_draft_selected(!artist_artwork_draft.trim().is_empty());
     ui.set_artist_overview_draft_artwork(load_scaled_image(&artist_artwork_draft, 320));
@@ -23759,9 +23774,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         &state.artist_portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
     ));
-    ui.set_artist_selected_portrait_preview(load_scaled_image(
+    ui.set_artist_selected_portrait_preview(load_round_artist_preview(
         portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
+        (
+            state.artist_portrait_zoom,
+            state.artist_portrait_horizontal,
+            state.artist_portrait_vertical,
+        ),
     ));
     ui.set_artist_package_preview_active(package_active);
     ui.set_artist_theme_art_enabled(state.artist_theme_art_enabled);
@@ -23777,9 +23797,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .starts_with("memory-preview://"),
     );
     ui.set_artist_selected_banner_rendered(banner_preview_path.starts_with("memory-preview://"));
-    ui.set_artist_selected_portrait_rendered(
-        portrait_preview_path.starts_with("memory-preview://"),
-    );
     ui.set_artist_banner_zoom(state.artist_banner_zoom);
     ui.set_artist_banner_horizontal(state.artist_banner_horizontal);
     ui.set_artist_banner_vertical(state.artist_banner_vertical);
@@ -30160,6 +30177,69 @@ fn load_scaled_image(path: &str, maximum_dimension: u32) -> slint::Image {
     load_image_with_maximum(path, Some(maximum_dimension.max(1)))
 }
 
+fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32)) -> slint::Image {
+    // The Artist render paths already frame and mask their in-memory previews.
+    if path.starts_with("memory-preview://") {
+        return load_scaled_image(path, maximum);
+    }
+    if !preload_scaled_image(path, maximum) {
+        return slint::Image::default();
+    }
+    let source_key = format!("{path}\u{1f}{maximum}");
+    let Some(pixels) = raw_image_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&source_key).cloned())
+    else {
+        return slint::Image::default();
+    };
+    let (zoom, horizontal, vertical) = framing;
+    let cache_key = format!(
+        "{source_key}\u{1f}artist-preview:{}:{}:{}",
+        zoom.to_bits(),
+        horizontal.to_bits(),
+        vertical.to_bits(),
+    );
+    if let Some(image) = IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&cache_key)
+            .filter(|cached| cached.identity == pixels.identity)
+            .map(|cached| cached.image.clone())
+    }) {
+        return image;
+    }
+    let image = if framing == (1.0, 0.0, 0.0) {
+        circular_album_thumbnail(&pixels)
+    } else {
+        let Some(decoded) = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.pixels.to_vec())
+        else {
+            return slint::Image::default();
+        };
+        let size = pixels.width.min(pixels.height).min(640);
+        let framed = framed_artist_portrait(
+            &image::DynamicImage::ImageRgba8(decoded),
+            size,
+            None,
+            zoom,
+            horizontal,
+            vertical,
+        );
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            framed.as_raw(), size, size,
+        ))
+    };
+    cache_slint_image(
+        cache_key,
+        maximum,
+        CachedImage {
+            identity: pixels.identity,
+            image: image.clone(),
+        },
+    );
+    image
+}
+
 fn grayscale_rgba(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         let luminance = ((u32::from(pixel[0]) * 77
@@ -34463,6 +34543,33 @@ mod tests {
             image::guess_format(&written).unwrap(),
             image::ImageFormat::Png
         );
+    }
+
+    #[test]
+    fn selected_artist_portrait_masks_saved_and_reframed_previews() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let source = directory.path().join("artist.png");
+        image::RgbaImage::from_fn(160, 96, |x, _| image::Rgba([x as u8, 80, 100, 255]))
+            .save(&source)
+            .unwrap();
+        let original = fs::read(&source).unwrap();
+        let preview = |framing| {
+            super::load_round_artist_preview(source.to_str().unwrap(), 160, framing)
+                .to_rgba8()
+                .unwrap()
+        };
+        let saved = preview((1.0, 0.0, 0.0));
+        let framed = preview((1.6, 0.2, 0.0));
+        for image in [&saved, &framed] {
+            assert_eq!((image.width(), image.height()), (96, 96));
+            assert_eq!(image.as_slice()[0].a, 0);
+            assert_eq!(image.as_slice()[48 * 96 + 48].a, 255);
+        }
+        assert_ne!(
+            saved.as_slice()[48 * 96 + 48].r,
+            framed.as_slice()[48 * 96 + 48].r,
+        );
+        assert_eq!(fs::read(&source).unwrap(), original);
     }
 
     #[test]

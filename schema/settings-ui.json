@@ -145,14 +145,6 @@
         {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Independent opt-in for local or shared SQLite. Validate the saved coordination credential; an authorized PostgreSQL media-state revision activates in memory without local media-state mirroring. Windows retains synchronized catalog authority."},
         {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Optional extra native client lock for shared SQLite only; independent of PostgreSQL artwork coordination."}
       ]
-    },
-    {
-      "id": "catalog",
-      "label": "Catalog Maintenance",
-      "icon": "↕",
-      "description": "Refresh the PostgreSQL catalog or import a deliberate read-only SQLite snapshot.",
-      "fields": [],
-      "runtimes": ["webgui"]
     }
   ]
 }

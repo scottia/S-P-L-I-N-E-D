@@ -137,7 +137,7 @@ its browser address, and create the administrator with the deployment token.
 In **Set Up WebGUI**, choose the server-visible Music Library and optionally
 select a portable `.SPL` from either client. **Save Setup** writes
 `_config/webgui/config.toml`. Configure provider credentials and use
-**Catalog Maintenance** for the first full library refresh. Start in Read mode.
+**Library & Files → Catalog Maintenance** for the first full library refresh. Start in Read mode.
 
 PostgreSQL owns the WebGUI catalog and persistent queue; Windows continues to
 use its independent SQLite store. The optional import bootstraps an empty PostgreSQL catalog from a server-visible

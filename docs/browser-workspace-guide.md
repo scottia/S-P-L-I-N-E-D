@@ -76,8 +76,8 @@ Sections** is one workspace-wide state.
   authorities without rebuilding WebGUI.
 - **Settings Files (.SPL)** imports and exports portable Config v5 preferences
   and creates encrypted WebGUI Settings backups.
-- **Catalog Maintenance** contains refresh, snapshot import, and Advanced
-  reconciliation.
+- Under **Library & Files**, **Catalog Maintenance** contains refresh, snapshot
+  import, and Advanced reconciliation and appears above **SPLINED File Storage**.
 - **Processing & Logs** owns mode, history, diagnostic level, and retention.
 
 Container deployments normally supply PostgreSQL credentials through the
@@ -290,7 +290,7 @@ it is not a lock, approval gate, catalog status or media synchronization.
 
 **Settings → Processing & Logs → Reconciliation Conflicts** provides a read-only, filterable view of the latest or selected reconciliation run. Entries are grouped by root Artist and can be filtered by entity, root cause, Album class, path, MBID, or text. Each entry compares the Windows SNAP value with PostgreSQL. The same report can be downloaded as standalone HTML or JSON; viewing or exporting it never applies a difference.
 
-**Catalog Maintenance → Import an existing SQLite catalog** is an explicit
+**Library & Files → Catalog Maintenance → Import an existing SQLite catalog** is an explicit
 one-time initialization operation. The path names a snapshot readable by the
 server; it is not a client-side file picker or upload. The current importer
 opens the source read-only and refuses a destination whose Album table is
@@ -306,7 +306,7 @@ Back up PostgreSQL using a consistent database dump, plus the config, credential
 interface preferences. Provider secrets, PostgreSQL contents, connection
 details, and storage paths stay local. On a fresh installation, **Set Up
 WebGUI** accepts this file optionally and **Save Setup** writes the local
-`_config/webgui/config.toml`. Use **Settings → Catalog Maintenance** for a
+`_config/webgui/config.toml`. Use **Settings → Library & Files → Catalog Maintenance** for a
 full refresh or a deliberate SQLite snapshot import. **Processing & Logs**
 shows a bounded view of PostgreSQL WebGUI audit events.
 

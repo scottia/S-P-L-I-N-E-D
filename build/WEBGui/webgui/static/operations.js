@@ -2719,6 +2719,7 @@ async function renderCompReportPolicyEditor(host) {
 }
 function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
+  maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
   maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
@@ -2974,7 +2975,6 @@ async function openSettings() {
       });
       renderFullSettingsBackup(fields);
     }
-    if (section.id === "catalog") renderCatalogMaintenance(fields, advanced);
   }
   function applySavedPreferences() {
     applyGraphicalEnhancement(saved.config.webgui_ui?.enhancement);
@@ -3030,7 +3030,7 @@ async function openSettings() {
     const header = node("header", "settings-content-header"), copy = node("div");
     copy.append(node("h3", "", section.label), node("p", "", section.description)); header.append(copy);
     content.append(header);
-    if (section.id !== "backup" && section.id !== "catalog") {
+    if (section.id !== "backup") {
       const save = node("button", "", saved.setup_required ? "Save Setup" : "Save " + section.label); save.type = "button";
       header.append(save);
       content.append(settingsAction(save, () => saveCurrentSection(section)));
@@ -3091,7 +3091,10 @@ async function openSettings() {
           scanToggle.addEventListener("change", updateScanPath); updateScanPath();
         }
         if (advanced) renderArtistSeparatorImport(fields, draft, () => renderSection(active, true));
-        if (!saved.setup_required) renderStorageSettings(fields, saved.config.storage_root);
+        if (!saved.setup_required) {
+          renderCatalogMaintenance(fields, advanced);
+          renderStorageSettings(fields, saved.config.storage_root);
+        }
       }
     }
     if (section.repeater) {

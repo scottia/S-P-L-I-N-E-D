@@ -237,6 +237,10 @@ identity, history, bypass, timeout, provider policy, or queued work. Locked
 Media and Candidate Filter choices persist in interface state; unlocked choices
 retain their normal fresh-run behavior.
 
+In the **Artists** file-list, the status chips filter Artist rows by their
+displayed classification. Expanding a visible Artist shows its Albums.
+**Album Search** filters matching Album rows.
+
 ### Refresh the catalog
 
 The Home notice can apply added, changed, and removed library entries

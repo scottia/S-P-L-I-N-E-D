@@ -1927,7 +1927,6 @@ export component AppWindow inherits Window {
     in property <float> artist-portrait-vertical: 0.0;
     in property <bool> artist-banner-preview-rendered: false;
     in property <bool> artist-portrait-preview-rendered: false;
-    in property <bool> artist-selected-portrait-rendered: false;
     in property <[UiSimilarArtistRow]> artist-overview-similar-artists;
     in property <string> artist-overview-genres;
     in property <string> artist-overview-roles;
@@ -3555,13 +3554,13 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.artist-artwork-mode && root.artist-portrait-radio-active: Rectangle {
-                                        width: root.artist-package-preview-active ? min((130px * AppTheme.ui-scale), parent.width / 3) : min(parent.width - (30px * AppTheme.ui-scale), parent.height - (30px * AppTheme.ui-scale));
+                                        width: root.artist-package-preview-active ? min((130px * AppTheme.ui-scale), min(parent.width / 3, parent.height)) : max(0px, min(parent.width, parent.height) - (30px * AppTheme.ui-scale));
                                         height: self.width; x: root.artist-package-preview-active ? (18px * AppTheme.ui-scale) : (parent.width - self.width) / 2;
-                                        y: root.artist-package-preview-active ? (parent.height - self.height) / 2 : (parent.height - self.height) / 2;
-                                        border-radius: root.artist-package-preview-active ? self.width / 2 : (5px * AppTheme.ui-scale);
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: self.width / 2;
                                         border-width: root.artist-package-preview-active ? (2px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
                                         border-color: AppTheme.green; background: #020913; clip: true;
-                                        Image { source: root.artist-selected-portrait-preview; width: parent.width * (root.artist-selected-portrait-rendered ? 1.0 : root.artist-portrait-zoom); height: parent.height * (root.artist-selected-portrait-rendered ? 1.0 : root.artist-portrait-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-selected-portrait-rendered ? 0.0 : root.artist-portrait-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-selected-portrait-rendered ? 0.0 : root.artist-portrait-vertical); image-fit: contain; }
+                                        Image { source: root.artist-selected-portrait-preview; width: parent.width; height: parent.height; image-fit: contain; }
                                         TouchArea { enabled: root.artist-portrait-radio-active; mouse-cursor: pointer;
                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-portrait-horizontal; self.origin-y = root.artist-portrait-vertical; } }

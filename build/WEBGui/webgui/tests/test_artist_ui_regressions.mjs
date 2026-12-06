@@ -92,7 +92,12 @@ test("portable Settings uses SPL in Setup and the installed workspace", () => {
   assert.doesNotMatch(operationsSource, /Download Shared Settings Contract|Safe Settings JSON|Restore Selected Safe JSON/);
   const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
   assert.match(settings, /if \(settingUp && setupFile\) payload\.portable_settings = await portableSettingsText\(setupFile\)/);
-  assert.match(settings, /if \(section\.id === "catalog"\) renderCatalogMaintenance\(fields, advanced\)/);
+});
+
+test("Catalog Maintenance appears above File Storage in Library & Files", () => {
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root\);/);
+  assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 
 test("the Media Classification section mounts one shared color editor", () => {

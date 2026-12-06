@@ -38,7 +38,10 @@ container-visible media paths for existing installations.
 
 ## WebGUI Settings sections
 
-- **Library & Files**: Music Library, optional Scan Mode target, ignored folders, and the PostgreSQL/runtime storage summary.
+- **Library & Files** contains Music Library, the optional Scan Mode target,
+  ignored folders, **Catalog Maintenance**, and the storage summary. Catalog
+  Maintenance provides full refresh, SQLite snapshot import, and Advanced
+  reconciliation above **SPLINED File Storage**.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
   banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
@@ -58,12 +61,8 @@ container-visible media paths for existing installations.
   and policy-routing choices; these two policies have their own delivery.
 - **Settings Files (.SPL)** imports and exports compatible Config v5 and
   interface preferences and offers full WebGUI backup and restore.
-- **Catalog Maintenance** contains WebGUI catalog refresh, SQLite snapshot
-  import, and Advanced reconciliation.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
   diagnostic level, retention, and bounded WebGUI events.
-- **Catalog Maintenance**: explicit PostgreSQL catalog refresh or deliberate
-  read-only SQLite snapshot import; not a separate artwork policy.
 
 ## General settings
 
