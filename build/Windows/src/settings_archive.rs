@@ -225,18 +225,43 @@ fn read_postgres(config: &Config, files: &mut BTreeMap<String, String>) -> Resul
         .block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 let pool = crate::override_coordination::connect_pool(&url).await?;
-                let media = media_state_policy::fetch_postgres_policy(&pool).await?;
-                let comp = comp_report_policy::fetch_postgres_policy(&pool).await?;
-                let shared = if config.media_classification.sharing_enabled {
-                    Some(
-                        media_classification_settings::shared_snapshot(&pool, None)
-                            .await?
-                            .ok_or_else(|| unavailable.to_string())?,
+                let mut transaction = pool.begin().await.map_err(|_| unavailable)?;
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                    .execute(&mut *transaction)
+                    .await
+                    .map_err(|_| unavailable)?;
+                // Archive the complete row JSON. Runtime readers project just the fields
+                // consumed by Windows and may omit reference fields from these policies.
+                let (media, media_revision, comp, comp_revision): (String, i64, String, i64) =
+                    sqlx::query_as(
+                        "SELECT media.policy::text, media.revision, comp.policy::text, comp.revision \
+                         FROM media_state_classification_policy media CROSS JOIN comp_report_policy comp \
+                         WHERE media.singleton AND comp.singleton",
                     )
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(|_| unavailable)?;
+                media_state_policy::validate_policy(&media)?;
+                comp_report_policy::validate_policy(&comp)?;
+                let shared = if config.media_classification.sharing_enabled {
+                    let (settings, revision): (String, i64) = sqlx::query_as(
+                        "SELECT settings::text, revision FROM media_classification_settings WHERE singleton",
+                    )
+                    .fetch_one(&mut *transaction)
+                    .await
+                    .map_err(|_| unavailable)?;
+                    let validated: media_classification_settings::MediaClassificationSettings =
+                        serde_json::from_str(&settings).map_err(|_| unavailable)?;
+                    validated.validate_portable()?;
+                    if !validated.sharing_enabled {
+                        return Err(unavailable.into());
+                    }
+                    Some((json_object(&settings)?, revision))
                 } else {
                     None
                 };
-                Ok::<_, String>((media, comp, shared))
+                transaction.commit().await.map_err(|_| unavailable)?;
+                Ok::<_, String>(((media, media_revision), (comp, comp_revision), shared))
             })
             .await
         })
@@ -245,22 +270,22 @@ fn read_postgres(config: &Config, files: &mut BTreeMap<String, String>) -> Resul
     files.insert(
         POSTGRES_MEDIA.into(),
         json!({
-            "policy": json_object(&media.policy_json)?, "revision": media.revision
+            "policy": json_object(&media.0)?, "revision": media.1
         })
         .to_string(),
     );
     files.insert(
         POSTGRES_COMP.into(),
         json!({
-            "policy": json_object(&comp.policy_json)?, "revision": comp.revision
+            "policy": json_object(&comp.0)?, "revision": comp.1
         })
         .to_string(),
     );
-    if let Some(shared) = shared {
+    if let Some((settings, revision)) = shared {
         files.insert(
             POSTGRES_SETTINGS.into(),
             json!({
-                "settings": shared.settings, "revision": shared.revision
+                "settings": settings, "revision": revision
             })
             .to_string(),
         );

@@ -151,13 +151,17 @@ def export_archive(runtime, schema, browser, password):
         comp = db.raw.execute("SELECT policy, revision FROM comp_report_policy WHERE singleton").fetchone()
         if not media or not comp:
             raise ValueError("PostgreSQL Settings policy state is unavailable")
-        files[MEDIA_POLICY] = json.dumps({"policy": validate_media_state_policy(media["policy"]), "revision": media["revision"]})
-        files[COMP_POLICY] = json.dumps({"policy": validate_comp_report_policy(comp["policy"]), "revision": comp["revision"]})
+        validate_media_state_policy(media["policy"])
+        validate_comp_report_policy(comp["policy"])
+        files[MEDIA_POLICY] = json.dumps(media)
+        files[COMP_POLICY] = json.dumps(comp)
         if from_config(saved)["sharing_enabled"]:
-            shared = shared_snapshot_in_transaction(db)
-            if shared is None:
+            shared = db.raw.execute(
+                "SELECT settings, revision FROM media_classification_settings WHERE singleton"
+            ).fetchone()
+            if shared is None or not validate_portable_settings(shared["settings"])["sharing_enabled"]:
                 raise ValueError("Shared Media Classification is unavailable")
-            files[SHARED_SETTINGS] = json.dumps({"revision": shared[0], "settings": shared[1]})
+            files[SHARED_SETTINGS] = json.dumps(shared)
     for name in CONTRACTS:
         files[f"contracts/{name}"] = (schema / name).read_text(encoding="utf-8")
     files["contracts/storage-paths.json"] = Path(__file__).with_name("storage-paths.json").read_text(encoding="utf-8")
