@@ -103,6 +103,7 @@ pub struct ScanConfig {
     pub library_scan: bool,
     #[serde(default)]
     pub scan_mode_timeout: ScanTimeout,
+    #[serde(default = "default_database_directory")]
     pub cache_dir: String,
     /// Persistent, per-artist images for Various Artists and soundtrack folders.
     #[serde(default)]
@@ -260,6 +261,7 @@ pub struct SamplesConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CredentialsConfig {
     pub credential_dir: String,
 }
@@ -355,6 +357,8 @@ impl Default for AiSplinedConfig {
 pub struct Config {
     #[serde(default = "default_config_version")]
     pub config_version: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub storage_root: String,
     /// Self-description of the directory containing config.toml and ui.toml.
     /// Startup discovery uses an installation-scoped Windows bootstrap because
     /// a remote configuration file cannot locate itself.
@@ -438,6 +442,10 @@ impl Default for ScanConfig {
             artist_separator_profile: default_artist_separator_profile(),
         }
     }
+}
+
+fn default_database_directory() -> String {
+    DEFAULT_DATABASE_DIR.to_string()
 }
 
 fn default_log_dir() -> String {
@@ -543,6 +551,53 @@ impl Default for FanartTvConfig {
     }
 }
 
+impl Config {
+    pub fn storage(&self) -> Result<crate::storage::Storage, String> {
+        if self.storage_root.is_empty() {
+            return crate::portable::installation_storage();
+        }
+        crate::storage::Storage::new(Path::new(&self.storage_root))
+    }
+
+    pub fn storage_path(&self, purpose: &str) -> PathBuf {
+        self.storage()
+            .expect("validated installation storage root")
+            .path(purpose)
+    }
+
+    pub fn use_storage(&mut self, storage: &crate::storage::Storage) -> Result<(), String> {
+        for purpose in [
+            "windows_config",
+            "windows_credentials",
+            "sqlite",
+            "catalog",
+            "temporary",
+            "artist_art",
+            "sqlite_logs",
+            "sqlite_run",
+            "samples",
+            "queue_database",
+        ] {
+            storage.checked_path(purpose)?;
+        }
+        storage.apply(self);
+        let credentials = storage.path("windows_credentials");
+        self.fanarttv.credential_file = credentials
+            .join("fanarttv.json")
+            .to_string_lossy()
+            .into_owned();
+        self.lastfm.credential_file = credentials
+            .join("lastfm.json")
+            .to_string_lossy()
+            .into_owned();
+        self.musicbrainz.token_file = credentials
+            .join("musicbrainz.json")
+            .to_string_lossy()
+            .into_owned();
+        Ok(())
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         let musicbrainz = MusicBrainzConfig {
@@ -563,6 +618,7 @@ impl Default for Config {
 
         Self {
             config_version: CURRENT_CONFIG_VERSION,
+            storage_root: String::new(),
             configuration_path: String::new(),
             mode: Mode::Read,
             verbosity: Verbosity::Info,
@@ -660,9 +716,10 @@ pub fn remove_first_run_draft_at_root(root: &Path) -> Result<(), String> {
 }
 
 pub fn parse_config(text: &str) -> Result<Config, String> {
-    let amazon_strict_explicit = toml::from_str::<toml::Value>(text)
-        .ok()
-        .and_then(|root| root.get("source_policies").cloned())
+    let raw = toml::from_str::<toml::Value>(text)
+        .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
+    let legacy_catalog_provided = raw.get("scan").and_then(|scan| scan.get("cache_dir")).is_some();
+    let amazon_strict_explicit = raw.get("source_policies").cloned()
         .and_then(|policies| policies.as_table().cloned())
         .and_then(|policies| {
             policies
@@ -672,8 +729,11 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         })
         .and_then(|policy| policy.as_table().cloned())
         .is_some_and(|policy| policy.contains_key("strict_override"));
-    let mut config: Config = toml::from_str(text)
+    let mut config: Config = raw.try_into()
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
+    if !legacy_catalog_provided && config.scan.temporary_cache_dir.is_empty() {
+        config.scan.temporary_cache_dir = DEFAULT_CACHE_DIR.to_string();
+    }
     config.media_classification = config.media_classification.normalized();
     config.media_classification_local = config
         .media_classification_local
@@ -913,7 +973,13 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
 pub fn load_config() -> Result<Config, String> {
     let root = state_root()?;
     let path = app_layout()?.config_file;
-    load_config_at_path(&path, &root)
+    let storage = crate::portable::installation_storage()?;
+    let mut config = load_config_at_path(&path, &root)?;
+    if !config.storage_root.is_empty() && config.storage()?.root() != storage.root() {
+        return Err("Config v5 storage root disagrees with installation discovery.".into());
+    }
+    config.use_storage(&storage)?;
+    Ok(config)
 }
 
 /// Discover and load the sole Config v5 authority beneath an explicit state
@@ -957,6 +1023,15 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
         .map(display_path)
         .unwrap_or_else(|| display_path(runtime_root));
     resolve_runtime_paths(&mut config, runtime_root);
+    if !config.storage_root.is_empty() {
+        let storage = config.storage()?;
+        if path != storage.checked_path("windows_config")?.join("config.toml") {
+            return Err(
+                "Windows Config v5 must be under the approved Windows config directory.".into(),
+            );
+        }
+        config.use_storage(&storage)?;
+    }
     if coordination_explicit.is_none()
         && config.scan.sqlite_shared
         && Path::new(&config.credentials.credential_dir)
@@ -1183,6 +1258,9 @@ pub fn load_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     }
     let mut config = parse_config(text)?;
     resolve_runtime_paths(&mut config, root);
+    if !config.storage_root.is_empty() {
+        config.use_storage(&config.storage()?)?;
+    }
     Ok(config)
 }
 
@@ -1614,6 +1692,26 @@ mod tests {
         let config = load_config_text(&text).expect("in-memory config should load");
         assert_eq!(config.config_version, Config::default().config_version);
         assert!(load_config_text("  \r\n ").is_err());
+    }
+
+    #[test]
+    fn v2_config_resolves_approved_paths_without_serialized_legacy_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::storage::Storage::new(root.path()).unwrap();
+        let directory = storage.path("windows_config");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.toml");
+        let mut table = include_str!("../config.example.toml").parse::<toml::Table>().unwrap();
+        table.insert("storage_root".into(), toml::Value::String(root.path().display().to_string()));
+        table.get_mut("scan").and_then(toml::Value::as_table_mut).unwrap()
+            .insert("sqlite_shared".into(), toml::Value::Boolean(true));
+        std::fs::write(&path, toml::to_string(&table).unwrap()).unwrap();
+        let config = load_config_at_path(&path, root.path()).unwrap();
+        assert_eq!(Path::new(&config.scan.cache_dir), storage.path("sqlite"));
+        assert_eq!(Path::new(&config.credentials.credential_dir), storage.path("windows_credentials"));
+        assert_eq!(Path::new(&config.scan.temporary_cache_dir), storage.path("temporary"));
+        assert!(config.scan.sqlite_shared);
+        assert!(!storage.path("sqlite").exists());
     }
 
     #[test]

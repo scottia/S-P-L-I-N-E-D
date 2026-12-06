@@ -1,45 +1,105 @@
 services:
   postgres:
     image: postgres:17
-    restart: unless-stopped
     environment:
+      PGDATA: /splined/v2_common/_db/postgres/data
       POSTGRES_DB: splined
-      POSTGRES_USER: splined
-      POSTGRES_PASSWORD: ${SPLINED_POSTGRES_PASSWORD:?Set the PostgreSQL password}
+      POSTGRES_USER: ${SPLINED_POSTGRES_USER:-splined}
+      POSTGRES_PASSWORD: ${SPLINED_POSTGRES_PASSWORD:?Set evaluation PostgreSQL password}
+      TZ: ${TZ:-UTC}
     volumes:
-      - catalog:/var/lib/postgresql/data
+      - type: bind
+        source: ${SPLINED_PGDATA:?Set independent server-local evaluation PGDATA}
+        target: /splined/v2_common/_db/postgres/data
+        bind: {create_host_path: false}
+    networks: [splined-db]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U splined -d splined"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
   webgui:
+    image: ${SPLINED_WEBGUI_IMAGE:-splined-webgui:local}
     build:
       context: ../../..
       dockerfile: build/WEBGui/Dockerfile
-    image: splined-webgui:local
-    restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /splined/v2_common/_db/postgres/data:ro,nosuid,nodev,noexec
+    security_opt: ["no-new-privileges:true"]
     environment:
+      SPLINED_STORAGE_ROOT: /splined/v2_common
       PGHOST: postgres
       PGPORT: "5432"
       PGDATABASE: splined
-      PGUSER: splined
-      PGPASSWORD: ${SPLINED_POSTGRES_PASSWORD:?Set the PostgreSQL password}
-      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set a WebGUI access token}
+      PGUSER: ${SPLINED_POSTGRES_USER:-splined}
+      PGPASSWORD: ${SPLINED_POSTGRES_PASSWORD:?Set evaluation PostgreSQL password}
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN:?Set an evaluation WebGUI access token}
+      TZ: ${TZ:-UTC}
     ports:
-      - "${SPLINED_BIND_ADDRESS:-127.0.0.1}:8080:8080"
+      - "${SPLINED_BIND_ADDRESS:-127.0.0.1}:${SPLINED_WEB_PORT:-8080}:8080"
     volumes:
-      - config:/config
-      - cache:/_cache
-      - logs:/_logs
-      - credentials:/credentials
-      - ${SPLINED_MUSIC_DIRECTORY:?Set the host music directory}:/music
-volumes:
-  catalog:
-  config:
-  cache:
-  logs:
-  credentials:
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_config/webgui
+        target: /splined/v2_common/_config/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_credentials/webgui
+        target: /splined/v2_common/_credentials/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_cache
+        target: /splined/v2_common/_cache
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_logs/postgres
+        target: /splined/v2_common/_logs/postgres
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_shared/art/artist_art
+        target: /splined/v2_common/_shared/art/artist_art
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_shared/embedding_queue/staged_artwork
+        target: /splined/v2_common/_shared/embedding_queue/staged_artwork
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_shared/default_thumb_cache
+        target: /splined/v2_common/_shared/default_thumb_cache
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_shared/similar_artists
+        target: /splined/v2_common/_shared/similar_artists
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_shared/unknown_artist
+        target: /splined/v2_common/_shared/unknown_artist
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_backups/config/webgui
+        target: /splined/v2_common/_backups/config/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_backups/db_backups/sqlite/snapshots
+        target: /splined/v2_common/_backups/db_backups/sqlite/snapshots
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_ROOT:?Set the shared evaluation storage root}/_db/postgres
+        target: /splined/v2_common/_db/postgres
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_MUSIC_DIRECTORY:?Set the media directory}
+        target: /music
+        bind: {create_host_path: false}
+    networks: [splined-db, splined-browser]
+
+networks:
+  splined-db:
+    internal: true
+  splined-browser:

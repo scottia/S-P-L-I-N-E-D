@@ -1,0 +1,113 @@
+name: splined-storage-v2-evaluation
+services:
+  postgres-evaluation:
+    image: postgres:17
+    container_name: splined-storage-v2-postgres-evaluation
+    environment:
+      PGDATA: /splined/v2_common/_db/postgres/data
+      POSTGRES_DB: splined_storage_v2_eval
+      POSTGRES_USER: ${SPLINED_EVAL_POSTGRES_USER:-splined}
+      POSTGRES_PASSWORD: ${SPLINED_EVAL_POSTGRES_PASSWORD:?Set evaluation PostgreSQL password}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - type: bind
+        source: ${SPLINED_EVAL_PGDATA:?Set independent server-local evaluation PGDATA}
+        target: /splined/v2_common/_db/postgres/data
+        bind: {create_host_path: false}
+    networks: [evaluation-db]
+    ports:
+      - "127.0.0.1:${SPLINED_EVAL_PG_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+
+  webgui-evaluation:
+    image: ${SPLINED_EVAL_WEBGUI_IMAGE:-splined-webgui:storage-v2-eval}
+    build:
+      context: ../../..
+      dockerfile: build/WEBGui/Dockerfile
+    container_name: splined-storage-v2-webgui-evaluation
+    depends_on:
+      postgres-evaluation:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /splined/v2_common/_db/postgres/data:ro,nosuid,nodev,noexec
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SPLINED_STORAGE_ROOT: /splined/v2_common
+      SPLINED_EVALUATION_PG_DATABASE: splined_storage_v2_eval
+      SPLINED_EVALUATION_PG_SYSTEM_ID: ${SPLINED_EVAL_PG_SYSTEM_ID:-}
+      PGHOST: postgres-evaluation
+      PGPORT: "5432"
+      PGDATABASE: splined_storage_v2_eval
+      PGUSER: ${SPLINED_EVAL_POSTGRES_USER:-splined}
+      PGPASSWORD: ${SPLINED_EVAL_POSTGRES_PASSWORD:?Set evaluation PostgreSQL password}
+      SPLINED_WEB_TOKEN: ${SPLINED_EVAL_WEB_TOKEN:?Set an evaluation WebGUI access token}
+      TZ: ${TZ:-UTC}
+    ports:
+      - "${SPLINED_EVAL_BIND_ADDRESS:-127.0.0.1}:${SPLINED_EVAL_WEB_PORT:-8081}:8080"
+    volumes:
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_config/webgui
+        target: /splined/v2_common/_config/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_credentials/webgui
+        target: /splined/v2_common/_credentials/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_cache
+        target: /splined/v2_common/_cache
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_logs/postgres
+        target: /splined/v2_common/_logs/postgres
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/art/artist_art
+        target: /splined/v2_common/_shared/art/artist_art
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/embedding_queue/staged_artwork
+        target: /splined/v2_common/_shared/embedding_queue/staged_artwork
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/default_thumb_cache
+        target: /splined/v2_common/_shared/default_thumb_cache
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/similar_artists
+        target: /splined/v2_common/_shared/similar_artists
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/unknown_artist
+        target: /splined/v2_common/_shared/unknown_artist
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_backups/config/webgui
+        target: /splined/v2_common/_backups/config/webgui
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_backups/db_backups/sqlite/snapshots
+        target: /splined/v2_common/_backups/db_backups/sqlite/snapshots
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_db/postgres
+        target: /splined/v2_common/_db/postgres
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${SPLINED_EVAL_MUSIC_DIRECTORY:?Set the media directory}
+        target: /music
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [evaluation-db, evaluation-browser]
+
+networks:
+  evaluation-db:
+    internal: true
+  evaluation-browser:

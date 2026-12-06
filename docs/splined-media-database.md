@@ -14,7 +14,7 @@ the live PostgreSQL store.
 The native Windows implementation stores its persistent Select Media model in:
 
 ```text
-<scan.cache_dir>/splined.db
+<storage_root>/_db/sqlite/splined.db
 ```
 
 For a new portable Windows configuration the default separation is:
@@ -650,3 +650,7 @@ expected. Warm-load records use `picker_folders`; index validation records use
 Useful lifecycle records include `splined.db.index_check`,
 `splined.db.warm_load.*`, `splined.db.promotion_done`, and
 `splined.db.session_ready`.
+
+
+For the current catalog, journal, Embedding Queue and coordination file locations,
+see [Storage Architecture v2](storage-architecture-v2.md).

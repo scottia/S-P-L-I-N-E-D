@@ -1992,11 +1992,16 @@ function renderHeroContents() {
     const card = node("button", "similar-card"); card.type = "button";
     const avatar = item.image ? image(item.image, "similar-avatar", name + " artist image") : node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
     if (item.image) avatar.addEventListener("error", () => avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase())), {once: true});
-    card.append(avatar, node("span", "similar-name", name), node("span", "similar-status", "●"));
+    card.append(avatar, node("span", "similar-name", name));
     const local = item.local_id ? state.artists.find(artistItem => artistItem.id === item.local_id)
       : state.artists.find(artistItem => artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     card.disabled = !local; card.title = local ? "Open " + name : name + " is not in the indexed library";
-    if (local) card.addEventListener("click", () => chooseArtist(local.id));
+    if (local) {
+      card.append(node("span", "similar-status", "●"));
+      card.addEventListener("click", () => chooseArtist(local.id));
+    } else {
+      card.classList.add("similar-inactive");
+    }
     similar.append(card);
   }
   if (artist && !metadata)

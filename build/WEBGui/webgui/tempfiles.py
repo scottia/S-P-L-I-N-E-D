@@ -60,8 +60,10 @@ def _process_is_active(pid: int) -> bool:
 class TemporaryWorkspaces:
     """Create, track, and recover only SPLINED-owned temporary directories."""
 
-    def __init__(self, root: Path, *, stale_after_seconds: int = 24 * 60 * 60):
+    def __init__(self, root: Path, *, purposes=None, stale_after_seconds: int = 24 * 60 * 60):
         self.root = root.resolve()
+        self.purposes = purposes or {kind: self.root / kind for kind in _RECOVERY_ROOTS}
+        self.legacy_layout = purposes is None
         self.session_id = f"{os.getpid()}-{uuid4().hex}"
         self.hostname = socket.gethostname()
         self.stale_after_seconds = stale_after_seconds
@@ -103,13 +105,13 @@ class TemporaryWorkspaces:
 
     def session_workspace(self, kind: str) -> Path:
         """Return one session-owned directory retained until orderly shutdown."""
-        if kind not in _RECOVERY_ROOTS:
+        if kind not in self.purposes:
             raise ValueError(f"Unknown SPLINED temporary workspace kind: {kind}")
         with self._lock:
             existing = self._session_workspaces.get(kind)
             if existing is not None and existing.is_dir():
                 return existing
-            path = self.root / kind / self.session_id
+            path = self.purposes[kind] / self.session_id
             path.mkdir(parents=True, exist_ok=False)
             self._write_owner(path)
             self._session_workspaces[kind] = path
@@ -118,9 +120,9 @@ class TemporaryWorkspaces:
 
     @contextmanager
     def workspace(self, kind: str):
-        if kind not in _RECOVERY_ROOTS:
+        if kind not in self.purposes:
             raise ValueError(f"Unknown SPLINED temporary workspace kind: {kind}")
-        path = self.root / kind / f"{self.session_id}-{uuid4().hex}"
+        path = self.purposes[kind] / f"{self.session_id}-{uuid4().hex}"
         path.mkdir(parents=True, exist_ok=False)
         self._write_owner(path)
         with self._lock:
@@ -135,13 +137,18 @@ class TemporaryWorkspaces:
     def recover_abandoned(self) -> int:
         """Remove dead-session and recognized legacy workspaces, never live owners."""
         recovered = 0
-        for kind in _RECOVERY_ROOTS:
-            parent = self.root / kind
+        for kind, parent in self.purposes.items():
+            if kind == "comp-work" and not self.legacy_layout:
+                continue
+            if parent.is_symlink():
+                continue
             if not parent.is_dir():
                 continue
             for path in parent.iterdir():
+                if path.is_symlink():
+                    continue
                 if path.is_file():
-                    if not _legacy_owned_file(kind, path):
+                    if not self.legacy_layout or not _legacy_owned_file(kind, path):
                         continue
                     try:
                         path.unlink()
@@ -161,6 +168,8 @@ class TemporaryWorkspaces:
                 if not path.is_dir():
                     continue
                 marker = path / ".splined-owner.json"
+                if marker.is_symlink():
+                    continue
                 owner = None
                 try:
                     owner = json.loads(marker.read_text(encoding="utf-8"))
@@ -170,9 +179,10 @@ class TemporaryWorkspaces:
                 local_owner = False
                 if isinstance(owner, dict) and owner.get("application") == "SPLINED":
                     local_owner = str(owner.get("hostname", "")) == self.hostname
-                    active = local_owner and _process_is_active(
-                        int(owner.get("pid", 0) or 0)
-                    )
+                    pid = owner.get("pid")
+                    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+                        continue
+                    active = local_owner and _process_is_active(pid)
                 # A marker proves ownership. Pre-marker releases used exact UUID
                 # directory names under these application-owned disposable roots;
                 # retaining them defeats crash recovery and cannot protect a live
@@ -186,7 +196,7 @@ class TemporaryWorkspaces:
                 # work on shared storage. Preserve it because this backend
                 # cannot prove that remote process has exited.
                 eligible = (valid_owner and local_owner and not active) or (
-                    not valid_owner and _legacy_owned_directory(kind, path)
+                    self.legacy_layout and not valid_owner and _legacy_owned_directory(kind, path)
                 )
                 if eligible and self._remove(path, "startup-recovery"):
                     recovered += 1
@@ -271,9 +281,9 @@ def discard_committed_conversion(path: Path) -> bool:
         return False
 
 
-def recover_conversion_intermediates(cache: Path) -> int:
+def recover_conversion_intermediates(cache: Path, *, originals: Path | None = None) -> int:
     """Remove committed backups and unusable pre-marker conversion leftovers."""
-    root = cache.resolve() / "embedded-backups"
+    root = originals if originals is not None else cache.resolve() / "embedded-backups"
     if not root.is_dir() or root.is_symlink():
         return 0
     recovered = 0
@@ -290,6 +300,9 @@ def recover_conversion_intermediates(cache: Path) -> int:
                 conversion_marker_path(path).read_text(encoding="utf-8")
             )
         except FileNotFoundError:
+            if originals is not None:
+                LOGGER.warning("Artwork recovery image has no marker and was retained: %s", path)
+                continue
             # Older builds created one-way hashed backups with no target-path
             # metadata. They cannot be restored and are safe to discard.
             try:

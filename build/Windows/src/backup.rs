@@ -82,6 +82,15 @@ struct BackupEnvelope {
     authentication: String,
 }
 
+fn archive_config_text() -> Result<String, String> {
+    let mut config: toml::Table = toml::from_str(&config_text()?)
+        .map_err(|error| format!("Invalid Config v5 settings: {error}"))?;
+    config.remove("storage_root");
+    config.remove("configuration_path");
+    toml::to_string_pretty(&config)
+        .map_err(|error| format!("Unable to prepare Settings archive: {error}"))
+}
+
 pub fn export_backup(
     requested_path: &Path,
     config: &Config,
@@ -93,7 +102,7 @@ pub fn export_backup(
         version: FORMAT_VERSION,
         created_utc: unix_timestamp().to_string(),
         splined_version: env!("CARGO_PKG_VERSION").to_string(),
-        settings: selection.settings.then(config_text).transpose()?,
+        settings: selection.settings.then(archive_config_text).transpose()?,
         interface_settings: None,
         credentials: BTreeMap::new(),
         database: None,

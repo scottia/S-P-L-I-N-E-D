@@ -9,6 +9,10 @@ PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
 in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
 and incremental indexing.
 
+## Storage and authority
+
+Windows owns its SQLite catalog under _db/sqlite. WebGUI owns PostgreSQL and accesses it through the database connection. Its two filesystem coordination retry files stay beside the PostgreSQL data directory within the logical layout. Its container receives a scoped coordination mount and read-only SQLite reconciliation snapshots. See the [Storage Architecture v2 contract](storage-architecture-v2.md) and [deployment guide](webgui-docker-deployment.md).
+
 ## Field ownership
 
 | Owner | Fields |

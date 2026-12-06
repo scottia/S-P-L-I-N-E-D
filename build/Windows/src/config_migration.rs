@@ -1,5 +1,10 @@
-use crate::config::{CURRENT_CONFIG_VERSION, Config, config_path, default_toml, parse_config};
-use crate::safe_write::{recover_backup_if_needed, replace_text_file};
+use crate::config::{CURRENT_CONFIG_VERSION, config_path, parse_config};
+#[cfg(test)]
+use crate::config::{Config, default_toml};
+use crate::safe_write::recover_backup_if_needed;
+#[cfg(test)]
+use crate::safe_write::replace_text_file;
+#[cfg(test)]
 use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,9 +34,17 @@ pub fn migrate_config_if_needed() -> Result<MigrationReport, String> {
         });
     }
 
-    migrate_config_path(&path)
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("Unable to read SPLINED configuration: {error}"))?;
+    parse_config(&text)?;
+    Ok(MigrationReport {
+        from_version: CURRENT_CONFIG_VERSION,
+        to_version: CURRENT_CONFIG_VERSION,
+        ..MigrationReport::default()
+    })
 }
 
+#[cfg(test)]
 fn migrate_config_path(path: &Path) -> Result<MigrationReport, String> {
     recover_backup_if_needed(path, "SPLINED configuration")?;
 
@@ -40,6 +53,14 @@ fn migrate_config_path(path: &Path) -> Result<MigrationReport, String> {
 
     let mut current: toml::Value = toml::from_str(&text)
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
+    if current.get("storage_root").is_some() {
+        parse_config(&text)?;
+        return Ok(MigrationReport {
+            from_version: CURRENT_CONFIG_VERSION,
+            to_version: CURRENT_CONFIG_VERSION,
+            ..MigrationReport::default()
+        });
+    }
     let defaults: toml::Value = toml::from_str(
         &default_toml().map_err(|error| format!("Unable to generate SPLINED defaults: {error}"))?,
     )
@@ -118,6 +139,7 @@ fn migrate_config_path(path: &Path) -> Result<MigrationReport, String> {
     Ok(report)
 }
 
+#[cfg(test)]
 fn migrate_v4_cache_and_samples(
     current: &mut toml::Value,
     had_scan_cache_dir: bool,
@@ -152,6 +174,7 @@ fn migrate_v4_cache_and_samples(
     Ok(())
 }
 
+#[cfg(test)]
 fn legacy_sample_cache_root(sample_dir: &str) -> String {
     let trimmed = sample_dir.trim().trim_end_matches(['\\', '/']);
     let lower = trimmed.to_ascii_lowercase();
@@ -180,6 +203,7 @@ fn legacy_sample_cache_root(sample_dir: &str) -> String {
     trimmed.to_string()
 }
 
+#[cfg(test)]
 fn move_library_scan_to_scan(current: &mut toml::Value) -> Result<(), String> {
     let previous = {
         let root = current
@@ -218,6 +242,7 @@ fn move_library_scan_to_scan(current: &mut toml::Value) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn merge_missing(
     current: &mut toml::Value,
     defaults: &toml::Value,

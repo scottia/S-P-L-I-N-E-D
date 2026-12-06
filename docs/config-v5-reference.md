@@ -18,45 +18,15 @@ Application release: follows the repository release
 All runtimes:        Config v5
 ```
 
-## Location and path rules
+## Installation configuration
 
-Config v5 is the common runtime contract, but its storage is runtime-specific.
-WebGUI reads the file selected by `SPLINED_CONFIG`, normally
-`/config/config.toml` in a container. All WebGUI paths are server-visible paths;
-they are not paths on the browser computer. Relative values resolve from the
-directory containing the active Config v5 file. Windows stores the same
-validated document at `<portable root>/config.toml` and interface state at
-`<portable root>/ui.toml` by default. Saved Config v5 records its own absolute
-`configuration_path`. When that directory is relocated, an installation-scoped
-Windows bootstrap remembers where to find Config v5; it contains no settings or
-credentials and is not a second configuration authority. Legacy
-`<portable root>/data/config.toml` remains discoverable. A v3.0.10 or earlier
-`configuration-location.toml` is imported once and then removed.
+Select one [Storage Architecture v2](storage-architecture-v2.md) root. Config v5 and Windows Interface Settings are in _config/windows. WebGUI Config v5 is in _config/webgui. An installation bootstrap discovers the root before opening the client-specific files. The root is a machine-specific setting and stays out of portable .SPL preferences.
 
-Packaged Windows stores the same files beneath
-`%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED`. No Registry
-value or migration marker is a configuration authority. If Config v5
-is missing or cannot be loaded, structured Setup opens; SPLINED does not
-substitute `Config::default()` and present an initialized workspace.
-
-On first Windows launch a disposable `splined-setup.tmp` beside the portable
-executable holds only the unsaved Setup draft. It is deleted after both TOMLs
-and the Configuration Path bootstrap are verified. The library, SQL database, temporary run cache, log,
-and credential directories are mandatory choices. SPLINED creates only the
-selected database, run-cache, log, and credential directories after explicit,
-validated **Save & Open Settings**. The ZIP and an ordinary pre-save launch do not
-precreate `data`, `_cache`, `_logs`, `credentials`, or `docker_builds`. Existing
-saved absolute, mapped-drive, and UNC paths are preserved unchanged.
-
-Relative Windows runtime paths are resolved from the active portable or
-packaged state root. External, NAS, mapped-drive, and UNC paths remain absolute.
-WebGUI container paths are normally absolute paths supplied by persistent bind
-mounts.
+Configuration, caches, credentials, samples, databases, logs and backups derive from the root. Legacy Config v5 storage keys are inputs to the [reviewed migration](storage-v2-migration.md). Music Library, category paths, Scan Mode and media identity mapping retain their existing per-client settings and semantics.
 
 ## WebGUI Settings sections
 
-- **Library & Files**: Music Library, optional Scan Mode target, persistent and
-  temporary caches, V/A / OST Artist Images, provider credentials, ignored
+- **Library & Files** shows Music Library, the optional Scan Mode target, ignored
   folders, and the PostgreSQL/runtime storage summary.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
@@ -78,7 +48,7 @@ mounts.
 - **Backup & Recovery**: versioned portable `.SPL` IMPORT/EXPORT for compatible
   Config v5 preferences, the separate existing backup/restore workflow, and
   catalog maintenance controls.
-- **Processing & Logs**: processing mode, completion history, Log Directory,
+- **Processing & Logs**: processing mode, completion history,
   diagnostic level, retention, and bounded WebGUI events.
 - **Catalog Maintenance**: explicit PostgreSQL catalog refresh or deliberate
   read-only SQLite snapshot import; not a separate artwork policy.
@@ -141,40 +111,15 @@ under their credited Artists (the Rob rule), without manufacturing synthetic
 | `index_batch_adaptive` | `true` | Adjust checkpoint size from observed payload, track count, processing time, and commit latency |
 | `index_metadata_readers` | `16` | Bounded concurrent local tag readers, configurable from 1 through 32; catalog publication retains one database writer |
 | `index_large_album_track_threshold` | `100` | Process Albums at or above this track count after ordinary Albums and report live track progress; `0` disables deferral |
-| `cache_dir` | WebGUI `"/_cache"`; Windows `"_db"` | **Persistent Cache Directory**. WebGUI stores staged work and original-artwork backups here; native Windows also retains its historical SQLite-directory compatibility |
-| `temporary_cache_dir` | WebGUI `"/_cache/_tmp"`; Windows `"_cache"` | **Temporary Cache Directory** for disposable previews, downloaded candidates, uploads, and COMP work; an older Config v5 file that omits it falls back to `cache_dir` |
-| `shared_artist_art_dir` | empty | **V/A / OST Artist Images Directory** for shared Soundtrack or Various Artists portrait/banner files; blank uses Persistent Cache Directory itself, while any other persistent server-visible directory or preferred folder name may be selected |
 | `sqlite_shared` | `false` | Opt in when one physical `splined.db` is opened through multiple OS/filesystem views; native-client shared-file behavior; WebGUI uses PostgreSQL instead |
 | `postgres_coordination` | `false` | Windows-only explicit opt in to the tested `album-coordination.json` PostgreSQL connection; independent of `sqlite_shared` and available in either SQLite mode |
 | `windows_client_lock` | `false` | Windows-only optional `.client-lock` coordination for shared SQLite. Has no effect unless `sqlite_shared` is true; older Config v5 files default to off |
-| `log_dir` | `"/_logs"` in WebGUI | **Log Directory**, edited under **Processing & Logs → Logging** |
 
-Windows first-run Setup leaves required path choices unset and creates nothing
-until the user explicitly saves valid choices. WebGUI deployments normally map
-`/_cache`, `/_logs`, `/credentials`, and `/config` to persistent host storage.
+### Database and storage
 
-### Database and temporary run cache
+WebGUI uses PostgreSQL for its catalog, ledger and queued work. Its coordination retry JSON files and referenced staged artwork remain independently durable in the approved hierarchy. Windows uses _db/sqlite/splined.db. SQLite sharing and the optional Windows client lock are independent of PostgreSQL artwork coordination. Existing SQLite catalog journal selection follows sqlite_shared. The ordinary Windows Embedding Queue checks WAL locally and DELETE on verified network storage.
 
-WebGUI stores its catalog, completion ledger, and queued work in PostgreSQL.
-`SPLINED_DATABASE_URL` or standard PostgreSQL connection environment variables
-supply the connection; browser Settings can save a database URL for a local
-server. Deployment environment values take precedence. Do not place database
-passwords in public example configuration.
-
-The WebGUI cache holds downloaded candidates, prepared images, original embedded
-image backups, and persistent `staged-artwork`. Keep that cache volume when
-upgrading: queued work verifies its staged file before writing. WebGUI does not
-open a live SQLite catalog or share Windows' active database. An explicit import
-can copy recognized rows from a named read-only SQLite snapshot before
-destination Album rows exist. It does not rewrite stored paths or replace a
-PostgreSQL backup.
-
-Windows uses `<scan.cache_dir>/splined.db` and a separate Temporary Run Cache.
-Its optional `sqlite_shared` and `.client-lock` settings apply to intentional
-native shared-file deployments. They do not configure WebGUI's PostgreSQL store.
-Optional `postgres_coordination` independently enables artwork coordination in either SQLite mode; it does not transfer catalog ownership. The Windows `navidrome-thumbnails` cache follows `scan.temporary_cache_dir`, independent of SQLite mode and PostgreSQL coordination.
-See [media database](splined-media-database.md) and the
-[WebGUI guide](browser-workspace-guide.md).
+WebGUI PostgreSQL connection environment values take precedence over a saved connection. See the [Docker guide](webgui-docker-deployment.md) and [catalog authority](catalog-authority.md).
 
 ## `[output]`
 

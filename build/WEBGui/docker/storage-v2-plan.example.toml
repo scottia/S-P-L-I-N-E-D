@@ -1,0 +1,38 @@
+# Copy to a private review directory. Replace placeholders with verified paths.
+source_root = 'X:\splined\_common'
+destination_root = 'X:\splined\v2_common'
+
+[windows]
+config = 'X:\splined\_common\_settings\windows\config.toml'
+legacy_state_root = 'C:\SPLINED'
+# Omit queue to discover the current Windows user's legacy AppData queue.
+# queue = 'C:\Users\Owner\AppData\Local\SPLINED\embed-queue.sqlite'
+# Explicit provider credentials or approved active local policy files only.
+credentials = []
+
+[webgui]
+config = 'X:\splined\_common\_settings\webgui\config\config.toml'
+runtime_root = '/splined/v2_common'
+legacy_config_dir = '/config'
+credentials = []
+# compose_config = 'C:\OwnerReview\resolved-compose.json'
+# compose_service = 'webgui'
+
+[webgui.mounts]
+# Confirm translations from the original deployment Compose file.
+'/_cache' = 'X:\splined\_common\_cache'
+'/credentials' = 'X:\splined\_common\_credentials\webgui'
+'/config' = 'X:\splined\_common\_settings\webgui\config'
+
+[postgres]
+target_database = 'splined_storage_v2_eval'
+
+# [[retain]]
+# client = 'windows'
+# purpose = 'sqlite_snapshots'
+# source = 'X:\splined\_common\explicitly-retained-snapshot.sqlite'
+# name = 'explicitly-retained-snapshot.sqlite'
+
+# [[exclude]]
+# source = 'X:\splined\_common\_cache\embedded-backups\ambiguous.image'
+# reason = 'Identity could not be recovered. Retain only in the original environment.'

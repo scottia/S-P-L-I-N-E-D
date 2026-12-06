@@ -4,6 +4,9 @@
 //! selection set, scan queue, review state, and editing values never live only
 //! in Slint controls.
 
+pub const UNKNOWN_ARTIST_BIOGRAPHY: &str =
+    include_str!("../../WEBGui/webgui/static/assets/Unknown Artist Biography.txt");
+
 use crate::config::{Config, Mode, configured_samples_dir, resolve_sources};
 use crate::inspect::inspect_image;
 use crate::media_database::{
@@ -1485,6 +1488,15 @@ impl LibraryState {
         artist: &str,
         original: String,
     ) -> UnknownArtistBiography {
+        self.unknown_artist_biography_from_template(artist, original, UNKNOWN_ARTIST_BIOGRAPHY)
+    }
+
+    pub fn unknown_artist_biography_from_template(
+        &self,
+        artist: &str,
+        original: String,
+        template: &str,
+    ) -> UnknownArtistBiography {
         let appearances = self.catalog_artist_appearances(artist);
         let lookups = self.artist_presentation_lookups();
         let identity = Self::presentation_identity(&lookups.aliases, artist);
@@ -1573,7 +1585,7 @@ impl LibraryState {
                 ));
             }
         }
-        let mut limited = format!("Biographical information for {artist} is currently limited.");
+        let mut limited = template.trim_end().replace("{artist}", artist);
         if owned.is_empty() && !credited.is_empty() {
             limited.push_str(" Additional information may be available from music databases, artist websites and other reference sources.");
         }

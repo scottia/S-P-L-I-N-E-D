@@ -1,0 +1,465 @@
+{
+  "version": 1,
+  "source_root": "X:\\SPLINED-fixture\\_common",
+  "destination_root": "X:\\SPLINED-fixture\\v2_common",
+  "entries": [
+    {
+      "disposition": "COPY",
+      "reason": "Explicitly mapped retained storage",
+      "source": "X:\\SPLINED-fixture\\_common\\config.toml",
+      "purpose": "windows_config",
+      "client": "windows",
+      "kind": "config",
+      "name": "config.toml",
+      "source_file": {
+        "bytes": 166,
+        "sha256": "54a571c0e7aba1392910b33e792a9a887fea511c222c61cde1a15466fe53cb05",
+        "identity": [
+          4085906394338686944,
+          60235645016367406,
+          166,
+          1796536542175464200
+        ]
+      },
+      "runtime_root": "X:\\SPLINED-fixture\\v2_common",
+      "media_base": "X:\\SPLINED-fixture\\_common",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_config\\windows\\config.toml",
+      "writers": "Close both clients and allow applicable workers and database writers to quiesce",
+      "destination_sha256": "2739b04c1af4829cf00d835e5dfdd7f8a7beaa10f2e671453841d6d8478859d9",
+      "destination_state": "absent",
+      "id": "storage-00001"
+    },
+    {
+      "disposition": "COPY",
+      "reason": "Explicitly mapped retained storage",
+      "source": "X:\\SPLINED-fixture\\_common\\db\\splined.db",
+      "purpose": "catalog",
+      "client": "windows",
+      "kind": "sqlite",
+      "name": null,
+      "source_file": {
+        "bytes": 40960,
+        "sha256": "81753dbf9e8607736246a09fe84a5809f8d28d735de7ce2cc245c8a3d2b83f82",
+        "identity": [
+          4085906394338686944,
+          46161896180869706,
+          40960,
+          1796536542280436700
+        ]
+      },
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_db\\sqlite\\splined.db",
+      "writers": "Close both clients and allow applicable workers and database writers to quiesce",
+      "engine_group": true,
+      "sidecars": {},
+      "database": {
+        "application_id": 0,
+        "user_version": 0,
+        "schema_sha256": "2f4d73114358b75e614963a0d4e32f6942feea42bed9ea7cb8c82590383a2a56",
+        "tables": {
+          "album_category_overrides": {
+            "rows": 1,
+            "sha256": "d3714433acbef54589b9c666e4fce97ad17c49209fc022158bf6072f36fb2969"
+          },
+          "albums": {
+            "rows": 1,
+            "sha256": "50db124dca959db075c9cf6243ad8ab870ee4864aa90d805a5f4f5c18415f640"
+          },
+          "artists": {
+            "rows": 1,
+            "sha256": "892aca85bde8f22d0c5a4913fc6c86240d97f3d0f3b2f662684921c67acd4214"
+          },
+          "embedding_evidence": {
+            "rows": 1,
+            "sha256": "164589919a894dd5cf49d69e633a676c93c649d9619819a1039edd82351f40b7"
+          },
+          "tracks": {
+            "rows": 1,
+            "sha256": "46810b0fcae63020efb2212361be5415209e39da9e1b94be969a796918a5dd16"
+          }
+        }
+      },
+      "destination_state": "absent",
+      "id": "storage-00002"
+    },
+    {
+      "disposition": "COPY",
+      "reason": "Explicitly mapped retained storage",
+      "source": "X:\\SPLINED-fixture\\legacy-appdata\\embed-queue.sqlite",
+      "purpose": "queue_database",
+      "client": "windows",
+      "kind": "sqlite",
+      "name": null,
+      "source_file": {
+        "bytes": 4096,
+        "sha256": "0ab48b25cba617ed3a4acca0161813b314c095ef63544bb4af60769eb1012977",
+        "identity": [
+          4085906394338686944,
+          97671816918949814,
+          4096,
+          1796536542298378900
+        ]
+      },
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\embedding_queue\\sqlite\\embed-queue.sqlite",
+      "writers": "Close both clients and allow applicable workers and database writers to quiesce",
+      "engine_group": true,
+      "sidecars": {
+        "-wal": {
+          "bytes": 12392,
+          "sha256": "4cbbd31bcda6922203a2ddc8843ec41b843852747bfbef8139dfbcf59fced3ee",
+          "identity": [
+            4085906394338686944,
+            50665495808278451,
+            12392,
+            1796536542310437400
+          ]
+        }
+      },
+      "limitation": "Committed journal content is validated during apply in an isolated workspace",
+      "destination_state": "absent",
+      "id": "storage-00003"
+    },
+    {
+      "disposition": "COPY",
+      "reason": "Explicitly mapped retained storage",
+      "source": "X:\\SPLINED-fixture\\_common\\ui.toml",
+      "purpose": "windows_config",
+      "client": "windows",
+      "kind": "ui",
+      "name": "ui.toml",
+      "source_file": {
+        "bytes": 63,
+        "sha256": "6c4fd8ff9fdcb66aa06e70768bb8067585d52d9f80360d10a8d8df23f52e361d",
+        "identity": [
+          4085906394338686944,
+          69242844271143176,
+          63,
+          1796536542185262600
+        ]
+      },
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_config\\windows\\ui.toml",
+      "writers": "Close both clients and allow applicable workers and database writers to quiesce",
+      "destination_sha256": "0a1b38558cd7637fba152e4eb262a866d43e68edd846ec331fd836cbcab782aa",
+      "destination_state": "absent",
+      "id": "storage-00004"
+    },
+    {
+      "disposition": "COPY",
+      "reason": "Explicitly mapped retained storage",
+      "source": "X:\\SPLINED-fixture\\_common\\owner-retained.spl",
+      "purpose": "windows_config_backups",
+      "client": "windows",
+      "kind": "file",
+      "name": "owner-retained.spl",
+      "source_file": {
+        "bytes": 14,
+        "sha256": "2aaccfc5397c90d801a55ad11b91ed993ca87e86fcd8f13f6072be7ad30aeace",
+        "identity": [
+          4085906394338686944,
+          67835469387636052,
+          14,
+          1796536542312204900
+        ]
+      },
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_backups\\config\\windows\\owner-retained.spl",
+      "writers": "Close both clients and allow applicable workers and database writers to quiesce",
+      "destination_sha256": "2aaccfc5397c90d801a55ad11b91ed993ca87e86fcd8f13f6072be7ad30aeace",
+      "destination_state": "absent",
+      "id": "storage-00005"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\_cache",
+      "client": "shared",
+      "purpose": "legacy_directory",
+      "engine_group": false,
+      "reason": "Directory containers are never copied",
+      "id": "storage-00006"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\db",
+      "client": "shared",
+      "purpose": "legacy_directory",
+      "engine_group": false,
+      "reason": "Directory containers are never copied",
+      "id": "storage-00007"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\obsolete",
+      "client": "shared",
+      "purpose": "legacy_directory",
+      "engine_group": false,
+      "reason": "Directory containers are never copied",
+      "id": "storage-00008"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\staged-artwork",
+      "client": "shared",
+      "purpose": "legacy_directory",
+      "engine_group": false,
+      "reason": "Directory containers are never copied",
+      "id": "storage-00009"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\unrelated.bin",
+      "client": "shared",
+      "purpose": "unmapped",
+      "reason": "No approved file mapping",
+      "id": "storage-00010"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\obsolete\\old-policy-mirror.json",
+      "client": "shared",
+      "purpose": "unmapped",
+      "reason": "No approved file mapping",
+      "id": "storage-00011"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\staged-artwork\\unreferenced.jpg",
+      "client": "shared",
+      "purpose": "unmapped",
+      "reason": "No approved file mapping",
+      "id": "storage-00012"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\_cache\\_tmp",
+      "client": "shared",
+      "purpose": "legacy_directory",
+      "engine_group": false,
+      "reason": "Directory containers are never copied",
+      "id": "storage-00013"
+    },
+    {
+      "disposition": "EXCLUDE",
+      "source": "X:\\SPLINED-fixture\\_common\\_cache\\_tmp\\abandoned-preview.jpg",
+      "client": "shared",
+      "purpose": "unmapped",
+      "reason": "No approved file mapping",
+      "id": "storage-00014"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "active_thumbs",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\similar_artists\\active_thumbs",
+      "id": "storage-00015"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "album_art_candidates",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\album_art_candidates",
+      "id": "storage-00016"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "artist_art_candidates",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\artist_art_candidates",
+      "id": "storage-00017"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "artist_search",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\artist_search",
+      "id": "storage-00018"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "comp_report",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\comp\\comp_report",
+      "id": "storage-00019"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "comp_work",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\comp\\comp_work",
+      "id": "storage-00020"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "default_album_artwork",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\default_thumb_cache\\default_album_artwork",
+      "id": "storage-00021"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "default_artist_banners",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\default_thumb_cache\\default_artist_banners",
+      "id": "storage-00022"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "default_artist_overview",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\default_thumb_cache\\default_artist_overview",
+      "id": "storage-00023"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "default_artist_portraits",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\default_thumb_cache\\default_artist_portraits",
+      "id": "storage-00024"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "embedded_previews",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\embedded_previews",
+      "id": "storage-00025"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "inactive_thumbs",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\similar_artists\\inactive_thumbs",
+      "id": "storage-00026"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "musicbrainz_cover_previews",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\musicbrainz_cover_previews",
+      "id": "storage-00027"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "navidrome_album_artwork",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\navidrome\\navidrome_album_artwork",
+      "id": "storage-00028"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "navidrome_artist_banners",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\navidrome\\navidrome_artist_banners",
+      "id": "storage-00029"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "navidrome_artist_overview",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\navidrome\\navidrome_artist_overview",
+      "id": "storage-00030"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "navidrome_artist_portraits",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\navidrome\\navidrome_artist_portraits",
+      "id": "storage-00031"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "prepared_comp",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\prepared_comp",
+      "id": "storage-00032"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "prepared_previews",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\prepared_previews",
+      "id": "storage-00033"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "unknown_banner",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\unknown_artist\\unknown_banner",
+      "id": "storage-00034"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "unknown_biography",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\unknown_artist\\unknown_biography",
+      "id": "storage-00035"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "unknown_portrait",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_shared\\unknown_artist\\unknown_portrait",
+      "id": "storage-00036"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "uploads",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\uploads",
+      "id": "storage-00037"
+    },
+    {
+      "disposition": "REINITIALIZE",
+      "source": null,
+      "client": "shared",
+      "purpose": "web_images",
+      "reason": "Initialize fresh on use",
+      "destination": "X:\\SPLINED-fixture\\v2_common\\_cache\\tmp\\web_images",
+      "id": "storage-00038"
+    }
+  ],
+  "destination_conflicts": [],
+  "example_note": "Recorded from a disposable Windows fixture. Only the temporary directory prefix was replaced. Review a fresh local inventory before applying."
+}

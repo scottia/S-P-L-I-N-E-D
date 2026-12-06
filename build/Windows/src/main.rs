@@ -57,7 +57,7 @@ use splined_core::final_artwork::{
 };
 use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
-    embedded_candidate, embedded_preview_cache_dir, install_prepared_canonical_artwork,
+    embedded_candidate, embedded_report_candidate, install_prepared_canonical_artwork,
 };
 use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
@@ -219,12 +219,27 @@ fn album_category_key(selection: &str) -> Result<&'static str, String> {
     }
 }
 
+#[cfg(test)]
 fn navidrome_thumbnail_cache_root(config: &Config) -> PathBuf {
     Path::new(&config.scan.temporary_cache_dir).join("navidrome-thumbnails")
 }
 
+fn thumbnail_cache(config: &Config, variant: &str) -> PathBuf {
+    let credential = Path::new(&config.credentials.credential_dir).join("navidrome.json");
+    let provider = if credential.is_file() {
+        "navidrome"
+    } else {
+        "default"
+    };
+    config.storage_path(&format!("{provider}_{variant}"))
+}
+
 fn musicbrainz_cover_preview_cache_dir(config: &Config) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("musicbrainz-cover-previews")
+    if config.storage_root.is_empty() {
+        Path::new(&config.scan.temporary_cache_dir).join("musicbrainz-cover-previews")
+    } else {
+        config.storage_path("musicbrainz_cover_previews")
+    }
 }
 
 fn defer_thumbnail_requests_while_indexing(requests: &[(String, String)]) -> bool {
@@ -426,15 +441,7 @@ static EMBEDDED_METADATA_ERRORS: OnceLock<Mutex<HashSet<String>>> = OnceLock::ne
 static SELECTED_ARTWORK_TRACKS: Mutex<SelectedArtworkTracks> =
     Mutex::new(SelectedArtworkTracks::new());
 static VISIBLE_COMPILATION_CHECKS_PENDING: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-static COMP_REPORT_THUMB_CACHE: OnceLock<Mutex<HashMap<String, CachedCompReportThumb>>> =
-    OnceLock::new();
 
-#[derive(Clone)]
-struct CachedCompReportThumb {
-    audio_len: u64,
-    audio_modified: Option<SystemTime>,
-    image_path: Option<PathBuf>,
-}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct AlbumEmbeddedCheck {
     tracks: usize,
@@ -2335,7 +2342,7 @@ fn hydrate_navidrome_thumbnails(
                 .as_deref()
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
-                    let cache = navidrome_thumbnail_cache_root(&config).join("artists");
+                    let cache = thumbnail_cache(&config, "artist_portraits");
                     cached_circular_artist_thumbnail(source, &cache, artist).ok()
                 })
         });
@@ -2348,15 +2355,14 @@ fn hydrate_navidrome_thumbnails(
                 .as_deref()
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
-                    let cache =
-                        navidrome_thumbnail_cache_root(&config).join("artist-overview-sources");
+                    let cache = thumbnail_cache(&config, "artist_overview");
                     artist_portrait_for_overview(source, &cache, artist)
                         .ok()
                         .or_else(|| Some(source.to_path_buf()))
                 })
         });
         let saved_banner = saved_package.banner.as_deref().map(|source| {
-            let cache = navidrome_thumbnail_cache_root(&config).join("artist-banners");
+            let cache = thumbnail_cache(&config, "artist_banners");
             artist_banner_for_overview(
                 source,
                 &cache,
@@ -2512,11 +2518,11 @@ fn hydrate_navidrome_thumbnails(
             // Navidrome artwork is loaded lazily and persisted across restarts.
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
-            let cache_root = navidrome_thumbnail_cache_root(&config);
-            let artist_cache = cache_root.join("artists");
-            let artist_banner_cache = cache_root.join("artist-banners");
-            let similar_artist_cache = cache_root.join("similar-artists");
-            let album_cache = cache_root.join("albums");
+            let artist_cache = thumbnail_cache(&config, "artist_portraits");
+            let artist_banner_cache = thumbnail_cache(&config, "artist_banners");
+            let active_similar_cache = config.storage_path("active_thumbs");
+            let inactive_similar_cache = config.storage_path("inactive_thumbs");
+            let album_cache = thumbnail_cache(&config, "album_artwork");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2685,7 +2691,12 @@ fn hydrate_navidrome_thumbnails(
                         )
                         .map(|(index, artist)| {
                             let companion = companion.clone();
-                            let similar_artist_cache = similar_artist_cache.clone();
+                            let active = local_artists.contains_key(&artist_projection_identity(&artist.name));
+                            let similar_artist_cache = if active {
+                                active_similar_cache.clone()
+                            } else {
+                                inactive_similar_cache.clone()
+                            };
                             async move {
                                 let downloaded = companion
                                     .cache_artist_art(&artist, &similar_artist_cache, 160)
@@ -2695,10 +2706,11 @@ fn hydrate_navidrome_thumbnails(
                                 let path = downloaded
                                     .as_deref()
                                     .and_then(|source| {
-                                        cached_circular_artist_thumbnail(
+                                        cached_similar_artist_thumbnail(
                                             source,
                                             &similar_artist_cache,
                                             &artist.id,
+                                            active,
                                         )
                                         .ok()
                                     })
@@ -3319,7 +3331,7 @@ fn refresh_visible_navidrome_thumbnails(
         let hydration_started = Instant::now();
         let result =
             (|| -> Result<(ThumbnailPaths, ThumbnailPaths, ArtistNavidromeIds, Vec<String>), String> {
-                let artist_cache = navidrome_thumbnail_cache_root(&config).join("artists");
+                let artist_cache = thumbnail_cache(&config, "artist_portraits");
                 let mut verified_artists = Vec::new();
                 let mut artist_paths = artist_targets
                     .iter()
@@ -3407,9 +3419,8 @@ fn refresh_visible_navidrome_thumbnails(
                 let credential = NavidromeCredential::load(&credential_path)?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
                 let companion = NavidromeCompanion::new(credential)?;
-                let cache_root = navidrome_thumbnail_cache_root(&config);
-                let artist_cache = cache_root.join("artists");
-                let album_cache = cache_root.join("albums");
+                let artist_cache = thumbnail_cache(&config, "artist_portraits");
+                let album_cache = thumbnail_cache(&config, "album_artwork");
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -4204,6 +4215,15 @@ fn cached_circular_artist_thumbnail(
     cache_directory: &Path,
     artist_id: &str,
 ) -> Result<PathBuf, String> {
+    cached_similar_artist_thumbnail(source, cache_directory, artist_id, true)
+}
+
+fn cached_similar_artist_thumbnail(
+    source: &Path,
+    cache_directory: &Path,
+    artist_id: &str,
+    active: bool,
+) -> Result<PathBuf, String> {
     inspect_image(source)?;
     fs::create_dir_all(cache_directory).map_err(|error| {
         format!(
@@ -4223,9 +4243,10 @@ fn cached_circular_artist_thumbnail(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let path = cache_directory.join(format!(
-        "circle-v2-{}-{}.png",
+        "circle-v3-{}-{}-{}.png",
         sanitize_sample_component(artist_id),
-        source_identity
+        source_identity,
+        if active { "active" } else { "inactive" }
     ));
     if path.is_file() && inspect_image(&path).is_ok() {
         return Ok(path);
@@ -4243,6 +4264,13 @@ fn cached_circular_artist_thumbnail(
     let radius = 79.25_f32;
     for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
         let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
+        if !active {
+            let grey = ((u32::from(pixel.0[0]) * 299
+                + u32::from(pixel.0[1]) * 587
+                + u32::from(pixel.0[2]) * 114)
+                / 1000) as u8;
+            pixel.0[..3].fill(grey);
+        }
         if distance >= radius {
             pixel.0[3] = 0;
         } else if distance > radius - 1.0 {
@@ -5344,12 +5372,6 @@ fn apply_track_coordination_states(
                     }
                     invalidate_embedded_track_metadata(Path::new(path));
                     let _ = cached_embedded_front_metadata(Path::new(path));
-                    if let Some(cache) = COMP_REPORT_THUMB_CACHE.get()
-                        && let Ok(mut cache) = cache.lock()
-                    {
-                        let prefix = format!("{}|", path.to_ascii_lowercase());
-                        cache.retain(|key, _| !key.starts_with(&prefix));
-                    }
                     if app
                         .compilation_report_preview_track_path
                         .eq_ignore_ascii_case(path)
@@ -5360,7 +5382,7 @@ fn apply_track_coordination_states(
                         app.clear_compilation_track_preview(path);
                         if let Ok(Some(preview)) = cached_compilation_report_thumb(
                             Path::new(path),
-                            Path::new(&app.config.scan.temporary_cache_dir),
+                            &app.config.storage_path("comp_report"),
                         ) {
                             app.set_compilation_track_preview(path, &preview);
                         }
@@ -6017,6 +6039,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // Local and bounded: fail before any database, provider, or catalog work
     // when the embedded shared lifecycle contract is invalid.
     let _lifecycle_policy = splined_core::lifecycle_policy::policy();
+    if let Err(error) = splined_core::portable::initialize_process_roots() {
+        return Err(slint::PlatformError::Other(error));
+    }
     // The software renderer is deliberately selected on Windows. It avoids
     // multi-window OpenGL context loss that previously produced white frames
     // and crashed while opening or maximizing Custom Upscale.
@@ -6375,16 +6400,45 @@ fn main() -> Result<(), slint::PlatformError> {
             last_preferences: Rc::clone(&last_preferences),
         },
     );
-    let embed_queue_stop = match bind_embed_queue(&ui, Arc::clone(&state), Arc::clone(&controller))
-    {
-        Ok(stop) => Some(stop),
-        Err(error) => {
-            if let Ok(mut app) = state.lock() {
-                app.push_log(format!("Embed queue unavailable: {error}"));
+    let embed_queue_stop = Rc::new(RefCell::new(None));
+    let setup_queue_timer = Rc::new(slint::Timer::default());
+    let start_queue = {
+        let state = Arc::clone(&state);
+        let controller = Arc::clone(&controller);
+        let stop = Rc::clone(&embed_queue_stop);
+        move |ui: &AppWindow| match bind_embed_queue(
+            ui,
+            Arc::clone(&state),
+            Arc::clone(&controller),
+        ) {
+            Ok(worker) => *stop.borrow_mut() = Some(worker),
+            Err(error) => {
+                if let Ok(mut app) = state.lock() {
+                    app.push_log(format!("Embed queue unavailable: {error}"));
+                }
             }
-            None
         }
     };
+    if setup_required {
+        let weak = ui.as_weak();
+        let timer = Rc::downgrade(&setup_queue_timer);
+        setup_queue_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(250),
+            move || {
+                if let Some(ui) = weak.upgrade()
+                    && !ui.get_setup_required()
+                {
+                    if let Some(timer) = timer.upgrade() {
+                        timer.stop();
+                    }
+                    start_queue(&ui);
+                }
+            },
+        );
+    } else {
+        start_queue(&ui);
+    }
     let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
     if !setup_required {
         let check_config = state.lock().ok().map(|app| app.config.clone());
@@ -7185,7 +7239,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let result = ui.run();
     record_startup_timing("startup-event-loop end".to_string());
     album_coordination_stop.store(true, Ordering::Relaxed);
-    if let Some(stop) = embed_queue_stop {
+    if let Some(stop) = embed_queue_stop.borrow_mut().take() {
         stop.store(true, Ordering::Relaxed);
     }
     let (window_width, window_height) = app_logical_window_size(&ui);
@@ -7208,11 +7262,15 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("Unable to save SPLINED interface preferences: {error}");
     }
     if let Ok(app) = state.lock() {
-        let configured = Path::new(&app.config.scan.temporary_cache_dir);
-        splined_core::pipeline::cleanup_run_cache_files(configured);
-        splined_core::pipeline::cleanup_run_cache_files(&embedded_preview_cache_dir(configured));
-        if let Ok(layout) = splined_core::portable::app_layout() {
-            splined_core::pipeline::cleanup_run_cache_files(&layout.root.join("_cache"));
+        for purpose in [
+            "album_art_candidates",
+            "artist_art_candidates",
+            "musicbrainz_cover_previews",
+            "embedded_previews",
+            "prepared_previews",
+            "prepared_comp",
+        ] {
+            splined_core::pipeline::cleanup_run_cache_files(&app.config.storage_path(purpose));
         }
     }
     result
@@ -7586,7 +7644,10 @@ fn activate_compilation_track(
                     app.operation_tone = "cyan".to_string();
                     Some((
                         track_path.to_string(),
-                        app.config.scan.temporary_cache_dir.clone(),
+                        app.config
+                            .storage_path("embedded_previews")
+                            .to_string_lossy()
+                            .into_owned(),
                     ))
                 } else {
                     app.edit_preview_path.clear();
@@ -7656,41 +7717,8 @@ fn cached_compilation_report_thumb(
 ) -> Result<Option<PathBuf>, String> {
     let metadata = fs::metadata(audio_path)
         .map_err(|error| format!("Unable to inspect COMP track for preview: {error}"))?;
-    let audio_modified = metadata.modified().ok();
-    let key = format!(
-        "{}|{}",
-        audio_path.to_string_lossy().to_ascii_lowercase(),
-        cache_dir.to_string_lossy().to_ascii_lowercase()
-    );
-    let cache = COMP_REPORT_THUMB_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(cache) = cache.lock()
-        && let Some(cached) = cache.get(&key)
-        && cached.audio_len == metadata.len()
-        && cached.audio_modified == audio_modified
-        && cached.image_path.as_ref().is_none_or(|path| path.is_file())
-    {
-        cache_compilation_report_thumb_metadata(
-            audio_path,
-            &metadata,
-            cached.image_path.as_deref(),
-        );
-        return Ok(cached.image_path.clone());
-    }
-    let image_path =
-        embedded_candidate(audio_path, cache_dir)?.map(|candidate| candidate.path().to_path_buf());
-    if let Ok(mut cache) = cache.lock() {
-        if cache.len() >= 256 {
-            cache.clear();
-        }
-        cache.insert(
-            key,
-            CachedCompReportThumb {
-                audio_len: metadata.len(),
-                audio_modified,
-                image_path: image_path.clone(),
-            },
-        );
-    }
+    let image_path = embedded_report_candidate(audio_path, cache_dir)?
+        .map(|candidate| candidate.path().to_path_buf());
     cache_compilation_report_thumb_metadata(audio_path, &metadata, image_path.as_deref());
     Ok(image_path)
 }
@@ -7775,7 +7803,7 @@ fn preview_compilation_report_track(
             app.operation_tone = "cyan".to_string();
             Some((
                 track_path.to_string(),
-                app.config.scan.temporary_cache_dir.clone(),
+                app.config.storage_path("comp_report"),
             ))
         }
     } else {
@@ -7786,8 +7814,7 @@ fn preview_compilation_report_track(
         let weak = weak.clone();
         let album_key = album_key.to_string();
         std::thread::spawn(move || {
-            let preview =
-                cached_compilation_report_thumb(Path::new(&track_path), Path::new(&cache_dir));
+            let preview = cached_compilation_report_thumb(Path::new(&track_path), &cache_dir);
             let _ = slint::invoke_from_event_loop(move || {
                 if let Ok(mut app) = state.lock() {
                     if !app.compilation_report_preview_mode
@@ -8041,9 +8068,7 @@ fn discover_remote_artist_artwork(
 ) -> Result<ArtistArtworkSearchResult, String> {
     let queried = artist_art_query_sources(config, artist_mbid);
     let enabled = |source: &str| queried.iter().any(|value| value == source);
-    let cache = DownloadCache::new_persistent(
-        &Path::new(&config.scan.temporary_cache_dir).join("artist-art-candidates"),
-    )?;
+    let cache = DownloadCache::new_persistent(&config.storage_path("artist_art_candidates"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -8226,8 +8251,7 @@ fn discover_remote_artist_artwork(
                 Ok(companion) => match companion.search_artists(artist, 20).await {
                     Ok(found) => {
                         if let Some(selected) = navidrome_artist_for_lookup(&found, artist, None) {
-                            let cache_directory =
-                                navidrome_thumbnail_cache_root(config).join("artist-search");
+                            let cache_directory = config.storage_path("artist_search");
                             match companion
                                 .cache_artist_art(selected, &cache_directory, 1500)
                                 .await
@@ -8521,28 +8545,65 @@ const UNKNOWN_ARTIST_BANNER_BYTES: &[u8] =
     include_bytes!("../../WEBGui/webgui/static/assets/Unknown Artist Banner.png");
 
 fn unknown_artist_art_path(config: &Config, name: &str) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("unknown-artist").join(name)
+    let purpose = if name == UNKNOWN_ARTIST_PORTRAIT {
+        "unknown_portrait"
+    } else {
+        "unknown_banner"
+    };
+    config.storage_path(purpose).join(name)
+}
+
+fn publish_bundled_artist_resource(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if path.is_file() {
+        return Ok(());
+    }
+    let directory = path
+        .parent()
+        .ok_or("UNKNOWN Artist resource has no storage directory.")?;
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("Unable to create Unknown Artist Art directory: {error}"))?;
+    let mut stage = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| format!("Unable to stage UNKNOWN Artist artwork: {error}"))?;
+    std::io::Write::write_all(&mut stage, bytes)
+        .map_err(|error| format!("Unable to stage UNKNOWN Artist artwork: {error}"))?;
+    if let Err(error) = stage.persist_noclobber(path) {
+        if error.error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(format!(
+                "Unable to initialize UNKNOWN Artist artwork: {}",
+                error.error
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn prepare_unknown_artist_art(config: &Config) -> Result<(PathBuf, PathBuf), String> {
     let portrait = unknown_artist_art_path(config, UNKNOWN_ARTIST_PORTRAIT);
     let banner = unknown_artist_art_path(config, UNKNOWN_ARTIST_BANNER);
-    if let Some(directory) = portrait.parent() {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Unable to create Unknown Artist Art cache: {error}"))?;
-    }
     for (path, bytes) in [
         (&portrait, UNKNOWN_ARTIST_PORTRAIT_BYTES),
         (&banner, UNKNOWN_ARTIST_BANNER_BYTES),
     ] {
-        if fs::read(path).is_ok_and(|existing| existing == bytes) {
+        if path.is_file() {
+            inspect_image(path)?;
             continue;
         }
-        replace_binary_file(path, bytes, "bundled Unknown Artist Art", |staged| {
-            inspect_image(staged).map(|_| ())
-        })?;
+        publish_bundled_artist_resource(path, bytes)?;
+        inspect_image(path)?;
     }
     Ok((portrait, banner))
+}
+
+fn unknown_artist_biography_template(config: &Config) -> String {
+    let original = splined_core::application::UNKNOWN_ARTIST_BIOGRAPHY;
+    let path = config
+        .storage_path("unknown_biography")
+        .join("Unknown Artist Biography.txt");
+    publish_bundled_artist_resource(&path, original.as_bytes())
+        .and_then(|_| fs::read_to_string(path).map_err(|error| error.to_string()))
+        .ok()
+        .filter(|template| template.contains("{artist}"))
+        .unwrap_or_else(|| original.to_owned())
 }
 
 fn unknown_artist_adjustments() -> AdjustmentState {
@@ -8592,9 +8653,11 @@ fn unknown_artist_action(
                 return None;
             }
             let artist = overview_artist_name(&app)?.to_string();
-            let profile = app
-                .library
-                .unknown_artist_biography(&artist, app.artist_overview_biography.clone());
+            let profile = app.library.unknown_artist_biography_from_template(
+                &artist,
+                app.artist_overview_biography.clone(),
+                &unknown_artist_biography_template(&app.config),
+            );
             let artist_mbid = indexed_artist_search_mbid(&app.library, &artist);
             let related_mbid = indexed_artist_search_mbid(&app.library, &profile.related_artist);
             let displayed = app
@@ -9547,15 +9610,17 @@ struct BackupDefaultDirectories {
 }
 
 fn backup_default_directories() -> BackupDefaultDirectories {
-    let root = splined_core::portable::app_layout()
-        .map(|layout| layout.root)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    let backups = root.join("backups");
+    let storage = splined_core::portable::installation_storage()
+        .expect("validated installation storage root");
     BackupDefaultDirectories {
-        settings: backups.join("settings"),
-        database: backups.join("sqlite"),
-        diagnostics: backups.join("diagnostics"),
-        snapshots: backups.join("snapshots"),
+        settings: storage.path("windows_config_backups"),
+        database: storage
+            .path("sqlite_snapshots")
+            .parent()
+            .unwrap()
+            .to_path_buf(),
+        diagnostics: storage.path("sqlite_diagnostics"),
+        snapshots: storage.path("sqlite_snapshots"),
     }
 }
 
@@ -10848,6 +10913,11 @@ fn load_application_state(
                 .expect("the Windows first-run state root must be initialized");
             let mut setup = splined_core::config::first_run_config_at_root(&root)
                 .expect("windows/config.example.toml must remain a valid Config v5 draft");
+            if let Ok(storage) = splined_core::portable::installation_storage() {
+                if let Err(error) = setup.use_storage(&storage) {
+                    first_error.get_or_insert(error);
+                }
+            }
             setup.library.music_library.clear();
             setup.scan.scan_library_dir.clear();
             let snapshot = empty_snapshot(&setup);
@@ -10864,7 +10934,7 @@ fn load_application_state(
     };
     splined_core::database_audit::configure(
         config.logging.database_audit,
-        Path::new(&config.scan.log_dir),
+        &config.storage_path("sqlite_run"),
     );
     record_startup_timing(format!(
         "startup-config elapsed_ms={}",
@@ -10887,23 +10957,22 @@ fn load_application_state(
     } else {
         "startup-shared-policy local_media_state_json_authority".to_string()
     });
-    let configured_cache = Path::new(&config.scan.temporary_cache_dir);
-    let portable_cache = splined_core::portable::app_layout()
-        .ok()
-        .map(|layout| layout.root.join("_cache"));
     record_startup_timing("startup-cache-cleanup begin".to_string());
     let _ = progress.send("Cleaning disposable local artwork caches…");
-    let mut cache_cleanups = vec![
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(configured_cache),
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(&embedded_preview_cache_dir(
-            configured_cache,
-        )),
-    ];
-    if let Some(portable_cache) = portable_cache.as_deref() {
-        cache_cleanups.push(splined_core::pipeline::cleanup_stale_artwork_on_startup(
-            portable_cache,
-        ));
-    }
+    let cache_cleanups: Vec<_> = [
+        "album_art_candidates",
+        "artist_art_candidates",
+        "musicbrainz_cover_previews",
+        "embedded_previews",
+        "prepared_previews",
+        "prepared_comp",
+        "uploads",
+    ]
+    .into_iter()
+    .map(|purpose| config.storage_path(purpose))
+    .filter(|path| !splined_core::safe_write::is_remote_path(path))
+    .map(|path| splined_core::pipeline::cleanup_stale_artwork_on_startup(&path))
+    .collect();
     record_startup_timing("startup-cache-cleanup end".to_string());
     let snapshot_started = Instant::now();
     record_startup_timing("startup-database begin".to_string());
@@ -11955,7 +12024,13 @@ fn bind_embed_queue(
     state: Arc<Mutex<ApplicationState>>,
     controller: Arc<ScanController>,
 ) -> Result<Arc<AtomicBool>, String> {
-    let database = embed_queue::local_queue_path();
+    let database = embed_queue::queue_path(
+        &state
+            .lock()
+            .map_err(|_| "Application state is unavailable.")?
+            .config,
+    )?;
+    let worker_lock = embed_queue::lock_worker(&database)?;
     embed_queue::recover_interrupted(&database)?;
     sync_embed_queue_locks(&state, &database)?;
     let window = Rc::new(
@@ -12475,6 +12550,7 @@ fn bind_embed_queue(
         let stopped = Arc::clone(&stopped);
         let pause_all = Arc::clone(&pause_all);
         std::thread::spawn(move || {
+            let _worker_lock = worker_lock;
             while !stopped.load(Ordering::Relaxed) {
                 if paused.load(Ordering::Relaxed) || pause_all.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));
@@ -15348,7 +15424,7 @@ fn bind_callbacks(
                     } else {
                         None
                     };
-                    let cache = navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    let cache = thumbnail_cache(&app.config, "artist_banners");
                     let zoom = app.artist_banner_zoom;
                     let horizontal = app.artist_banner_horizontal;
                     let vertical = app.artist_banner_vertical;
@@ -15410,10 +15486,16 @@ fn bind_callbacks(
             let action_log = action_log.clone();
             std::thread::spawn(move || {
                 let result = (|| -> Result<PathBuf, String> {
-                    let original = original_unknown_banner.then_some(UNKNOWN_ARTIST_BANNER_BYTES);
+                    let original = if original_unknown_banner {
+                        Some(fs::read(&source).map_err(|error| {
+                            format!("Unable to read UNKNOWN Artist banner: {error}")
+                        })?)
+                    } else {
+                        None
+                    };
                     let encoded =
                         if let Some(original) = original {
-                            original.to_vec()
+                            original
                         } else {
                             let composed = if let Some(rendered) = rendered_banner {
                                 image::load_from_memory(&rendered).map_err(|error| {
@@ -15566,7 +15648,7 @@ fn bind_callbacks(
                 // replaced after validation so the other client sees it.
                 let preserve_file = false;
                 let banner_cache =
-                    navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    thumbnail_cache(&app.config, "artist_banners");
                 let refresh_fallback_banner = app.artist_overview_cache
                     .get(&artist.trim().to_ascii_lowercase())
                     .is_none_or(|entry| entry.banner_uses_artist_art || entry.banner_path.is_empty());
@@ -15591,7 +15673,7 @@ fn bind_callbacks(
                     && *adjustments == unknown_artist_adjustments()
                     && (!app.artist_theme_art_enabled || app.adjustments == unknown_artist_adjustments());
                 let rendered_portrait = if original_unknown_portrait {
-                    Some(UNKNOWN_ARTIST_PORTRAIT_BYTES.to_vec())
+                    fs::read(&selected).ok()
                 } else if app.artist_theme_art_enabled {
                     full_edit_preview_bytes(&app.artist_theme_portrait_preview_path)
                 } else {
@@ -15718,7 +15800,7 @@ fn bind_callbacks(
                         app.operation_busy = false;
                         if let Ok((target, unchanged, warnings, banner)) = &result {
                             app.library.set_artist_art_presence(&artist, true);
-                            let cache = navidrome_thumbnail_cache_root(&app.config).join("artists");
+                            let cache = thumbnail_cache(&app.config, "artist_portraits");
                             if let Ok(thumbnail) =
                                 cached_circular_artist_thumbnail(target, &cache, &artist)
                             {
@@ -18578,16 +18660,7 @@ fn bind_service_callbacks(
                         ui.get_settings_comp_report_policy_json().as_str(),
                     )?;
                 }
-                let config = if section == "Library" {
-                    let configuration_directory =
-                        PathBuf::from(ui.get_settings_configuration_dir().trim());
-                    splined_core::settings::save_config_in_directory(
-                        &config,
-                        &configuration_directory,
-                    )?
-                } else {
-                    splined_core::settings::save_config(&config)?
-                };
+                let config = splined_core::settings::save_config(&config)?;
                 if section != "Library" {
                     if section == "Connections" {
                         let revision = save_media_state_policy_with_authority(
@@ -19178,8 +19251,12 @@ fn bind_service_callbacks(
                     return;
                 }
             };
-            config.configuration_path =
-                splined_core::portable::display_path(&configuration_directory);
+            if let Err(error) = splined_core::storage::Storage::new(&configuration_directory)
+                .and_then(|storage| config.use_storage(&storage))
+            {
+                ui.set_setup_message(error.into());
+                return;
+            }
             inspect_setup_database_path_ui(&ui, &config.scan.cache_dir);
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
@@ -20387,8 +20464,23 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     set_media_state_policy_palette(ui);
     if let Ok(layout) = splined_core::portable::app_layout() {
         ui.set_settings_configuration_dir(
-            splined_core::portable::display_path(&layout.config_dir).into(),
+            splined_core::portable::display_path(
+                config
+                    .storage()
+                    .map(|s| s.root().to_owned())
+                    .as_deref()
+                    .unwrap_or(&layout.config_dir),
+            )
+            .into(),
         );
+    }
+    if let Ok(storage) = config.storage() {
+        let settings = storage.path("windows_config_backups");
+        let snapshot = storage.path("sqlite_snapshots");
+        ui.set_settings_backup_directory(settings.to_string_lossy().into_owned().into());
+        ui.set_database_backup_directory(snapshot.parent().unwrap().to_string_lossy().into_owned().into());
+        ui.set_diagnostics_backup_directory(storage.path("sqlite_diagnostics").to_string_lossy().into_owned().into());
+        ui.set_snapshot_backup_directory(snapshot.to_string_lossy().into_owned().into());
     }
     ui.set_settings_music_library(
         splined_core::portable::display_path(Path::new(&config.library.music_library)).into(),
@@ -20934,7 +21026,8 @@ fn safe_reset_config(current: &Config) -> Config {
 
 fn backup_config_before_reset() -> Result<PathBuf, String> {
     let layout = splined_core::portable::app_layout()?;
-    let backup_dir = layout.root.join("backups");
+    let backup_dir =
+        splined_core::portable::installation_storage()?.checked_path("windows_config_backups")?;
     fs::create_dir_all(&backup_dir).map_err(|error| {
         format!(
             "Unable to create config backup directory {}: {error}",
@@ -28048,7 +28141,7 @@ fn artist_compilation_thumb_repair_plan(
             artist: artist.to_string(),
             selection_epoch: app.library.selection_epoch,
             side: app.config.output.embedded_thumbnail_size,
-            cache_dir: PathBuf::from(&app.config.scan.temporary_cache_dir),
+            cache_dir: app.config.storage_path("comp_work"),
             targets,
             missing: 0,
         },
@@ -29080,7 +29173,7 @@ fn compilation_thumb_repair_plan(
         artist: artist.to_string(),
         selection_epoch: app.library.selection_epoch,
         side: app.config.output.embedded_thumbnail_size,
-        cache_dir: PathBuf::from(&app.config.scan.temporary_cache_dir),
+        cache_dir: app.config.storage_path("comp_work"),
         targets,
         missing: 0,
     })

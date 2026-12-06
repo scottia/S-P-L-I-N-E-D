@@ -12,136 +12,23 @@ credentials, and databases outside source control.
 
 ## Windows portable
 
-Extract the Windows ZIP to a writable directory and run `splined.exe`. The
-fresh archive contains exactly:
+Extract splined.exe to its application folder. In first-run Setup, select a SPLINED Storage Root and your existing music-library folders. The portable default is v2_common beside the executable. You can set SPLINED_STORAGE_ROOT to a fully qualified local, mapped-drive or UNC path before launching the candidate.
 
-```text
-SPLINED\
-  splined.exe
-  README-WINDOWS.txt
-```
+Config v5 and Interface Settings are saved in _config/windows/config.toml and _config/windows/ui.toml. Provider credentials live in _credentials/windows. Existing music-library and scan settings retain their own paths. Set SQLite storage mode and optional Windows client locking for the intended catalog deployment. PostgreSQL artwork coordination remains an independent choice.
 
-The Cargo-built executable contains the Rust application and Slint GUI. Normal
-startup and scans do not extract executable code, load an application bridge,
-or launch a SPLINED processing child; the application runs as one process.
+### Updating an existing installation
 
-Before first save, launching the executable creates only a disposable
-`splined-setup.tmp` draft beside `splined.exe`; it creates none of the
-configuration, database, cache, log, credential, or obsolete bootstrap
-directories. The ordinary workspace stays unavailable and structured Setup
-opens. After valid choices are explicitly saved, the application deletes that
-draft and creates, in the selected Configuration Path:
+Use the [reviewed storage migration](storage-v2-migration.md) before pointing Windows at an existing library's v2_common. Preserve your established sqlite_shared and optional lock choices. Config v5 Settings Archives and portable preferences remain available from Backup & Recovery. The machine storage root is selected at the destination.
 
-```text
-SPLINED\
-  splined.exe
-  config.toml
-  ui.toml
-```
+For independent Workflow 20 evaluation, use an isolated root and leave PostgreSQL coordination disabled unless its connection was deliberately configured for the evaluation instance. Use a disposable music library when exercising artwork writes. [Storage Architecture v2](storage-architecture-v2.md)
 
-The two TOMLs are the only Config v5 and interface-state authority. Config v5
-records the absolute `configuration_path`; a per-install Windows bootstrap
-contains only the path required to find a relocated Config v5. Process CWD does
-not affect resolution. Relative paths resolve from the directory containing
-`splined.exe`; absolute, mapped-drive, and UNC paths remain unchanged.
+## Windows installed Microsoft Store MSIX
 
-The per-install bootstrap is not a settings authority and contains no secrets.
-An existing v3.0.10 locator is migrated once and removed. An existing legacy
-`data\config.toml` is discovered automatically; the user is never asked to
-browse to it. If that file is missing, invalid, or operationally incomplete,
-Setup displays the real error instead of silently continuing with defaults.
+The packaged installation uses the same directory layout with v2_common under its application state directory as the default. The installation bootstrap or SPLINED_STORAGE_ROOT selects an alternate installation root. Keep the application package and the data location separate when preparing a portable and installed evaluation.
 
-### Windows first-run checklist
+### Windows upgrades and update checks
 
-1. In Setup, choose the Music Library.
-2. Choose the SQLite/database directory; it owns `splined.db` and should be a
-   persistent `_db` location separate from the disposable `_cache` directory.
-   Setup reports the resolved database path, whether the file is new or
-   existing, its size, and whether Windows identifies the storage as local or
-   network-backed.
-3. Enable **Shared/network SQLite** only after reading the
-   [shared-database guide](splined-media-database.md#before-enabling-shared-mode)
-   and confirming every client uses the same physical database and reliable
-   cross-host locks. Leave it disabled for an independent Windows database.
-   The extra Windows `.client-lock` is optional and off by default; enable it
-   when every client can acquire it, and never refresh from two clients at once.
-   Setup blocks a mapped-drive or UNC database path while Shared mode is off;
-   this prevents an accidental network build in local WAL mode. A prominent
-   warning remains when Shared mode is on but the optional extra lock is off.
-   Optional WebGUI PostgreSQL artwork coordination is independent of this SQLite choice; validate the connection before saving if enabled. See [credentials and policy routing](credentials-providers.md).
-4. Choose separate temporary cache, log, and credential directories.
-5. Review ignored subdirectories, then select **Save & Open Settings**. The
-   conversion-style status panel shows the current indexing/publication phase,
-   estimated Album progress, current path, and error count while the initial
-   library is loaded. Any failure remains in the red alert area so paths can be
-   corrected and retried. The Setup screen retains direct links to this Windows
-   guide and the shared-database guide.
-6. Use structured Settings for scan behavior, source order/policies, artwork
-   ranges, output, square/upscale, adjustments, and retention options.
-7. Add provider JSON in Credentials and complete authorization where required.
-8. Refresh Media Library Selection.
-9. Run a READ scan before enabling LIVE WRITE.
-
-As an alternative to typing an existing configuration, double-click an
-unprotected `.spl` backup. Portable SPLINED imports its Config v5 settings into
-the active `config.toml` before startup. When that archive has shared SQLite enabled
-but the optional Windows `.client-lock` disabled, SPLINED asks Yes/No whether
-to enable the extra lock; No leaves it off. An unavailable archive path opens
-Setup with the imported fields for correction rather than preventing the app
-window from opening. A password-protected backup opens Backup & Updates with
-the archive preselected so its password can be entered.
-Setup also offers **Existing settings (.spl)** and **Load into Setup**. This
-reads either an unprotected or password-protected archive without saving it,
-then fills the Setup fields for review. Use this when moving a portable
-installation and correct any paths before selecting **Save & Open Settings**.
-
-### Windows installed Microsoft Store MSIX
-
-The managed-install/update path is
-**[Microsoft Store — Install SPLINED](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US)**.
-The live Store package provides Windows-managed installation, Microsoft Store
-production signing and updates, package identity, Start menu activation,
-manifest-owned `.spl` association, and normal Windows uninstall. Its application
-payload is the same x64 Rust/Slint `splined.exe`.
-
-Because an MSIX installation directory is read-only, Config v5 and interface
-state live under
-`%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED`. Configured
-absolute, mapped, and UNC resources remain unchanged. This differs from the
-portable ZIP above, which requires no package installation and keeps its
-root-relative state under `<portable-root>` unless Setup selects another
-Configuration Path.
-
-Maintainer packaging, validation, Store submission, and exact-tag recovery are
-documented in the [release automation guide](release-automation.md). See the
-[Microsoft Store Windows channel](windows-store.md) for installed identity and
-update behavior.
-
-### Windows upgrade
-
-For Portable Windows, **Help > Check for Updates** reads GitHub Releases and
-`windows-update.json` and compares numeric semantic release versions. A newer
-version produces the Portable notification, explains that updating is manual,
-and can open the official release page. The same version with a different build
-commit is current, not an update. A manual current check displays **No SPLINED
-update is available.**; an automatic/startup current check is silent. The user
-downloads the current portable ZIP, closes SPLINED, and replaces only:
-
-```text
-splined.exe
-README-WINDOWS.txt
-```
-
-Never replace or delete `data\`, SQLite, credentials, history, cache, logs, or
-configured external state. No updater executable, hidden helper, command shell,
-or self-replacement loop participates in this process.
-
-For Microsoft Store installations, the same action uses native Microsoft Store
-package APIs instead of GitHub and reports the available Store update count.
-Installation remains owned by Microsoft Store (Library > Get updates). Store
-users never receive Portable ZIP replacement instructions. The separate App
-Installer template remains disabled and is not the Store update path. Windows
-builds target only `x86_64-pc-windows-msvc`.
+**Help > Check for Updates** continues to distinguish the Portable and Microsoft Store channels. For Portable, close SPLINED and replace splined.exe and README-WINDOWS.txt from the official ZIP. Keep the selected storage root and other external state. The Store owns package updates through **Library > Get updates**. See [Microsoft Store Windows](windows-store.md) and [release automation](release-automation.md).
 
 ## Linux deployment
 

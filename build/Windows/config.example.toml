@@ -4,8 +4,11 @@
 # No runtime TOML is created until the operator saves Setup.
 
 config_version = 5
+# Set SPLINED_STORAGE_ROOT for the installation or select it in first-run Setup.
+# An evaluation installation can use storage_root = 'C:\SPLINED-eval\v2_common'
+# with SPLINED_STORAGE_ROOT set to the same path. Keep postgres_coordination off
+# unless it is deliberately pointed at the isolated evaluation PostgreSQL target.
 # Filled with the selected Configuration Path when Setup is saved.
-configuration_path = ""
 mode = "read"
 verbosity = "info"
 
@@ -25,14 +28,11 @@ index_batch_size = 16
 index_batch_adaptive = true
 index_metadata_readers = 16
 index_large_album_track_threshold = 100
-cache_dir = "_db"
-temporary_cache_dir = "_cache"
 # Enable only for an intentional shared/network splined.db (for example a UNC cache).
 sqlite_shared = false
 # Enable only after testing WebGUI PostgreSQL from Setup or Connections.
 postgres_coordination = false
 # Per-run diagnostic logs are created under log_dir/run and pruned by retention.
-log_dir = "_logs"
 
 [output]
 file_name = "cover"
@@ -155,10 +155,8 @@ primary_image_only = true
 
 [samples]
 sample_write = false
-sample_dir = ""
 
 [credentials]
-credential_dir = "credentials"
 
 [logging]
 retention_days = 14

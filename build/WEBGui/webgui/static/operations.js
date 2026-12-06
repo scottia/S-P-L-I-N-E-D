@@ -2806,7 +2806,7 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   for (const descriptor of section.fields || []) {
     if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
     if (["scan.sqlite_shared", "scan.windows_client_lock"].includes(descriptor.path)) continue;
-    const target = descriptor.path === "scan.log_dir" || descriptor.path === "verbosity" || descriptor.path.startsWith("logging.") ? logging : processing;
+    const target = descriptor.path === "verbosity" || descriptor.path.startsWith("logging.") ? logging : processing;
     settingsInput(target, descriptor, descriptor.path, draft, bindings, saved);
   }
   const scope = node("div", "runtime-summary"); scope.append(node("span", "runtime-scope", "Scope  SELECTED / QUEUED"), node("span", "", `Mode  ${(settingValue(draft, "mode", "read") || "read").toUpperCase()}`)); processing.append(scope);
@@ -2940,7 +2940,7 @@ async function openSettings() {
     draft.library ||= {};
     for (const key of ["various_artist_path", "soundtracks_path", "curated_compilations_path"])
       draft.library[key] ||= draft.library.music_library || "";
-    draft.scan ||= {}; draft.scan.shared_artist_art_dir ??= ""; draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default"; delete draft.scan.sqlite_shared; delete draft.scan.postgres_coordination; delete draft.scan.windows_client_lock;
+    draft.scan ||= {}; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default"; delete draft.scan.sqlite_shared; delete draft.scan.postgres_coordination; delete draft.scan.windows_client_lock;
     draft.samples ||= {}; draft.aisplined ||= {};
     const section = available.find(item => item.id === id); clear(content); renderNav();
     const header = node("header", "settings-content-header"), copy = node("div");
@@ -2958,7 +2958,7 @@ async function openSettings() {
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
-        : section.id === "artwork" ? (path.startsWith("range.") ? "Resolution Range" : path.startsWith("output.upscale_") || path === "output.evaluate_final_image" ? "Enhancement Defaults" : path.startsWith("output.") ? "Artwork & Embedding" : path === "scan.shared_artist_art_dir" ? "V/A / OST Artist Images Directory" : "Sample Images")
+        : section.id === "artwork" ? (path.startsWith("range.") ? "Resolution Range" : path.startsWith("output.upscale_") || path === "output.evaluate_final_image" ? "Enhancement Defaults" : path.startsWith("output.") ? "Artwork & Embedding" : "Sample Images")
         : "";
       if (section.id === "connections") {
         void renderConnectionSettings(fields, credentialProvider);
@@ -2970,14 +2970,6 @@ async function openSettings() {
         const group = groupFor(descriptor.path);
         if (group && group !== displayedGroup) { fields.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
         settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
-      }
-      if (section.id === "artwork") {
-        const sampleToggle = bindings.find(item => item.path === "samples.sample_write")?.input;
-        const sampleDirectory = bindings.find(item => item.path === "samples.sample_dir")?.input;
-        if (sampleToggle && sampleDirectory) {
-          const updateSamplePath = () => { sampleDirectory.disabled = !sampleToggle.checked; sampleDirectory.required = sampleToggle.checked; sampleDirectory.placeholder = sampleToggle.checked ? "Choose a persistent directory" : "Enable Write Sample Cover Images to set a path"; };
-          sampleToggle.addEventListener("change", updateSamplePath); updateSamplePath();
-        }
       }
       if (section.id === "library") {
         if (saved.artist_separator_warning) {

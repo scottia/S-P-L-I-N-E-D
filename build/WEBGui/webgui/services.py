@@ -46,6 +46,7 @@ from webgui.catalog_authority import (
     windows_managed_track_keys,
 )
 from webgui.runtime import Runtime
+from webgui.storage import PATHS
 from webgui.tempfiles import discard_committed_conversion, mark_conversion_backup
 from webgui import imaging
 from webgui import index_coordinator as indexer
@@ -245,6 +246,20 @@ def serialized(function):
     return operation
 
 
+def _sync_outbox_directory(path):
+    if os.name != "nt" and path.parent.is_dir():
+        descriptor = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def _runtime_path(runtime, purpose, *legacy):
+    resolver = getattr(runtime, "storage_path", None)
+    return resolver(purpose, *legacy) if resolver else runtime.cache.joinpath(*legacy)
+
+
 class Services:
     def __init__(self, runtime: Runtime, *, image_signing_key: bytes | None = None):
         self.runtime = runtime
@@ -292,6 +307,7 @@ class Services:
             cache=runtime.cache,
             temporary_cache=runtime.temporary_cache,
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
+            storage=getattr(runtime, "storage", None),
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -308,9 +324,9 @@ class Services:
         log_path = Path(runtime.log_path) if runtime.log_path else runtime.cache / "runtime.log"
         self._audit_fallback_path = log_path.with_name("web-audit-fallback.jsonl")
         self._coordination_lock = threading.RLock()
-        self._coordination_outbox_path = runtime.cache / "album-write-coordination-outbox.json"
+        self._coordination_outbox_path = _runtime_path(runtime, "album_outbox", "album-write-coordination-outbox.json")
         self._track_coordination_outbox_path = (
-            runtime.cache / "comp-track-write-coordination-outbox.json"
+            _runtime_path(runtime, "comp_outbox", "comp-track-write-coordination-outbox.json")
         )
         # MusicBrainz discovery belongs to the service session, not to one
         # queued COMP job.  Keeping this state here lets a second review of the
@@ -326,7 +342,7 @@ class Services:
             self._coordination_lock = lock
         if not hasattr(self, "_coordination_outbox_path"):
             self._coordination_outbox_path = (
-                self.runtime.cache / "album-write-coordination-outbox.json"
+                _runtime_path(self.runtime, "album_outbox", "album-write-coordination-outbox.json")
             )
         return lock
 
@@ -336,14 +352,16 @@ class Services:
         except FileNotFoundError:
             return []
         except (OSError, ValueError, TypeError):
-            LOGGER.warning("Album coordination outbox could not be read; preserving it for review")
-            return []
-        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+            raise ValueError("Album coordination outbox could not be read and was retained") from None
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise ValueError("Invalid coordination outbox was retained")
+        return value
 
     def _save_coordination_outbox(self, events: list[dict[str, object]]):
         path = self._coordination_outbox_path
         if not events:
             path.unlink(missing_ok=True)
+            _sync_outbox_directory(path)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(
@@ -355,6 +373,7 @@ class Services:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
+            _sync_outbox_directory(path)
         finally:
             Path(temporary).unlink(missing_ok=True)
 
@@ -402,7 +421,7 @@ class Services:
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _runtime_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         try:
@@ -414,17 +433,20 @@ class Services:
                 "COMP track coordination outbox could not be read; preserving it for review"
             )
             return []
-        return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+        if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+            raise ValueError("Invalid coordination outbox was retained")
+        return value
 
     def _save_track_coordination_outbox(self, events: list[dict[str, object]]):
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _runtime_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         if not events:
             path.unlink(missing_ok=True)
+            _sync_outbox_directory(path)
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(
@@ -436,6 +458,7 @@ class Services:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, path)
+            _sync_outbox_directory(path)
         finally:
             Path(temporary).unlink(missing_ok=True)
 
@@ -2957,7 +2980,7 @@ class Services:
             result["_body"] = body
         return result
 
-    def _atomic_artwork(self, destination, body):
+    def _atomic_artwork(self, destination, body, *, exclusive=False):
         with Image.open(BytesIO(body)) as opened:
             opened.verify()
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -2971,7 +2994,12 @@ class Services:
                 handle.write(body)
                 handle.flush()
                 os.fsync(handle.fileno())
-            os.replace(temporary, destination)
+            if not exclusive:
+                os.replace(temporary, destination)
+            elif os.name == "nt":
+                Path(temporary).rename(destination)
+            else:
+                os.link(temporary, destination)
         finally:
             Path(temporary).unlink(missing_ok=True)
 
@@ -3470,7 +3498,7 @@ class Services:
         outcome = "embedded-existing" if original == body else "embedded-replaced"
         backup = None
         if original != body:
-            backup_root = self.runtime.cache / "embedded-backups"
+            backup_root = _runtime_path(self.runtime, "embedded_originals", "embedded-backups")
             backup_root.mkdir(parents=True, exist_ok=True)
             if original:
                 backup = backup_root / (
@@ -3571,7 +3599,7 @@ class Services:
                 image = imaging.prepare_embedded_thumbnail(image, side)
                 body = imaging.encode(image, "jpeg")
         self.runtime.cache.mkdir(parents=True, exist_ok=True)
-        backup_root = self.runtime.cache / "embedded-backups"
+        backup_root = _runtime_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
         backups = []
         for index, path in enumerate(files, 1):
@@ -3728,20 +3756,25 @@ class Services:
         with Image.open(BytesIO(cover_body)) as opened:
             thumbnail = imaging.prepare_embedded_thumbnail(opened, side)
             prepared_body = imaging.encode(thumbnail, "jpeg")
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _runtime_path(self.runtime, "staged_artwork", "staged-artwork")
         directory.mkdir(parents=True, exist_ok=True)
         cover_suffix = authoritative_cover.suffix.casefold()
         if cover_suffix not in {".jpg", ".jpeg", ".png"}:
             raise ValueError("The verified Album presentation is not a static cover")
         cover_name = uuid4().hex + cover_suffix
         prepared_name = uuid4().hex + ".jpg"
+        published = []
         try:
-            self._atomic_artwork(directory / cover_name, cover_body)
-            self._atomic_artwork(directory / prepared_name, prepared_body)
+            for name, body in ((cover_name, cover_body), (prepared_name, prepared_body)):
+                target = directory / name
+                self._atomic_artwork(target, body, exclusive=True)
+                published.append(target)
         except Exception:
-            (directory / cover_name).unlink(missing_ok=True)
-            (directory / prepared_name).unlink(missing_ok=True)
+            for target in published:
+                target.unlink(missing_ok=True)
             raise
+        storage = getattr(self.runtime, "storage", None)
+        relative_prefix = PATHS["staged_artwork"] + "/" if storage is not None else ""
         return {
             "album_id": row["album_key"],
             "album_path": row["path"],
@@ -3756,10 +3789,10 @@ class Services:
             "cover_height": result["height"],
             "embedded_side": side,
             "embedded_tracks": int(row["embedded_tracks"] or 0),
-            "prepared_file": prepared_name,
+            "prepared_file": relative_prefix + prepared_name,
             "prepared_kind": "thumbnail-v1",
             "sha256": hashlib.sha256(prepared_body).hexdigest(),
-            "cover_file": cover_name,
+            "cover_file": relative_prefix + cover_name,
             "cover_sha256": hashlib.sha256(cover_body).hexdigest(),
             "preferred_size": self.album_has_preferred_artwork(files, side),
             "tracks": len(files),
@@ -3767,9 +3800,11 @@ class Services:
 
     def _staged_artwork_path(self, payload, file_field):
         name = str(payload.get(file_field, "")).strip()
-        directory = self.runtime.cache / "staged-artwork"
-        path = directory / name
-        if not name or path.name != name or not inside(path, directory):
+        directory = _runtime_path(self.runtime, "staged_artwork", "staged-artwork")
+        storage = getattr(self.runtime, "storage", None)
+        path = storage.staged_artwork(name) if storage is not None else directory / name
+        if (not name or storage is None and path.name != name
+                or path.is_symlink() or not inside(path, directory)):
             raise ValueError("Staged artwork is unavailable")
         return path
 
@@ -3887,12 +3922,27 @@ class Services:
         return {"preview_error": preview_error, "prepared_error": prepared_error}
 
     def remove_staged_artwork(self, payload):
-        directory = self.runtime.cache / "staged-artwork"
         for field in ("prepared_file", "cover_file"):
-            name = str(payload.get(field, "")).strip()
-            path = directory / name
-            if name and path.name == name and inside(path, directory):
-                path.unlink(missing_ok=True)
+            if not payload.get(field):
+                continue
+            try:
+                path, _ = self._staged_artwork_bytes(
+                    payload, field, "sha256" if field == "prepared_file" else "cover_sha256"
+                )
+            except ValueError:
+                continue
+            if getattr(self.runtime, "storage", None) is not None:
+                with closing(self.runtime.database.connect()) as db:
+                    referenced = db.execute(
+                        "SELECT 1 FROM web_jobs WHERE kind='embed-album' AND "
+                        "state NOT IN ('done','cancelled') AND "
+                        "(payload->>'prepared_file' IN (?,?) OR payload->>'cover_file' IN (?,?)) LIMIT 1",
+                        (path.name, PATHS["staged_artwork"] + "/" + path.name,
+                         path.name, PATHS["staged_artwork"] + "/" + path.name),
+                    ).fetchone()
+                if referenced:
+                    continue
+            path.unlink(missing_ok=True)
 
     def _validate_comp_payload(self, payload):
         """Resolve an explicit COMP selection without widening its scope."""

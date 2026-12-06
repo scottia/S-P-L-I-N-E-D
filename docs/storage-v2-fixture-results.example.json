@@ -1,0 +1,219 @@
+{
+  "first_apply": {
+    "status": "complete",
+    "results": [
+      {
+        "id": "storage-00002",
+        "status": "copied",
+        "database": {
+          "application_id": 0,
+          "user_version": 0,
+          "schema_sha256": "2f4d73114358b75e614963a0d4e32f6942feea42bed9ea7cb8c82590383a2a56",
+          "tables": {
+            "album_category_overrides": {
+              "rows": 1,
+              "sha256": "d3714433acbef54589b9c666e4fce97ad17c49209fc022158bf6072f36fb2969"
+            },
+            "albums": {
+              "rows": 1,
+              "sha256": "50db124dca959db075c9cf6243ad8ab870ee4864aa90d805a5f4f5c18415f640"
+            },
+            "artists": {
+              "rows": 1,
+              "sha256": "892aca85bde8f22d0c5a4913fc6c86240d97f3d0f3b2f662684921c67acd4214"
+            },
+            "embedding_evidence": {
+              "rows": 1,
+              "sha256": "164589919a894dd5cf49d69e633a676c93c649d9619819a1039edd82351f40b7"
+            },
+            "tracks": {
+              "rows": 1,
+              "sha256": "46810b0fcae63020efb2212361be5415209e39da9e1b94be969a796918a5dd16"
+            }
+          }
+        }
+      },
+      {
+        "id": "storage-00003",
+        "status": "copied",
+        "database": {
+          "application_id": 0,
+          "user_version": 0,
+          "schema_sha256": "5bbb80ffd7f5ad5bad95cc1d3bf18f7db0e644c9ac3f4f0855a8c329216053c9",
+          "tables": {
+            "embed_jobs": {
+              "rows": 1,
+              "sha256": "aa2f6b535714322138fec60e1768fd26e44d707744d53e20aca5518b9bb63124"
+            }
+          }
+        }
+      },
+      {
+        "id": "storage-00005",
+        "status": "copied",
+        "database": null
+      },
+      {
+        "id": "storage-00001",
+        "status": "copied",
+        "database": null
+      },
+      {
+        "id": "storage-00004",
+        "status": "copied",
+        "database": null
+      }
+    ],
+    "reviewed_sha256": "491f983363cfd4ceb5019c1eb9656db57651fb75c428f05c626c7de615ddc1be",
+    "reinitialize_on_use": [
+      "storage-00015",
+      "storage-00016",
+      "storage-00017",
+      "storage-00018",
+      "storage-00019",
+      "storage-00020",
+      "storage-00021",
+      "storage-00022",
+      "storage-00023",
+      "storage-00024",
+      "storage-00025",
+      "storage-00026",
+      "storage-00027",
+      "storage-00028",
+      "storage-00029",
+      "storage-00030",
+      "storage-00031",
+      "storage-00032",
+      "storage-00033",
+      "storage-00034",
+      "storage-00035",
+      "storage-00036",
+      "storage-00037",
+      "storage-00038"
+    ],
+    "excluded": [
+      "storage-00006",
+      "storage-00007",
+      "storage-00008",
+      "storage-00009",
+      "storage-00010",
+      "storage-00011",
+      "storage-00012",
+      "storage-00013",
+      "storage-00014"
+    ]
+  },
+  "identical_rerun": {
+    "status": "complete",
+    "results": [
+      {
+        "id": "storage-00002",
+        "status": "identical",
+        "database": {
+          "application_id": 0,
+          "user_version": 0,
+          "schema_sha256": "2f4d73114358b75e614963a0d4e32f6942feea42bed9ea7cb8c82590383a2a56",
+          "tables": {
+            "album_category_overrides": {
+              "rows": 1,
+              "sha256": "d3714433acbef54589b9c666e4fce97ad17c49209fc022158bf6072f36fb2969"
+            },
+            "albums": {
+              "rows": 1,
+              "sha256": "50db124dca959db075c9cf6243ad8ab870ee4864aa90d805a5f4f5c18415f640"
+            },
+            "artists": {
+              "rows": 1,
+              "sha256": "892aca85bde8f22d0c5a4913fc6c86240d97f3d0f3b2f662684921c67acd4214"
+            },
+            "embedding_evidence": {
+              "rows": 1,
+              "sha256": "164589919a894dd5cf49d69e633a676c93c649d9619819a1039edd82351f40b7"
+            },
+            "tracks": {
+              "rows": 1,
+              "sha256": "46810b0fcae63020efb2212361be5415209e39da9e1b94be969a796918a5dd16"
+            }
+          }
+        }
+      },
+      {
+        "id": "storage-00003",
+        "status": "identical",
+        "database": {
+          "application_id": 0,
+          "user_version": 0,
+          "schema_sha256": "5bbb80ffd7f5ad5bad95cc1d3bf18f7db0e644c9ac3f4f0855a8c329216053c9",
+          "tables": {
+            "embed_jobs": {
+              "rows": 1,
+              "sha256": "aa2f6b535714322138fec60e1768fd26e44d707744d53e20aca5518b9bb63124"
+            }
+          }
+        }
+      },
+      {
+        "id": "storage-00005",
+        "status": "identical",
+        "database": null
+      },
+      {
+        "id": "storage-00001",
+        "status": "identical",
+        "database": null
+      },
+      {
+        "id": "storage-00004",
+        "status": "identical",
+        "database": null
+      }
+    ],
+    "reviewed_sha256": "491f983363cfd4ceb5019c1eb9656db57651fb75c428f05c626c7de615ddc1be",
+    "reinitialize_on_use": [
+      "storage-00015",
+      "storage-00016",
+      "storage-00017",
+      "storage-00018",
+      "storage-00019",
+      "storage-00020",
+      "storage-00021",
+      "storage-00022",
+      "storage-00023",
+      "storage-00024",
+      "storage-00025",
+      "storage-00026",
+      "storage-00027",
+      "storage-00028",
+      "storage-00029",
+      "storage-00030",
+      "storage-00031",
+      "storage-00032",
+      "storage-00033",
+      "storage-00034",
+      "storage-00035",
+      "storage-00036",
+      "storage-00037",
+      "storage-00038"
+    ],
+    "excluded": [
+      "storage-00006",
+      "storage-00007",
+      "storage-00008",
+      "storage-00009",
+      "storage-00010",
+      "storage-00011",
+      "storage-00012",
+      "storage-00013",
+      "storage-00014"
+    ]
+  },
+  "destination_files": [
+    "_backups/config/windows/owner-retained.spl",
+    "_config/windows/config.toml",
+    "_config/windows/ui.toml",
+    "_db/sqlite/splined.db",
+    "_shared/embedding_queue/sqlite/embed-queue.sqlite"
+  ],
+  "source_files_unchanged": true,
+  "source_note": "The retained queue was outside _common. Its idle fixture connection kept committed WAL content available for the test."
+}

@@ -21,6 +21,7 @@ import splined_compilation_authority_policy as compilation
 import splined_ranking_policy as ranking
 
 from webgui.database import Database
+from webgui.storage import configured_storage
 from webgui.tempfiles import TemporaryWorkspaces, recover_conversion_intermediates
 
 
@@ -48,10 +49,13 @@ class Runtime:
         # separately so a waiting scan cannot block unrelated explicit writes.
         self.job_scope = threading.RLock()
         self.cfg = deepcopy(cfg) if cfg is not None else self.load()
+        self.storage = configured_storage(self.config_file, self.cfg)
+        if self.storage is not None:
+            self.cfg = self.storage.config(self.cfg)
         self.validate(self.cfg)
         self._ensure_cache_directories(self.cfg)
-        self.temporary_files = TemporaryWorkspaces(self.temporary_cache)
-        recover_conversion_intermediates(self.cache)
+        self.temporary_files = self._workspaces()
+        self._recover_intermediates()
         self.log_path = core.init_debug_log(self.config_file, self.cfg)
         core.runtime_log("info", "webgui.runtime started database=postgresql")
         compilation.install(core)
@@ -74,7 +78,6 @@ class Runtime:
             example = source_root() / "build/WEBGui/docker/config.example.toml"
             return tomllib.loads(example.read_text(encoding="utf-8"))
         cfg = tomllib.loads(self.config_file.read_text(encoding="utf-8"))
-        self.validate(cfg)
         return cfg
 
     @staticmethod
@@ -105,10 +108,30 @@ class Runtime:
         return self._temporary_cache_dir(self.cfg)
 
     def _temporary_cache_dir(self, cfg):
+        if self.storage is not None:
+            return self.storage.path("temporary")
         configured = str(cfg.get("scan", {}).get("temporary_cache_dir", "")).strip()
         if configured:
             return core.resolve_path(self.config_file, configured).resolve()
         return core.runtime_cache_dir(self.config_file, cfg).resolve()
+
+    def storage_path(self, purpose, *legacy_parts):
+        if self.storage is not None:
+            return self.storage.path(purpose)
+        # Explicit legacy fixture configurations retain their historical layout.
+        return self.cache.joinpath(*legacy_parts)
+
+    def _workspaces(self):
+        return TemporaryWorkspaces(
+            self.temporary_cache,
+            purposes=self.storage.workspaces() if self.storage is not None else None,
+        )
+
+    def _recover_intermediates(self):
+        recover_conversion_intermediates(
+            self.cache,
+            originals=self.storage.path("embedded_originals") if self.storage is not None else None,
+        )
 
     def _ensure_cache_directories(self, cfg):
         persistent = core.runtime_cache_dir(self.config_file, cfg).resolve()
@@ -149,6 +172,8 @@ class Runtime:
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
         cfg = deepcopy(cfg)
+        if self.storage is not None:
+            cfg = self.storage.config(cfg)
         previous_temporary_cache = self.temporary_cache
         previous_persistent_cache = self.cache
         self.validate(cfg)
@@ -197,9 +222,9 @@ class Runtime:
                     self.cfg = cfg
                     if self.temporary_cache != previous_temporary_cache:
                         self.temporary_files.close()
-                        self.temporary_files = TemporaryWorkspaces(self.temporary_cache)
+                        self.temporary_files = self._workspaces()
                     if self.cache != previous_persistent_cache:
-                        recover_conversion_intermediates(self.cache)
+                        self._recover_intermediates()
                 finally:
                     self.processing.release()
             finally:

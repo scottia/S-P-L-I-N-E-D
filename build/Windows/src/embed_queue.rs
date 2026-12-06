@@ -1,7 +1,7 @@
-//! Machine-local, durable work list for album-wide embedded thumbnails.
+//! Durable Windows work list for album-wide embedded thumbnails.
 //! The library SQLite database is deliberately not used for long-running jobs.
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,28 +22,82 @@ pub struct EmbedJob {
     pub detail: String,
 }
 
-pub fn local_queue_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("SPLINED").join("embed-queue.sqlite")
+pub fn queue_path(config: &crate::config::Config) -> Result<PathBuf, String> {
+    let path = config.storage()?.checked_path("queue_database")?;
+    if crate::safe_write::is_remote_path(&path)
+        && std::env::var("SPLINED_QUEUE_NETWORK_VERIFIED").as_deref() != Ok("1")
+    {
+        return Err("Verify SQLite queue locking and recovery on the selected network storage before enabling the queue.".into());
+    }
+    Ok(path)
 }
 
-fn open(path: &Path) -> Result<Connection, String> {
+/// Own interruption recovery and execution for the lifetime of the worker.
+/// The file stays in place so another process cannot lock a replacement inode.
+pub fn lock_worker(path: &Path) -> Result<fs::File, String> {
+    let parent = queue_parent(path)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join("embed-queue.worker-lock"))
+        .map_err(|error| format!("Unable to open embedding queue worker lock: {error}"))?;
+    file.try_lock().map_err(|error| {
+        format!("Unable to acquire exclusive embedding queue worker lock: {error}")
+    })?;
+    Ok(file)
+}
+
+fn queue_parent(path: &Path) -> Result<&Path, String> {
     let parent = path
         .parent()
         .ok_or("The embed queue path has no parent directory.")?;
     fs::create_dir_all(parent)
-        .map_err(|error| format!("Unable to create local embed queue directory: {error}"))?;
-    let connection = Connection::open(path)
-        .map_err(|error| format!("Unable to open local embed queue: {error}"))?;
+        .map_err(|error| format!("Unable to create embedding queue directory: {error}"))?;
+    Ok(parent)
+}
+
+fn open(path: &Path) -> Result<Connection, String> {
+    let parent = queue_parent(path)?;
+    let actual_parent = parent
+        .canonicalize()
+        .map_err(|error| format!("Unable to resolve the embedding queue directory: {error}"))?;
+    let network = crate::safe_write::is_remote_path(path)
+        || crate::safe_write::is_remote_path(&actual_parent);
+    open_with_journal(path, if network { "delete" } else { "wal" })
+}
+
+fn open_with_journal(path: &Path, required_journal: &str) -> Result<Connection, String> {
+    let mut connection = Connection::open(path)
+        .map_err(|error| format!("Unable to open embedding queue: {error}"))?;
     connection
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| format!("Unable to configure embed queue timeout: {error}"))?;
+    let journal: String = connection
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(|error| format!("Unable to inspect embedding queue journal: {error}"))?;
+    let effective: String = if journal.eq_ignore_ascii_case(required_journal) {
+        journal
+    } else {
+        connection
+            .pragma_update_and_check(None, "journal_mode", required_journal, |row| row.get(0))
+            .map_err(|error| format!("Unable to select {required_journal} journaling for the embedding queue: {error}"))?
+    };
+    if !effective.eq_ignore_ascii_case(required_journal) {
+        return Err(format!(
+            "Embedding queue requires {required_journal} journaling; SQLite reports {effective}."
+        ));
+    }
     connection
+        .pragma_update(None, "synchronous", "FULL")
+        .map_err(|error| format!("Unable to configure embedding queue durability: {error}"))?;
+    let schema = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|error| format!("Unable to lock embedding queue schema: {error}"))?;
+    schema
         .execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE IF NOT EXISTS embed_jobs (
+            "CREATE TABLE IF NOT EXISTS embed_jobs (
                  id INTEGER PRIMARY KEY,
                  album_path TEXT NOT NULL,
                  label TEXT NOT NULL,
@@ -61,8 +115,8 @@ fn open(path: &Path) -> Result<Connection, String> {
              CREATE UNIQUE INDEX IF NOT EXISTS embed_jobs_one_active_album_v2
              ON embed_jobs(album_path) WHERE state IN ('staged','queued','running','paused');",
         )
-        .map_err(|error| format!("Unable to initialize local embed queue: {error}"))?;
-    let columns = connection
+        .map_err(|error| format!("Unable to initialize embedding queue: {error}"))?;
+    let columns = schema
         .prepare("PRAGMA table_info(embed_jobs)")
         .and_then(|mut query| {
             query
@@ -72,7 +126,7 @@ fn open(path: &Path) -> Result<Connection, String> {
         .map_err(|error| format!("Unable to inspect local embed queue: {error}"))?;
     for column in ["cover_width", "cover_height"] {
         if !columns.iter().any(|existing| existing == column) {
-            connection
+            schema
                 .execute(
                     &format!(
                         "ALTER TABLE embed_jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
@@ -82,6 +136,9 @@ fn open(path: &Path) -> Result<Connection, String> {
                 .map_err(|error| format!("Unable to update local embed queue: {error}"))?;
         }
     }
+    schema
+        .commit()
+        .map_err(|error| format!("Unable to commit embedding queue schema: {error}"))?;
     Ok(connection)
 }
 
@@ -219,7 +276,7 @@ pub fn start_staged(path: &Path) -> Result<usize, String> {
 pub fn claim_next(path: &Path) -> Result<Option<EmbedJob>, String> {
     let mut connection = open(path)?;
     let transaction = connection
-        .transaction()
+        .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|error| format!("Unable to start embed job claim: {error}"))?;
     let id: Option<i64> = transaction
         .query_row(
@@ -230,12 +287,15 @@ pub fn claim_next(path: &Path) -> Result<Option<EmbedJob>, String> {
         .optional()
         .map_err(|error| format!("Unable to find queued album: {error}"))?;
     let Some(id) = id else { return Ok(None) };
-    transaction
+    let changed = transaction
         .execute(
             "UPDATE embed_jobs SET state='running', detail='' WHERE id=?1 AND state='queued'",
             [id],
         )
         .map_err(|error| format!("Unable to claim queued album: {error}"))?;
+    if changed != 1 {
+        return Ok(None);
+    }
     let job = transaction
         .query_row(
             "SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail FROM embed_jobs WHERE id=?1",
@@ -342,6 +402,117 @@ pub fn remove_all(path: &Path) -> Result<usize, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With SPLINED_QUEUE_FIXTURE_PARENT set this exercises the normal queue
+    /// opener on disposable directories on that storage. Run separately for
+    /// the mapped drive and UNC path used by the intended deployment.
+    #[test]
+    fn verified_queue_journal_lock_contention_and_process_recovery() {
+        let fixture_parent = std::env::var_os("SPLINED_QUEUE_FIXTURE_PARENT");
+        let temp = match fixture_parent.as_ref() {
+            Some(parent) => tempfile::Builder::new()
+                .prefix("splined-queue-fixture-")
+                .tempdir_in(parent)
+                .unwrap(),
+            None => tempfile::tempdir().unwrap(),
+        };
+        let database = temp.path().join("embed-queue.sqlite");
+        let expected = if fixture_parent.is_some() {
+            "delete"
+        } else {
+            "wal"
+        };
+        let connection = open(&database).unwrap();
+        let effective: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(effective, expected);
+        drop(connection);
+        let lock = lock_worker(&database).unwrap();
+        assert!(lock_worker(&database).is_err());
+        let id = enqueue(
+            &database,
+            &temp.path().join("Album"),
+            "Fixture Album",
+            b"payload",
+            300,
+            (600, 600),
+            2,
+        )
+        .unwrap();
+        assert_eq!(start_staged(&database).unwrap(), 1);
+        let gate = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                gate.wait();
+                claim_next(&database).unwrap()
+            });
+            let second = scope.spawn(|| {
+                gate.wait();
+                claim_next(&database).unwrap()
+            });
+            assert_eq!(
+                usize::from(first.join().unwrap().is_some())
+                    + usize::from(second.join().unwrap().is_some()),
+                1
+            );
+        });
+        drop(lock);
+        let exit = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "embed_queue::tests::queue_interruption_child"])
+            .env("SPLINED_QUEUE_FIXTURE_CHILD_DB", &database)
+            .status()
+            .unwrap();
+        assert_eq!(exit.code(), Some(91));
+        let _worker = lock_worker(&database).unwrap();
+        recover_interrupted(&database).unwrap();
+        let jobs = list(&database).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            (jobs[0].id, jobs[0].completed, jobs[0].state.as_str()),
+            (id, 0, "paused")
+        );
+        assert_eq!(jobs[0].thumbnail, b"payload");
+        resume_paused(&database).unwrap();
+        let job = claim_next(&database).unwrap().unwrap();
+        pause_running(&database, job.id, 1, 2).unwrap();
+        retry(&database, job.id).unwrap();
+        let retry = claim_next(&database).unwrap().unwrap();
+        assert_eq!(job.id, retry.id);
+        finish(&database, retry.id, Some("fixture retry")).unwrap();
+        remove(&database, retry.id).unwrap();
+        assert!(list(&database).unwrap().is_empty());
+    }
+
+    #[test]
+    fn queue_interruption_child() {
+        let Some(database) = std::env::var_os("SPLINED_QUEUE_FIXTURE_CHILD_DB") else {
+            return;
+        };
+        let database = PathBuf::from(database);
+        let _worker = lock_worker(&database).unwrap();
+        let mut connection = open(&database).unwrap();
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        transaction
+            .execute("UPDATE embed_jobs SET completed=99", [])
+            .unwrap();
+        std::process::exit(91);
+    }
+
+    #[test]
+    fn forced_rollback_mode_takes_effect_and_refuses_invalid_mode() {
+        let root = tempfile::tempdir().unwrap();
+        let database = root.path().join("queue.sqlite");
+        drop(open_with_journal(&database, "wal").unwrap());
+        let connection = open_with_journal(&database, "delete").unwrap();
+        let journal: String = connection
+            .pragma_query_value(None, "journal_mode", |row| row.get(0))
+            .unwrap();
+        assert_eq!(journal, "delete");
+        assert!(open_with_journal(&database, "unknown").is_err());
+    }
 
     #[test]
     fn queue_is_durable_and_claims_one_album_at_a_time() {

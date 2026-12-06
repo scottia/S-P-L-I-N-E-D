@@ -104,14 +104,13 @@ class SettingsContractTests(unittest.TestCase):
         self.assertIn("scan.scan_library_dir", library_paths)
         self.assertNotIn("scan.scan_mode", runtime_paths)
         self.assertNotIn("scan.library_scan", runtime_paths)
-        self.assertIn("scan.log_dir", runtime_paths)
+        self.assertNotIn("scan.log_dir", runtime_paths)
         self.assertFalse(fields["scan.scan_library_dir"].get("required", False))
         self.assertEqual(fields["scan.scan_library_dir"]["default"], "")
-        self.assertEqual(fields["scan.shared_artist_art_dir"]["default"], "")
-        self.assertLess(
-            library_paths.index("scan.cache_dir"),
-            library_paths.index("scan.temporary_cache_dir"),
-        )
+        self.assertNotIn("scan.shared_artist_art_dir", fields)
+        self.assertNotIn("scan.cache_dir", library_paths)
+        self.assertNotIn("scan.temporary_cache_dir", library_paths)
+        self.assertNotIn("credentials.credential_dir", library_paths)
         artwork_paths = [field["path"] for field in sections["artwork"]["fields"]]
         self.assertLess(
             artwork_paths.index("output.upscale_picture_percent"),
@@ -125,11 +124,8 @@ class SettingsContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn('scanDirectory.placeholder = "Optional"', operations)
-        self.assertIn('descriptor.path === "scan.log_dir"', operations)
-        self.assertIn(
-            'draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""',
-            operations,
-        )
+        self.assertNotIn('descriptor.path === "scan.log_dir"', operations)
+        self.assertNotIn('draft.scan.temporary_cache_dir', operations)
         entrypoint = (REPOSITORY / "build/WEBGui/webgui/__main__.py").read_text(encoding="utf-8")
         self.assertIn('"none": "critical"', entrypoint)
         self.assertIn('access_log=verbosity != "none"', entrypoint)
@@ -258,7 +254,7 @@ class SettingsContractTests(unittest.TestCase):
         with (REPOSITORY / "build/WEBGui/docker/config.example.toml").open("rb") as handle:
             docker = tomllib.load(handle)
         self.assertFalse(docker["samples"]["sample_write"])
-        self.assertEqual(docker["samples"]["sample_dir"], "")
+        self.assertNotIn("sample_dir", docker["samples"])
 
 
 if __name__ == "__main__":

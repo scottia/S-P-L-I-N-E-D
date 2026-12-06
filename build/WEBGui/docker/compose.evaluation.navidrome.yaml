@@ -1,0 +1,7 @@
+services:
+  webgui-evaluation:
+    volumes:
+      - type: bind
+        source: ${SPLINED_EVAL_ROOT:?Set the shared evaluation storage root}/_shared/navidrome
+        target: /splined/v2_common/_shared/navidrome
+        bind: {create_host_path: false}

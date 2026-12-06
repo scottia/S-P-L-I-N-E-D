@@ -42,5 +42,6 @@ pub mod settings;
 pub mod source;
 pub mod source_history;
 pub mod source_policy;
+pub mod storage;
 pub mod strict_source_policy;
 pub mod update;

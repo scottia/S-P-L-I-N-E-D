@@ -26,6 +26,7 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 from webgui.catalog import ASSETS, ArtistProjectionPending
 from webgui.database import Database
 from webgui.runtime import Runtime
+from webgui.storage import configured_storage, installation_storage
 from webgui.services import Services, _web_image_signing_key
 from webgui.jobs import JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
@@ -79,7 +80,11 @@ class Context:
         start_worker=True,
         image_signing_key=None,
     ):
-        self.config_file = Path(config_file).resolve()
+        requested = Path(config_file).absolute()
+        storage = configured_storage(requested, {})
+        self.config_file = requested.resolve()
+        if storage is not None and self.config_file.parent.joinpath(".storage-v2-migration-in-progress").exists():
+            raise RuntimeError("Complete the reviewed storage migration before starting WebGUI")
         self.explicit_url = (
             database_url
             or os.environ.get("SPLINED_DATABASE_URL", "")
@@ -111,6 +116,8 @@ class Context:
                 if self.config_file.is_file()
                 else {}
             )
+            if storage is not None:
+                storage.config(cfg)
             self.url = self.explicit_url or str(cfg.get("database", {}).get("url", ""))
             if self.url:
                 self.open(self.url)
@@ -140,10 +147,12 @@ class Context:
         self.services.start_audit_session()
         self.reconciliation = SQLiteReconciler(
             database,
-            self.runtime.cache,
+            self.runtime.storage_path("sqlite_snapshots"),
             self.runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=_sqlite_snapshot_roots() if self.runtime.storage is None else (
+                self.runtime.storage.path("sqlite_snapshots"),
+            ),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
@@ -250,6 +259,9 @@ class Context:
                     source_root() / "build/WEBGui/docker/config.example.toml"
                 ).read_text(encoding="utf-8")
             )
+        storage = configured_storage(self.config_file, cfg)
+        if storage is not None:
+            cfg = storage.config(cfg)
         cfg.setdefault("output", {}).setdefault("embedded_thumbnail_size", 1200)
         cfg["media_classification"], shared_revision = self.classification_settings(cfg)
         cfg.pop("media_classification_local", None)
@@ -325,10 +337,10 @@ class Context:
                 self.reconciliation.close()
             self.reconciliation = SQLiteReconciler(
                 self.runtime.database,
-                self.runtime.cache,
+                self.runtime.storage_path("sqlite_snapshots"),
                 self.runtime.music,
                 self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
+                snapshot_roots=() if configured_storage(self.config_file, cfg) else _sqlite_snapshot_roots(),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
@@ -372,10 +384,10 @@ class Context:
             self.jobs = JobQueue(self.services) if self.start_worker else None
             self.reconciliation = SQLiteReconciler(
                 database,
-                runtime.cache,
+                runtime.storage_path("sqlite_snapshots"),
                 runtime.music,
                 self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
+                snapshot_roots=() if configured_storage(self.config_file, cfg) else _sqlite_snapshot_roots(),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
@@ -400,10 +412,10 @@ class Context:
         )
         self.reconciliation = SQLiteReconciler(
             runtime.database,
-            runtime.cache,
+            runtime.storage_path("sqlite_snapshots"),
             runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=() if runtime.storage else _sqlite_snapshot_roots(),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
@@ -446,7 +458,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     # Validate the local shared contract before database, worker, provider, or
     # catalog initialization. The cached read adds no network/DB coupling.
     lifecycle_policy()
-    config_file = config_file or os.environ.get("SPLINED_CONFIG", "/config/config.toml")
+    config_file = config_file or installation_storage().path("webgui_config") / "config.toml"
     access_token = (
         token if token is not None else os.environ.get("SPLINED_WEB_TOKEN", "")
     )
@@ -1268,7 +1280,14 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 ("artist", "Unknown Artist Portrait.png", 1800, 1800),
                 ("banner", "Unknown Artist Banner.png", 1920, 1080),
             ):
-                content = (assets / name).read_bytes()
+                packaged = assets / name
+                if catalog.storage:
+                    packaged = catalog.storage.initialize_asset(
+                        "unknown_portrait" if kind == "artist" else "unknown_banner", packaged
+                    )
+                content = packaged.read_bytes()
+                with Image.open(BytesIO(content)) as image:
+                    width, height = image.size
                 artwork.append({
                     "kind": kind, "name": name, "source": "Local", "acceptable": True,
                     "width": width, "height": height, "bytes": len(content), "image": catalog.image(content),

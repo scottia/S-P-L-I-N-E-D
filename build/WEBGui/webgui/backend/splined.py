@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import io
 import json
+from uuid import uuid4
 import os
 import platform
 import secrets
@@ -230,12 +231,18 @@ def resolve_path(config_file: Path, raw: str) -> Path:
     return p if p.is_absolute() else (config_file.parent / p).resolve()
 
 
+from webgui.storage import configured_storage, installation_storage
+
+
 DEFAULT_CACHE_DIR = Path("/_cache")
 DEFAULT_LOG_DIR = Path("/_logs")
 DEFAULT_CREDENTIAL_DIR = Path("/credentials")
 
 
 def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    storage = configured_storage(config_file, cfg)
+    if storage is not None:
+        return storage.path("cache")
     configured = str(section(cfg, "scan").get("cache_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -243,6 +250,9 @@ def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    storage = configured_storage(config_file, cfg)
+    if storage is not None:
+        return storage.path("artist_art")
     configured = str(section(cfg, "scan").get("shared_artist_art_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -250,6 +260,9 @@ def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    storage = configured_storage(config_file, cfg)
+    if storage is not None:
+        return storage.path("webgui_credentials")
     configured = str(section(cfg, "credentials").get("credential_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -257,6 +270,9 @@ def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_log_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    storage = configured_storage(config_file, cfg)
+    if storage is not None:
+        return storage.path("postgres_logs")
     env = os.environ.get("SPLINED_LOG_DIR", "").strip()
     if env:
         return Path(env)
@@ -1450,9 +1466,10 @@ def selected_album_statistics(
     parsed_tracks: list[Track] = []
     track_items: list[dict[str, Any]] = []
     if include_tracks:
+        storage = configured_storage(config_file, cfg) if config_file is not None and cfg is not None else None
         preview_cache = (
-            runtime_cache_dir(config_file, cfg) / "track-preview"
-            if config_file is not None and cfg is not None
+            storage.path("embedded_previews") if storage else
+            runtime_cache_dir(config_file, cfg) / "track-preview" if config_file is not None and cfg is not None
             else None
         )
         for number, track_path in enumerate(
@@ -1882,7 +1899,7 @@ def init_debug_log(config_file: Path, cfg: dict[str, Any]) -> Path | None:
             pass
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    unique = f"{time.time_ns() % 1_000_000_000:09d}"
+    unique = uuid4().hex[:12]
     _RUNTIME_LOG_PATH = (
         run_dir
         / f"splined-{_RUNTIME_VERBOSITY}-{stamp}-{unique}-p{os.getpid()}.log"
@@ -5271,7 +5288,7 @@ def display_version() -> str:
     """Return the user-visible version without changing release SemVer authority."""
     channel = os.environ.get("SPLINED_BUILD_CHANNEL", "release").strip().casefold()
     return f"{VERSION}-dev" if channel == "dev" else VERSION
-DEFAULT_CONFIG = Path("/config/config.toml")
+DEFAULT_CONFIG = installation_storage().path("webgui_config") / "config.toml"
 HELP_COLUMN_WIDTH = 38
 
 
@@ -5413,10 +5430,6 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
     mode = str(cfg.get("mode", "read")).strip().lower()
     if mode not in {"read", "write"}:
         raise SplinedError("SPLINED mode must be 'read' or 'write'.")
-
-    credentials = section(cfg, "credentials")
-    if not str(credentials.get("credential_dir", "")).strip():
-        raise SplinedError("[credentials].credential_dir cannot be empty.")
 
     scan = section(cfg, "scan")
     artist_separator_regex = str(

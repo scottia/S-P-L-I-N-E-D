@@ -1,0 +1,7 @@
+services:
+  webgui-evaluation:
+    volumes:
+      - type: bind
+        source: ${SPLINED_EVAL_DISPOSABLE_MEDIA:?Set an isolated disposable media fixture directory}
+        target: /music
+        bind: {create_host_path: false}

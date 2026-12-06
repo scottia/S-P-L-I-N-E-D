@@ -18,7 +18,9 @@ static SESSION_CONFIGURATION_BOOTSTRAP: OnceLock<Mutex<HashMap<PathBuf, PathBuf>
     OnceLock::new();
 
 const CONFIGURATION_BOOTSTRAP_ROOT: &str = r"Software\SPLINED\Installations";
+#[cfg(not(test))]
 const CONFIGURATION_DIRECTORY_VALUE: &str = "ConfigurationDirectory";
+#[cfg(not(test))]
 const APPLICATION_ROOT_VALUE: &str = "ApplicationRoot";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,10 +123,62 @@ pub(crate) fn portable_root_from_executable(
     Ok(parent.to_path_buf())
 }
 
+pub fn installation_storage() -> Result<crate::storage::Storage, String> {
+    let app_state = state_root()?;
+    let root = if let Some(value) = std::env::var_os("SPLINED_STORAGE_ROOT") {
+        PathBuf::from(value)
+    } else if let Some(root) = storage_root_from_bootstrap(&app_state)? {
+        root
+    } else {
+        app_state.join("v2_common")
+    };
+    crate::storage::Storage::new(&root)
+}
+
 pub fn app_layout() -> Result<AppLayout, String> {
     let root = state_root()?;
-    let config_dir = configuration_directory_for_root(&root)?;
+    let config_dir = installation_storage()?.checked_path("windows_config")?;
+    if config_dir
+        .join(".storage-v2-migration-in-progress")
+        .exists()
+    {
+        return Err("Storage migration is incomplete. Finish the reviewed migration before starting SPLINED.".into());
+    }
     Ok(AppLayout::from_root_and_config_dir(root, config_dir))
+}
+
+#[cfg(windows)]
+fn storage_root_from_bootstrap(app_state: &Path) -> Result<Option<PathBuf>, String> {
+    let key = installation_bootstrap_key(app_state);
+    match windows_registry::CURRENT_USER.open(&key) {
+        Ok(key) => Ok(key.get_string("StorageRoot").ok().map(PathBuf::from)),
+        Err(_) => Ok(None),
+    }
+}
+
+#[cfg(not(windows))]
+fn storage_root_from_bootstrap(_app_state: &Path) -> Result<Option<PathBuf>, String> {
+    Ok(None)
+}
+
+#[cfg(windows)]
+pub fn save_storage_bootstrap(root: &Path) -> Result<(), String> {
+    if let Some(environment) = std::env::var_os("SPLINED_STORAGE_ROOT") {
+        if PathBuf::from(environment) != root {
+            return Err("SPLINED_STORAGE_ROOT fixes the installation storage root.".into());
+        }
+        return Ok(());
+    }
+    let key = windows_registry::CURRENT_USER
+        .create(&installation_bootstrap_key(&state_root()?))
+        .map_err(|error| format!("Unable to open SPLINED storage bootstrap: {error}"))?;
+    key.set_string("StorageRoot", root.to_string_lossy().as_ref())
+        .map_err(|error| format!("Unable to save SPLINED storage bootstrap: {error}"))
+}
+
+#[cfg(not(windows))]
+pub fn save_storage_bootstrap(_root: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]

@@ -318,3 +318,8 @@ The header **Help** opens this guide on the published `main` branch. The
 deployed server also serves a short guide at `/guide`, with a return link
 and the dashboard icon at `/assets/splined-dashboard-icon.png`. The browser
 tab uses `/favicon.ico`.
+
+
+## Installed storage
+
+[Storage Architecture v2](storage-architecture-v2.md) defines client configuration and credentials, temporary previews, COMP processing and recovery, and durable ordinary Album Embedding Queue artwork. The [reviewed migration](storage-v2-migration.md) retains eligible pending jobs and their digests on their original database authority. REPAIR COMP and direct COMP artwork writes continue on explicit selected Tracks.

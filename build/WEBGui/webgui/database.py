@@ -17,6 +17,7 @@ import threading
 from typing import Any
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
@@ -157,6 +158,21 @@ class Database:
             raise ValueError("PostgreSQL pool_max_size must be from 1 through 32")
         if float(pool_timeout) <= 0:
             raise ValueError("PostgreSQL pool_timeout must be positive")
+        self._evaluation_id = os.environ.get("SPLINED_EVALUATION_PG_SYSTEM_ID", "")
+        self._evaluation_database = os.environ.get("SPLINED_EVALUATION_PG_DATABASE", "")
+        if self._evaluation_database or self._evaluation_id:
+            supplied = conninfo_to_dict(url)
+            if (
+                not self._evaluation_id.isdecimal()
+                or not self._evaluation_database
+                or supplied
+                or os.environ.get("PGDATABASE") != self._evaluation_database
+                or os.environ.get("PGHOST") != "postgres-evaluation"
+                or os.environ.get("PGSERVICE")
+                or os.environ.get("PGHOSTADDR")
+                or os.environ.get("PGOPTIONS")
+            ):
+                raise ValueError("Evaluation PostgreSQL binding is missing or overridden")
         self._url = url
         self._pool_max_size = int(pool_max_size)
         self._pool_timeout = float(pool_timeout)
@@ -178,6 +194,19 @@ class Database:
         }:
             raw.rollback()
         raw.autocommit = False
+        if self._evaluation_id:
+            try:
+                with raw.transaction():
+                    identity = raw.execute(
+                        "SELECT current_database() AS db, system_identifier::text AS system_id "
+                        "FROM pg_control_system()"
+                    ).fetchone()
+                    if identity != {"db": self._evaluation_database, "system_id": self._evaluation_id}:
+                        raise ValueError("PostgreSQL server is not the reviewed evaluation instance")
+            except Exception:
+                raw.close()
+                pool.putconn(raw)
+                raise
         return Connection(
             raw,
             release=pool.putconn,

@@ -24,9 +24,7 @@ use tempfile::{Builder, NamedTempFile};
 static EMBEDDED_PREVIEW_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn embedded_preview_cache_dir(configured_cache_dir: &Path) -> PathBuf {
-    crate::portable::app_layout()
-        .map(|layout| layout.config_dir.join("preview-cache"))
-        .unwrap_or_else(|_| configured_cache_dir.to_path_buf())
+    configured_cache_dir.join("embedded_previews")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,6 +614,21 @@ pub fn embedded_candidate(
     audio_path: &Path,
     cache_dir: &Path,
 ) -> Result<Option<DownloadedCandidate>, String> {
+    extract_embedded_candidate(audio_path, cache_dir, false)
+}
+
+pub fn embedded_report_candidate(
+    audio_path: &Path,
+    cache_dir: &Path,
+) -> Result<Option<DownloadedCandidate>, String> {
+    extract_embedded_candidate(audio_path, cache_dir, true)
+}
+
+fn extract_embedded_candidate(
+    audio_path: &Path,
+    cache_dir: &Path,
+    report: bool,
+) -> Result<Option<DownloadedCandidate>, String> {
     let tagged = lofty::read_from_path(audio_path)
         .map_err(|error| format!("Unable to read embedded artwork tags: {error}"))?;
     let mut first: Option<Vec<u8>> = None;
@@ -643,7 +656,20 @@ pub fn embedded_candidate(
         Ok(image::ImageFormat::WebP) => "webp",
         _ => return Err("Embedded front cover is not JPEG, PNG, or WebP.".to_string()),
     };
-    let path = cache_path(cache_dir, "embedded", audio_path, &bytes, extension);
+    let path = if report {
+        let mut digest = Sha256::new();
+        digest.update(audio_path.to_string_lossy().as_bytes());
+        digest.update([0]);
+        digest.update(&bytes);
+        let key: String = digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        cache_dir.join(format!("windows-{key}.{extension}"))
+    } else {
+        cache_path(cache_dir, "embedded", audio_path, &bytes, extension)
+    };
     install_embedded_preview_cache(&path, &bytes)?;
     DownloadedCandidate::from_existing_path("embedded", path, 0, "").map(Some)
 }
@@ -696,12 +722,11 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn embedded_preview_cache_is_owned_by_the_active_configuration_directory() {
-        let root = PathBuf::from(r"E:\SPLINED");
-        let layout = crate::portable::AppLayout::from_root(root.clone());
+    fn embedded_preview_cache_uses_the_configured_temporary_directory() {
+        let temp = tempfile::tempdir().unwrap();
         assert_eq!(
-            layout.config_dir.join("preview-cache"),
-            root.join("preview-cache")
+            embedded_preview_cache_dir(temp.path()),
+            temp.path().join("embedded_previews")
         );
     }
 

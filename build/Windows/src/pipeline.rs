@@ -417,11 +417,11 @@ pub fn cleanup_stale_artwork_on_startup(cache_dir: &Path) -> Result<(usize, u64)
                     entry.path().display()
                 )
             })?;
-            let abandoned_process_file =
-                process_scoped_owner_pid(&name).is_some_and(|pid| !process_is_active(pid));
-            if !abandoned_process_file
-                && !metadata.modified().is_ok_and(|modified| modified <= cutoff)
-            {
+            if let Some(pid) = process_scoped_owner_pid(&name) {
+                if crate::safe_write::is_remote_path(&directory) || process_is_active(pid) {
+                    continue;
+                }
+            } else if !metadata.modified().is_ok_and(|modified| modified <= cutoff) {
                 continue;
             }
             fs::remove_file(entry.path()).map_err(|error| {

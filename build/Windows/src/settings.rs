@@ -1,10 +1,11 @@
 //! Config v5 and Rust-owned UI preference persistence.
 
 use crate::config::{Config, load_config_at_path, load_config_text_at_root};
+#[cfg(test)]
 use crate::portable::{
-    AppLayout, app_layout, configuration_directory_for_root, default_configuration_directory,
-    save_configuration_directory_bootstrap, state_root,
+    AppLayout, configuration_directory_for_root, save_configuration_directory_bootstrap,
 };
+use crate::portable::{app_layout, default_configuration_directory, state_root};
 use crate::safe_write::replace_text_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -817,7 +818,9 @@ pub fn config_text() -> Result<String, String> {
 pub fn save_config_text(text: &str) -> Result<Config, String> {
     let root = state_root()?;
     let path = app_layout()?.config_file;
-    save_config_text_at_path(text, &root, &path)
+    let mut config = load_config_text_at_root(text, &root)?;
+    config.use_storage(&crate::portable::installation_storage()?)?;
+    save_config_at_path(&config, &root, &path)
 }
 
 pub fn save_config_text_at_root(text: &str, root: &Path) -> Result<Config, String> {
@@ -853,10 +856,39 @@ fn config_text_with_configuration_path(text: &str, path: &Path) -> Result<String
     let table = document
         .as_table_mut()
         .ok_or_else(|| "Config v5 must be a TOML table.".to_string())?;
-    table.insert(
-        "configuration_path".to_string(),
-        toml::Value::String(crate::portable::display_path(directory)),
-    );
+    if let Some(root) = table.get("storage_root").and_then(toml::Value::as_str) {
+        let storage = crate::storage::Storage::new(Path::new(root))?;
+        if directory != storage.checked_path("windows_config")? {
+            return Err(
+                "Settings must be saved under the approved Windows config directory.".into(),
+            );
+        }
+        table.remove("configuration_path");
+        for (section, keys) in [
+            (
+                "scan",
+                &[
+                    "cache_dir",
+                    "temporary_cache_dir",
+                    "shared_artist_art_dir",
+                    "log_dir",
+                ][..],
+            ),
+            ("samples", &["sample_dir"][..]),
+            ("credentials", &["credential_dir"][..]),
+        ] {
+            if let Some(values) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
+                for key in keys {
+                    values.remove(*key);
+                }
+            }
+        }
+    } else {
+        table.insert(
+            "configuration_path".to_string(),
+            toml::Value::String(crate::portable::display_path(directory)),
+        );
+    }
     toml::to_string_pretty(&document)
         .map_err(|error| format!("Unable to serialize Config v5: {error}"))
 }
@@ -864,7 +896,9 @@ fn config_text_with_configuration_path(text: &str, path: &Path) -> Result<String
 pub fn save_config(config: &Config) -> Result<Config, String> {
     let root = state_root()?;
     let path = app_layout()?.config_file;
-    save_config_at_path(config, &root, &path)
+    let mut config = config.clone();
+    config.use_storage(&crate::portable::installation_storage()?)?;
+    save_config_at_path(&config, &root, &path)
 }
 
 pub fn save_config_at_root(config: &Config, root: &Path) -> Result<Config, String> {
@@ -905,9 +939,38 @@ pub fn save_config_in_directory(
 ) -> Result<Config, String> {
     let root = state_root()?;
     let current = app_layout()?;
-    save_config_in_directory_at(config, &root, &current, selected_directory)
+    let storage = crate::storage::Storage::new(selected_directory)?;
+    if std::env::var_os("SPLINED_STORAGE_ROOT")
+        .is_some_and(|root| PathBuf::from(root) != selected_directory)
+    {
+        return Err("SPLINED_STORAGE_ROOT fixes the installation storage root.".into());
+    }
+    let directory = storage.checked_path("windows_config")?;
+    if current.config_file.is_file() && current.config_dir != directory {
+        return Err(
+            "Use the reviewed storage migration before switching an existing installation root."
+                .into(),
+        );
+    }
+    let mut config = config.clone();
+    config.use_storage(&storage)?;
+    let path = directory.join("config.toml");
+    save_config_at_path(&config, &root, &path)?;
+    if !directory.join("ui.toml").is_file() {
+        let text = toml::to_string_pretty(&UiPreferences::default())
+            .map_err(|error| format!("Unable to serialize Interface Settings: {error}"))?;
+        replace_text_file(
+            &directory.join("ui.toml"),
+            &text,
+            "Interface Settings",
+            |_| Ok(()),
+        )?;
+    }
+    crate::portable::save_storage_bootstrap(selected_directory)?;
+    load_config_at_path(&path, &root)
 }
 
+#[cfg(test)]
 fn save_config_in_directory_at(
     config: &Config,
     root: &Path,
@@ -1064,6 +1127,10 @@ pub fn validate_operational_config(config: &Config) -> Result<(), String> {
 }
 
 fn create_configured_runtime_directories(config: &Config) -> Result<(), String> {
+    if !config.storage_root.is_empty() {
+        let dir = config.storage()?.checked_path("windows_config")?;
+        return std::fs::create_dir_all(dir).map_err(|error| error.to_string());
+    }
     let mut created = HashSet::new();
     let sample_directory = crate::config::configured_samples_dir(config)
         .to_string_lossy()
@@ -1128,7 +1195,20 @@ pub fn load_ui_preferences() -> Result<UiPreferences, String> {
 
 pub fn save_ui_preferences(preferences: &UiPreferences) -> Result<(), String> {
     let path = ui_preferences_path()?;
-    let body = toml::to_string_pretty(preferences)
+    let mut document = toml::Value::try_from(preferences)
+        .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
+    if let Some(table) = document.as_table_mut() {
+        for field in [
+            "backup_directory",
+            "settings_backup_directory",
+            "database_backup_directory",
+            "diagnostics_backup_directory",
+            "snapshot_backup_directory",
+        ] {
+            table.remove(field);
+        }
+    }
+    let body = toml::to_string_pretty(&document)
         .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
     replace_text_file(&path, &body, "SPLINED interface settings", |candidate| {
         toml::from_str::<UiPreferences>(candidate)
