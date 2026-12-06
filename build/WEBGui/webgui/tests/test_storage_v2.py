@@ -1,7 +1,7 @@
 """Disposable Storage Architecture v2 migration and runtime fixtures."""
 
 from contextlib import closing
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import hashlib
 import json
 import shutil
@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from webgui.storage import PATHS, Storage, relative_reference, staged_artwork_name
-from webgui.storage_migration import apply, inventory, MigrationError, main
+from webgui.storage_migration import apply, inventory, MigrationError, main, sqlite_connection
 from webgui.tempfiles import TemporaryWorkspaces, mark_conversion_backup, recover_conversion_intermediates
 
 
@@ -28,12 +28,14 @@ class StorageMigrationTests(unittest.TestCase):
         self.config.write_text(
             "config_version = 5\nmode = 'read'\n"
             "[library]\nmusic_library = 'music'\n"
-            "[scan]\ncache_dir = 'db'\nsqlite_shared = true\n"
+            "[scan]\ncache_dir = 'db'\nhistory_dir = 'old_history'\nsqlite_shared = true\n"
             "[credentials]\ncredential_dir = 'credentials'\n",
             encoding="utf-8",
         )
         self.config.with_name("ui.toml").write_text(
-            "window_width = 1250\nbackup_directory = 'old backup location'\n", encoding="utf-8"
+            "window_width = 1250\nbackup_directory = 'old backup location'\n"
+            "settings_restore_path = 'D:/splined/_common/_backup/prior.spl'\n",
+            encoding="utf-8",
         )
         db_dir = self.old / "db"
         db_dir.mkdir()
@@ -100,6 +102,8 @@ class StorageMigrationTests(unittest.TestCase):
         self.assertEqual(Path(config["storage_root"]), self.new)
         self.assertEqual(config["scan"], {"sqlite_shared": True})
         self.assertEqual(config["library"]["music_library"], str(self.old / "music"))
+        ui = tomllib.loads(self.destination.path("windows_config").joinpath("ui.toml").read_text())
+        self.assertEqual(ui, {"window_width": 1250})
         with closing(sqlite3.connect(self.destination.path("queue_database"))) as queue:
             self.assertEqual(queue.execute("PRAGMA journal_mode").fetchone()[0], "delete")
             self.assertEqual(queue.execute("SELECT * FROM embed_jobs").fetchall(),
@@ -173,6 +177,26 @@ class StorageMigrationTests(unittest.TestCase):
         folder = self.destination.path("sqlite_snapshots")
         self.assertEqual((folder / snapshot.name).read_bytes(), snapshot.read_bytes())
         self.assertEqual((folder / provenance.name).read_bytes(), provenance.read_bytes())
+
+    def test_explicit_sqlite_restore_backup_stays_outside_snapshot_exchange(self):
+        backup = self.old / "restore.sqlite"
+        shutil.copyfile(self.catalog, backup)
+        self.plan["retain"].append({
+            "source": str(backup), "name": backup.name,
+            "purpose": "sqlite_backups", "client": "windows",
+        })
+        manifest = inventory(self.plan)
+        restore = next(entry for entry in manifest["entries"] if entry["purpose"] == "sqlite_backups")
+        self.assertEqual(restore["database"]["tables"]["artists"]["rows"], 1)
+        self.assertEqual(apply(manifest, "fixture-review")["status"], "complete")
+        self.assertEqual((self.destination.path("sqlite_backups") / backup.name).read_bytes(), backup.read_bytes())
+        self.assertFalse(self.destination.path("sqlite_snapshots").exists())
+
+    def test_unc_read_only_sqlite_uri_places_share_in_path(self):
+        with patch("webgui.storage_migration.sqlite3.connect") as connect:
+            sqlite_connection(PureWindowsPath(r"\\fileserver\music\a b.sqlite"), immutable=True)
+        connect.assert_called_once_with("file:////fileserver/music/a%20b.sqlite?mode=ro&immutable=1",
+                                       uri=True, timeout=10)
 
     def test_copy_recovery_only_with_matching_marker(self):
         from webgui.storage_migration import recovery_entries

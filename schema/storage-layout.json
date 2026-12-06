@@ -8,6 +8,7 @@
   "windows_config_backups": "_backups/config/windows",
   "webgui_config_backups": "_backups/config/webgui",
   "postgres_backups": "_backups/db_backups/postgres",
+  "sqlite_backups": "_backups/db_backups/sqlite",
   "sqlite_diagnostics": "_backups/db_backups/sqlite/diagnostics",
   "sqlite_snapshots": "_backups/db_backups/sqlite/snapshots",
   "sqlite_schema_upgrades": "_backups/db_backups/sqlite/schema_upgrades",

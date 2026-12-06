@@ -163,20 +163,35 @@ def display_identity(variable, identity):
 
 def review(plan):
     try:
-        with closing(connect(SOURCE_ENV)) as origin, closing(connect(TARGET_ENV)) as destination:
+        with closing(connect(SOURCE_ENV)) as origin:
             source, required_roles, extensions, rows, artifacts = inspect_source(origin)
-            target = identity(destination)
-            targets(source, target, plan["target_database"])
-            target_roles(destination, required_roles)
-            verify_extensions(destination, extensions)
-            present = tables(destination)
-            status = "absent" if not present else "identical" if evidence(destination, present) == rows else "conflict"
+        expected_database = plan["target_database"]
+        if plan.get("unprovisioned_target"):
+            endpoint = plan["target_endpoint"]
+            if (not re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]{1,5}", endpoint)
+                    or not 0 < int(endpoint.rsplit(":", 1)[1]) <= 65535
+                    or not re.fullmatch(r"[a-z_][a-z0-9_]*", expected_database)
+                    or expected_database == source[1]):
+                raise ValueError("Specify a valid isolated PostgreSQL destination endpoint and distinct database")
+            display_target, target, status = f"{endpoint}/{expected_database}", None, "unprovisioned"
+        else:
+            with closing(connect(TARGET_ENV)) as destination:
+                target = identity(destination)
+                targets(source, target, expected_database)
+                target_roles(destination, required_roles)
+                verify_extensions(destination, extensions)
+                present = tables(destination)
+                status = "absent" if not present else "identical" if evidence(destination, present) == rows else "conflict"
+            display_target = display_identity(TARGET_ENV, target)
         return {
             "source": display_identity(SOURCE_ENV, source), "source_identity": source,
-            "destination": display_identity(TARGET_ENV, target), "destination_identity": target,
+            "destination": display_target, "destination_identity": target,
             "purpose": "pgdata", "kind": "postgres", "engine_group": True, "client": "webgui",
             "disposition": "COPY", "reason": "Direct logical migration into a distinct PostgreSQL instance",
             "destination_state": status,
+            **({"limitation": "Destination has not been provisioned. Apply requires its independently verified "
+                              "system identifier and rechecks the reviewed endpoint and compatibility."}
+               if target is None else {}),
             "writers": "Stop application writers and workers. Keep both isolated PostgreSQL instances available.",
             "roles": required_roles, "extensions": extensions, "database": rows, "artwork": artifacts,
         }, artifacts
@@ -196,6 +211,21 @@ def revalidate(entry):
         require_writer_quiescence(origin)
         require_writer_quiescence(destination)
     return checked["destination_state"]
+
+
+def bind_target(entry, system_id):
+    if entry["destination_identity"] is not None:
+        if system_id and entry["destination_identity"][0] != system_id:
+            raise ValueError("PostgreSQL system identifier differs from the reviewed target")
+        return entry
+    if not re.fullmatch(r"[0-9]+", system_id or ""):
+        raise ValueError("Apply requires the independently verified PostgreSQL target system identifier")
+    with closing(connect(TARGET_ENV)) as destination:
+        target = identity(destination)
+    if (target[0] != system_id or target[0] == entry["source_identity"][0]
+            or display_identity(TARGET_ENV, target) != entry["destination"]):
+        raise ValueError("PostgreSQL target identity or endpoint differs from the reviewed target")
+    return {**entry, "destination_identity": target}
 
 
 def command_environment(variable):

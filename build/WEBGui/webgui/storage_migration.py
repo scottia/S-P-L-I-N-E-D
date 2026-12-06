@@ -43,7 +43,7 @@ NAMED = {
 }
 OPTIONAL_RETAIN = {
     "samples", "artist_art", "windows_config_backups", "webgui_config_backups",
-    "postgres_backups", "sqlite_diagnostics", "sqlite_snapshots", "sqlite_schema_upgrades",
+    "postgres_backups", "sqlite_backups", "sqlite_diagnostics", "sqlite_snapshots", "sqlite_schema_upgrades",
     "sqlite_run", "sqlite_history", "postgres_run", "postgres_history", "comp_repair",
 }
 CREDENTIALS = {
@@ -105,7 +105,11 @@ def sqlite_sidecars(path):
 
 def sqlite_connection(path, *, immutable):
     query = "?mode=ro" + ("&immutable=1" if immutable else "")
-    return sqlite3.connect(path.as_uri() + query, uri=True, timeout=10)
+    uri = path.as_uri()
+    if path.drive.startswith("\\\\"):
+        # Put the UNC prefix in the path. SQLite normally rejects remote URI authorities.
+        uri = "file:////" + uri.removeprefix("file://")
+    return sqlite3.connect(uri + query, uri=True, timeout=10)
 
 
 def quote_sqlite(identifier):
@@ -200,6 +204,13 @@ def normalized_ui(path):
     for field in ("backup_directory", "settings_backup_directory", "database_backup_directory",
                   "diagnostics_backup_directory", "snapshot_backup_directory"):
         cfg.pop(field, None)
+    for field in ("restore_path", "settings_restore_path", "database_restore_path",
+                  "diagnostics_restore_path", "snapshot_restore_path"):
+        # A last-selected restore filename in the old storage tree is not a
+        # portable preference and must not point the new client at its source.
+        previous = cfg.get(field)
+        if previous and "_common" in re.split(r"[/\\]", previous.casefold()):
+            cfg.pop(field)
     return tomlkit.dumps(cfg).encode("utf-8")
 
 
@@ -289,13 +300,16 @@ def file_entry(storage, source, purpose, client, *, kind="file", name=None, **fi
         else:
             with closing(sqlite_connection(source, immutable=True)) as connection:
                 entry["database"] = sqlite_evidence(connection, purpose)
-    elif kind == "snapshot":
+    elif kind in {"snapshot", "sqlite-backup"}:
         if any(item["bytes"] for item in sqlite_sidecars(source).values()):
             raise MigrationError(f"Published reconciliation snapshot has an active journal: {source}")
         with closing(sqlite_connection(source, immutable=True)) as connection:
             entry["database"] = sqlite_evidence(connection, purpose)
         entry["engine_group"] = True
-        entry["reason"] = "Validated immutable SQLite reconciliation snapshot with original provenance"
+        entry["reason"] = (
+            "Validated immutable SQLite reconciliation snapshot with original provenance"
+            if kind == "snapshot" else "Validated immutable SQLite restore backup"
+        )
     elif purpose in {"album_outbox", "comp_outbox"}:
         entry["record_count"] = outbox_count(source)
     elif purpose in CREDENTIAL_PURPOSES:
@@ -531,12 +545,19 @@ def inventory(plan):
         elif purpose == "sqlite_snapshots":
             raise MigrationError("Select the verified snapshot database; its provenance is retained with it")
         else:
-            entries.append(file_entry(storage, source, purpose, client, name=name))
+            kind = "sqlite-backup" if purpose == "sqlite_backups" else "file"
+            dependencies = {}
+            if purpose == "comp_repair" and selected.get("diagnostic_log"):
+                log = plain_path(selected["diagnostic_log"])
+                if not re.search(r"\b" + re.escape(source.name) + r"\b", log.read_text(encoding="utf-8")):
+                    raise MigrationError(f"COMP repair image has no evidence in the selected log: {source}")
+                dependencies["dependencies"] = [str(log)]
+            entries.append(file_entry(storage, source, purpose, client, kind=kind, name=name, **dependencies))
     owner_exclusions = {str(plain_path(row["source"])): row["reason"] for row in plan.get("exclude", [])}
     for entry in entries:
-        if entry.get("requires_owner") and owner_exclusions.get(entry["source"]):
+        if entry["disposition"] == "EXCLUDE" and owner_exclusions.get(entry["source"]):
             entry["requires_owner"] = False
-            entry["owner_disposition"] = owner_exclusions[entry["source"]]
+            entry["owner_disposition"] = owner_exclusions.pop(entry["source"])
     destinations = [entry["destination"].casefold() for entry in entries if entry["disposition"] == "COPY"]
     if len(destinations) != len(set(destinations)):
         raise MigrationError("Multiple reviewed items target the same destination")
@@ -562,7 +583,13 @@ def inventory(plan):
             item = parent / name
             if str(item) not in examined:
                 entries.append({"disposition": "EXCLUDE", "source": str(item), "client": "shared",
-                                "purpose": "unmapped", "reason": "No approved file mapping"})
+                                "purpose": "unmapped",
+                                "reason": owner_exclusions.pop(str(item), "No approved file mapping")})
+    for source, reason in sorted(owner_exclusions.items()):
+        if source in examined:
+            raise MigrationError(f"Exclusion contradicts a reviewed mapping: {source}")
+        entries.append({"disposition": "EXCLUDE", "source": source, "client": "shared",
+                        "purpose": "reviewed_exclusion", "reason": reason})
     for purpose in sorted(FRESH):
         entries.append({"disposition": "REINITIALIZE", "source": None, "client": "shared",
                         "purpose": purpose, "reason": "Initialize fresh on use",
@@ -582,8 +609,10 @@ def check_source(entry):
         raise MigrationError(f"Reviewed source changed: {path}")
     if entry["kind"] == "sqlite" and sqlite_sidecars(path) != entry["sidecars"]:
         raise MigrationError(f"Reviewed source journal changed: {path}")
-    if entry["kind"] == "snapshot" and any(item["bytes"] for item in sqlite_sidecars(path).values()):
-        raise MigrationError(f"Reviewed reconciliation snapshot gained an active journal: {path}")
+    if entry["kind"] in {"snapshot", "sqlite-backup"} and any(
+        item["bytes"] for item in sqlite_sidecars(path).values()
+    ):
+        raise MigrationError(f"Reviewed SQLite recovery file gained an active journal: {path}")
 
 
 def sqlite_copy(entry, stage):
@@ -693,6 +722,11 @@ def hold_migration_marker(marker, digest):
 
 
 def validate_dependencies(approved):
+    retained_logs = {entry["source"] for entry in approved
+                     if entry["purpose"] in {"postgres_run", "postgres_history"}}
+    for entry in approved:
+        if entry["purpose"] == "comp_repair" and not set(entry.get("dependencies", [])) <= retained_logs:
+            raise MigrationError(f"Reviewed COMP repair diagnostic log is missing: {entry['source']}")
     recovery = {entry["source"]: entry for entry in approved if entry["purpose"] == "embedded_originals"}
     for source, entry in recovery.items():
         path = Path(source)
@@ -720,7 +754,7 @@ def validate_dependencies(approved):
             raise MigrationError(f"Reviewed PostgreSQL job dependency changed for {name}")
 
 
-def apply(manifest, reviewed_sha, *, network_verified=False):
+def apply(manifest, reviewed_sha, *, network_verified=False, target_system_id=None):
     storage = Storage(plain_path(manifest["destination_root"]))
     entries = manifest["entries"]
     if manifest["version"] != VERSION:
@@ -734,12 +768,14 @@ def apply(manifest, reviewed_sha, *, network_verified=False):
         raise MigrationError("The reviewed manifest contains unresolved owner dispositions")
     statuses = []
     markers = []
+    postgres_entry = None
     for entry in approved:
         if entry["kind"] == "postgres":
-            from webgui.storage_postgres_migration import revalidate
+            from webgui.storage_postgres_migration import bind_target, revalidate
             if entry["logical_destination"] != str(storage.path("pgdata")):
                 raise MigrationError("PostgreSQL logical destination differs from the approved layout")
-            revalidate(entry)
+            postgres_entry = bind_target(entry, target_system_id)
+            revalidate(postgres_entry)
             continue
         destination = expected_destination(storage, entry)
         if str(destination) != entry["destination"]:
@@ -770,7 +806,7 @@ def apply(manifest, reviewed_sha, *, network_verified=False):
             for entry in sorted(approved, key=lambda item: item["purpose"] in CONFIG_PURPOSES):
                 if entry["kind"] == "postgres":
                     from webgui.storage_postgres_migration import apply_postgres
-                    status, evidence = apply_postgres(entry)
+                    status, evidence = apply_postgres(postgres_entry)
                 else:
                     destination = expected_destination(storage, entry)
                     stage = staging_path(destination, entry, reviewed_sha)
@@ -809,6 +845,7 @@ def main(argv=None):
     parser.add_argument("--reviewed-sha256")
     parser.add_argument("--writers-quiesced", action="store_true")
     parser.add_argument("--target-network-storage-verified", action="store_true")
+    parser.add_argument("--target-postgres-system-id", help="Verified system identifier of an unprovisioned review target.")
     args = parser.parse_args(argv)
     try:
         if args.plan:
@@ -820,7 +857,8 @@ def main(argv=None):
             digest = hashlib.sha256(raw).hexdigest()
             if not hmac.compare_digest(args.reviewed_sha256.casefold(), digest):
                 raise MigrationError("Reviewed manifest digest does not match")
-            result = apply(json.loads(raw), digest, network_verified=args.target_network_storage_verified)
+            result = apply(json.loads(raw), digest, network_verified=args.target_network_storage_verified,
+                           target_system_id=args.target_postgres_system_id)
         print(json.dumps(result, indent=2, ensure_ascii=True))
     except (OSError, KeyError, TypeError, ValueError, sqlite3.Error) as error:
         parser.exit(1, f"SPLINED storage migration: {error}\n")

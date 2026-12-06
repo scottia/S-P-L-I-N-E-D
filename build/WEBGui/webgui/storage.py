@@ -25,7 +25,7 @@ WORKSPACES = {
     "web-images": "web_images",
 }
 LEGACY_PATH_KEYS = {
-    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir"),
+    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"),
     "samples": ("sample_dir",),
     "credentials": ("credential_dir",),
     "fanarttv": ("credential_file",),

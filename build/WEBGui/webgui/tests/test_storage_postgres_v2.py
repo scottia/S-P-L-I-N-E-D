@@ -10,6 +10,7 @@ import shutil
 import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -18,7 +19,35 @@ from webgui.database import Database
 from webgui.services import Services
 from webgui.storage import Storage
 from webgui.storage_migration import apply, inventory
+from webgui.storage_postgres_migration import SOURCE_ENV, TARGET_ENV, bind_target, review
 from webgui.tempfiles import mark_conversion_backup
+
+
+class UnprovisionedTargetTests(unittest.TestCase):
+    def test_source_review_and_explicit_destination_attestation(self):
+        source = ["123", "origin", "456"]
+        target = ["789", "evaluation", "111"]
+        plan = {"target_database": "evaluation", "target_endpoint": "isolated:5432",
+                "unprovisioned_target": True}
+        connections = {
+            SOURCE_ENV: {"host": "original", "port": "5432"},
+            TARGET_ENV: {"host": "isolated", "port": "5432"},
+        }
+        with patch("webgui.storage_postgres_migration.connect") as connect, \
+                patch("webgui.storage_postgres_migration.credentials", side_effect=connections.__getitem__), \
+                patch("webgui.storage_postgres_migration.inspect_source",
+                      return_value=(source, [], [], {}, {})), \
+                patch("webgui.storage_postgres_migration.identity", return_value=target):
+            entry, _ = review(plan)
+            connect.assert_called_once_with(SOURCE_ENV)
+            self.assertIsNone(entry["destination_identity"])
+            self.assertEqual(entry["destination"], "isolated:5432/evaluation")
+            with self.assertRaisesRegex(ValueError, "independently verified"):
+                bind_target(entry, None)
+            with self.assertRaisesRegex(ValueError, "differs"):
+                bind_target(entry, "123")
+            self.assertEqual(bind_target(entry, "789")["destination_identity"], target)
+            self.assertIsNone(entry["destination_identity"])
 
 
 @unittest.skipUnless(
