@@ -147,7 +147,7 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertIn("/api/artist/comp-report", report_loader)
 
         operations = (static / "operations.js").read_text(encoding="utf-8")
-        self.assertIn('draft.scan.shared_artist_art_dir ??= ""', operations)
+        self.assertNotIn('draft.scan.shared_artist_art_dir', operations)
         self.assertIn("delete draft.scan.sqlite_shared", operations)
         self.assertIn("presentQueuedCandidates(job, prompt, options)", operations)
         self.assertIn("await focusQueuedAlbum(state.queuedDecision)", operations)
