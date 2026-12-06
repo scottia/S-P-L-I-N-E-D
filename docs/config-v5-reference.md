@@ -56,8 +56,8 @@ container-visible media paths for existing installations.
   [Artist COMP report policy](comp-report-policy.md), whose coordination path
   can maintain a separate Windows local mirror. Config v5 stores settings
   and policy-routing choices; these two policies have their own delivery.
-- **Portable Settings (.SPL)** imports and exports compatible Config v5 and
-  interface preferences between Windows and WebGUI.
+- **Settings Files (.SPL)** imports and exports compatible Config v5 and
+  interface preferences and offers full WebGUI backup and restore.
 - **Catalog Maintenance** contains WebGUI catalog refresh, SQLite snapshot
   import, and Advanced reconciliation.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
@@ -421,10 +421,17 @@ native Windows `splined.db` materializes those facts for
 Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
-WebGUI backups use consistent PostgreSQL dumps plus its config, credential,
-cache/staged-artwork, external Artist Art, and music volumes. Retired terminal
-backup commands are not part of the WebGUI. A SQLite snapshot is not a
-PostgreSQL backup. See the [server deployment guide](webgui-docker-deployment.md).
+Full Settings backups package the client TOML files, credentials, active
+settings policy snapshots, and JSON contracts in one password-protected
+`.SPL`. The active TOMLs continue to hold configuration and interface
+preferences. Windows and WebGUI restore to their own settings and credential
+directories. WebGUI publishes its recovered policies as validated PostgreSQL
+revisions. Windows restores local policies and records coordinated policy
+snapshots in the archive for reference.
+
+Full PostgreSQL recovery uses a consistent database dump plus its config,
+credential, staged-artwork, external Artist Art, and music volumes.
+See the [server deployment guide](webgui-docker-deployment.md).
 On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
 independent directories, schedules, and retention limits for Settings archives,
 restorable SQLite Database Backups, secret-free Diagnostic `.json`, and

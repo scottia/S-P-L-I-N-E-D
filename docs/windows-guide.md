@@ -643,24 +643,23 @@ connection details, endpoints, configuration locations, and client-specific
 paths. Validation completes before activation.
 
 The suggested filename is `SPLINED-Settings-v<running application version>.SPL`.
-The portable file header identifies its separate format and Config v5
-compatibility. Choose the Windows archive, database backup or snapshot below
-according to the recovery purpose.
-Windows keeps four backup types separate. Select **SAVE Backup Preferences**
-to persist only the selected paths, schedules, retention limits, and backup
-options; SAVE does not create an artifact.
+The portable file header identifies its format and Config v5 compatibility.
+Windows keeps four backup types. **Save Backup Preferences** records schedules
+and retention. Backup destinations come from the selected Storage Root.
 
 | Type | File | Contents |
 | --- | --- | --- |
-| Settings Archive | `.spl` | Selected Config v5, credentials, and interface categories; optional password |
+| Full Settings Backup | `.spl` | Password-protected Config v5, interface settings, Windows credentials, local policy JSON, available coordinated PostgreSQL policy snapshots, and applicable JSON contracts |
 | SQLite Database Backup | `.sqlite` | Consistent, restorable online backup of `splined.db`; Advanced can optionally include managed V/A / OST Artist images for compatibility |
 | Diagnostic Summary | `.json` | Secret-free support information; not restorable |
 | SQLite Database Snapshot | `.sqlite` | Validated authoritative Windows snapshot for read-only WebGUI reconciliation; never includes backup-only image tables |
 
 Each type has its own directory, Off/Daily/Weekly/Monthly schedule, and maximum
 file count. The default maximum is five; zero keeps all matching files.
-Scheduled work uses the last explicitly saved Backup preferences, runs only
-while SPLINED is open and idle, and does not install a Windows background task.
+Scheduled work uses the last explicitly saved Backup preferences and runs while
+SPLINED is open and idle. Scheduled Settings archives save the selected
+configuration and interface preferences. Use **Back Up Settings (.SPL)** for
+an encrypted backup that includes credentials and policies.
 Retention removes only older timestamped SPLINED files of that type and current
 Windows producer, never unrelated files or artifacts belonging to another type.
 The four yellow status rows report the configured directory, full schedule,
@@ -669,8 +668,10 @@ matching file count/limit, and total matching artifact size.
 For complete protection:
 
 1. Save pending Settings changes.
-2. Back up both **Config V5 Settings** and **Interface Settings** when you want
-   presets, theme, pane sizes, filter locks, banner/frame styles, and baselines.
+2. Enter a backup password and select **Back Up Settings (.SPL)**. The file
+   includes both TOMLs, so it preserves presets, theme, pane sizes, filter
+   locks, banner/frame styles, and baselines. If PostgreSQL coordination is
+   enabled, the connected server must be available to capture its policies.
 3. Create a normal **SQLite Database Backup** for Windows recovery.
 4. When WebGUI reconciliation is required, separately choose **Create SQLite
    Snapshot**. Windows uses SQLite's online backup API, validates schema,
@@ -687,8 +688,14 @@ For complete protection:
 Restore Type filters the available files to a Windows Settings Archive, a normal
 SQLite Database Backup, or an authoritative SQLite Database
 Snapshot. Every restore remains explicit and manual. Settings and credentials
-use atomic replacement; SQLite restore validates the selected database, uses
+use atomic replacement. SQLite restore validates the selected database, uses
 the established safe replacement path, and reloads the Media Library.
+
+For a full Settings archive, finish basic Windows Setup, select **Restore
+Saved Settings**, choose the encrypted file, and enter its password. The
+current Storage Root supplies the destination paths. Windows restores local
+policy files and retains the archived PostgreSQL policy snapshots as
+references. Use the WebGUI backup to recover active PostgreSQL policies.
 
 Diagnostic summaries remain available as support exports.
 

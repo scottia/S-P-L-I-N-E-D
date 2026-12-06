@@ -98,7 +98,7 @@ splined/v2_common/
 | `_shared/embedding_queue` | Ordinary Album queue and verified staged artwork. Windows stores `embed-queue.sqlite` under `sqlite/`. WebGUI owns its jobs in PostgreSQL and stores artwork under `staged_artwork/`. COMP remains direct. |
 | `_shared/navidrome` and `_shared/default_thumb_cache` | Thumbnail variants selected by credential presence for each client. Application-created variant directories are lazy. |
 | `_db` | Windows catalog at `sqlite/splined.db`. PostgreSQL data is engine-managed. Both retry JSON files sit beside its logical `data/` directory so artwork writes can still record pending coordination during a PostgreSQL outage. |
-| `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. |
+| `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. Full encrypted Settings archives use `config/windows` and `config/webgui`. |
 | `_logs` | Runtime and retained file diagnostics. Durable processing history remains with its existing database. |
 
 On Windows, the ordinary Album queue verifies the effective SQLite journal mode. Local storage uses WAL. A mapped drive or UNC path uses a rollback journal and full synchronous writes. The Windows queue worker holds an exclusive file lock for that queue while it processes and recovers jobs. Verify server locking and restart behavior on the selected share before using the queue across Windows hosts. The catalog continues to follow `scan.sqlite_shared` and its existing optional Windows client lock.

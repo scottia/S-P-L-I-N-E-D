@@ -74,8 +74,8 @@ Sections** is one workspace-wide state.
   and [Artist COMP report policy](comp-report-policy.md) above Optional
   AISPLINED Provider; validation and save update their revisioned PostgreSQL
   authorities without rebuilding WebGUI.
-- **Portable Settings (.SPL)** imports and exports the same portable Config v5
-  preferences used by Windows.
+- **Settings Files (.SPL)** imports and exports portable Config v5 preferences
+  and creates encrypted WebGUI Settings backups.
 - **Catalog Maintenance** contains refresh, snapshot import, and Advanced
   reconciliation.
 - **Processing & Logs** owns mode, history, diagnostic level, and retention.
@@ -302,13 +302,26 @@ is unchanged.
 
 Back up PostgreSQL using a consistent database dump, plus the config, credential, cache/staged-artwork, and any external artist-art volumes. Track changes require a music-library backup for full recovery. Do not treat a SQLite snapshot or the image cache as a PostgreSQL backup.
 
-**Settings → Portable Settings (.SPL)** transfers compatible Config v5 and
+**Settings → Settings Files (.SPL) → Portable Settings (.SPL)** transfers compatible Config v5 and
 interface preferences. Provider secrets, PostgreSQL contents, connection
 details, and storage paths stay local. On a fresh installation, **Set Up
 WebGUI** accepts this file optionally and **Save Setup** writes the local
 `_config/webgui/config.toml`. Use **Settings → Catalog Maintenance** for a
 full refresh or a deliberate SQLite snapshot import. **Processing & Logs**
 shows a bounded view of PostgreSQL WebGUI audit events.
+
+**Back Up Settings (.SPL)** creates one password-protected archive with
+`config.toml`, saved WebGUI credentials, current browser appearance and pane
+sizes, the active PostgreSQL Media State and COMP policies, any active shared
+Media Classification preferences, and the applicable JSON contracts. WebGUI
+saves an encrypted copy in `_backups/config/webgui` and downloads the same file.
+
+Use **Restore Full Settings (.SPL)** in **Settings Files** or, when the
+deployment PostgreSQL connection is ready, in **Set Up WebGUI**. Restore
+uses the receiving deployment's storage root, PostgreSQL connection, and
+administrator account. Saved policy values publish as new validated revisions
+in that database. Contract copies are reference material. PostgreSQL catalog,
+jobs, administrator accounts, and music have their own recovery procedures.
 
 Run one WebGUI application process per catalog. Loopback operation may omit an access token; network binding requires one. Use HTTPS through a reverse proxy for remote access. The service rejects cross-origin writes and requires a session request token for mutations.
 

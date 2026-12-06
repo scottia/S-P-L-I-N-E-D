@@ -4474,17 +4474,13 @@ export component AppWindow inherits Window {
                     }
                     SettingsHelpTip { summary: "How do independent schedules and retention work?"; detail: "Each type owns its directory, schedule and Max Files value. Zero keeps all matching files. Retention manages only timestamped SPLINED files of that type inside that directory and never removes unrelated files."; }
                     if root.backup-selected-type == "Backup Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "Saved Settings Archive (.spl)"; height: (28px * AppTheme.ui-scale); }
-                        HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            RadioToggle { horizontal-stretch: 1; label: "Config V5 Settings"; checked <=> root.backup-settings; }
-                            RadioToggle { horizontal-stretch: 1; label: "Provider Credentials"; checked <=> root.backup-credentials; }
-                            RadioToggle { horizontal-stretch: 1; label: "Interface Settings"; checked <=> root.backup-interface; }
-                        }
-                        if root.settings-advanced-visible: HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Label { text: "Optional Archive Password"; width: (230px * AppTheme.ui-scale); }
+                        Heading { text: "Full Settings Backup (.SPL)"; height: (28px * AppTheme.ui-scale); }
+                        Text { text: "One encrypted .SPL contains Config v5, interface preferences, credentials, policies, and contracts. Scheduled Settings backups save preferences."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
+                        HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                            Label { text: "Backup Password"; width: (230px * AppTheme.ui-scale); }
                             LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; }
                         }
-                        NeonAction { label: "Backup Saved Settings"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-settings", root.settings-backup-directory, root.backup-password, root.backup-settings, root.backup-credentials, false, root.backup-interface, false); }
+                        NeonAction { label: "Back Up Settings (.SPL)"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running && root.backup-password != ""; clicked => root.backup-action("backup-settings", root.settings-backup-directory, root.backup-password, true, true, false, true, false); }
                     }
                     if root.backup-selected-type == "Backup SQLite Database": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
                         Heading { text: "SQLite Database Backup"; height: (28px * AppTheme.ui-scale); }
@@ -4545,13 +4541,14 @@ export component AppWindow inherits Window {
                         } }
                     }
                     if root.restore-selected-type == "Restore Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "Saved Settings Contents"; height: (28px * AppTheme.ui-scale); }
+                        Heading { text: "Restore Settings (.SPL)"; height: (28px * AppTheme.ui-scale); }
+                        Text { text: "A full backup restores Windows settings, credentials, and local policies together. Use the selections below for older archives."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (36px * AppTheme.ui-scale); }
                         HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             RadioToggle { horizontal-stretch: 1; label: "Config V5 Settings"; checked <=> root.backup-settings; }
                             RadioToggle { horizontal-stretch: 1; label: "Provider Credentials"; checked <=> root.backup-credentials; }
                             RadioToggle { horizontal-stretch: 1; label: "Interface Settings"; checked <=> root.backup-interface; }
                         }
-                        if root.settings-advanced-visible: HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                        HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             Label { text: "Archive Password"; width: (230px * AppTheme.ui-scale); }
                             LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; }
                         }

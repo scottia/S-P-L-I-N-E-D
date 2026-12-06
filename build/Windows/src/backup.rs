@@ -757,7 +757,14 @@ pub fn restore_backup(
     selection: BackupSelection,
     password: &str,
 ) -> Result<RestoredBackup, String> {
-    let payload = read_backup_payload(path, password)?;
+    let body = read_backup_text(path)?;
+    if crate::settings_archive::matches(&body) {
+        if selection.database {
+            return Err("Choose a SQLite database backup for database recovery.".into());
+        }
+        return crate::settings_archive::restore(&body, password);
+    }
+    let payload = parse_backup_payload(&body, password)?;
 
     if selection.interface && payload.interface_settings.is_none() {
         return Err("This archive does not contain Interface Settings. Deselect that restore option or choose a newer archive.".to_string());
@@ -860,6 +867,9 @@ pub fn read_setup_settings(
             config: crate::media_classification_settings::apply_import(current, &imported)?,
             portable_interface: Some(imported.interface),
         });
+    }
+    if crate::settings_archive::matches(&body) {
+        return Err("Choose a portable .SPL for Setup. Restore a full Settings backup from Backup / Restore after Setup.".into());
     }
     let payload = parse_backup_payload(&body, password)?;
     Ok(SetupSettings {

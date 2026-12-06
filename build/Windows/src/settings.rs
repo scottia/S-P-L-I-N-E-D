@@ -819,6 +819,15 @@ pub fn save_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     save_config_text_at_path(text, root, &path)
 }
 
+pub(crate) fn prepare_config_restore(
+    text: &str, root: &Path, path: &Path,
+) -> Result<(String, Config), String> {
+    let text = config_text_with_configuration_path(text, path)?;
+    let config = load_config_text_at_root(&text, root)?;
+    validate_operational_config(&config)?;
+    Ok((text, config))
+}
+
 fn save_config_text_at_path(
     text: &str,
     runtime_root: &Path,

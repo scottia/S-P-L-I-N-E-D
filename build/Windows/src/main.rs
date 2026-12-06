@@ -7069,7 +7069,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let selection = BackupSelection {
             settings: preferences.backup_settings,
-            credentials: preferences.backup_credentials,
+            credentials: false,
             database: false,
             interface: preferences.backup_interface,
             diagnostics: false,
@@ -19689,22 +19689,10 @@ fn bind_service_callbacks(
                             Err("The SPLINED application state is unavailable.".to_string())
                         }
                         ("backup-settings", Some(config)) => {
-                            let settings_selection = BackupSelection {
-                                database: false,
-                                diagnostics: false,
-                                ..selection
-                            };
                             backup_file_in_directory(&path, "splined-settings", "spl")
-                                .and_then(|path| {
-                                    export_backup(
-                                        &path,
-                                        &config,
-                                        settings_selection,
-                                        &password,
-                                    )
-                                })
+                                .and_then(|path| splined_core::settings_archive::export(&path, &config, &password))
                                 .map(|saved| {
-                                    (format!("Settings backup created: {}", saved.display()), None)
+                                    (format!("Encrypted Settings backup created: {}", saved.display()), None)
                                 })
                         }
                         ("backup-database", Some(config)) => {

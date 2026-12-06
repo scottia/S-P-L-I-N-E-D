@@ -27,6 +27,7 @@ hmac = "0.13.0"
 hyphenation = { version = "0.8.4", features = ["embed_en-us"] }
 lofty = "0.25.1"
 rand = "0.10.2"
+ring = "0.17.14"
 regex = "1.12.3"
 pbkdf2 = "0.13.0"
 reqwest = { version = "0.13.5", features = ["form", "json", "multipart", "query", "rustls"] }

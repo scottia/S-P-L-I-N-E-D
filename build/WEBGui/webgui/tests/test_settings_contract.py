@@ -27,7 +27,7 @@ class SettingsContractTests(unittest.TestCase):
             section_ids.index("artwork"),
         )
         self.assertIn("catalog", section_ids)
-        self.assertEqual(self.contract["sections"][section_ids.index("backup")]["label"], "Portable Settings (.SPL)")
+        self.assertEqual(self.contract["sections"][section_ids.index("backup")]["label"], "Settings Files (.SPL)")
 
     def test_webgui_exposes_native_upscale_policy_without_sqlite_controls(self) -> None:
         web_paths = {

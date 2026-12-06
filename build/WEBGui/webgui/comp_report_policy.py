@@ -286,17 +286,8 @@ def database_comp_report_policy(database, *, seed_if_missing: bool = True) -> di
 
 
 def save_database_comp_report_policy(database, value: object, *, updated_by: str) -> dict:
-    policy = validate_comp_report_policy(value)
     with closing(database.connect()) as db, db:
-        db.raw.execute("SELECT pg_advisory_xact_lock(741520215)")
-        row = db.raw.execute(
-            "INSERT INTO comp_report_policy(singleton,policy,revision,updated_by) "
-            "VALUES(TRUE,%s::jsonb,1,%s) ON CONFLICT(singleton) DO UPDATE SET "
-            "policy=excluded.policy,revision=comp_report_policy.revision+1,"
-            "updated_at=now(),updated_by=excluded.updated_by "
-            "RETURNING policy,revision,updated_at,updated_by",
-            (json.dumps(policy), updated_by),
-        ).fetchone()
+        row = write_comp_report_policy(db, value, updated_by=updated_by)
     active = activate_comp_report_policy(row["policy"], revision=int(row["revision"]))
     return {
         "policy": active,
@@ -304,6 +295,20 @@ def save_database_comp_report_policy(database, value: object, *, updated_by: str
         "updated_at": str(row["updated_at"]),
         "updated_by": str(row["updated_by"]),
     }
+
+
+def write_comp_report_policy(db, value: object, *, updated_by: str) -> dict:
+    """Write a validated revision using the caller's transaction."""
+    policy = validate_comp_report_policy(value)
+    db.raw.execute("SELECT pg_advisory_xact_lock(741520215)")
+    return db.raw.execute(
+        "INSERT INTO comp_report_policy(singleton,policy,revision,updated_by) "
+        "VALUES(TRUE,%s::jsonb,1,%s) ON CONFLICT(singleton) DO UPDATE SET "
+        "policy=excluded.policy,revision=comp_report_policy.revision+1,"
+        "updated_at=now(),updated_by=excluded.updated_by "
+        "RETURNING policy,revision,updated_at,updated_by",
+        (json.dumps(policy), updated_by),
+    ).fetchone()
 
 
 def comp_report_policy() -> dict:

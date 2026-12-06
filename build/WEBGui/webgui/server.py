@@ -26,6 +26,7 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 from webgui.catalog import ASSETS, ArtistProjectionPending
 from webgui.database import Database
 from webgui.runtime import Runtime
+from webgui.settings_archive import export_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
 from webgui.jobs import JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
@@ -288,6 +289,19 @@ class Context:
             importing=True,
         )
 
+    def restore_settings_archive(self, archive, password):
+        with self.lifecycle_lock:
+            self.require()
+            snapshots, browser = restore_archive(self.runtime, archive, password, self.url)
+            self.media_state_policy_revision = snapshots["media"]["revision"]
+            self.comp_report_policy_revision = snapshots["comp"]["revision"]
+            self._update_shared_classification(
+                snapshots.get("shared"), self.runtime.cfg["media_classification"]["sharing_enabled"],
+            )
+            self.invalidate_database_monitor()
+            self._reload_runtime_settings()
+            return {"browser": browser}
+
     def configure(self, cfg, *, save_classification=True, shared_revision=None, importing=False):
         with self.lifecycle_lock:
             return self._configure(cfg, save_classification, shared_revision, importing)
@@ -342,18 +356,7 @@ class Context:
         if self.runtime and url == self.url:
             self.runtime.save_settings(cfg, publish_classification=publish if publish_shared else None)
             self._update_shared_classification(snapshot, cfg["media_classification"]["sharing_enabled"])
-            self.services.reload_settings()
-            if self.reconciliation:
-                self.reconciliation.close()
-            self.reconciliation = SQLiteReconciler(
-                self.runtime.database,
-                self.runtime.cache,
-                self.runtime.music,
-                self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
-                start_scheduler=self.start_worker,
-                album_validator=self.services.validate_album_embedding,
-            )
+            self._reload_runtime_settings()
         else:
             field = "artist_separator_regex"
             selected = str(cfg.get("scan", {}).get(field, core.DEFAULT_ARTIST_SEPARATOR_REGEX))
@@ -405,6 +408,20 @@ class Context:
             self.error = ""
         self._start_artist_projection_warmup()
         return self.settings()
+
+    def _reload_runtime_settings(self):
+        self.services.reload_settings()
+        if self.reconciliation:
+            self.reconciliation.close()
+        self.reconciliation = SQLiteReconciler(
+            self.runtime.database,
+            self.runtime.cache,
+            self.runtime.music,
+            self.services.audit,
+            snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            start_scheduler=self.start_worker,
+            album_validator=self.services.validate_album_embedding,
+        )
 
     def _update_shared_classification(self, snapshot, enabled):
         with self._shared_media_lock:
@@ -967,6 +984,22 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             saved["config"], raw.decode("utf-8"), saved["media_classification_revision"],
         )
 
+    @app.post("/api/settings/backup")
+    def backup_settings(payload: dict):
+        with context.lifecycle_lock:
+            context.require()
+            name, archive = export_archive(
+                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password"),
+            )
+        return Response(
+            content=archive, media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @app.post("/api/settings/restore")
+    def restore_settings(payload: dict):
+        return context.restore_settings_archive(payload.get("archive"), payload.get("password"))
+
     @app.get("/api/settings/media-state-policy")
     def get_media_state_policy(editor: bool = False):
         context.require()
@@ -1184,10 +1217,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/credentials/{provider}")
     def save_credentials(provider: str, payload: dict):
-        context.require()
-        result = Credentials(context.runtime).save(provider, payload)
-        context.services.audit("save-credentials", provider)
-        return result
+        with context.lifecycle_lock:
+            runtime = context.require()
+            result = Credentials(runtime).save(provider, payload)
+            context.services.audit("save-credentials", provider)
+            return result
 
     @app.post("/api/credentials/{provider}/test")
     def test_credentials(provider: str):
@@ -1201,10 +1235,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/credentials/musicbrainz/complete")
     def complete_musicbrainz(request: Request, payload: dict):
-        context.require()
-        return Credentials(context.runtime).complete_musicbrainz(
-            request.state.session, payload
-        )
+        with context.lifecycle_lock:
+            return Credentials(context.require()).complete_musicbrainz(request.state.session, payload)
 
     @app.get("/api/artists")
     def artists(q: str = "", include_total: bool = False):

@@ -2770,6 +2770,8 @@ function settingsAction(button, action) {
 }
 function renderPortableSettings(host, onImported) {
   const settings = node("section", "backup-column");
+  settings.append(node("h4", "", "Portable Settings (.SPL)"));
+  settings.append(node("p", "settings-subcopy", "Share compatible preferences with Windows or another WebGUI. Storage paths, connections, and credentials stay local."));
   const download = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)");
   download.href = "/api/settings/export";
   download.download = "";
@@ -2792,6 +2794,59 @@ function renderPortableSettings(host, onImported) {
   });
   settings.append(button, error);
   host.append(settings);
+}
+function renderFullSettingsBackup(host, setup = false) {
+  const panel = node("section", "backup-column");
+  panel.append(node("h4", "", "Full Settings Backup"));
+  if (!setup) {
+    panel.append(node("p", "settings-subcopy", "Save WebGUI settings, policy revisions, and credentials in one encrypted .SPL."));
+    const exportPassword = field(panel, "New backup password", "", "password");
+    exportPassword.autocomplete = "new-password";
+    const download = node("button", "operation-button full-action", "Back Up Settings (.SPL)");
+    download.type = "button";
+    panel.append(download, settingsAction(download, async () => {
+      const browser = {theme: state.theme || "default"};
+      try {
+        const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
+        if (layout) browser.layout = layout;
+      } catch { /* Browser storage is optional. */ }
+      const response = await fetch("/api/settings/backup", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
+        body: JSON.stringify({password: exportPassword.value, browser}),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = node("a");
+      link.href = objectUrl;
+      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      exportPassword.value = "";
+      setStatus("Encrypted Settings backup created");
+    }));
+  }
+  const recovery = node("details");
+  recovery.append(node("summary", "", "Restore Full Settings (.SPL)"));
+  recovery.append(node("p", "settings-subcopy", "Restore saved settings, credentials, and policy revisions into this WebGUI installation."));
+  const file = portableSettingsPicker(recovery, "Full WebGUI backup (.SPL)");
+  const password = field(recovery, "Backup file password", "", "password");
+  password.autocomplete = "current-password";
+  const restore = node("button", "operation-button full-action", "Restore Settings");
+  restore.type = "button";
+  recovery.append(restore, settingsAction(restore, async () => {
+    const selected = file.files[0];
+    if (!selected || selected.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+    if (!window.confirm("Restore Settings and publish the saved policy revisions to this WebGUI database?")) return;
+    const result = await post("/api/settings/restore", {archive: await selected.text(), password: password.value});
+    try {
+      if (result.browser.theme) localStorage.setItem("splined.browser-preview.theme", result.browser.theme);
+      if (result.browser.layout) localStorage.setItem(layoutStorageKey, JSON.stringify(result.browser.layout));
+    } catch { /* Server Settings are already restored. */ }
+    location.reload();
+  }));
+  panel.append(recovery);
+  host.append(panel);
 }
 function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) {
   const layout = node("div", "runtime-settings-layout"), processing = node("section", "runtime-column"), logging = node("section", "runtime-column");
@@ -2917,6 +2972,7 @@ async function openSettings() {
         renderAll();
         renderSection("backup");
       });
+      renderFullSettingsBackup(fields);
     }
     if (section.id === "catalog") renderCatalogMaintenance(fields, advanced);
   }
@@ -2991,6 +3047,7 @@ async function openSettings() {
         selected.textContent = setupFile ? `Selected ${setupFile.name}` : "";
       });
       fields.append(selected);
+      if (saved.database_configured) renderFullSettingsBackup(fields, true);
     } else if (section.id === "library") {
       settingsHelp(fields, "Which folders does SPLINED use?", "Scan Mode may select a narrower server-visible folder. WebGUI derives its application paths from the Storage Root set in the deployment.");
     }

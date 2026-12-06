@@ -55,6 +55,8 @@ from webgui.coordination import (
 from webgui.credentials import Credentials
 from webgui import comp_report_policy, media_state_policy as media_policy
 from webgui.media_classification_settings import shared_snapshot
+from webgui.settings_archive import CONTRACTS, unseal
+from webgui.storage import Storage
 
 
 @unittest.skipUnless(
@@ -254,6 +256,111 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     exported = client.get("/api/settings/export").text
                     self.assertTrue(exported.startswith("SPLINED-SETTINGS/1\n"))
                     self.assertNotIn("storage_root", exported)
+
+    def test_full_settings_backup_restores_credentials_and_active_policy_revisions(self):
+        self._isolate_shared_policies()
+        storage = Storage(self.root / "v2_common")
+        config_path = storage.config_file
+        config_path.parent.mkdir(parents=True)
+        config = dict(self.cfg)
+        storage.apply_to(config)
+        config_path.write_text(tomlkit.dumps(config), encoding="utf-8")
+        credential = storage.path("credentials_webgui") / "discogs.json"
+        credential.parent.mkdir(parents=True)
+        credential.write_text('{"token":"fixture-original-credential"}', encoding="utf-8")
+        with TestClient(create_app(config_path, self.url, token="", start_worker=False)) as client:
+            headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
+            settings = client.get("/api/settings").json()
+            settings["config"]["media_classification"]["sharing_enabled"] = True
+            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#123456"]
+            settings["config"]["library"]["ignored_subs"] = ["Fixture ignored folder"]
+            settings["config"]["output"]["embedded_thumbnail_size"] = 600
+            updated = client.post("/api/settings", json=settings, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+            settings = updated.json()
+
+            media = client.get("/api/settings/media-state-policy").json()
+            media["colors"]["red"] = "#ab1234"
+            changed = client.post("/api/settings/media-state-policy", json={"policy": media}, headers=headers)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            media = changed.json()
+            comp = client.get("/api/settings/comp-report-policy").json()
+            saved_policies = self._stored_shared_policies()
+
+            password = "disposable fixture passphrase"
+            browser = {"theme": "chalk", "layout": {"library": 300, "review": 420}}
+            backup = client.post("/api/settings/backup", json={"password": password, "browser": browser}, headers=headers)
+            self.assertEqual(backup.status_code, 200, backup.text)
+            self.assertNotIn(b"fixture-original-credential", backup.content)
+            self.assertEqual(list(storage.path("backup_config_webgui").glob("*.spl"))[0].read_bytes(), backup.content)
+            files = unseal(backup.text, password)
+            self.assertTrue({f"contracts/{name}" for name in CONTRACTS} <= files.keys())
+            self.assertIn("contracts/storage-paths.json", files)
+            self.assertEqual(tomllib.loads(files["config.toml"])["library"]["ignored_subs"], ["Fixture ignored folder"])
+            self.assertEqual(json.loads(files["postgres/media-classification-settings.json"])["settings"]["colors"]["artist_default"], ["#123456"])
+            self.assertEqual(json.loads(files["postgres/media-state-classification.json"])["policy"], media)
+            self.assertEqual(json.loads(files["postgres/comp-report-policy.json"])["policy"], comp)
+            self.assertEqual(json.loads(files["credentials/discogs.json"])["token"], "fixture-original-credential")
+
+            settings["config"]["output"]["embedded_thumbnail_size"] = 900
+            settings["config"]["library"]["ignored_subs"] = []
+            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#554433"]
+            modified = client.post("/api/settings", json=settings, headers=headers)
+            self.assertEqual(modified.status_code, 200, modified.text)
+            changed_policy = json.loads(json.dumps(media))
+            changed_policy["colors"]["red"] = "#123456"
+            changed = client.post("/api/settings/media-state-policy", json={"policy": changed_policy}, headers=headers)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            credential.write_text('{"token":"new-credential"}', encoding="utf-8")
+            changed_config = config_path.read_bytes()
+            changed_policies = self._stored_shared_policies()
+            payload = {"archive": backup.text, "password": password}
+            rejected = client.post("/api/settings/restore", json={**payload, "password": "wrong"}, headers=headers)
+            self.assertEqual(rejected.status_code, 400, rejected.text)
+            self.assertEqual(config_path.read_bytes(), changed_config)
+            self.assertEqual(self._stored_shared_policies(), changed_policies)
+
+            atomic_write = core.atomic_write
+            def fail_config_write(path, data):
+                if path == config_path:
+                    raise OSError("fixture publication failure")
+                return atomic_write(path, data)
+
+            with patch.object(core, "atomic_write", side_effect=fail_config_write):
+                failed = client.post("/api/settings/restore", json=payload, headers=headers)
+            self.assertEqual(failed.status_code, 400, failed.text)
+            self.assertEqual(config_path.read_bytes(), changed_config)
+            self.assertEqual(self._stored_shared_policies(), changed_policies)
+            self.assertEqual(json.loads(credential.read_text(encoding="utf-8"))["token"], "new-credential")
+
+            restored = client.post("/api/settings/restore", json=payload, headers=headers)
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(restored.json()["browser"], browser)
+            self.assertEqual(json.loads(credential.read_text(encoding="utf-8"))["token"], "fixture-original-credential")
+            config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(config["storage_root"], str(storage.root))
+            self.assertEqual(config["database"]["url"], self.url)
+            self.assertEqual(config["library"]["ignored_subs"], ["Fixture ignored folder"])
+            self.assertEqual(config["output"]["embedded_thumbnail_size"], 600)
+            policies = self._stored_shared_policies()
+            for before, after in zip(saved_policies, policies):
+                self.assertEqual(after["policy"], before["policy"])
+                self.assertGreater(after["revision"], before["revision"])
+            self.assertEqual(shared_snapshot(self.db)[1]["colors"]["artist_default"], ["#123456"])
+
+        receiving = Storage(self.root / "new" / "v2_common")
+        fresh = create_app(receiving.config_file, self.url, token="", start_worker=False)
+        with TestClient(fresh) as client:
+            status = client.get("/api/status").json()
+            self.assertTrue(status["setup_required"])
+            new_headers = {"X-SPLINED-CSRF": status["csrf"]}
+            recovered = client.post("/api/settings/restore", json=payload, headers=new_headers)
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            self.assertFalse(client.get("/api/status").json()["setup_required"])
+            config = tomllib.loads(receiving.config_file.read_text(encoding="utf-8"))
+            self.assertEqual(config["storage_root"], str(receiving.root))
+            copied = receiving.path("credentials_webgui") / "discogs.json"
+            self.assertEqual(json.loads(copied.read_text(encoding="utf-8"))["token"], "fixture-original-credential")
 
     def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
         app = create_app(self.config, self.url, token="", start_worker=False)

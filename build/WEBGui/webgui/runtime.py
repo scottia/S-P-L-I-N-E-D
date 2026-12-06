@@ -154,7 +154,7 @@ class Runtime:
                         result[table][key] = ""
         return result
 
-    def save_settings(self, cfg, *, publish_classification=None):
+    def save_settings(self, cfg, *, publish_classification=None, persist=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
         cfg = deepcopy(cfg)
@@ -192,22 +192,7 @@ class Runtime:
                 try:
                     if publish_classification is not None:
                         cfg["media_classification"] = publish_classification()
-                    self.config_file.parent.mkdir(parents=True, exist_ok=True)
-                    descriptor, temporary = tempfile.mkstemp(
-                        prefix=".splined-config-",
-                        suffix=".toml",
-                        dir=self.config_file.parent,
-                    )
-                    try:
-                        with os.fdopen(
-                            descriptor, "w", encoding="utf-8", newline="\n"
-                        ) as handle:
-                            handle.write(tomlkit.dumps(cfg))
-                            handle.flush()
-                            os.fsync(handle.fileno())
-                        os.replace(temporary, self.config_file)
-                    finally:
-                        Path(temporary).unlink(missing_ok=True)
+                    (persist or self._write_config)(cfg)
                     self.cfg = cfg
                     if self.temporary_cache != previous_temporary_cache:
                         self.temporary_files.close()
@@ -219,6 +204,20 @@ class Runtime:
             finally:
                 self.job_scope.release()
         return self.settings()
+
+    def _write_config(self, cfg):
+        self.config_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".splined-config-", suffix=".toml", dir=self.config_file.parent,
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(tomlkit.dumps(cfg))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.config_file)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def load_cache(self, _path, cache_key):
         with closing(self.database.connect()) as db:

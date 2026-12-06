@@ -122,9 +122,9 @@
     },
     {
       "id": "backup",
-      "label": "Portable Settings (.SPL)",
+      "label": "Settings Files (.SPL)",
       "icon": "↕",
-      "description": "Use the same Settings file in Windows and WebGUI. Storage paths, credentials, and database connections stay local.",
+      "description": "Transfer preferences between clients or create an encrypted backup for this installation.",
       "fields": [],
       "runtimes": ["webgui"]
     },
