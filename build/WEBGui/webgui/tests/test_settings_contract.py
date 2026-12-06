@@ -125,10 +125,7 @@ class SettingsContractTests(unittest.TestCase):
         )
         self.assertIn('scanDirectory.placeholder = "Optional"', operations)
         self.assertIn('descriptor.path === "scan.log_dir"', operations)
-        self.assertNotIn(
-            'draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""',
-            operations,
-        )
+        self.assertNotIn("draft.scan.temporary_cache_dir", operations)
         entrypoint = (REPOSITORY / "build/WEBGui/webgui/__main__.py").read_text(encoding="utf-8")
         self.assertIn('"none": "critical"', entrypoint)
         self.assertIn('access_log=verbosity != "none"', entrypoint)
