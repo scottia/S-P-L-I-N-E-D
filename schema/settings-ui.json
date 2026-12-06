@@ -18,7 +18,7 @@
       "id": "library",
       "label": "Library & Files",
       "icon": "⌂",
-      "description": "Choose the music source and persistent application directories.",
+      "description": "Choose the server’s music library and review derived storage paths.",
       "fields": [
         {"path": "library.music_library", "label": "Music Library", "type": "path", "required": true, "runtimes": ["windows", "webgui"]},
         {"path": "library.various_artist_path", "label": "Various Artist", "type": "path", "default": "", "runtimes": ["windows", "webgui"], "help": "Optional single category root. Every descendant is included automatically. Blank or the Music Library root leaves this category undefined."},
@@ -122,9 +122,9 @@
     },
     {
       "id": "backup",
-      "label": "Backup & Recovery",
-      "icon": "↻",
-      "description": "Export secret-free settings references and review the PostgreSQL backup boundary.",
+      "label": "Portable Settings (.SPL)",
+      "icon": "↕",
+      "description": "Use the same Settings file in Windows and WebGUI. Storage paths, credentials, and database connections stay local.",
       "fields": [],
       "runtimes": ["webgui"]
     },

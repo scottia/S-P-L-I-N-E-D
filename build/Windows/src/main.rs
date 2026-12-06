@@ -20,7 +20,7 @@ use splined_core::application::{
 };
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
-    export_diagnostic_summary, export_reconciliation_snapshot, load_diagnostic_summary,
+    export_diagnostic_summary, export_reconciliation_snapshot,
     read_backup_settings, read_setup_settings, restore_backup, restore_database_backup_with_artist_art,
     validate_reconciliation_snapshot,
 };
@@ -814,12 +814,6 @@ fn recent_debug_lines(path: &Path, limit: usize) -> Result<Vec<String>, String> 
 }
 
 fn diagnostic_log_view(state: &ApplicationState, level: &str, backup_directory: &Path) -> String {
-    if level == "Verbose" && !state.loaded_diagnostic_summary.trim().is_empty() {
-        return format!(
-            "Loaded .JSON Diagnostic Summary (reference-only)\n\n{}",
-            state.loaded_diagnostic_summary
-        );
-    }
     if level == "Error" {
         let errors = state
             .log
@@ -1849,7 +1843,6 @@ fn capture_ui_preferences(
         snapshot_backup_directory: ui.get_snapshot_backup_directory().to_string(),
         settings_restore_path: ui.get_settings_restore_path().to_string(),
         database_restore_path: ui.get_database_restore_path().to_string(),
-        diagnostics_restore_path: ui.get_diagnostics_restore_path().to_string(),
         snapshot_restore_path: ui.get_snapshot_restore_path().to_string(),
         max_settings_backup_files: ui.get_max_settings_backup_files().to_string(),
         max_database_backup_files: ui.get_max_database_backup_files().to_string(),
@@ -1948,7 +1941,6 @@ fn retain_saved_backup_preferences(current: &mut UiPreferences, saved: &UiPrefer
     current.snapshot_backup_directory = saved.snapshot_backup_directory.clone();
     current.settings_restore_path = saved.settings_restore_path.clone();
     current.database_restore_path = saved.database_restore_path.clone();
-    current.diagnostics_restore_path = saved.diagnostics_restore_path.clone();
     current.snapshot_restore_path = saved.snapshot_restore_path.clone();
     current.max_settings_backup_files = saved.max_settings_backup_files.clone();
     current.max_database_backup_files = saved.max_database_backup_files.clone();
@@ -6275,12 +6267,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_diagnostics_backup_directory(diagnostics_backup_directory.into());
     ui.set_snapshot_backup_directory(snapshot_backup_directory.into());
     ui.set_backup_selected_type(SharedString::from(preferences.backup_selected_type.clone()));
-    ui.set_restore_selected_type(SharedString::from(
-        preferences.restore_selected_type.clone(),
-    ));
+    ui.set_restore_selected_type(match preferences.restore_selected_type.as_str() {
+        RESTORE_TYPE_DATABASE => RESTORE_TYPE_DATABASE.into(),
+        RESTORE_TYPE_SNAPSHOT => RESTORE_TYPE_SNAPSHOT.into(),
+        _ => RESTORE_TYPE_SETTINGS.into(),
+    });
     ui.set_settings_restore_path(preferences.settings_restore_path.clone().into());
     ui.set_database_restore_path(preferences.database_restore_path.clone().into());
-    ui.set_diagnostics_restore_path(preferences.diagnostics_restore_path.clone().into());
     ui.set_snapshot_restore_path(preferences.snapshot_restore_path.clone().into());
     if let Some(path) = restore_request.as_deref() {
         ui.set_settings_restore_path(path.to_string_lossy().into_owned().into());
@@ -9576,7 +9569,6 @@ fn is_sqlite_backup_path(path: &Path) -> bool {
 
 const RESTORE_TYPE_SETTINGS: &str = "Restore Saved Settings";
 const RESTORE_TYPE_DATABASE: &str = "Restore SQLite Database";
-const RESTORE_TYPE_DIAGNOSTICS: &str = "Restore .JSON Diagnostic Summary";
 const RESTORE_TYPE_SNAPSHOT: &str = "Restore SQLite Database Snapshot";
 
 #[derive(Debug, Clone)]
@@ -9608,7 +9600,6 @@ fn configured_or_default(value: &str, default: &Path) -> String {
 fn selected_restore_path(ui: &AppWindow) -> String {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => ui.get_database_restore_path().to_string(),
-        RESTORE_TYPE_DIAGNOSTICS => ui.get_diagnostics_restore_path().to_string(),
         RESTORE_TYPE_SNAPSHOT => ui.get_snapshot_restore_path().to_string(),
         _ => ui.get_settings_restore_path().to_string(),
     }
@@ -9617,7 +9608,6 @@ fn selected_restore_path(ui: &AppWindow) -> String {
 fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => PathBuf::from(ui.get_database_backup_directory().as_str()),
-        RESTORE_TYPE_DIAGNOSTICS => PathBuf::from(ui.get_diagnostics_backup_directory().as_str()),
         RESTORE_TYPE_SNAPSHOT => PathBuf::from(ui.get_snapshot_backup_directory().as_str()),
         _ => PathBuf::from(ui.get_settings_backup_directory().as_str()),
     }
@@ -9626,7 +9616,6 @@ fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
 fn restore_artifact_spec(restore_type: &str) -> (&'static str, &'static str) {
     match restore_type {
         RESTORE_TYPE_DATABASE => ("splined-database", "sqlite"),
-        RESTORE_TYPE_DIAGNOSTICS => ("splined-diagnostics", "json"),
         RESTORE_TYPE_SNAPSHOT => ("splined-snapshot", "sqlite"),
         _ => ("splined-settings", "spl"),
     }
@@ -10656,7 +10645,6 @@ fn archived_backup_files_for_type(directory: &Path, restore_type: &str) -> Vec<P
 fn set_selected_restore_path(ui: &AppWindow, value: SharedString) {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => ui.set_database_restore_path(value),
-        RESTORE_TYPE_DIAGNOSTICS => ui.set_diagnostics_restore_path(value),
         RESTORE_TYPE_SNAPSHOT => ui.set_snapshot_restore_path(value),
         _ => ui.set_settings_restore_path(value),
     }
@@ -19694,7 +19682,6 @@ fn bind_service_callbacks(
                 let restore_pending = Arc::clone(&restore_pending);
                 let retention_preferences =
                     splined_core::settings::load_ui_preferences().unwrap_or_default();
-                let load_diagnostics_action = action.as_str() == "load-diagnostics";
                 std::thread::spawn(move || {
                     let result: Result<(String, Option<(Config, ApplicationState)>), String> =
                         match (action.as_str(), config) {
@@ -19752,22 +19739,6 @@ fn bind_service_callbacks(
                                         None,
                                     )
                                 })
-                        }
-                        ("load-diagnostics", Some(_)) => {
-                            load_diagnostic_summary(&path).map(|summary| {
-                                if let Ok(mut app) = state.lock() {
-                                    app.loaded_diagnostic_summary = summary;
-                                    app.push_log(format!(
-                                        "Loaded read-only Diagnostic Summary: {}",
-                                        path.display()
-                                    ));
-                                }
-                                (
-                                    "Diagnostic Summary loaded into Verbose / Run Details without changing application state."
-                                        .to_string(),
-                                    None,
-                                )
-                            })
                         }
                         ("restore", _)
                             if setup_required
@@ -19902,11 +19873,6 @@ fn bind_service_callbacks(
                                     app.service_status = message;
                                 }
                                 if let Some(ui) = weak.upgrade() {
-                                    if load_diagnostics_action {
-                                        ui.set_settings_section("Runtime".into());
-                                        ui.set_settings_verbosity("Verbose".into());
-                                        ui.set_page_index(1);
-                                    }
                                     refresh_archived_backups_ui(&ui, true);
                                     refresh_backup_status_ui(&ui);
                                     ui.set_backup_password(SharedString::default());
@@ -29927,17 +29893,13 @@ switch ($env:SPLINED_RESTORE_TYPE) {
     $dialog.Title = 'Choose a restorable SPLINED SQLite Database Backup'
     $dialog.Filter = 'SQLite database backups (*.sqlite;*.db)|*.sqlite;*.db'
   }
-  'diagnostics' {
-    $dialog.Title = 'Choose a SPLINED Diagnostic Summary'
-    $dialog.Filter = 'Diagnostic summaries (*.json)|*.json'
-  }
   'snapshot' {
     $dialog.Title = 'Choose an authoritative SPLINED SQLite Snapshot'
     $dialog.Filter = 'SQLite snapshots (*.sqlite;*.db)|*.sqlite;*.db'
   }
   default {
     $dialog.Title = 'Choose a SPLINED backup artifact'
-    $dialog.Filter = 'SPLINED backups (*.spl;*.sqlite;*.db;*.json)|*.spl;*.sqlite;*.db;*.json|All files (*.*)|*.*'
+    $dialog.Filter = 'SPLINED backups (*.spl;*.sqlite;*.db)|*.spl;*.sqlite;*.db'
   }
 }
 $dialog.CheckFileExists = $true
@@ -29961,7 +29923,6 @@ if ($dialog.ShowDialog()) {
             "SPLINED_RESTORE_TYPE",
             match restore_type {
                 RESTORE_TYPE_DATABASE => "database",
-                RESTORE_TYPE_DIAGNOSTICS => "diagnostics",
                 RESTORE_TYPE_SNAPSHOT => "snapshot",
                 _ => "settings",
             },

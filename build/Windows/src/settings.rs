@@ -197,7 +197,6 @@ pub struct UiPreferences {
     pub snapshot_backup_directory: String,
     pub settings_restore_path: String,
     pub database_restore_path: String,
-    pub diagnostics_restore_path: String,
     pub snapshot_restore_path: String,
     /// Zero keeps every matching file. Limits apply only to SPLINED's own
     /// timestamped backups in the selected backup directory.
@@ -309,7 +308,6 @@ impl Default for UiPreferences {
             snapshot_backup_directory: String::new(),
             settings_restore_path: String::new(),
             database_restore_path: String::new(),
-            diagnostics_restore_path: String::new(),
             snapshot_restore_path: String::new(),
             max_settings_backup_files: "5".to_string(),
             max_database_backup_files: "5".to_string(),
@@ -440,11 +438,6 @@ impl UiPreferences {
                     self.settings_restore_path = legacy_restore;
                 }
                 self.restore_selected_type = "Restore Saved Settings".to_string();
-            } else if extension.eq_ignore_ascii_case("json") {
-                if self.diagnostics_restore_path.trim().is_empty() {
-                    self.diagnostics_restore_path = legacy_restore;
-                }
-                self.restore_selected_type = "Restore .JSON Diagnostic Summary".to_string();
             } else if extension.eq_ignore_ascii_case("sqlite")
                 || extension.eq_ignore_ascii_case("db")
             {
@@ -1622,7 +1615,6 @@ max_diagnostic_backup_files = '0'
             max_snapshot_backup_files: "4".to_string(),
             settings_restore_path: r"E:\state\settings\one.spl".to_string(),
             database_restore_path: r"E:\state\sqlite\one.sqlite".to_string(),
-            diagnostics_restore_path: r"E:\state\diagnostics\one.json".to_string(),
             snapshot_restore_path: r"E:\state\snapshots\one.sqlite".to_string(),
             ..UiPreferences::default()
         };

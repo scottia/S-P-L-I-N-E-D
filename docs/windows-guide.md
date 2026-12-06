@@ -172,10 +172,11 @@ Existing application data is placed in the new directories by the owner.
 
 ### Move or restore existing settings
 
-Setup can load a portable `.SPL` file or an unprotected or password-protected
-`.spl` Settings Archive for review. Portable Settings keep the Music Library
-and Storage Root selected on this PC. Use **Clear** to dismiss an unused
-archive selection and continue with manual Setup.
+In Setup, **Load into Setup** reads an optional portable `.SPL` exported from
+Windows or WebGUI. Select the Music Library and Storage Root on this PC.
+**Save & Open Settings** creates the local `config.toml` and `ui.toml`.
+Setup can also read existing Windows Settings backups with their original
+passwords if required.
 
 Double-clicking an unprotected associated `.spl` archive imports its Config
 v5 settings before startup. A protected archive, or one that cannot be imported
@@ -683,22 +684,19 @@ For complete protection:
 
 ### Restore
 
-Restore Type filters the available files to Settings Archive, normal SQLite
-Database Backup, Diagnostic Summary, or authoritative SQLite Database
+Restore Type filters the available files to a Windows Settings Archive, a normal
+SQLite Database Backup, or an authoritative SQLite Database
 Snapshot. Every restore remains explicit and manual. Settings and credentials
 use atomic replacement; SQLite restore validates the selected database, uses
 the established safe replacement path, and reloads the Media Library.
 
-**Load .JSON Diagnostic Summary** is read-only: it validates the summary and
-shows it in **Processing & Logs → Verbose / Run Details**. It does not restore
-Config v5, SQLite, credentials, media, UI preferences, or processing state.
-Malformed or unsupported JSON remains a visible error.
+Diagnostic summaries remain available as support exports.
 
 Older `ui.toml` files retain their shared backup directory as the initial
 Settings, normal SQLite, and Diagnostic directories. Existing schedules and
 retention values are preserved. Snapshot directory/schedule/retention fields
-start with safe independent defaults until saved. Existing `.spl`, `.sqlite`,
-and `.json` artifacts remain supported.
+start with safe independent defaults until saved. Existing Windows `.spl`
+backup archives and `.sqlite` backups remain restorable.
 
 After restoring Interface Settings, close and reopen SPLINED before making
 more interface changes so the restored window state wins over the running

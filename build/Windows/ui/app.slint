@@ -2243,7 +2243,6 @@ export component AppWindow inherits Window {
     in-out property <string> snapshot-backup-directory;
     in-out property <string> settings-restore-path;
     in-out property <string> database-restore-path;
-    in-out property <string> diagnostics-restore-path;
     in-out property <string> snapshot-restore-path;
     in-out property <string> max-settings-backup-files: "5";
     in-out property <string> max-database-backup-files: "5";
@@ -2490,7 +2489,7 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Configuration Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Choose the v2_common folder. Windows derives its configuration, database, credentials, and cache paths from this root."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
+                    Text { text: "Choose the v2_common folder. Save & Open Settings creates config.toml and ui.toml under _config/windows."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                     SetupPathField {
                         label: "Storage Root";
                         value <=> root.settings-configuration-dir;
@@ -2508,13 +2507,13 @@ export component AppWindow inherits Window {
                     Rectangle { height: (128px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: AppTheme.quiet-surface;
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (27px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                                Text { text: "Optional Settings Archive"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; }
-                                Text { text: "Load a portable Settings file or a backup archive."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                Text { text: "Portable Settings (.SPL)"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; }
+                                Text { text: "Optional. Use a .SPL file from Windows or WebGUI."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                             }
-                            PathSettingField { label: "Existing settings (.spl)"; value <=> root.restore-path; hint: "Optional Settings Archive"; browse => root.browse-setup-settings-file(); }
+                            PathSettingField { label: "Settings file (.SPL)"; value <=> root.restore-path; hint: "Choose a portable Settings file"; browse => root.browse-setup-settings-file(); }
                             HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                Label { text: "Archive password (if set)"; width: (230px * AppTheme.ui-scale); }
-                                LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; placeholder-text: "Leave blank for an unprotected archive"; }
+                                Label { text: "Legacy Windows backup password"; width: (230px * AppTheme.ui-scale); }
+                                LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; placeholder-text: "Only for password-protected Windows backups"; }
                                 Button { text: "Load into Setup"; width: (146px * AppTheme.ui-scale); enabled: !root.setup-saving && root.restore-path != ""; clicked => root.load-setup-settings-file(); }
                                 Button { text: "Clear"; enabled: !root.setup-saving && root.restore-path != ""; clicked => {
                                     root.restore-path = "";
@@ -4439,19 +4438,18 @@ export component AppWindow inherits Window {
             NeonPanel { horizontal-stretch: 1;
                 ScrollView {
                 VerticalLayout { padding: (12px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                    Heading { text: "Portable Config v5 Settings (.SPL)"; color: AppTheme.violet; height: (30px * AppTheme.ui-scale); }
+                    Heading { text: "Portable Settings (.SPL)"; color: AppTheme.violet; height: (30px * AppTheme.ui-scale); }
                     Text { text: "Transfer compatible Media Classification, banner, theme, artwork, embedding, enhancement and source preferences between Windows and WebGUI. Credentials, authentication, connection details and machine-specific paths are excluded."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         NeonAction { label: "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
                     }
-                    Text { text: "Portable Import/Export is separate from the password-capable Backup / Restore archives below."; color: AppTheme.yellow; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (24px * AppTheme.ui-scale); }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
                     HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Heading { text: "↑  Backup"; color: AppTheme.cyan; horizontal-stretch: 1; }
+                        Heading { text: "Windows Backups"; color: AppTheme.cyan; horizontal-stretch: 1; }
                         NeonAction { width: (208px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: "SAVE Backup Preferences"; tone: "active"; clicked => root.save-backup-preferences(); }
                     }
-                    Text { text: "SAVE stores the four independent paths, schedules, and retention limits. It does not create a backup."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); wrap: word-wrap; }
+                    Text { text: "Save Backup Preferences records schedules and retention. Backup locations are derived from the Storage Root."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         Label { text: "Backup Type"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: ["Backup Saved Settings", "Backup SQLite Database", "Backup .JSON Diagnostic Summaries", "Backup SQLite Database Snapshots"]; current-value <=> root.backup-selected-type; }
@@ -4529,21 +4527,19 @@ export component AppWindow inherits Window {
                     }
 
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    Heading { text: "↓  Restore"; height: (32px * AppTheme.ui-scale); color: AppTheme.violet; }
+                    Heading { text: "Restore Windows Backups"; height: (32px * AppTheme.ui-scale); color: AppTheme.violet; }
                     Text { text: "Restore actions are always explicit and manual. No restore is scheduled."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         Label { text: "Restore Type"; width: (230px * AppTheme.ui-scale); }
-                        ComboBox { horizontal-stretch: 1; model: ["Restore Saved Settings", "Restore SQLite Database", "Restore .JSON Diagnostic Summary", "Restore SQLite Database Snapshot"]; current-value <=> root.restore-selected-type; selected(value) => { root.restore-selected-type = value; root.refresh-archived-backups(); } }
+                        ComboBox { horizontal-stretch: 1; model: ["Restore Saved Settings", "Restore SQLite Database", "Restore SQLite Database Snapshot"]; current-value <=> root.restore-selected-type; selected(value) => { root.restore-selected-type = value; root.refresh-archived-backups(); } }
                     }
-                    if root.restore-selected-type == "Restore Saved Settings": PathSettingField { label: "Selected File"; value <=> root.settings-restore-path; hint: "Existing .spl Settings Archive"; browse => root.browse-restore-file(); }
+                    if root.restore-selected-type == "Restore Saved Settings": PathSettingField { label: "Selected File"; value <=> root.settings-restore-path; hint: "Existing Windows Settings backup (.SPL)"; browse => root.browse-restore-file(); }
                     if root.restore-selected-type == "Restore SQLite Database": PathSettingField { label: "Selected File"; value <=> root.database-restore-path; hint: "Existing restorable .sqlite database"; browse => root.browse-restore-file(); }
-                    if root.restore-selected-type == "Restore .JSON Diagnostic Summary": PathSettingField { label: "Selected File"; value <=> root.diagnostics-restore-path; hint: "Existing SPLINED diagnostic .json"; browse => root.browse-restore-file(); }
                     if root.restore-selected-type == "Restore SQLite Database Snapshot": PathSettingField { label: "Selected File"; value <=> root.snapshot-restore-path; hint: "Existing authoritative .sqlite snapshot"; browse => root.browse-restore-file(); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         Label { text: "Available Matching File"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: root.archived-backup-files; current-value <=> root.archived-backup-selection; selected(value) => {
                             if (root.restore-selected-type == "Restore SQLite Database") { root.database-restore-path = value; }
-                            else if (root.restore-selected-type == "Restore .JSON Diagnostic Summary") { root.diagnostics-restore-path = value; }
                             else if (root.restore-selected-type == "Restore SQLite Database Snapshot") { root.snapshot-restore-path = value; }
                             else { root.settings-restore-path = value; }
                         } }
@@ -4565,14 +4561,10 @@ export component AppWindow inherits Window {
                         if root.settings-advanced-visible: RadioToggle { label: "Restore legacy V/A / OST Artist images when present"; checked <=> root.restore-artist-images; }
                         NeonAction { label: "Restore SQLite Database"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore", root.database-restore-path, "", false, false, true, false, false); }
                     }
-                    if root.restore-selected-type == "Restore .JSON Diagnostic Summary": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Text { text: "Loads reference-only JSON into Processing & Logs → Verbose / Run Details. No settings, database, credentials, media, UI preferences, or processing state is changed."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
-                        NeonAction { label: "Load .JSON Diagnostic Summary"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("load-diagnostics", root.diagnostics-restore-path, "", false, false, false, false, false); }
-                    }
                     if root.restore-selected-type == "Restore SQLite Database Snapshot": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
                         NeonAction { label: "Restore SQLite Database Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore-snapshot", root.snapshot-restore-path, "", false, false, true, false, false); }
                     }
-                    SettingsHelpTip { summary: "Can I open a .spl file directly?"; detail: "Yes. Double-clicking an associated unprotected .spl backup opens SPLINED and restores its Config V5 settings. Password-protected archives require this Restore flow."; }
+                    SettingsHelpTip { summary: "Which Settings file should I choose?"; detail: "Use Import Settings for a portable .SPL from either client. Use Restore Saved Settings for a Windows backup archive."; }
                 }
                 }
             }
@@ -4774,15 +4766,14 @@ export component AppWindow inherits Window {
     if root.backup-first-run-prompt-visible: Rectangle {
         x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); width: root.width; height: root.height; background: #bf10080c;
         TouchArea { }
-        Rectangle { width: min((720px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (282px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
+        Rectangle { width: min((720px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (200px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
             VerticalLayout { padding: (18px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                Heading { text: "Create A First Settings Backup?"; color: AppTheme.cyan; height: (32px * AppTheme.ui-scale); }
-                Text { text: "Before Settings opens, save a .spl archive containing the configuration and interface defaults you just created. The selected directory is recorded in ui.toml and becomes the Settings Backup / Restore location. Music is not modified."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
-                PathSettingField { label: "Settings Backup Directory"; value <=> root.settings-backup-directory; hint: "Directory for .spl Settings Archives"; enabled: false; browse => root.browse-backup-directory("settings"); }
+                Heading { text: "Export Portable Settings (.SPL)?"; color: AppTheme.cyan; height: (32px * AppTheme.ui-scale); }
+                Text { text: "Setup saved this installation’s configuration. Export a .SPL to use these preferences in Windows or WebGUI."; color: AppTheme.foreground; wrap: word-wrap; height: (62px * AppTheme.ui-scale); }
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                     NeonAction { width: (120px * AppTheme.ui-scale); label: "Later"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Create Settings Backup"; tone: "active"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.backup-action("backup-settings", root.settings-backup-directory, "", true, false, false, true, false); } }
+                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Export Settings (.SPL)"; tone: "active"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.export-portable-settings(); } }
                 }
             }
         }

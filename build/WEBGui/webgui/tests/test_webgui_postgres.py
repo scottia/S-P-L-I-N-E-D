@@ -211,6 +211,50 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 restored_config["credentials"]["credential_dir"], self.cfg["credentials"]["credential_dir"],
             )
 
+    def test_setup_creates_storage_config_with_optional_portable_settings(self):
+        portable = (
+            'SPLINED-SETTINGS/1\nconfig_version = 5\n'
+            '[config.output]\nfile_formats = ["png"]\nembedded_thumbnail_size = 600\n'
+            '[interface]\nappearance = "Chalk"\n'
+        )
+        for content in (None, portable):
+            with self.subTest(portable=bool(content)):
+                storage = self.root / ("with-spl" if content else "fresh") / "v2_common"
+                config_file = storage / "_config" / "webgui" / "config.toml"
+                app = create_app(config_file, self.url, token="", start_worker=False)
+                with TestClient(app) as client:
+                    status = client.get("/api/status").json()
+                    self.assertTrue(status["setup_required"])
+                    headers = {"X-SPLINED-CSRF": status["csrf"]}
+                    settings = client.get("/api/settings").json()
+                    self.assertTrue(settings["setup_required"])
+                    self.assertFalse(config_file.exists())
+                    config = settings["config"]
+                    config["library"]["music_library"] = self.cfg["library"]["music_library"]
+                    payload = {"config": config, "save_media_classification": False}
+                    invalid = client.post(
+                        "/api/settings", json={**payload, "portable_settings": '{"config":{}}'},
+                        headers=headers,
+                    )
+                    self.assertEqual(invalid.status_code, 400, invalid.text)
+                    self.assertFalse(config_file.exists())
+                    if content:
+                        payload["portable_settings"] = content
+                    saved = client.post("/api/settings", json=payload, headers=headers)
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    self.assertFalse(saved.json()["setup_required"])
+                    self.assertFalse(client.get("/api/status").json()["setup_required"])
+                    on_disk = tomllib.loads(config_file.read_text(encoding="utf-8"))
+                    self.assertEqual(on_disk["storage_root"], str(storage))
+                    self.assertEqual(on_disk["library"]["music_library"], self.cfg["library"]["music_library"])
+                    self.assertNotIn("temporary_cache_dir", on_disk["scan"])
+                    if content:
+                        self.assertEqual(on_disk["output"]["embedded_thumbnail_size"], 600)
+                        self.assertEqual(on_disk["webgui_ui"]["appearance"], "Chalk")
+                    exported = client.get("/api/settings/export").text
+                    self.assertTrue(exported.startswith("SPLINED-SETTINGS/1\n"))
+                    self.assertNotIn("storage_root", exported)
+
     def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
         app = create_app(self.config, self.url, token="", start_worker=False)
         with TestClient(app) as client:

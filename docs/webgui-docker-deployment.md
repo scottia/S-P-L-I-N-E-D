@@ -38,6 +38,9 @@ PostgreSQL's `_db/postgres/data`. The filesystem exposed to WebGUI at
 The WebGUI service mounts its credentials, its Settings, and supported shared
 paths. SQLite snapshots are read-only and the music library remains a
 separate mount. See the [storage layout](storage-architecture-v2.md).
+On first launch, **Save Setup** creates `_config/webgui/config.toml` on the
+WebGUI configuration mount. Setup accepts an optional portable `.SPL` from
+either client.
 The supplied `splined-dev` fragment keeps the existing service, ports,
 environment, PostgreSQL connection and build wrapper.
 

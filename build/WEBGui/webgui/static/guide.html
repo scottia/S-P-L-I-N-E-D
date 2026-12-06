@@ -24,8 +24,11 @@
       <h2 id="first-run">First run and index refresh</h2>
       <p>Use the <a href="https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/webgui-docker-deployment.md">Docker deployment guide</a>
         to set up WebGUI and PostgreSQL. Sign in with the WebGUI administrator.
-        In Settings, select the music library and persistent paths as seen by the server,
-        then run <strong>Full Refresh Library Index</strong> to publish the first catalog.
+        In <strong>Set Up WebGUI</strong>, select the server’s Music Library and optionally
+        choose a portable Settings file from Windows or WebGUI.
+        <strong>Save Setup</strong> creates <code>_config/webgui/config.toml</code>.
+        Open <strong>Catalog Maintenance</strong> and run <strong>Full Refresh Library Index</strong>
+        to publish the first catalog.
         The incremental action applies detected additions, changes and removals.
         Begin in Read mode, then enable Write when you are ready to save artwork.</p>
     </section>
@@ -79,9 +82,9 @@
       <p>Media Classification controls enabled display conditions, colors, ranks,
         and sharing. The needs-artwork condition and verified completion come from
         indexed evidence. A saved color alone conveys neither.
-        <strong>Export Settings</strong> downloads portable Config v5 preferences
-        using the application version in About. Use separate backups for PostgreSQL,
-        configuration, credentials, staged-artwork cache, managed Artist Art and music.</p>
+        Use <strong>Portable Settings (.SPL)</strong> to import or export preferences
+        between WebGUI and Windows. Use separate backups for PostgreSQL, configuration,
+        credentials, staged artwork, managed Artist Art and music.</p>
       <ul>
         <li><a href="https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/browser-workspace-guide.md">Full WebGUI workspace guide</a></li>
         <li><a href="https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/media-classification-settings.md">Media Classification Settings</a></li>

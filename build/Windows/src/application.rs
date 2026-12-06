@@ -4440,7 +4440,6 @@ pub struct ApplicationState {
     pub log: Vec<String>,
     /// A manually selected diagnostic JSON displayed in Verbose / Run Details.
     /// It is reference-only and never participates in application state restore.
-    pub loaded_diagnostic_summary: String,
     pub last_error: Option<String>,
     pub service_status: String,
     pub operation_busy: bool,
@@ -4711,7 +4710,6 @@ impl ApplicationState {
             compilation_report_swap_changes: BTreeMap::new(),
             saved_compilation_report_swaps: BTreeMap::new(),
             log: vec!["SPLINED Rust application initialized.".to_string()],
-            loaded_diagnostic_summary: String::new(),
             last_error: None,
             service_status: "Ready".to_string(),
             operation_busy: false,

@@ -29,8 +29,9 @@ The default is `v2_common` beneath the portable application directory. Use
 **Storage Root → Browse** in Setup to choose an external or shared root.
 When you already placed your Windows Config v5 under `_config/windows`,
 use **Open Existing Configuration**. For a fresh root, choose the Music
-Library, optionally load a portable `.SPL` or a Settings Archive, and
-select **Save & Open Settings**. SPLINED remembers the selected root.
+Library, optionally load a portable `.SPL` from Windows or WebGUI, and
+select **Save & Open Settings**. Setup writes `_config/windows/config.toml`
+and `_config/windows/ui.toml`. SPLINED remembers the selected root.
 A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
 [Storage Architecture v2](storage-architecture-v2.md).
 
@@ -133,8 +134,10 @@ Linux/Ubuntu users deploy the supported **WebGUI Docker** application, backed by
 
 Deploy the required [WebGUI and PostgreSQL stack](webgui-docker-deployment.md), open
 its browser address, and create the administrator with the deployment token.
-Complete Settings with server-visible paths, configure provider credentials,
-and run the first full library refresh. Start in Read mode.
+In **Set Up WebGUI**, choose the server-visible Music Library and optionally
+select a portable `.SPL` from either client. **Save Setup** writes
+`_config/webgui/config.toml`. Configure provider credentials and use
+**Catalog Maintenance** for the first full library refresh. Start in Read mode.
 
 PostgreSQL owns the WebGUI catalog and persistent queue; Windows continues to
 use its independent SQLite store. The optional import bootstraps an empty PostgreSQL catalog from a server-visible

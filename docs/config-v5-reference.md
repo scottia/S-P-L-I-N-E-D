@@ -22,8 +22,10 @@ All runtimes:        Config v5
 
 In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
 `SPLINED_STORAGE_ROOT` may override it before launch. Under that root,
-Windows reads `_config/windows/config.toml` and
-`_config/windows/ui.toml`. WebGUI reads `_config/webgui/config.toml`.
+Windows **Save & Open Settings** creates `_config/windows/config.toml` and
+`_config/windows/ui.toml`. WebGUI **Save Setup** creates
+`_config/webgui/config.toml`, which also stores WebGUI interface preferences.
+Both Setup screens accept the same portable `.SPL` file optionally.
 The WebGUI root is visible to the server. See
 [Storage Architecture v2](storage-architecture-v2.md) for the defaults and
 the derived directory layout.
@@ -54,9 +56,10 @@ container-visible media paths for existing installations.
   [Artist COMP report policy](comp-report-policy.md), whose coordination path
   can maintain a separate Windows local mirror. Config v5 stores settings
   and policy-routing choices; these two policies have their own delivery.
-- **Backup & Recovery**: versioned portable `.SPL` IMPORT/EXPORT for compatible
-  Config v5 preferences, the separate existing backup/restore workflow, and
-  catalog maintenance controls.
+- **Portable Settings (.SPL)** imports and exports compatible Config v5 and
+  interface preferences between Windows and WebGUI.
+- **Catalog Maintenance** contains WebGUI catalog refresh, SQLite snapshot
+  import, and Advanced reconciliation.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
   diagnostic level, retention, and bounded WebGUI events.
 - **Catalog Maintenance**: explicit PostgreSQL catalog refresh or deliberate

@@ -240,6 +240,10 @@ class Context:
             with self._shared_media_lock:
                 self._shared_media_polling = False
 
+    def setup_required(self):
+        runtime = self.runtime
+        return not (runtime and self.config_file.is_file() and runtime.music.is_dir())
+
     def settings(self):
         if self.runtime:
             cfg = self.runtime.settings()
@@ -262,6 +266,7 @@ class Context:
         ))
         return {
             "config": cfg,
+            "setup_required": self.setup_required(),
             "media_classification_revision": shared_revision,
             "database_configured": bool(self.runtime),
             "database_managed": bool(self.explicit_url),
@@ -270,6 +275,18 @@ class Context:
                 self.services.artist_separator_warning() if self.services else separator_warning(saved_separator)
             ),
         }
+
+    def configure_portable(self, cfg, text, shared_revision):
+        if not isinstance(cfg, dict) or not isinstance(text, str):
+            raise ValueError("Choose a valid .SPL Settings file")
+        imported = import_media_classification_spl(text)
+        # Merge only the cross-client allowlist into the selected local configuration.
+        return self.configure(
+            apply_portable_settings_import(cfg, imported),
+            save_classification="media_classification" in imported["config"],
+            shared_revision=shared_revision,
+            importing=True,
+        )
 
     def configure(self, cfg, *, save_classification=True, shared_revision=None, importing=False):
         with self.lifecycle_lock:
@@ -779,9 +796,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "auth_required": bool(access_token),
             "admin_setup_required": admin_setup_required(),
             "username": session.get("username", "") if session["authenticated"] else "",
-            "setup_required": not bool(
-                r and context.config_file.is_file() and r.music.is_dir()
-            ),
+            "setup_required": context.setup_required(),
             "database": "PostgreSQL",
             "database_ready": bool(context.services),
             "database_monitor": context.database_monitor(),
@@ -915,6 +930,13 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/settings")
     def save_settings(payload: dict):
+        if "portable_settings" in payload:
+            if not context.setup_required():
+                raise ValueError("Use Import Settings to load a .SPL after setup")
+            return context.configure_portable(
+                payload.get("config"), payload["portable_settings"],
+                payload.get("media_classification_revision"),
+            )
         return context.configure(
             payload.get("config"),
             save_classification=payload.get("save_media_classification", True) is True,
@@ -940,15 +962,9 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         raw = await request.body()
         if len(raw) > 1_000_000:
             raise ValueError("Portable Settings file is too large")
-        imported = import_media_classification_spl(raw.decode("utf-8"))
         saved = context.settings()
-        # Only the explicit cross-client allowlist is merged. Client paths,
-        # credentials, authentication, and database authority stay local.
-        return context.configure(
-            apply_portable_settings_import(saved["config"], imported),
-            save_classification="media_classification" in imported["config"],
-            shared_revision=saved["media_classification_revision"],
-            importing=True,
+        return context.configure_portable(
+            saved["config"], raw.decode("utf-8"), saved["media_classification_revision"],
         )
 
     @app.get("/api/settings/media-state-policy")

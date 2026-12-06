@@ -8,7 +8,10 @@ or packaged state directory. An explicit `SPLINED_STORAGE_ROOT` overrides
 the saved selection. The standalone WebGUI image defaults to
 `/config/v2_common`, and the Compose files select `/splined/v2_common`
 through the same environment variable. Both clients derive the same relative
-paths. Portable Settings exports carry preferences without the installation root.
+paths. Windows Setup creates `_config/windows/config.toml` and
+`_config/windows/ui.toml`. WebGUI Setup creates `_config/webgui/config.toml`.
+Both accept the same optional portable `.SPL` file. The installation root,
+media paths, credentials, and database connections are local to each client.
 
 ```text
 splined/v2_common/

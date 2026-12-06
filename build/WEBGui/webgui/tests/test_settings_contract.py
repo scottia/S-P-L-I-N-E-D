@@ -27,6 +27,7 @@ class SettingsContractTests(unittest.TestCase):
             section_ids.index("artwork"),
         )
         self.assertIn("catalog", section_ids)
+        self.assertEqual(self.contract["sections"][section_ids.index("backup")]["label"], "Portable Settings (.SPL)")
 
     def test_webgui_exposes_native_upscale_policy_without_sqlite_controls(self) -> None:
         web_paths = {
@@ -124,7 +125,7 @@ class SettingsContractTests(unittest.TestCase):
         )
         self.assertIn('scanDirectory.placeholder = "Optional"', operations)
         self.assertIn('descriptor.path === "scan.log_dir"', operations)
-        self.assertIn(
+        self.assertNotIn(
             'draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""',
             operations,
         )
@@ -138,6 +139,8 @@ class SettingsContractTests(unittest.TestCase):
             self.assertIn(f'label: "{label}"', slint)
         self.assertIn('["None", "Current", "Verbose", "Debugger", "Error"]', slint)
         self.assertNotIn('label: "Full Library Scan"', slint)
+        self.assertIn('text: "Portable Settings (.SPL)"', slint)
+        self.assertNotIn('"Restore .JSON Diagnostic Summary"', slint)
 
     def test_webgui_settings_workspace_keeps_windows_parity_sections(self) -> None:
         operations = (REPOSITORY / "build/WEBGui/webgui/static/operations.js").read_text(
@@ -149,11 +152,10 @@ class SettingsContractTests(unittest.TestCase):
             "Album Card Frames",
             "Artwork Search Order",
             "Source Provider Credentials",
-            "Restore Selected Safe JSON",
+            "IMPORT SETTINGS (.SPL)",
             "WebGUI Events",
             "SPLINED File Storage",
             "Update Selected Source Policy",
-            "Catalog Maintenance",
         ):
             self.assertIn(label, operations)
         for key in ("compiled", "featuring", "soundtrack", "various", "artist"):
