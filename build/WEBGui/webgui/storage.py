@@ -59,7 +59,8 @@ class Storage:
 
 
 def installation_storage():
-    return Storage(os.environ.get("SPLINED_STORAGE_ROOT") or "/config/v2_common")
+    selected = os.environ.get("SPLINED_STORAGE_ROOT")
+    return Storage(selected or Path("/config/v2_common").absolute())
 
 
 def configured_storage(config_file, cfg):

@@ -63,11 +63,11 @@ from webgui.media_classification_settings import (
 SETTINGS_UI = source_root() / "schema/settings-ui.json"
 
 
-def _sqlite_snapshot_roots() -> tuple[Path, ...]:
+def _sqlite_snapshot_roots(storage=None) -> tuple[Path, ...]:
     configured = os.environ.get("SPLINED_SQLITE_SNAPSHOT_ROOT", "").strip()
     if configured:
         return (Path(configured),)
-    conventional = installation_storage().path("snapshots")
+    conventional = (storage or installation_storage()).path("snapshots")
     return (conventional,) if conventional.is_dir() else ()
 
 
@@ -144,7 +144,7 @@ class Context:
             self.runtime.cache,
             self.runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
@@ -333,7 +333,7 @@ class Context:
                 self.runtime.cache,
                 self.runtime.music,
                 self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
+                snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
@@ -380,7 +380,7 @@ class Context:
                 runtime.cache,
                 runtime.music,
                 self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
+                snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
@@ -408,7 +408,7 @@ class Context:
             runtime.cache,
             runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
