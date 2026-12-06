@@ -1,7 +1,7 @@
 name: splined-storage-v2-evaluation
 services:
   postgres-evaluation:
-    image: postgres:17
+    image: ${SPLINED_EVAL_POSTGRES_IMAGE:-postgres:17}
     container_name: splined-storage-v2-postgres-evaluation
     environment:
       PGDATA: /splined/v2_common/_db/postgres/data

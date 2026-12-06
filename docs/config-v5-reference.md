@@ -274,41 +274,11 @@ remain `false` unless explicitly enabled.
 
 See [Source policies and Range Types](source-policies-range-types.md).
 
-## `[samples]`
+## Samples and credentials
 
-```toml
-[samples]
-sample_write = false
-sample_dir = ""
-```
+Use samples.sample_write to retain review samples under _cache/samples. The preference defaults off. When enabled, files remain grouped by Artist and Album for later review.
 
-Sample writing defaults off. When enabled, review samples are retained in
-`sample_dir`, grouped by Artist and Album. An empty `sample_dir` keeps the
-portable default beneath the configured temporary cache. Samples remain
-available for later review without launching another provider search.
-
-## `[credentials]`
-
-```toml
-[credentials]
-credential_dir = "credentials"
-```
-
-This is the only normal credential setting. Standard provider JSON filenames
-are resolved internally. A shared SQLite installation can also store the
-non-secret `media-state-classification.json` and `comp-report-policy.json`
-policies in this directory. A standalone Windows SQLite installation uses the
-built-in policies and creates no external policy JSON. API keys, OAuth tokens, shared secrets, and provider
-filenames do not belong in `config.toml`.
-
-WebGUI Settings labels this path **Provider Credential Directory**. It must be
-persistent and server-visible; blank secret fields preserve existing values
-and saved secrets are never returned to the browser.
-
-`credentials` is the file-backed schema default. Windows first-run Setup leaves
-the required credential location unset; the user may select a local or UNC
-directory before saving. Relative values resolve from the portable or packaged
-state root.
+Standard provider JSON filenames resolve within _credentials/windows or _credentials/webgui. Client startup opens its own directory. The existing local and PostgreSQL policy deliveries remain authoritative for their applicable deployments. Preserve active local state through the reviewed migration. Browser Settings preserve saved credentials when a secret field is blank and omit saved secrets from responses.
 
 ### MusicBrainz runtime options
 
@@ -393,16 +363,7 @@ native Windows `splined.db` materializes those facts for
 Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
-WebGUI backups use consistent PostgreSQL dumps plus its config, credential,
-cache/staged-artwork, external Artist Art, and music volumes. Retired terminal
-backup commands are not part of the WebGUI. A SQLite snapshot is not a
-PostgreSQL backup. See the [server deployment guide](webgui-docker-deployment.md).
-On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
-independent directories, schedules, and retention limits for Settings archives,
-restorable SQLite Database Backups, secret-free Diagnostic `.json`, and
-authoritative SQLite Database Snapshots used by read-only WebGUI
-reconciliation. These are interface preferences, not a second Config v5
-authority. Both SQLite artifact types use SQLite's online backup API; the
+WebGUI normal backups use consistent PostgreSQL dumps and explicitly retained config and operational files. The [storage reference](storage-architecture-v2.md) lists the approved destinations. On Windows, **Settings > Backup / Restore** uses the installation's derived Settings, database, diagnostics, and reconciliation snapshot directories. Interface Settings retain schedules and retention limits. Both SQLite artifact types use SQLite's online backup API; the
 authoritative snapshot is separately schema/library-root/quick-check/digest
 validated and never includes backup-only image tables.
 

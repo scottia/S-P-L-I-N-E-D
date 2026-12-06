@@ -656,14 +656,21 @@ pub fn default_toml() -> Result<String, toml::ser::Error> {
 }
 
 pub fn first_run_draft_path(root: &Path) -> PathBuf {
-    root.join("splined-setup.tmp")
+    let storage = if state_root().is_ok_and(|active| active == root) {
+        crate::portable::installation_storage()
+    } else {
+        crate::storage::Storage::new(&root.join("v2_common"))
+    };
+    storage.expect("validated Setup storage root").path("windows_config").join(".splined-setup.tmp")
 }
 
-/// Load the disposable first-run draft beside the portable executable. The
+/// Load the disposable first-run draft under the Windows storage directory. The
 /// file is deliberately not a TOML authority and is removed after Setup has
 /// written and verified config.toml and ui.toml.
 pub fn first_run_config_at_root(root: &Path) -> Result<Config, String> {
     let path = first_run_draft_path(root);
+    std::fs::create_dir_all(path.parent().ok_or("Setup draft directory is unavailable.")?)
+        .map_err(|error| format!("Unable to create the Setup draft directory: {error}"))?;
     let embedded = include_str!("../config.example.toml");
     let text = if path.is_file() {
         std::fs::read_to_string(&path).unwrap_or_else(|_| embedded.to_string())
@@ -702,8 +709,12 @@ pub fn save_first_run_draft_at_root(config: &Config, root: &Path) -> Result<(), 
     })
 }
 
+#[cfg(test)]
 pub fn remove_first_run_draft_at_root(root: &Path) -> Result<(), String> {
-    let path = first_run_draft_path(root);
+    remove_first_run_draft(&first_run_draft_path(root))
+}
+
+pub fn remove_first_run_draft(path: &Path) -> Result<(), String> {
     if path.is_file() {
         std::fs::remove_file(&path).map_err(|error| {
             format!(

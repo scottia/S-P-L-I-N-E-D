@@ -19287,12 +19287,13 @@ fn bind_service_callbacks(
             std::thread::spawn(move || {
                 let result = (|| {
                     let setup_root = splined_core::portable::state_root()?;
+                    let draft_path = splined_core::config::first_run_draft_path(&setup_root);
                     splined_core::config::save_first_run_draft_at_root(&config, &setup_root)?;
                     let config = splined_core::settings::save_config_in_directory(
                         &config,
                         &configuration_directory,
                     )?;
-                    splined_core::config::remove_first_run_draft_at_root(&setup_root)?;
+                    splined_core::config::remove_first_run_draft(&draft_path)?;
                     let policy_revision = install_setup_shared_policy(
                         &config,
                         validated_postgres.as_ref(),

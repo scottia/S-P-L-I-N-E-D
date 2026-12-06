@@ -2,7 +2,9 @@
 
 from contextlib import closing
 from pathlib import Path
+import hashlib
 import json
+import shutil
 import sqlite3
 import tempfile
 import unittest
@@ -149,6 +151,28 @@ class StorageMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(MigrationError, "unmapped items"):
             apply(manifest, "fixture-review")
         self.assertFalse(self.destination.path("catalog").exists())
+
+    def test_valid_reconciliation_snapshot_preserves_original_digest_and_provenance(self):
+        snapshot = self.old / "authoritative.sqlite"
+        shutil.copyfile(self.catalog, snapshot)
+        digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        provenance = snapshot.with_name(snapshot.name + ".snapshot.json")
+        provenance.write_text(json.dumps({
+            "format": "SPLINED-WINDOWS-SQLITE-SNAPSHOT",
+            "snapshot_filename": snapshot.name, "schema_version": 0,
+            "sha256": digest, "size_bytes": snapshot.stat().st_size,
+        }), encoding="utf-8")
+        self.plan["retain"].append({
+            "source": str(snapshot), "name": snapshot.name,
+            "purpose": "sqlite_snapshots", "client": "windows",
+        })
+        manifest = inventory(self.plan)
+        snapshot_rows = [entry for entry in manifest["entries"] if entry["purpose"] == "sqlite_snapshots"]
+        self.assertEqual(len(snapshot_rows), 2)
+        self.assertEqual(apply(manifest, "fixture-review")["status"], "complete")
+        folder = self.destination.path("sqlite_snapshots")
+        self.assertEqual((folder / snapshot.name).read_bytes(), snapshot.read_bytes())
+        self.assertEqual((folder / provenance.name).read_bytes(), provenance.read_bytes())
 
     def test_copy_recovery_only_with_matching_marker(self):
         from webgui.storage_migration import recovery_entries

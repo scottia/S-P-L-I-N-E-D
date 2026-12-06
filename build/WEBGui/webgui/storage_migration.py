@@ -289,6 +289,13 @@ def file_entry(storage, source, purpose, client, *, kind="file", name=None, **fi
         else:
             with closing(sqlite_connection(source, immutable=True)) as connection:
                 entry["database"] = sqlite_evidence(connection, purpose)
+    elif kind == "snapshot":
+        if any(item["bytes"] for item in sqlite_sidecars(source).values()):
+            raise MigrationError(f"Published reconciliation snapshot has an active journal: {source}")
+        with closing(sqlite_connection(source, immutable=True)) as connection:
+            entry["database"] = sqlite_evidence(connection, purpose)
+        entry["engine_group"] = True
+        entry["reason"] = "Validated immutable SQLite reconciliation snapshot with original provenance"
     elif purpose in {"album_outbox", "comp_outbox"}:
         entry["record_count"] = outbox_count(source)
     elif purpose in CREDENTIAL_PURPOSES:
@@ -500,11 +507,31 @@ def inventory(plan):
         purpose = selected["purpose"]
         if purpose not in OPTIONAL_RETAIN:
             raise MigrationError(f"Purpose cannot be explicitly retained: {purpose}")
-        kind = "sqlite" if purpose == "sqlite_snapshots" and Path(
-            selected["name"]
-        ).suffix.casefold() in {".sqlite", ".sqlite3", ".db"} else "file"
-        entries.append(file_entry(storage, Path(selected["source"]), purpose, selected["client"],
-                                  name=selected["name"], kind=kind))
+        source = Path(selected["source"])
+        name = selected["name"]
+        client = selected["client"]
+        if purpose == "sqlite_snapshots" and Path(name).suffix.casefold() in {".sqlite", ".sqlite3", ".db"}:
+            if name != source.name:
+                raise MigrationError("Retain the reconciliation snapshot's published filename")
+            provenance = source.with_name(source.name + ".snapshot.json")
+            entry = file_entry(storage, source, purpose, client, kind="snapshot", name=name,
+                               dependencies=[str(provenance)])
+            marker = file_entry(storage, provenance, purpose, client, name=provenance.name,
+                                dependencies=[str(source)])
+            metadata = json.loads(provenance.read_text(encoding="utf-8"))
+            if (
+                metadata.get("format") != "SPLINED-WINDOWS-SQLITE-SNAPSHOT"
+                or metadata.get("snapshot_filename") != name
+                or metadata.get("size_bytes") != entry["source_file"]["bytes"]
+                or metadata.get("sha256") != entry["destination_sha256"]
+                or metadata.get("schema_version") != entry["database"]["user_version"]
+            ):
+                raise MigrationError(f"Snapshot provenance does not match its database: {source}")
+            entries.extend((entry, marker))
+        elif purpose == "sqlite_snapshots":
+            raise MigrationError("Select the verified snapshot database; its provenance is retained with it")
+        else:
+            entries.append(file_entry(storage, source, purpose, client, name=name))
     owner_exclusions = {str(plain_path(row["source"])): row["reason"] for row in plan.get("exclude", [])}
     for entry in entries:
         if entry.get("requires_owner") and owner_exclusions.get(entry["source"]):
@@ -555,6 +582,8 @@ def check_source(entry):
         raise MigrationError(f"Reviewed source changed: {path}")
     if entry["kind"] == "sqlite" and sqlite_sidecars(path) != entry["sidecars"]:
         raise MigrationError(f"Reviewed source journal changed: {path}")
+    if entry["kind"] == "snapshot" and any(item["bytes"] for item in sqlite_sidecars(path).values()):
+        raise MigrationError(f"Reviewed reconciliation snapshot gained an active journal: {path}")
 
 
 def sqlite_copy(entry, stage):
@@ -618,7 +647,7 @@ def apply_file(entry, destination, stage):
                         return "identical", evidence
                 raise MigrationError(f"Existing destination differs: {destination}")
         else:
-            evidence = None
+            evidence = entry.get("database")
             body = config_bytes(entry)
             if body is None:
                 shutil.copyfile(entry["source"], stage)
@@ -671,6 +700,14 @@ def validate_dependencies(approved):
         if (partner not in recovery or entry.get("dependencies") != [partner]
                 or recovery[partner]["name"] != Path(partner).name):
             raise MigrationError(f"Reviewed recovery pair is incomplete: {source}")
+    snapshots = {entry["source"]: entry for entry in approved if entry["purpose"] == "sqlite_snapshots"}
+    for entry in snapshots.values():
+        dependencies = entry.get("dependencies", [])
+        if len(dependencies) != 1 or dependencies[0] not in snapshots:
+            raise MigrationError("Reviewed reconciliation snapshot provenance is missing")
+        peer = snapshots[dependencies[0]]
+        if peer.get("dependencies") != [entry["source"]] or {entry["kind"], peer["kind"]} != {"snapshot", "file"}:
+            raise MigrationError("Reviewed reconciliation snapshot and provenance do not match")
     postgres = [entry for entry in approved if entry["kind"] == "postgres"]
     staged = {entry["name"]: entry for entry in approved if entry["purpose"] == "staged_artwork"}
     if len(postgres) > 1:

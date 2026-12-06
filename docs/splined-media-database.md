@@ -43,7 +43,7 @@ implementation or maintain a separate JSON-derived Select Media authority.
 
 On startup Windows discovers Config v5 from the portable or packaged state
 root, resolves relative paths against that root, and derives the database only
-as `<scan.cache_dir>\splined.db`. It does not probe legacy default folders or
+as `<storage_root>\_db\sqlite\splined.db`. It does not probe legacy default folders or
 fall back to a second database. Startup diagnostics report the active state,
 Config, and SQLite paths plus loaded Album, Artist, and Folder counts without
 including credentials. If Config v5 is missing, invalid, or operationally
@@ -52,8 +52,8 @@ created.
 
 ## Shared Windows database
 
-Two installations use the same physical database by selecting cache
-directories that resolve to the same file. No database server or synchronization
+Two installations use the same physical database by selecting storage roots
+that resolve _db/sqlite/splined.db to the same file. No database server or synchronization
 layer is involved. Enable shared-file behavior in every process that opens it:
 
 ```toml
@@ -73,7 +73,7 @@ can explicitly refresh its Artist, Album, and complete track inventory. Each
 client maps saved canonical paths onto its own `library.music_library` and
 uses the published ignored-folder and cover-name policy instead of silently
 substituting its local settings. The Windows runtime configurations resolve
-`scan.cache_dir` to the same physical `splined.db` and enable `sqlite_shared`.
+their storage roots to the same physical `_db/sqlite/splined.db` and enable `sqlite_shared`.
 
 ### Before enabling shared mode
 
