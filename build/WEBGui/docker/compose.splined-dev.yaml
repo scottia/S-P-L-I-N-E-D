@@ -32,8 +32,7 @@ services:
       - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_backups/config/webgui:/splined/v2_common/_backups/config/webgui:rw
       - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_backups/db_backups/sqlite/snapshots:/splined/v2_common/_backups/db_backups/sqlite/snapshots:ro
       - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/postgres:/splined/v2_common/_db/postgres:rw
-      # Enable when using Navidrome credentials
-      # - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/navidrome:/splined/v2_common/_shared/navidrome:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/navidrome:/splined/v2_common/_shared/navidrome:rw
     tmpfs:
       - /tmp
       - /splined/v2_common/_db/postgres/data:ro,nosuid,nodev,noexec
