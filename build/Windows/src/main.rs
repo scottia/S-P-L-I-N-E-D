@@ -21,7 +21,7 @@ use splined_core::application::{
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
     export_diagnostic_summary, export_reconciliation_snapshot, load_diagnostic_summary,
-    read_backup_settings, restore_backup, restore_database_backup_with_artist_art,
+    read_backup_settings, read_setup_settings, restore_backup, restore_database_backup_with_artist_art,
     validate_reconciliation_snapshot,
 };
 use splined_core::candidate::{Candidate, StaticFormat};
@@ -6097,12 +6097,15 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
     startup_window.show()?;
-    if let Some(config) = staged_archive_config {
+    if let Some(mut config) = staged_archive_config {
         let reason = automatic_settings_import
             .as_ref()
             .and_then(|result| result.as_ref().err())
             .cloned()
             .unwrap_or_else(|| "Archive paths need review on this PC.".to_string());
+        if let Ok(storage) = splined_core::portable::installation_storage() {
+            config.apply_storage(&storage);
+        }
         let snapshot = empty_snapshot(&config);
         state = ApplicationState::new(config, snapshot)
             .expect("a parsed Settings Archive must initialize the Setup model");
@@ -6113,16 +6116,18 @@ fn main() -> Result<(), slint::PlatformError> {
         "startup-state-load elapsed_ms={}",
         state_load_started.elapsed().as_millis()
     ));
-    match prune_old_ui_debug_logs(&state.config) {
-        Ok(removed) if removed > 0 => state.push_log(format!(
-            "Log retention removed {removed} older Windows UI log file(s)."
-        )),
-        Err(error) => state.push_log(format!(
-            "WARNING: Log retention could not complete: {error}"
-        )),
-        _ => {}
+    if !setup_required {
+        match prune_old_ui_debug_logs(&state.config) {
+            Ok(removed) if removed > 0 => state.push_log(format!(
+                "Log retention removed {removed} older Windows UI log file(s)."
+            )),
+            Err(error) => state.push_log(format!(
+                "WARNING: Log retention could not complete: {error}"
+            )),
+            _ => {}
+        }
     }
-    let ui_debug_log = initialize_ui_debug_log(&state.config);
+    let ui_debug_log = if setup_required { None } else { initialize_ui_debug_log(&state.config) };
     if let Some(log) = ui_debug_log.as_ref() {
         state.push_log(format!("Windows UI debug log: {}", log.display_path()));
         if let Some(events) = STARTUP_TIMING_EVENTS.get()
@@ -6136,21 +6141,23 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut preferences = splined_core::settings::load_ui_preferences().unwrap_or_default();
     let preferences_migrated =
         preferences.migrate_workspace_layout() | preferences.migrate_backup_preferences();
-    if preferences_migrated
+    if !setup_required && preferences_migrated
         && let Err(error) = splined_core::settings::save_ui_preferences(&preferences)
     {
         state.push_log(format!(
             "WARNING: Migrated interface settings could not be saved: {error}"
         ));
     }
-    match enforce_backup_file_limits(&preferences) {
-        Ok(removed) if removed > 0 => state.push_log(format!(
-            "Backup retention removed {removed} older SPLINED backup file(s)."
-        )),
-        Err(error) => state.push_log(format!(
-            "WARNING: Backup retention could not complete: {error}"
-        )),
-        _ => {}
+    if !setup_required {
+        match enforce_backup_file_limits(&preferences) {
+            Ok(removed) if removed > 0 => state.push_log(format!(
+                "Backup retention removed {removed} older SPLINED backup file(s)."
+            )),
+            Err(error) => state.push_log(format!(
+                "WARNING: Backup retention could not complete: {error}"
+            )),
+            _ => {}
+        }
     }
     if !setup_required && !active_config_has_media_classification_table() {
         migrate_legacy_media_presentation(&mut state.config, &preferences);
@@ -6394,14 +6401,17 @@ fn main() -> Result<(), slint::PlatformError> {
             last_preferences: Rc::clone(&last_preferences),
         },
     );
-    let embed_queue_stop = match bind_embed_queue(&ui, Arc::clone(&state), Arc::clone(&controller))
-    {
-        Ok(stop) => Some(stop),
-        Err(error) => {
-            if let Ok(mut app) = state.lock() {
-                app.push_log(format!("Embed queue unavailable: {error}"));
+    let embed_queue_stop = if setup_required {
+        None
+    } else {
+        match bind_embed_queue(&ui, Arc::clone(&state), Arc::clone(&controller)) {
+            Ok(stop) => Some(stop),
+            Err(error) => {
+                if let Ok(mut app) = state.lock() {
+                    app.push_log(format!("Embed queue unavailable: {error}"));
+                }
+                None
             }
-            None
         }
     };
     let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
@@ -10267,6 +10277,41 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
         )
         .into(),
     );
+}
+
+fn update_setup_storage_fields(ui: &AppWindow, path: &str) {
+    let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
+        ui.set_setup_storage_has_config(false);
+        ui.set_setup_database_network_path(false);
+        ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
+        return;
+    };
+    use splined_core::portable::display_path;
+    let database = display_path(&storage.path("sqlite"));
+    ui.set_settings_database_dir(database.clone().into());
+    ui.set_settings_shared_artist_art_dir(display_path(&storage.path("artist_art")).into());
+    ui.set_settings_temporary_cache_dir(display_path(&storage.path("tmp")).into());
+    ui.set_settings_log_dir(display_path(&storage.path("sqlite_logs")).into());
+    ui.set_settings_credential_dir(display_path(&storage.path("credentials_windows")).into());
+    ui.set_settings_sample_dir(display_path(&storage.path("samples")).into());
+    ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
+    preview_setup_database_path_ui(ui, &database);
+}
+
+fn open_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
+    splined_core::portable::remember_setup_storage_root(storage)?;
+    let executable = std::env::current_exe().map_err(|error| {
+        format!("Storage Root saved. Reopen SPLINED to continue. Unable to resolve the executable: {error}")
+    })?;
+    let mut command = std::process::Command::new(executable);
+    // Internal launch fixtures explicitly suppress per-install Registry writes.
+    if std::env::var_os("SPLINED_INTERNAL_STATE_ROOT").is_some() {
+        command.env(splined_core::storage::ROOT_ENV, storage.root());
+    }
+    command.spawn().map_err(|error| {
+        format!("Storage Root saved. Reopen SPLINED to continue. Unable to reopen the workspace: {error}")
+    })?;
+    Ok(())
 }
 
 fn inspect_setup_database_path_ui(ui: &AppWindow, value: &str) {
@@ -18177,7 +18222,7 @@ fn bind_callbacks(
                 })
                 .unwrap_or_default();
             let description = match target.as_str() {
-                "configuration" => "Choose the SPLINED Configuration Path",
+                "configuration" => "Choose the SPLINED Storage Root",
                 "music" => "Choose the existing SPLINED Media Library",
                 "various-artist" => "Choose the Various Artist folder",
                 "soundtracks" => "Choose the Soundtracks folder",
@@ -18199,7 +18244,12 @@ fn bind_callbacks(
                         return;
                     };
                     match target.as_str() {
-                        "configuration" => ui.set_settings_configuration_dir(path.into()),
+                        "configuration" if ui.get_setup_required()
+                            && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
+                            ui.set_setup_postgres_validated(false);
+                            update_setup_storage_fields(&ui, &path);
+                            ui.set_settings_configuration_dir(path.into());
+                        }
                         "music" => ui.set_settings_music_library(path.into()),
                         "various-artist" => ui.set_settings_various_artist_path(path.into()),
                         "soundtracks" => ui.set_settings_soundtracks_path(path.into()),
@@ -18440,6 +18490,60 @@ fn bind_service_callbacks(
             .unwrap_or_default(),
     ));
     let validated_setup_postgres = Arc::new(Mutex::new(None::<ValidatedSetupPostgres>));
+    let setup_portable_interface = Arc::new(Mutex::new(None::<toml::Table>));
+    {
+        let weak = ui.as_weak();
+        ui.on_setup_storage_edited(move |path| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_setup_postgres_validated(false);
+                update_setup_storage_fields(&ui, path.as_str());
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_open_setup_storage(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !ui.get_setup_required() || ui.get_setup_saving() {
+                return;
+            }
+            let selected = ui.get_settings_configuration_dir().trim().to_owned();
+            ui.set_setup_saving(true);
+            ui.set_setup_progress_failed(false);
+            ui.set_setup_progress_indeterminate(true);
+            ui.set_setup_progress_phase("Opening existing configuration".into());
+            ui.set_setup_progress_detail("Validating Config v5 in the selected Storage Root.".into());
+            ui.set_setup_message("Opening the selected Windows workspace…".into());
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected))?;
+                    splined_core::portable::validate_setup_storage_root(&storage)?;
+                    let config = splined_core::config::load_config_at_path(
+                        &storage.path("config_windows").join("config.toml"),
+                        &splined_core::portable::state_root()?,
+                    )?;
+                    splined_core::settings::validate_operational_config(&config)?;
+                    validate_setup_sqlite_storage(&config)?;
+                    open_storage_workspace(&storage)
+                })();
+                let _ = slint::invoke_from_event_loop(move || match result {
+                    Ok(()) => { let _ = slint::quit_event_loop(); }
+                    Err(error) => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_setup_saving(false);
+                            ui.set_setup_progress_indeterminate(false);
+                            ui.set_setup_progress_failed(true);
+                            ui.set_setup_progress_phase("Could not open this configuration".into());
+                            ui.set_setup_progress_detail(error.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
     {
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
@@ -18927,6 +19031,7 @@ fn bind_service_callbacks(
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
+        let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_load_setup_settings_file(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -18948,11 +19053,19 @@ fn bind_service_callbacks(
                 return;
             }
             let password = ui.get_backup_password().to_string();
+            let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
+            let Ok(mut current) = settings_draft.lock().map(|draft| draft.clone()) else {
+                return;
+            };
+            read_setup_library_fields(&ui, &mut current);
+            current.scan.sqlite_shared = ui.get_settings_sqlite_shared();
+            current.scan.windows_client_lock = ui.get_settings_windows_client_lock();
+            current.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
             ui.set_setup_progress_phase("Reading Settings Archive".into());
             ui.set_setup_progress_detail(
-                "Validating the .spl archive and loading its Config v5 paths for review.".into(),
+                "Validating Settings preferences for review.".into(),
             );
             ui.set_setup_progress_current_path(path.to_string_lossy().into_owned().into());
             ui.set_setup_progress_completed(0);
@@ -18965,14 +19078,24 @@ fn bind_service_callbacks(
             let weak = weak.clone();
             let state = Arc::clone(&state);
             let settings_draft = Arc::clone(&settings_draft);
+            let setup_portable_interface = Arc::clone(&setup_portable_interface);
             std::thread::spawn(move || {
-                let result = read_backup_settings(&path, &password);
+                let result = read_setup_settings(&path, &password, &current).and_then(|mut settings| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected_root))?;
+                    settings.config.apply_storage(&storage);
+                    Ok(settings)
+                });
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_setup_saving(false);
                         match result {
-                            Ok(config) => {
-                                ui.set_setup_progress_phase("Settings Archive loaded".into());
+                            Ok(settings) => {
+                                let portable = settings.portable_interface.is_some();
+                                let config = settings.config;
+                                if let Ok(mut interface) = setup_portable_interface.lock() {
+                                    *interface = settings.portable_interface;
+                                }
+                                ui.set_setup_progress_phase("Settings loaded".into());
                                 ui.set_setup_progress_detail(
                                     "Review every path and shared-database choice before saving."
                                         .into(),
@@ -18985,7 +19108,11 @@ fn bind_service_callbacks(
                                 ui.set_setup_loaded_archive_path(SharedString::from(
                                     path.to_string_lossy().into_owned(),
                                 ));
-                                ui.set_setup_message("Settings loaded from the .spl archive. Review every path and the shared SQLite options, then choose Save & Open Settings. No settings have been saved yet.".into());
+                                ui.set_setup_message(if portable {
+                                    "Portable Settings loaded. Choose or confirm the Storage Root and Music Library, then select Save & Open Settings."
+                                } else {
+                                    "Settings Archive loaded. Review the Storage Root, music folders, and SQLite options, then select Save & Open Settings."
+                                }.into());
                                 if let Ok(mut app) = state.lock() {
                                     app.last_error = None;
                                 }
@@ -19024,10 +19151,16 @@ fn bind_service_callbacks(
                 status: "Testing".to_string(),
                 ..CredentialEditor::default()
             };
+            let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
             let editor = settings_draft
                 .lock()
                 .map_err(|_| "The structured Settings draft is unavailable.".to_string())
-                .and_then(|config| resolve_masked_editor(&config, &editor));
+                .and_then(|config| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected_root))?;
+                    let mut config = config.clone();
+                    config.apply_storage(&storage);
+                    resolve_masked_editor(&config, &editor)
+                });
             let editor = match editor {
                 Ok(editor) => editor,
                 Err(error) => {
@@ -19067,6 +19200,9 @@ fn bind_service_callbacks(
                     });
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
+                        if ui.get_settings_configuration_dir().trim() != selected_root {
+                            return;
+                        }
                         match result {
                             Ok(snapshot) => {
                                 let media_revision = snapshot.media_state.revision;
@@ -19105,6 +19241,7 @@ fn bind_service_callbacks(
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
         let validated_setup_postgres = Arc::clone(&validated_setup_postgres);
+        let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_save_setup(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -19117,18 +19254,13 @@ fn bind_service_callbacks(
                     .lock()
                     .map_err(|_| "The structured Settings draft is unavailable.".to_string())?
                     .clone();
-                apply_settings_ui(&ui, &mut config)?;
+                let storage = splined_core::storage::Storage::new(Path::new(
+                    ui.get_settings_configuration_dir().trim(),
+                ))?;
+                splined_core::portable::validate_setup_storage_root(&storage)?;
+                apply_settings_ui(&ui, &mut config, &storage)?;
                 if config.scan.scan_library_dir.trim().is_empty() {
                     config.scan.scan_library_dir = config.library.music_library.clone();
-                }
-                let configuration_directory =
-                    PathBuf::from(ui.get_settings_configuration_dir().trim());
-                if configuration_directory.as_os_str().is_empty()
-                    || !configuration_directory.is_absolute()
-                {
-                    return Err(
-                        "Configuration Path must be an absolute directory.".to_string(),
-                    );
                 }
                 config.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
                 let validated_postgres = if config.scan.postgres_coordination {
@@ -19176,11 +19308,11 @@ fn bind_service_callbacks(
                 validate_setup_shared_policy_targets(&config, validated_postgres.as_ref())?;
                 Ok::<_, String>((
                     config,
-                    configuration_directory,
+                    storage,
                     validated_postgres,
                 ))
             })();
-            let (mut config, configuration_directory, validated_postgres) =
+            let (config, storage, validated_postgres) =
                 match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -19196,8 +19328,6 @@ fn bind_service_callbacks(
                     return;
                 }
             };
-            config.configuration_path =
-                splined_core::portable::display_path(&configuration_directory);
             inspect_setup_database_path_ui(&ui, &config.scan.cache_dir);
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
@@ -19224,24 +19354,24 @@ fn bind_service_callbacks(
             ui.set_setup_message("Saving settings and preparing the music library… Large libraries and network databases can take time; live progress appears below.".into());
             let weak = weak.clone();
             let state = Arc::clone(&state);
-            let settings_draft = Arc::clone(&settings_draft);
+            let imported_interface = if ui.get_restore_path() != ""
+                && ui.get_restore_path() == ui.get_setup_loaded_archive_path()
+            {
+                setup_portable_interface.lock().ok().and_then(|fields| fields.clone())
+            } else {
+                None
+            };
             std::thread::spawn(move || {
                 let result = (|| {
-                    let config = splined_core::settings::save_config_in_directory(
-                        &config,
-                        &configuration_directory,
-                    )?;
-                    let policy_revision = install_setup_shared_policy(
-                        &config,
-                        validated_postgres.as_ref(),
-                    )?;
+                    let config = splined_core::settings::save_setup_config(&config, &storage)?;
+                    install_setup_shared_policy(&config, validated_postgres.as_ref())?;
                     let progress_weak = weak.clone();
                     let progress_batch =
                         i64::try_from(config.scan.index_batch_size.clamp(1, 64)).unwrap_or(16);
                     let mut last_progress_update =
                         Instant::now() - Duration::from_millis(250);
                     let mut last_progress_phase = String::new();
-                    let snapshot = media_snapshot_for_setup_with_progress(
+                    media_snapshot_for_setup_with_progress(
                         &config,
                         &mut |status| {
                             let phase_changed = status.phase != last_progress_phase;
@@ -19309,52 +19439,21 @@ fn bind_service_callbacks(
                             .is_ok()
                         },
                     )?;
-                    let diagnostics = startup_diagnostics(&config, &snapshot);
-                    let mut replacement = ApplicationState::new(config.clone(), snapshot)?;
-                    replacement.push_log("First-run Setup completed.".to_string());
-                    for diagnostic in diagnostics {
-                        replacement.push_log(diagnostic);
-                    }
-                    Ok::<_, String>((config, replacement, policy_revision))
+                    splined_core::settings::save_setup_interface(&storage, imported_interface.as_ref())?;
+                    open_storage_workspace(&storage)
                 })();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_setup_saving(false);
                         ui.set_setup_progress_indeterminate(false);
                         match result {
-                            Ok((config, replacement, policy_revision)) => {
+                            Ok(()) => {
                                 ui.set_setup_progress_percent(100);
                                 ui.set_setup_progress_phase("Setup complete".into());
                                 ui.set_setup_progress_detail(
-                                    "SQLite is ready and the Windows workspace is opening.".into(),
+                                    "Opening the Windows workspace at the saved Storage Root.".into(),
                                 );
-                                if let Ok(mut app) = state.lock() {
-                                    let mut replacement = replacement;
-                                    replacement.embed_locked_album_paths =
-                                        app.embed_locked_album_paths.clone();
-                                    replacement.embed_album_states =
-                                        app.embed_album_states.clone();
-                                    *app = replacement;
-                                }
-                                if let Ok(mut draft) = settings_draft.lock() {
-                                    *draft = config.clone();
-                                }
-                                ui.set_setup_required(false);
-                                ui.set_page_index(1);
-                                set_settings_ui(&ui, &config);
-                                ui.invoke_refresh_database_monitor();
-                                if let Some(revision) = policy_revision {
-                                    ui.set_setup_postgres_status(
-                                        format!(
-                                            "PostgreSQL coordination, media-state policy, and COMP report policy revision {revision} saved."
-                                        )
-                                        .into(),
-                                    );
-                                }
-                                ui.set_backup_first_run_prompt_visible(true);
-                                if let Ok(editor) = load_editor(&config, "Navidrome") {
-                                    set_credential_ui(&ui, &editor);
-                                }
+                                let _ = slint::quit_event_loop();
                             }
                             Err(error) => {
                                 ui.set_setup_progress_failed(true);
@@ -20400,7 +20499,7 @@ fn apply_saved_non_library_settings(
 
 fn set_settings_ui(ui: &AppWindow, config: &Config) {
     set_media_state_policy_palette(ui);
-    if let Ok(storage) = splined_core::portable::installation_storage() {
+    if let Some(storage) = config.storage().or_else(|| splined_core::portable::installation_storage().ok()) {
         ui.set_settings_configuration_dir(
             splined_core::portable::display_path(storage.root()).into(),
         );
@@ -20505,6 +20604,10 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
             .into_owned()
             .into(),
     );
+    if ui.get_setup_required() {
+        ui.set_setup_storage_pinned(std::env::var_os(splined_core::storage::ROOT_ENV).is_some());
+        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str());
+    }
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
     ui.set_settings_preserve_file(config.output.preserve_file);
@@ -20630,7 +20733,7 @@ fn set_source_policy_ui(ui: &AppWindow, config: &Config, source: &str) {
     ui.set_settings_policy_primary_only(policy.primary_image_only);
 }
 
-fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> {
+fn read_setup_library_fields(ui: &AppWindow, config: &mut Config) {
     config.library.music_library = ui.get_settings_music_library().trim().to_string();
     config.library.various_artist_path = ui.get_settings_various_artist_path().trim().to_string();
     config.library.soundtracks_path = ui.get_settings_soundtracks_path().trim().to_string();
@@ -20639,16 +20742,27 @@ fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> 
         .trim()
         .to_string();
     config.scan.scan_library_dir = ui.get_settings_scan_library().trim().to_string();
-    update_artist_separator_setting(ui, config)?;
-    config.scan.cache_dir = ui.get_settings_database_dir().trim().to_string();
-    config.scan.shared_artist_art_dir = ui.get_settings_shared_artist_art_dir().trim().to_string();
-    if config.scan.shared_artist_art_dir.is_empty() {
-        return Err("V/A / OST Artist Images directory is required.".to_string());
-    }
-    config.scan.temporary_cache_dir = ui.get_settings_temporary_cache_dir().trim().to_string();
-    config.scan.log_dir = ui.get_settings_log_dir().trim().to_string();
-    config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
     config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
+}
+
+fn validate_setup_sqlite_storage(config: &Config) -> Result<(), String> {
+    if is_remote_path(Path::new(&config.scan.cache_dir)) && !config.scan.sqlite_shared {
+        return Err(
+            "The SQLite database is on network storage. Enable Shared/network SQLite before opening this Storage Root."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn apply_settings_ui(
+    ui: &AppWindow,
+    config: &mut Config,
+    storage: &splined_core::storage::Storage,
+) -> Result<(), String> {
+    read_setup_library_fields(ui, config);
+    update_artist_separator_setting(ui, config)?;
+    config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
         "Write" => Mode::Write,
         "Read" => Mode::Read,
@@ -20665,16 +20779,8 @@ fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> 
     config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
     config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
     config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
-    if is_remote_path(&resolved_setup_directory(&config.scan.cache_dir))
-        && !config.scan.sqlite_shared
-    {
-        return Err(
-            "The SQLite database directory is on network storage. Enable Shared/network SQLite before saving so SPLINED uses the rollback journal instead of WAL."
-                .to_string(),
-        );
-    }
+    validate_setup_sqlite_storage(config)?;
     config.samples.sample_write = ui.get_settings_sample_write();
-    config.samples.sample_dir = ui.get_settings_sample_dir().trim().to_string();
     config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
     config.output.file_name = ui.get_settings_file_name().trim().to_string();
     config.output.preserve_file = ui.get_settings_preserve_file();

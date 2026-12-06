@@ -20,8 +20,9 @@ All runtimes:        Config v5
 
 ## Location and path rules
 
-Select an installation root with `SPLINED_STORAGE_ROOT` before launch. Under
-that root, Windows reads `_config/windows/config.toml` and
+In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
+`SPLINED_STORAGE_ROOT` may override it before launch. Under that root,
+Windows reads `_config/windows/config.toml` and
 `_config/windows/ui.toml`. WebGUI reads `_config/webgui/config.toml`.
 The WebGUI root is visible to the server. See
 [Storage Architecture v2](storage-architecture-v2.md) for the defaults and

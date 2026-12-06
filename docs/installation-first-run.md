@@ -25,11 +25,13 @@ The Cargo-built executable contains the Rust application and Slint GUI. Normal
 startup and scans do not extract executable code, load an application bridge,
 or launch a SPLINED processing child; the application runs as one process.
 
-Set `SPLINED_STORAGE_ROOT` before opening the Windows application to choose
-a shared or external installation root. It defaults to `v2_common` beneath
-the portable application directory. Config v5 and interface preferences are
-under `_config/windows`. An empty root opens Setup. For an existing
-installation, place the operator-selected files manually before startup. See
+The default is `v2_common` beneath the portable application directory. Use
+**Storage Root → Browse** in Setup to choose an external or shared root.
+When you already placed your Windows Config v5 under `_config/windows`,
+use **Open Existing Configuration**. For a fresh root, choose the Music
+Library, optionally load a portable `.SPL` or a Settings Archive, and
+select **Save & Open Settings**. SPLINED remembers the selected root.
+A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
 [Storage Architecture v2](storage-architecture-v2.md).
 
 ### Windows first-run checklist

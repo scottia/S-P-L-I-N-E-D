@@ -2,7 +2,13 @@
 
 [AGENTS.md](../AGENTS.md), [POLICY-REGISTER.md](POLICY-REGISTER.md), [POLICY-INDEX.md](POLICY-INDEX.md), and [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) govern this implementation. Directory routing preserves catalog and reconciliation authority under `LIFE-008` and `WEB-LIFE-008`, Artist artwork under `ART-003/004`, and the artwork write boundaries under `AUDIO-INTEGRITY-001..006`.
 
-Set `SPLINED_STORAGE_ROOT` before starting each client. Use the Windows-visible path to `splined\v2_common` for Windows and the container path `/splined/v2_common` for WebGUI. Both resolve the same relative purposes. Windows defaults to `v2_common` beneath the portable or packaged state directory. The standalone WebGUI image defaults to `/config/v2_common`; the Compose files select `/splined/v2_common` explicitly. Config v5 files within the selected root may record that root. Portable Settings exports carry preferences without the installation root.
+Choose the Windows-visible path to `splined\v2_common` in Windows Setup.
+Windows remembers that root and defaults to `v2_common` beneath the portable
+or packaged state directory. An explicit `SPLINED_STORAGE_ROOT` overrides
+the saved selection. The standalone WebGUI image defaults to
+`/config/v2_common`, and the Compose files select `/splined/v2_common`
+through the same environment variable. Both clients derive the same relative
+paths. Portable Settings exports carry preferences without the installation root.
 
 ```text
 splined/v2_common/

@@ -933,6 +933,12 @@ pub fn save_config_in_directory(
     save_config_at_path(config, &root, &current.config_file)
 }
 
+pub fn save_setup_config(config: &Config, storage: &crate::storage::Storage) -> Result<Config, String> {
+    crate::portable::validate_setup_storage_root(storage)?;
+    let path = storage.path("config_windows").join("config.toml");
+    save_config_at_path(config, &state_root()?, &path)
+}
+
 #[cfg(test)]
 fn save_config_in_directory_at(
     config: &Config,
@@ -1134,7 +1140,10 @@ pub fn ui_preferences_path() -> Result<PathBuf, String> {
 }
 
 pub fn load_ui_preferences() -> Result<UiPreferences, String> {
-    let path = ui_preferences_path()?;
+    load_ui_preferences_at_path(&ui_preferences_path()?)
+}
+
+fn load_ui_preferences_at_path(path: &Path) -> Result<UiPreferences, String> {
     if !path.is_file() {
         return Ok(UiPreferences::default());
     }
@@ -1159,7 +1168,26 @@ pub fn load_ui_preferences() -> Result<UiPreferences, String> {
 }
 
 pub fn save_ui_preferences(preferences: &UiPreferences) -> Result<(), String> {
-    let path = ui_preferences_path()?;
+    save_ui_preferences_at_path(&ui_preferences_path()?, preferences)
+}
+
+pub fn save_setup_interface(
+    storage: &crate::storage::Storage,
+    imported: Option<&toml::Table>,
+) -> Result<(), String> {
+    let path = storage.path("config_windows").join("ui.toml");
+    if let Some(imported) = imported.filter(|fields| !fields.is_empty()) {
+        let mut preferences = load_ui_preferences_at_path(&path)?;
+        crate::media_classification_settings::apply_interface_import(&mut preferences, imported)?;
+        save_ui_preferences_at_path(&path, &preferences)
+    } else if !path.exists() {
+        save_ui_preferences_at_path(&path, &UiPreferences::default())
+    } else {
+        Ok(())
+    }
+}
+
+fn save_ui_preferences_at_path(path: &Path, preferences: &UiPreferences) -> Result<(), String> {
     let mut saved = toml::Value::try_from(preferences)
         .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
     let table = saved.as_table_mut().ok_or("Invalid SPLINED interface settings table")?;
@@ -1169,7 +1197,7 @@ pub fn save_ui_preferences(preferences: &UiPreferences) -> Result<(), String> {
     }
     let body = toml::to_string_pretty(&saved)
         .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
-    replace_text_file(&path, &body, "SPLINED interface settings", |candidate| {
+    replace_text_file(path, &body, "SPLINED interface settings", |candidate| {
         toml::from_str::<UiPreferences>(candidate)
             .map(|_| ())
             .map_err(|error| format!("Invalid staged interface settings: {error}"))
@@ -1192,6 +1220,31 @@ fn portable_path(root: &Path, value: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn setup_saves_selected_root_without_touching_legacy_or_existing_ui() {
+        let fixture = TempDir::new().unwrap();
+        let selected = crate::storage::Storage::new(fixture.path().join("v2_common")).unwrap();
+        let old = fixture.path().join("_common");
+        std::fs::create_dir_all(&old).unwrap();
+        let old_file = old.join("config.toml");
+        std::fs::write(&old_file, "legacy owner file").unwrap();
+        let mut config = test_config(fixture.path());
+        config.scan.cache_dir = old.display().to_string();
+        config.scan.sqlite_shared = true;
+        let saved = save_setup_config(&config, &selected).unwrap();
+        assert_eq!(saved.storage().unwrap(), selected);
+        assert!(saved.scan.sqlite_shared);
+        assert_eq!(Path::new(&saved.scan.cache_dir), selected.path("sqlite"));
+        let target = selected.path("config_windows");
+        save_setup_interface(&selected, None).unwrap();
+        let path = target.join("ui.toml");
+        std::fs::write(&path, "display_scale_percent = 110\n").unwrap();
+        save_setup_interface(&selected, None).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "display_scale_percent = 110\n");
+        assert_eq!(std::fs::read_to_string(old_file).unwrap(), "legacy owner file");
+        assert!(!selected.path("queue_sqlite").exists());
+    }
 
     fn test_config(root: &Path) -> Config {
         let library = root.join("music");

@@ -55,17 +55,18 @@ separate PostgreSQL database. See
 
 ### First setup
 
-1. Set `SPLINED_STORAGE_ROOT` before starting the client if you use an
-   external installation root. Otherwise, the client uses its default
-   `v2_common` directory.
-2. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
-3. Optionally load a Settings Archive, then choose the Music Library and the
-   applicable scan and category paths.
+1. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
+2. Use **Storage Root → Browse** to select the `v2_common` folder. If you
+   have already placed `_config/windows/config.toml` there, choose
+   **Open Existing Configuration** to open that installation.
+3. For a fresh configuration, optionally use **Load into Setup** with a
+   portable `.SPL` preferences file or a Settings Archive. Choose the Music
+   Library and the applicable scan and category paths separately.
 4. Review the derived catalog and storage paths. Enable **Shared/Network
    SQLite** for an intentional shared Windows catalog after reviewing the
    [shared-file requirements](splined-media-database.md#before-enabling-shared-mode).
 5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
-   in `_config/windows`, validates the library, and reports any error in Setup.
+   in `_config/windows`, validates the library, and reopens the workspace.
 
 ### Setup path reference
 
@@ -75,7 +76,7 @@ derived paths alongside the separately configurable music locations. See
 
 | Setup path | Purpose |
 | --- | --- |
-| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select an alternate root with `SPLINED_STORAGE_ROOT` before launch. |
+| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select it in Setup. `SPLINED_STORAGE_ROOT` overrides the saved selection for that launch. |
 | Music Library | Collection root and catalog authority. SPLINED reads Album folders below this root. |
 | Various Artist | Optional classification root for Various Artists Albums. It does not create Artist identities. |
 | Soundtracks | Optional, independent classification root for soundtrack Albums. |
@@ -171,9 +172,10 @@ Existing application data is placed in the new directories by the owner.
 
 ### Move or restore existing settings
 
-Setup can load an unprotected or password-protected `.spl` Settings Archive
-into its fields for review before anything is saved. Correct paths after moving
-a Portable folder, then select **Save & Open Settings**.
+Setup can load a portable `.SPL` file or an unprotected or password-protected
+`.spl` Settings Archive for review. Portable Settings keep the Music Library
+and Storage Root selected on this PC. Use **Clear** to dismiss an unused
+archive selection and continue with manual Setup.
 
 Double-clicking an unprotected associated `.spl` archive imports its Config
 v5 settings before startup. A protected archive, or one that cannot be imported

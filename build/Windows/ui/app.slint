@@ -2097,9 +2097,12 @@ export component AppWindow inherits Window {
     in-out property <bool> setup-required: false;
     in-out property <bool> setup-saving: false;
     private property <bool> setup-library-ready: root.settings-music-library != "";
+    private property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && !root.setup-saving && (!root.setup-database-network-path || root.settings-sqlite-shared) && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated);
+    in-out property <bool> setup-storage-pinned: false;
+    in-out property <bool> setup-storage-has-config: false;
     in-out property <string> setup-loaded-archive-path: "";
     in-out property <bool> import-client-lock-prompt-visible: false;
-    in property <string> setup-message;
+    in-out property <string> setup-message;
     in property <bool> setup-database-network-path: false;
     in property <string> setup-database-summary: "Choose the directory that owns splined.db.";
     in-out property <string> setup-postgres-choice: "";
@@ -2369,6 +2372,8 @@ export component AppWindow inherits Window {
     callback embed-panel-retry(int); callback embed-panel-remove(int); callback embed-panel-remove-all();
     callback apply-enhancement-defaults(); callback browse-setting-directory(string); callback browse-sample-directory(); callback browse-artist-separator-profile();
     callback setup-database-path-edited(string);
+    callback setup-storage-edited(string);
+    callback open-setup-storage();
     callback test-setup-postgres(string, string, string);
     callback refresh-database-monitor();
     callback browse-backup-directory(string); callback browse-restore-file(); callback browse-setup-settings-file(); callback load-setup-settings-file();
@@ -2445,7 +2450,7 @@ export component AppWindow inherits Window {
                 if root.setup-required: HeaderAction {
                     label: "Setup";
                     width: (78px * AppTheme.ui-scale);
-                    enabled: root.setup-library-ready && !root.setup-saving && (!root.setup-database-network-path || root.settings-sqlite-shared) && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated) && (root.restore-path == "" || root.restore-path == root.setup-loaded-archive-path);
+                    enabled: root.setup-ready;
                     clicked => root.save-setup();
                 }
             }
@@ -2485,20 +2490,39 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Configuration Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Before Save, Setup is held in memory and no TOML is created. Configuration defaults to the folder containing splined.exe; selecting another absolute folder stores both config.toml and ui.toml there."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
-                    SetupPathField { label: "Storage Root"; value <=> root.settings-configuration-dir; summary: "Set SPLINED_STORAGE_ROOT before launching to select another installation root."; enabled: false; guide => root.open-about-link("setup-configuration"); }
+                    Text { text: "Choose the v2_common folder. Windows derives its configuration, database, credentials, and cache paths from this root."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
+                    SetupPathField {
+                        label: "Storage Root";
+                        value <=> root.settings-configuration-dir;
+                        summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose the folder containing _config, _db, and other SPLINED storage.";
+                        enabled: !root.setup-saving && !root.setup-storage-pinned;
+                        browse => root.browse-setting-directory("configuration");
+                        edited(value) => root.setup-storage-edited(value);
+                        guide => root.open-about-link("setup-configuration");
+                    }
+                    if root.setup-storage-has-config: HorizontalLayout {
+                        height: (36px * AppTheme.ui-scale);
+                        Button { text: "Open Existing Configuration"; enabled: !root.setup-saving; clicked => root.open-setup-storage(); }
+                    }
 
                     Rectangle { height: (128px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: AppTheme.quiet-surface;
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (27px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                 Text { text: "Optional Settings Archive"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; }
-                                Text { text: "Moved a portable installation? Load its .spl archive, then review every path."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                Text { text: "Load a portable Settings file or a backup archive."; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                             }
                             PathSettingField { label: "Existing settings (.spl)"; value <=> root.restore-path; hint: "Optional Settings Archive"; browse => root.browse-setup-settings-file(); }
                             HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                 Label { text: "Archive password (if set)"; width: (230px * AppTheme.ui-scale); }
                                 LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; placeholder-text: "Leave blank for an unprotected archive"; }
                                 Button { text: "Load into Setup"; width: (146px * AppTheme.ui-scale); enabled: !root.setup-saving && root.restore-path != ""; clicked => root.load-setup-settings-file(); }
+                                Button { text: "Clear"; enabled: !root.setup-saving && root.restore-path != ""; clicked => {
+                                    root.restore-path = "";
+                                    root.backup-password = "";
+                                    root.setup-progress-failed = false;
+                                    root.setup-progress-phase = "Setup";
+                                    root.setup-message = "Choose the Storage Root and Music Library to continue.";
+                                } }
                             }
                         }
                     }
@@ -2579,7 +2603,7 @@ export component AppWindow inherits Window {
                     Rectangle { height: (78px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : AppTheme.border; background: AppTheme.quiet-surface;
                         HorizontalLayout { padding: (12px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                             Text { text: root.setup-database-network-path && !root.settings-sqlite-shared ? "Select Shared/network SQLite above to continue safely." : "Setup may take several minutes for a large first index. Keep this window open; album counts, current path, errors, and publication progress will be shown here."; color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : AppTheme.secondary-foreground; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-                            Button { text: root.setup-saving ? "Setup in Progress…" : (root.setup-database-network-path && !root.settings-sqlite-shared ? "Shared Mode Required" : "Save & Open Settings"); width: root.setup-saving ? (220px * AppTheme.ui-scale) : (210px * AppTheme.ui-scale); enabled: root.setup-library-ready && !root.setup-saving && (!root.setup-database-network-path || root.settings-sqlite-shared) && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated) && (root.restore-path == "" || root.restore-path == root.setup-loaded-archive-path); clicked => root.save-setup(); }
+                            Button { text: root.setup-saving ? "Setup in Progress…" : (root.setup-database-network-path && !root.settings-sqlite-shared ? "Shared Mode Required" : "Save & Open Settings"); width: root.setup-saving ? (220px * AppTheme.ui-scale) : (210px * AppTheme.ui-scale); enabled: root.setup-ready; clicked => root.save-setup(); }
                         }
                     }
                     Rectangle { height: (12px * AppTheme.ui-scale); background: transparent; }
