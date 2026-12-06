@@ -236,6 +236,10 @@ DEFAULT_CREDENTIAL_DIR = Path("/credentials")
 
 
 def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("cache")
     configured = str(section(cfg, "scan").get("cache_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -243,6 +247,10 @@ def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("artist_art")
     configured = str(section(cfg, "scan").get("shared_artist_art_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -250,6 +258,10 @@ def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("credentials_webgui")
     configured = str(section(cfg, "credentials").get("credential_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -257,6 +269,10 @@ def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_log_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("postgres_logs")
     env = os.environ.get("SPLINED_LOG_DIR", "").strip()
     if env:
         return Path(env)
@@ -1450,11 +1466,14 @@ def selected_album_statistics(
     parsed_tracks: list[Track] = []
     track_items: list[dict[str, Any]] = []
     if include_tracks:
-        preview_cache = (
-            runtime_cache_dir(config_file, cfg) / "track-preview"
-            if config_file is not None and cfg is not None
-            else None
-        )
+        from webgui.storage import configured_storage
+
+        preview_cache = None
+        if config_file is not None and cfg is not None:
+            storage = configured_storage(config_file, cfg)
+            preview_cache = storage.path("embedded_previews") if storage else (
+                runtime_cache_dir(config_file, cfg) / "track-preview"
+            )
         for number, track_path in enumerate(
             sorted(audio_files, key=lambda value: str(value).casefold()), 1
         ):
@@ -5415,7 +5434,8 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
         raise SplinedError("SPLINED mode must be 'read' or 'write'.")
 
     credentials = section(cfg, "credentials")
-    if not str(credentials.get("credential_dir", "")).strip():
+    if ("credential_dir" in credentials and not cfg.get("storage_root")
+            and not str(credentials["credential_dir"]).strip()):
         raise SplinedError("[credentials].credential_dir cannot be empty.")
 
     scan = section(cfg, "scan")

@@ -3,6 +3,8 @@
 # source-policy behavior match the other supported implementations.
 
 config_version = 5
+# Install this file in the client configuration directory under SPLINED_STORAGE_ROOT.
+# The client derives application paths from that root.
 mode = "read"
 # Runtime log threshold: none | debug | info | warning | error
 verbosity = "info"
@@ -23,15 +25,8 @@ index_batch_adaptive = true
 index_metadata_readers = 16
 index_large_album_track_threshold = 100
 # PostgreSQL stores catalog, completion ledger, and queued work.
-# Persistent cache holds staged work and original-artwork backups.
-cache_dir = "/_cache"
-shared_artist_art_dir = ""
-# Disposable previews, candidates, uploads, and COMP work live below this path.
-temporary_cache_dir = "/_cache/_tmp"
 artist_separator_regex = '(?i)(?: / | feat\. | feat | ft\. | ft |; )'
 artist_separator_profile = "Navidrome default"
-# Per-run diagnostic logs are created under log_dir/run and pruned by retention.
-log_dir = "/_logs"
 
 [output]
 file_name = "cover"
@@ -151,10 +146,9 @@ primary_image_only = true
 
 [samples]
 sample_write = false
-sample_dir = ""
 
 [credentials]
-credential_dir = "/credentials"
+# Provider filenames are resolved inside the client credential directory.
 
 [logging]
 database_audit = false

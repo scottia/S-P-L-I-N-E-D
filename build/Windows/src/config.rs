@@ -103,6 +103,7 @@ pub struct ScanConfig {
     pub library_scan: bool,
     #[serde(default)]
     pub scan_mode_timeout: ScanTimeout,
+    #[serde(default = "default_database_dir")]
     pub cache_dir: String,
     /// Persistent, per-artist images for Various Artists and soundtrack folders.
     #[serde(default)]
@@ -260,6 +261,7 @@ pub struct SamplesConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CredentialsConfig {
     pub credential_dir: String,
 }
@@ -360,6 +362,8 @@ pub struct Config {
     /// a remote configuration file cannot locate itself.
     #[serde(default)]
     pub configuration_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub storage_root: String,
     pub mode: Mode,
     pub verbosity: Verbosity,
     #[serde(default)]
@@ -442,6 +446,10 @@ impl Default for ScanConfig {
 
 fn default_log_dir() -> String {
     "_logs".to_string()
+}
+
+fn default_database_dir() -> String {
+    DEFAULT_DATABASE_DIR.to_string()
 }
 
 impl Default for LibraryConfig {
@@ -564,6 +572,7 @@ impl Default for Config {
         Self {
             config_version: CURRENT_CONFIG_VERSION,
             configuration_path: String::new(),
+            storage_root: String::new(),
             mode: Mode::Read,
             verbosity: Verbosity::Info,
             scan: ScanConfig::default(),
@@ -957,6 +966,9 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
         .map(display_path)
         .unwrap_or_else(|| display_path(runtime_root));
     resolve_runtime_paths(&mut config, runtime_root);
+    if let Some(storage) = path.parent().and_then(crate::storage::Storage::for_config_dir) {
+        config.apply_storage(&storage?);
+    }
     if coordination_explicit.is_none()
         && config.scan.sqlite_shared
         && Path::new(&config.credentials.credential_dir)
@@ -967,6 +979,28 @@ pub fn load_config_at_path(path: &Path, runtime_root: &Path) -> Result<Config, S
     }
 
     Ok(config)
+}
+
+impl Config {
+    pub fn storage(&self) -> Option<crate::storage::Storage> {
+        crate::storage::Storage::new(PathBuf::from(&self.storage_root)).ok()
+    }
+
+    pub fn apply_storage(&mut self, storage: &crate::storage::Storage) {
+        let display = |purpose| display_path(&storage.path(purpose));
+        self.storage_root = display_path(storage.root());
+        self.configuration_path = display("config_windows");
+        self.scan.cache_dir = display("sqlite");
+        self.scan.temporary_cache_dir = display("tmp");
+        self.scan.shared_artist_art_dir = display("artist_art");
+        self.scan.log_dir = display("sqlite_logs");
+        self.samples.sample_dir = display("samples");
+        self.credentials.credential_dir = display("credentials_windows");
+        let credentials = storage.path("credentials_windows");
+        self.fanarttv.credential_file = display_path(&credentials.join("fanarttv.json"));
+        self.lastfm.credential_file = display_path(&credentials.join("lastfm.json"));
+        self.musicbrainz.token_file = display_path(&credentials.join("musicbrainz.json"));
+    }
 }
 
 pub fn resolve_sources(
@@ -1183,6 +1217,10 @@ pub fn load_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     }
     let mut config = parse_config(text)?;
     resolve_runtime_paths(&mut config, root);
+    if !config.storage_root.is_empty() {
+        let storage = crate::storage::Storage::new(PathBuf::from(&config.storage_root))?;
+        config.apply_storage(&storage);
+    }
     Ok(config)
 }
 
@@ -1285,7 +1323,7 @@ mod tests {
         );
         assert_eq!(
             config.scan.temporary_cache_dir,
-            temp.path().join("_cache").to_string_lossy()
+            temp.path().join("_db").to_string_lossy()
         );
         assert!(config.source_policies["amazon"].enabled);
         assert!(config.source_policies["amazon"].includes_artist_art("amazon"));

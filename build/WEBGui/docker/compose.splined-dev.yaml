@@ -1,0 +1,49 @@
+services:
+  # -----------------------------
+  # SPLINED DEV - Artwork Discovery
+  # -----------------------------
+  splined-dev:
+    image: dev-splined:candidate
+    pull_policy: build
+    container_name: splined-dev
+    build:
+      context: ${DOWNLOADSDIR}/scripts/splined/_splined_dev
+      dockerfile: Dockerfile.splined-dev
+    init: true
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    profiles: ["media", "all"]
+    networks:
+      - default
+    ports:
+      - ${SPLINEDEV_PORT}:8080
+    volumes:
+      - ${MEDIADIR3}:/music:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_cache:/splined/v2_common/_cache:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_config/webgui:/splined/v2_common/_config/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_credentials/webgui:/splined/v2_common/_credentials/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_logs/postgres:/splined/v2_common/_logs/postgres:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/art/artist_art:/splined/v2_common/_shared/art/artist_art:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/default_thumb_cache:/splined/v2_common/_shared/default_thumb_cache:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/embedding_queue/staged_artwork:/splined/v2_common/_shared/embedding_queue/staged_artwork:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/similar_artists:/splined/v2_common/_shared/similar_artists:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/unknown_artist:/splined/v2_common/_shared/unknown_artist:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_backups/config/webgui:/splined/v2_common/_backups/config/webgui:rw
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_backups/db_backups/sqlite/snapshots:/splined/v2_common/_backups/db_backups/sqlite/snapshots:ro
+      - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/postgres:/splined/v2_common/_db/postgres:rw
+      # Enable when using Navidrome credentials
+      # - ${DOWNLOADSDIR}/0_backups/splined/v2_common/_shared/navidrome:/splined/v2_common/_shared/navidrome:rw
+    tmpfs:
+      - /tmp
+      - /splined/v2_common/_db/postgres/data:ro,nosuid,nodev,noexec
+    environment:
+      TZ: ${TZ}
+      SPLINED_WEB_TOKEN: ${SPLINED_WEB_TOKEN}
+      SPLINED_STORAGE_ROOT: /splined/v2_common
+      PGHOST: ${SPLINED_POSTGRES_HOST:-splined-postgresql}
+      PGPORT: ${SPLINED_POSTGRES_PORT:-5432}
+      PGDATABASE: ${SPLINED_POSTGRES_DB}
+      PGUSER: ${SPLINED_POSTGRES_USER}
+      PGPASSWORD: ${SPLINED_POSTGRESQL_PASSWORD}
+    # DOCKER-LABELS-PLACEHOLDER

@@ -1785,10 +1785,10 @@ pub fn pending_database_schema_upgrade(
             )
         })?
         .len();
-    let backup_directory = db_path
+    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| db_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups");
+        .join("schema-upgrade-backups"));
     Ok(Some(DatabaseSchemaUpgradePlan {
         database_path: db_path,
         backup_directory,
@@ -1837,10 +1837,10 @@ pub fn upgrade_database_schema(config: &Config) -> Result<DatabaseSchemaUpgradeR
         return Err(incompatible_schema(from_version));
     }
     let preserved = schema_upgrade_counts(&connection)?;
-    let backup_directory = configured_path
+    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| configured_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups");
+        .join("schema-upgrade-backups"));
     fs::create_dir_all(&backup_directory).map_err(|error| {
         format!(
             "Unable to create schema-upgrade backup directory {}: {error}",

@@ -39,6 +39,7 @@ pub mod scan_musicbrainz;
 pub mod scan_runtime;
 pub mod scan_tags;
 pub mod settings;
+pub mod storage;
 pub mod source;
 pub mod source_history;
 pub mod source_policy;

@@ -57,7 +57,7 @@ use splined_core::final_artwork::{
 };
 use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
-    embedded_candidate, embedded_preview_cache_dir, install_prepared_canonical_artwork,
+    embedded_candidate, install_prepared_canonical_artwork,
 };
 use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
@@ -223,8 +223,20 @@ fn navidrome_thumbnail_cache_root(config: &Config) -> PathBuf {
     Path::new(&config.scan.temporary_cache_dir).join("navidrome-thumbnails")
 }
 
+fn thumbnail_directory(config: &Config, kind: &str, legacy: &str) -> PathBuf {
+    config.storage().map(|storage| storage.thumbnails(kind))
+        .unwrap_or_else(|| navidrome_thumbnail_cache_root(config).join(legacy))
+}
+
+fn processing_directory(config: &Config, purpose: &str, legacy: &str) -> PathBuf {
+    config.storage().map(|storage| storage.path(purpose)).unwrap_or_else(|| {
+        let path = PathBuf::from(&config.scan.temporary_cache_dir);
+        if legacy.is_empty() { path } else { path.join(legacy) }
+    })
+}
+
 fn musicbrainz_cover_preview_cache_dir(config: &Config) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("musicbrainz-cover-previews")
+    processing_directory(config, "musicbrainz_cover_previews", "musicbrainz-cover-previews")
 }
 
 fn defer_thumbnail_requests_while_indexing(requests: &[(String, String)]) -> bool {
@@ -2335,7 +2347,7 @@ fn hydrate_navidrome_thumbnails(
                 .as_deref()
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
-                    let cache = navidrome_thumbnail_cache_root(&config).join("artists");
+                    let cache = thumbnail_directory(&config, "artist_portraits", "artists");
                     cached_circular_artist_thumbnail(source, &cache, artist).ok()
                 })
         });
@@ -2349,14 +2361,14 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
                     let cache =
-                        navidrome_thumbnail_cache_root(&config).join("artist-overview-sources");
+                        thumbnail_directory(&config, "artist_overview", "artist-overview-sources");
                     artist_portrait_for_overview(source, &cache, artist)
                         .ok()
                         .or_else(|| Some(source.to_path_buf()))
                 })
         });
         let saved_banner = saved_package.banner.as_deref().map(|source| {
-            let cache = navidrome_thumbnail_cache_root(&config).join("artist-banners");
+            let cache = thumbnail_directory(&config, "artist_banners", "artist-banners");
             artist_banner_for_overview(
                 source,
                 &cache,
@@ -2513,10 +2525,15 @@ fn hydrate_navidrome_thumbnails(
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
             let cache_root = navidrome_thumbnail_cache_root(&config);
-            let artist_cache = cache_root.join("artists");
-            let artist_banner_cache = cache_root.join("artist-banners");
+            let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
+            let artist_banner_cache = thumbnail_directory(&config, "artist_banners", "artist-banners");
             let similar_artist_cache = cache_root.join("similar-artists");
-            let album_cache = cache_root.join("albums");
+            let similar_storage = config.storage();
+            let indexed_artists: HashSet<String> = state.lock().map(|app| {
+                app.library.artist_state_album_index_map().into_keys()
+                    .map(|artist| artist_projection_identity(&artist)).collect()
+            }).unwrap_or_default();
+            let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2685,7 +2702,10 @@ fn hydrate_navidrome_thumbnails(
                         )
                         .map(|(index, artist)| {
                             let companion = companion.clone();
-                            let similar_artist_cache = similar_artist_cache.clone();
+                            let similar_artist_cache = similar_storage.as_ref().map(|storage| {
+                                let member = indexed_artists.contains(&artist_projection_identity(&artist.name));
+                                storage.path(if member { "active_thumbs" } else { "inactive_thumbs" })
+                            }).unwrap_or_else(|| similar_artist_cache.clone());
                             async move {
                                 let downloaded = companion
                                     .cache_artist_art(&artist, &similar_artist_cache, 160)
@@ -3319,7 +3339,7 @@ fn refresh_visible_navidrome_thumbnails(
         let hydration_started = Instant::now();
         let result =
             (|| -> Result<(ThumbnailPaths, ThumbnailPaths, ArtistNavidromeIds, Vec<String>), String> {
-                let artist_cache = navidrome_thumbnail_cache_root(&config).join("artists");
+                let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
                 let mut verified_artists = Vec::new();
                 let mut artist_paths = artist_targets
                     .iter()
@@ -3407,9 +3427,8 @@ fn refresh_visible_navidrome_thumbnails(
                 let credential = NavidromeCredential::load(&credential_path)?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
                 let companion = NavidromeCompanion::new(credential)?;
-                let cache_root = navidrome_thumbnail_cache_root(&config);
-                let artist_cache = cache_root.join("artists");
-                let album_cache = cache_root.join("albums");
+                let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
+                let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -5360,7 +5379,7 @@ fn apply_track_coordination_states(
                         app.clear_compilation_track_preview(path);
                         if let Ok(Some(preview)) = cached_compilation_report_thumb(
                             Path::new(path),
-                            Path::new(&app.config.scan.temporary_cache_dir),
+                            &processing_directory(&app.config, "comp_report", ""),
                         ) {
                             app.set_compilation_track_preview(path, &preview);
                         }
@@ -7208,14 +7227,22 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("Unable to save SPLINED interface preferences: {error}");
     }
     if let Ok(app) = state.lock() {
-        let configured = Path::new(&app.config.scan.temporary_cache_dir);
-        splined_core::pipeline::cleanup_run_cache_files(configured);
-        splined_core::pipeline::cleanup_run_cache_files(&embedded_preview_cache_dir(configured));
-        if let Ok(layout) = splined_core::portable::app_layout() {
-            splined_core::pipeline::cleanup_run_cache_files(&layout.root.join("_cache"));
+        for path in runtime_temporary_cache_paths(&app.config) {
+            splined_core::pipeline::cleanup_run_cache_files(&path);
         }
     }
     result
+}
+
+fn runtime_temporary_cache_paths(config: &Config) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(&config.scan.temporary_cache_dir)];
+    if let Some(storage) = config.storage() {
+        paths.extend(
+            ["artist_search", "artist_art_candidates", "album_art_candidates", "musicbrainz_cover_previews", "embedded_previews"]
+                .map(|purpose| storage.path(purpose)),
+        );
+    }
+    paths
 }
 
 fn startup_stage_cleanup_paths(app: &ApplicationState) -> Vec<PathBuf> {
@@ -7586,7 +7613,8 @@ fn activate_compilation_track(
                     app.operation_tone = "cyan".to_string();
                     Some((
                         track_path.to_string(),
-                        app.config.scan.temporary_cache_dir.clone(),
+                        processing_directory(&app.config, "embedded_previews", "")
+                            .to_string_lossy().into_owned(),
                     ))
                 } else {
                     app.edit_preview_path.clear();
@@ -7775,7 +7803,8 @@ fn preview_compilation_report_track(
             app.operation_tone = "cyan".to_string();
             Some((
                 track_path.to_string(),
-                app.config.scan.temporary_cache_dir.clone(),
+                processing_directory(&app.config, "comp_report", "")
+                    .to_string_lossy().into_owned(),
             ))
         }
     } else {
@@ -8042,7 +8071,7 @@ fn discover_remote_artist_artwork(
     let queried = artist_art_query_sources(config, artist_mbid);
     let enabled = |source: &str| queried.iter().any(|value| value == source);
     let cache = DownloadCache::new_persistent(
-        &Path::new(&config.scan.temporary_cache_dir).join("artist-art-candidates"),
+        &processing_directory(&config, "artist_art_candidates", "artist-art-candidates"),
     )?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -8227,7 +8256,7 @@ fn discover_remote_artist_artwork(
                     Ok(found) => {
                         if let Some(selected) = navidrome_artist_for_lookup(&found, artist, None) {
                             let cache_directory =
-                                navidrome_thumbnail_cache_root(config).join("artist-search");
+                                processing_directory(config, "artist_search", "artist-search");
                             match companion
                                 .cache_artist_art(selected, &cache_directory, 1500)
                                 .await
@@ -8521,22 +8550,24 @@ const UNKNOWN_ARTIST_BANNER_BYTES: &[u8] =
     include_bytes!("../../WEBGui/webgui/static/assets/Unknown Artist Banner.png");
 
 fn unknown_artist_art_path(config: &Config, name: &str) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("unknown-artist").join(name)
+    let purpose = if name == UNKNOWN_ARTIST_PORTRAIT { "unknown_portrait" } else { "unknown_banner" };
+    processing_directory(config, purpose, "unknown-artist").join(name)
 }
 
 fn prepare_unknown_artist_art(config: &Config) -> Result<(PathBuf, PathBuf), String> {
     let portrait = unknown_artist_art_path(config, UNKNOWN_ARTIST_PORTRAIT);
     let banner = unknown_artist_art_path(config, UNKNOWN_ARTIST_BANNER);
-    if let Some(directory) = portrait.parent() {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Unable to create Unknown Artist Art cache: {error}"))?;
-    }
     for (path, bytes) in [
         (&portrait, UNKNOWN_ARTIST_PORTRAIT_BYTES),
         (&banner, UNKNOWN_ARTIST_BANNER_BYTES),
     ] {
-        if fs::read(path).is_ok_and(|existing| existing == bytes) {
+        if path.is_file() {
+            inspect_image(path)?;
             continue;
+        }
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)
+                .map_err(|error| format!("Unable to create Unknown Artist Art directory: {error}"))?;
         }
         replace_binary_file(path, bytes, "bundled Unknown Artist Art", |staged| {
             inspect_image(staged).map(|_| ())
@@ -9547,15 +9578,12 @@ struct BackupDefaultDirectories {
 }
 
 fn backup_default_directories() -> BackupDefaultDirectories {
-    let root = splined_core::portable::app_layout()
-        .map(|layout| layout.root)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    let backups = root.join("backups");
+    let storage = splined_core::portable::installation_storage().expect("validated installation storage");
     BackupDefaultDirectories {
-        settings: backups.join("settings"),
-        database: backups.join("sqlite"),
-        diagnostics: backups.join("diagnostics"),
-        snapshots: backups.join("snapshots"),
+        settings: storage.path("backup_config_windows"),
+        database: storage.path("backup_sqlite"),
+        diagnostics: storage.path("diagnostics"),
+        snapshots: storage.path("snapshots"),
     }
 }
 
@@ -10844,10 +10872,11 @@ fn load_application_state(
         Err(error) => {
             record_startup_timing(format!("startup-config error={error}"));
             first_error.get_or_insert(error);
-            let root = splined_core::portable::state_root()
-                .expect("the Windows first-run state root must be initialized");
-            let mut setup = splined_core::config::first_run_config_at_root(&root)
+            let mut setup = splined_core::config::parse_config(include_str!("../config.example.toml"))
                 .expect("windows/config.example.toml must remain a valid Config v5 draft");
+            if let Ok(storage) = splined_core::portable::installation_storage() {
+                setup.apply_storage(&storage);
+            }
             setup.library.music_library.clear();
             setup.scan.scan_library_dir.clear();
             let snapshot = empty_snapshot(&setup);
@@ -10887,23 +10916,10 @@ fn load_application_state(
     } else {
         "startup-shared-policy local_media_state_json_authority".to_string()
     });
-    let configured_cache = Path::new(&config.scan.temporary_cache_dir);
-    let portable_cache = splined_core::portable::app_layout()
-        .ok()
-        .map(|layout| layout.root.join("_cache"));
     record_startup_timing("startup-cache-cleanup begin".to_string());
     let _ = progress.send("Cleaning disposable local artwork caches…");
-    let mut cache_cleanups = vec![
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(configured_cache),
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(&embedded_preview_cache_dir(
-            configured_cache,
-        )),
-    ];
-    if let Some(portable_cache) = portable_cache.as_deref() {
-        cache_cleanups.push(splined_core::pipeline::cleanup_stale_artwork_on_startup(
-            portable_cache,
-        ));
-    }
+    let cache_cleanups: Vec<_> = runtime_temporary_cache_paths(&config)
+        .iter().map(|path| splined_core::pipeline::cleanup_stale_artwork_on_startup(path)).collect();
     record_startup_timing("startup-cache-cleanup end".to_string());
     let snapshot_started = Instant::now();
     record_startup_timing("startup-database begin".to_string());
@@ -11955,7 +11971,8 @@ fn bind_embed_queue(
     state: Arc<Mutex<ApplicationState>>,
     controller: Arc<ScanController>,
 ) -> Result<Arc<AtomicBool>, String> {
-    let database = embed_queue::local_queue_path();
+    let database = embed_queue::local_queue_path()?;
+    let worker_lock = embed_queue::lock_worker(&database)?;
     embed_queue::recover_interrupted(&database)?;
     sync_embed_queue_locks(&state, &database)?;
     let window = Rc::new(
@@ -12475,6 +12492,7 @@ fn bind_embed_queue(
         let stopped = Arc::clone(&stopped);
         let pause_all = Arc::clone(&pause_all);
         std::thread::spawn(move || {
+            let _worker_lock = worker_lock;
             while !stopped.load(Ordering::Relaxed) {
                 if paused.load(Ordering::Relaxed) || pause_all.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));
@@ -15348,7 +15366,7 @@ fn bind_callbacks(
                     } else {
                         None
                     };
-                    let cache = navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    let cache = thumbnail_directory(&app.config, "artist_banners", "artist-banners");
                     let zoom = app.artist_banner_zoom;
                     let horizontal = app.artist_banner_horizontal;
                     let vertical = app.artist_banner_vertical;
@@ -15566,7 +15584,7 @@ fn bind_callbacks(
                 // replaced after validation so the other client sees it.
                 let preserve_file = false;
                 let banner_cache =
-                    navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    thumbnail_directory(&app.config, "artist_banners", "artist-banners");
                 let refresh_fallback_banner = app.artist_overview_cache
                     .get(&artist.trim().to_ascii_lowercase())
                     .is_none_or(|entry| entry.banner_uses_artist_art || entry.banner_path.is_empty());
@@ -15718,7 +15736,7 @@ fn bind_callbacks(
                         app.operation_busy = false;
                         if let Ok((target, unchanged, warnings, banner)) = &result {
                             app.library.set_artist_art_presence(&artist, true);
-                            let cache = navidrome_thumbnail_cache_root(&app.config).join("artists");
+                            let cache = thumbnail_directory(&app.config, "artist_portraits", "artists");
                             if let Ok(thumbnail) =
                                 cached_circular_artist_thumbnail(target, &cache, &artist)
                             {
@@ -19209,13 +19227,10 @@ fn bind_service_callbacks(
             let settings_draft = Arc::clone(&settings_draft);
             std::thread::spawn(move || {
                 let result = (|| {
-                    let setup_root = splined_core::portable::state_root()?;
-                    splined_core::config::save_first_run_draft_at_root(&config, &setup_root)?;
                     let config = splined_core::settings::save_config_in_directory(
                         &config,
                         &configuration_directory,
                     )?;
-                    splined_core::config::remove_first_run_draft_at_root(&setup_root)?;
                     let policy_revision = install_setup_shared_policy(
                         &config,
                         validated_postgres.as_ref(),
@@ -20385,9 +20400,9 @@ fn apply_saved_non_library_settings(
 
 fn set_settings_ui(ui: &AppWindow, config: &Config) {
     set_media_state_policy_palette(ui);
-    if let Ok(layout) = splined_core::portable::app_layout() {
+    if let Ok(storage) = splined_core::portable::installation_storage() {
         ui.set_settings_configuration_dir(
-            splined_core::portable::display_path(&layout.config_dir).into(),
+            splined_core::portable::display_path(storage.root()).into(),
         );
     }
     ui.set_settings_music_library(
@@ -20934,7 +20949,7 @@ fn safe_reset_config(current: &Config) -> Config {
 
 fn backup_config_before_reset() -> Result<PathBuf, String> {
     let layout = splined_core::portable::app_layout()?;
-    let backup_dir = layout.root.join("backups");
+    let backup_dir = splined_core::portable::installation_storage()?.path("backup_config_windows");
     fs::create_dir_all(&backup_dir).map_err(|error| {
         format!(
             "Unable to create config backup directory {}: {error}",

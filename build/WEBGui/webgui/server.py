@@ -34,6 +34,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
+from webgui.storage import configured_storage, installation_storage
 from webgui import index_coordinator as indexer
 from webgui.media_state_policy import (
     database_media_state_policy,
@@ -66,7 +67,7 @@ def _sqlite_snapshot_roots() -> tuple[Path, ...]:
     configured = os.environ.get("SPLINED_SQLITE_SNAPSHOT_ROOT", "").strip()
     if configured:
         return (Path(configured),)
-    conventional = Path("/sqlite_snap")
+    conventional = installation_storage().path("snapshots")
     return (conventional,) if conventional.is_dir() else ()
 
 
@@ -250,6 +251,8 @@ class Context:
                     source_root() / "build/WEBGui/docker/config.example.toml"
                 ).read_text(encoding="utf-8")
             )
+        if storage := configured_storage(self.config_file, cfg):
+            storage.apply_to(cfg)
         cfg.setdefault("output", {}).setdefault("embedded_thumbnail_size", 1200)
         cfg["media_classification"], shared_revision = self.classification_settings(cfg)
         cfg.pop("media_classification_local", None)
@@ -282,6 +285,8 @@ class Context:
         if not url:
             raise ValueError("Enter a PostgreSQL connection URL")
         cfg = dict(cfg)
+        if storage := configured_storage(self.config_file, cfg):
+            storage.apply_to(cfg)
         prior_config = self.runtime.cfg if self.runtime else {}
         prior = media_classification_from_config(prior_config)
         local = prior_config.get("media_classification_local")
@@ -446,7 +451,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     # Validate the local shared contract before database, worker, provider, or
     # catalog initialization. The cached read adds no network/DB coupling.
     lifecycle_policy()
-    config_file = config_file or os.environ.get("SPLINED_CONFIG", "/config/config.toml")
+    config_file = config_file or installation_storage().config_file
     access_token = (
         token if token is not None else os.environ.get("SPLINED_WEB_TOKEN", "")
     )
@@ -1268,7 +1273,20 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 ("artist", "Unknown Artist Portrait.png", 1800, 1800),
                 ("banner", "Unknown Artist Banner.png", 1920, 1080),
             ):
-                content = (assets / name).read_bytes()
+                original = assets / name
+                if catalog.storage:
+                    destination = catalog.storage.path(
+                        "unknown_portrait" if kind == "artist" else "unknown_banner"
+                    ) / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if not destination.exists():
+                        try:
+                            with destination.open("xb") as file:
+                                file.write(original.read_bytes())
+                        except FileExistsError:
+                            pass
+                    original = destination
+                content = original.read_bytes()
                 artwork.append({
                     "kind": kind, "name": name, "source": "Local", "acceptable": True,
                     "width": width, "height": height, "bytes": len(content), "image": catalog.image(content),

@@ -123,8 +123,16 @@ pub(crate) fn portable_root_from_executable(
 
 pub fn app_layout() -> Result<AppLayout, String> {
     let root = state_root()?;
-    let config_dir = configuration_directory_for_root(&root)?;
+    let config_dir = installation_storage()?.path("config_windows");
     Ok(AppLayout::from_root_and_config_dir(root, config_dir))
+}
+
+pub fn installation_storage() -> Result<crate::storage::Storage, String> {
+    let state = state_root()?;
+    let root = std::env::var_os(crate::storage::ROOT_ENV)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| state.join("v2_common"));
+    crate::storage::Storage::new(root)
 }
 
 #[derive(Debug, Deserialize)]

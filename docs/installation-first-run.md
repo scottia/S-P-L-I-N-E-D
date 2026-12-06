@@ -25,37 +25,17 @@ The Cargo-built executable contains the Rust application and Slint GUI. Normal
 startup and scans do not extract executable code, load an application bridge,
 or launch a SPLINED processing child; the application runs as one process.
 
-Before first save, launching the executable creates only a disposable
-`splined-setup.tmp` draft beside `splined.exe`; it creates none of the
-configuration, database, cache, log, credential, or obsolete bootstrap
-directories. The ordinary workspace stays unavailable and structured Setup
-opens. After valid choices are explicitly saved, the application deletes that
-draft and creates, in the selected Configuration Path:
-
-```text
-SPLINED\
-  splined.exe
-  config.toml
-  ui.toml
-```
-
-The two TOMLs are the only Config v5 and interface-state authority. Config v5
-records the absolute `configuration_path`; a per-install Windows bootstrap
-contains only the path required to find a relocated Config v5. Process CWD does
-not affect resolution. Relative paths resolve from the directory containing
-`splined.exe`; absolute, mapped-drive, and UNC paths remain unchanged.
-
-The per-install bootstrap is not a settings authority and contains no secrets.
-An existing v3.0.10 locator is migrated once and removed. An existing legacy
-`data\config.toml` is discovered automatically; the user is never asked to
-browse to it. If that file is missing, invalid, or operationally incomplete,
-Setup displays the real error instead of silently continuing with defaults.
+Set `SPLINED_STORAGE_ROOT` before opening the Windows application to choose
+a shared or external installation root. It defaults to `v2_common` beneath
+the portable application directory. Config v5 and interface preferences are
+under `_config/windows`. An empty root opens Setup. For an existing
+installation, place the operator-selected files manually before startup. See
+[Storage Architecture v2](storage-architecture-v2.md).
 
 ### Windows first-run checklist
 
 1. In Setup, choose the Music Library.
-2. Choose the SQLite/database directory; it owns `splined.db` and should be a
-   persistent `_db` location separate from the disposable `_cache` directory.
+2. Check the SQLite location shown in Setup. The catalog lives under the storage root at `_db/sqlite/splined.db`.
    Setup reports the resolved database path, whether the file is new or
    existing, its size, and whether Windows identifies the storage as local or
    network-backed.
@@ -69,7 +49,7 @@ Setup displays the real error instead of silently continuing with defaults.
    this prevents an accidental network build in local WAL mode. A prominent
    warning remains when Shared mode is on but the optional extra lock is off.
    Optional WebGUI PostgreSQL artwork coordination is independent of this SQLite choice; validate the connection before saving if enabled. See [credentials and policy routing](credentials-providers.md).
-4. Choose separate temporary cache, log, and credential directories.
+4. Confirm the displayed storage paths and configure any required providers.
 5. Review ignored subdirectories, then select **Save & Open Settings**. The
    conversion-style status panel shows the current indexing/publication phase,
    estimated Album progress, current path, and error count while the initial

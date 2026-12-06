@@ -1,0 +1,74 @@
+"""Installation storage paths shared by the server and its processing backend."""
+
+import json
+import os
+from pathlib import Path
+
+PATHS = json.loads(Path(__file__).with_name("storage-paths.json").read_text(encoding="utf-8"))
+WORKSPACES = {
+    "web-candidates": "album_art_candidates",
+    "artist-candidates": "artist_art_candidates",
+    "comp-work": "comp_work",
+    "prepared-previews": "prepared_previews",
+    "prepared-comp": "prepared_comp",
+    "uploads": "uploads",
+    "web-images": "web_images",
+}
+OLD_SETTINGS = {
+    "scan": ("cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"),
+    "credentials": ("credential_dir",),
+    "samples": ("sample_dir",),
+    "fanarttv": ("credential_file",),
+    "lastfm": ("credential_file",),
+    "musicbrainz": ("token_file",),
+}
+
+
+class Storage:
+    def __init__(self, root):
+        root = Path(root)
+        if not root.is_absolute() or ".." in root.parts:
+            raise ValueError("SPLINED storage_root must be an absolute directory")
+        self.root = root.resolve()
+
+    def path(self, purpose):
+        path = self.root / PATHS[purpose]
+        if not path.resolve().is_relative_to(self.root):
+            raise ValueError(f"SPLINED storage path escapes its root: {purpose}")
+        return path
+
+    @property
+    def config_file(self):
+        return self.path("config_webgui") / "config.toml"
+
+    def workspaces(self):
+        return {kind: self.path(purpose) for kind, purpose in WORKSPACES.items()}
+
+    def thumbnails(self, kind):
+        mode = "navidrome" if (self.path("credentials_webgui") / "navidrome.json").is_file() else "default"
+        return self.path(f"{mode}_{kind}")
+
+    def apply_to(self, cfg):
+        for table, keys in OLD_SETTINGS.items():
+            fields = cfg.get(table)
+            if not isinstance(fields, dict):
+                continue
+            for key in keys:
+                fields.pop(key, None)
+        cfg["storage_root"] = str(self.root)
+
+
+def installation_storage():
+    return Storage(os.environ.get("SPLINED_STORAGE_ROOT") or "/config/v2_common")
+
+
+def configured_storage(config_file, cfg):
+    config_file = Path(config_file)
+    if config_file.parent.parts[-2:] == ("_config", "webgui"):
+        storage = Storage(config_file.parents[2])
+        selected = cfg.get("storage_root")
+        if selected and Storage(selected).root != storage.root:
+            raise ValueError("WebGUI Config v5 storage_root differs from its installation root")
+        return storage
+    selected = cfg.get("storage_root")
+    return Storage(selected) if selected else None

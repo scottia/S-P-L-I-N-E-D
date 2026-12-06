@@ -39,8 +39,8 @@ Windows has two supported distribution channels:
 
 | Channel | Install/update behavior | Writable application state |
 | --- | --- | --- |
-| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED` |
-| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | Folder containing `splined.exe`, or the Configuration Path selected in Setup |
+| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED\v2_common` by default |
+| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | `v2_common` beside `splined.exe` by default |
 
 The Store and Portable channels use the same x64 Rust/Slint application. The
 Store installation directory is read-only; Portable keeps its state with the
@@ -55,37 +55,27 @@ separate PostgreSQL database. See
 
 ### First setup
 
-1. Start `splined.exe`. Missing or invalid Config v5 opens **Welcome to
-   S.P.L.I.N.E.D.** instead of an initialized workspace.
-2. Keep the default Configuration Path beside `splined.exe`, or deliberately
-   choose another persistent directory. No TOML exists yet; the local
-   `splined-setup.tmp` file is only a disposable Setup draft.
-3. Optionally load an existing Settings Archive and enter its password.
-4. Choose the Music Library. This unlocks the remaining Setup paths.
-5. Choose a persistent database directory for `splined.db`. New local
-   configurations use `_db` by default.
-6. Choose a separate Temporary Run Cache. New configurations use `_cache`.
-7. Choose log, credential, sample, and V/A / OST Artist Images directories.
-8. Leave **Shared/Network SQLite** off unless multiple native clients will open
-   the same physical database and you have reviewed the
+1. Set `SPLINED_STORAGE_ROOT` before starting the client if you use an
+   external installation root. Otherwise, the client uses its default
+   `v2_common` directory.
+2. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
+3. Optionally load a Settings Archive, then choose the Music Library and the
+   applicable scan and category paths.
+4. Review the derived catalog and storage paths. Enable **Shared/Network
+   SQLite** for an intentional shared Windows catalog after reviewing the
    [shared-file requirements](splined-media-database.md#before-enabling-shared-mode).
-9. Select **Save & Open Settings**. SPLINED validates the paths, creates
-   `config.toml` and `ui.toml` in the selected Configuration Path, loads the
-   library, and leaves any error visible for correction.
-10. Create the offered first Settings Archive, then review Settings, configure
-   credentials, refresh the library when needed,
-   and begin with a small READ run.
+5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
+   in `_config/windows`, validates the library, and reports any error in Setup.
 
 ### Setup path reference
 
-Setup loads the repository's Windows example configuration through a disposable
-`splined-setup.tmp` beside the portable executable until **Save & Open
-Settings**. The draft is deleted after the saved TOMLs and Configuration Path
-are verified. Each path has a separate responsibility:
+The installation root determines application directories. Setup displays the
+derived paths alongside the separately configurable music locations. See
+[Storage Architecture v2](storage-architecture-v2.md) for the full hierarchy.
 
 | Setup path | Purpose |
 | --- | --- |
-| Configuration Path | Owns `config.toml` and `ui.toml`. Portable installs default to the folder containing `splined.exe`; Advanced Settings unlocks later relocation. |
+| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select an alternate root with `SPLINED_STORAGE_ROOT` before launch. |
 | Music Library | Collection root and catalog authority. SPLINED reads Album folders below this root. |
 | Various Artist | Optional classification root for Various Artists Albums. It does not create Artist identities. |
 | Soundtracks | Optional, independent classification root for soundtrack Albums. |
@@ -102,9 +92,9 @@ Each **Guide ↗** control in Setup opens the matching explanation below.
 
 #### Configuration Path
 
-This folder owns `config.toml` and `ui.toml`. Portable starts with the folder
-containing `splined.exe`; Setup remains in memory and writes neither TOML until
-**Save & Open Settings** succeeds. Saved Config v5 records this absolute path.
+The Storage Root owns `_config/windows/config.toml` and
+`_config/windows/ui.toml`. Setup holds preferences in memory until **Save &
+Open Settings** succeeds.
 
 #### Music Library
 
@@ -147,8 +137,7 @@ credited on V/A and soundtrack Albums. It is not another music root.
 
 #### Temporary cache
 
-This disposable workspace holds downloads, previews, and candidate work. Local
-storage is recommended even when the library and database are on a network.
+The `_cache/tmp` workspace holds disposable downloads, previews, and candidates.
 
 #### Log directory
 
@@ -168,39 +157,17 @@ This directory holds provider JSON files. Provider secrets remain outside
 This optional directory supplies Artist and Album examples to the Samples
 source. It is never indexed as part of the Music Library.
 
-After Setup succeeds, SPLINED offers to create the first `.spl` Settings
-Archive before opening Settings. The selected archive directory is recorded in
-`ui.toml` and becomes the default Backup / Restore location.
-
-A clean launch does not precreate Config, database, cache, log, credential, or
-backup directories. They are created only by the corresponding saved setup or
-operation.
+After Setup, an optional Settings Archive uses `_backups/config/windows`.
+The manual archive and database restore workflows still let you select a
+source file.
 
 ### Where Windows keeps state
 
-Portable mode discovers current state at the executable folder by default:
-
-```text
-<portable folder>\config.toml              Config v5
-<portable folder>\ui.toml                  interface preferences
-<credential directory>\*.json             provider credentials
-<database directory>\splined.db            media and workflow database
-<temporary cache directory>\...            disposable candidates and previews
-```
-
-Store mode keeps `config.toml` and `ui.toml` below:
-
-```text
-%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED
-```
-
-Configured absolute, mapped-drive, and UNC paths remain unchanged. Relative
-paths resolve from the active Portable or Store state root. A per-install
-Windows bootstrap stores only the selected Configuration Path needed to locate
-relocated TOMLs; it is not configuration authority and stores no credentials.
-Config v5 also records that path. Existing portable `data\config.toml` and
-`data\ui.toml` remain discoverable for compatibility. An older
-`configuration-location.toml` is migrated once and removed.
+The Windows catalog uses `_db/sqlite/splined.db`. The Embedding Center
+queue is under `_shared/embedding_queue/sqlite`. The credentials directory
+is `_credentials/windows`, and disposable artwork uses `_cache/tmp`.
+Relative media paths still use the portable or packaged state directory.
+Existing application data is placed in the new directories by the owner.
 
 ### Move or restore existing settings
 

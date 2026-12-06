@@ -24,9 +24,7 @@ use tempfile::{Builder, NamedTempFile};
 static EMBEDDED_PREVIEW_CACHE_LOCK: Mutex<()> = Mutex::new(());
 
 pub fn embedded_preview_cache_dir(configured_cache_dir: &Path) -> PathBuf {
-    crate::portable::app_layout()
-        .map(|layout| layout.config_dir.join("preview-cache"))
-        .unwrap_or_else(|_| configured_cache_dir.to_path_buf())
+    configured_cache_dir.to_path_buf()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

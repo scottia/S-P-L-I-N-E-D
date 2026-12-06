@@ -216,7 +216,7 @@ class ConfigV5ParityTests(unittest.TestCase):
 
     def test_fixed_provider_filenames_ignore_legacy_overrides(self) -> None:
         config = load_example("build/WEBGui/docker/config.example.toml")
-        config["credentials"]["credential_dir"] = "private"
+        config["credentials"] = {"credential_dir": "private"}
         config["fanarttv"] = {"credential_file": "outside.json"}
         config["lastfm"] = {"credential_file": "outside.json"}
         config["musicbrainz"] = {"token_file": "outside.json"}

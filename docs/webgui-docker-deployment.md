@@ -10,6 +10,7 @@ it does not independently certify runtime migration or shared policy parity.
 ## Files
 
 - [Compose](../build/WEBGui/docker/compose.yaml)
+- [Existing splined-dev service with v2 paths](../build/WEBGui/docker/compose.splined-dev.yaml)
 - [Environment template](../build/WEBGui/docker/.env.example)
 - [Config v5 example](../build/WEBGui/docker/config.example.toml)
 - [WebGUI Dockerfile](../build/WEBGui/Dockerfile)
@@ -29,10 +30,16 @@ For a local, deliberate installation, copy `.env.example` to an untracked
 docker compose --env-file build/WEBGui/docker/.env -f build/WEBGui/docker/compose.yaml up --build -d
 ```
 
-The example starts WebGUI and PostgreSQL. Persistent volumes hold the
-catalog, configuration, cache, logs, and credentials. The host music
-directory is provided by `SPLINED_MUSIC_DIRECTORY`; WebGUI binds
-to `127.0.0.1:8080` by default unless deliberately configured.
+The example starts WebGUI and PostgreSQL. Set
+`SPLINED_STORAGE_DIRECTORY` to the host-visible `splined/v2_common`.
+Set `SPLINED_POSTGRES_STORAGE_ROOT` to separate server-local backing for
+PostgreSQL's `_db/postgres/data`. The filesystem exposed to WebGUI at
+`_db/postgres` holds both coordination retry JSON files.
+The WebGUI service mounts its credentials, its Settings, and supported shared
+paths. SQLite snapshots are read-only and the music library remains a
+separate mount. See the [storage layout](storage-architecture-v2.md).
+The supplied `splined-dev` fragment keeps the existing service, ports,
+environment, PostgreSQL connection and build wrapper.
 
 The Dockerfile copies the shared schema contracts without introducing
 a Docker-specific media-state/COMP policy. Its example configuration
