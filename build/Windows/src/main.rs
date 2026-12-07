@@ -30029,7 +30029,7 @@ fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32))
         return image;
     }
     let image = if framing == (1.0, 0.0, 0.0) {
-        circular_album_thumbnail(&pixels)
+        circular_album_thumbnail(&pixels, false)
     } else {
         let Some(decoded) = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.pixels.to_vec())
         else {
@@ -30123,7 +30123,7 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
 // The Windows software renderer clips child images to a rectangular region
 // even when the Slint container has a border radius. Mask only presentation
 // pixels, after the same centered cover crop the thumbnail frame uses.
-fn circular_album_thumbnail(source: &CachedPixels) -> slint::Image {
+fn circular_album_thumbnail(source: &CachedPixels, grayscale: bool) -> slint::Image {
     let side = source.width.min(source.height);
     let left = (source.width - side) / 2;
     let top = (source.height - side) / 2;
@@ -30138,6 +30138,9 @@ fn circular_album_thumbnail(source: &CachedPixels) -> slint::Image {
             let coverage = (edge - distance).clamp(0.0, 1.0);
             pixels.extend_from_slice(&[r, g, b, (f32::from(alpha) * coverage).round() as u8]);
         }
+    }
+    if grayscale {
+        grayscale_rgba(&mut pixels);
     }
     slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
         &pixels, side, side,
@@ -30272,12 +30275,11 @@ fn cached_album_thumbnail(
     }
     let maximum_dimension = maximum_dimension.max(1);
     let source_key = format!("{path}\u{1f}{maximum_dimension}");
-    let cache_key = if grayscale {
-        format!("{source_key}\u{1f}grayscale")
-    } else if round_album {
-        format!("{source_key}\u{1f}round")
-    } else {
-        source_key.clone()
+    let cache_key = match (round_album, grayscale) {
+        (true, true) => format!("{source_key}\u{1f}round-grayscale"),
+        (true, false) => format!("{source_key}\u{1f}round"),
+        (false, true) => format!("{source_key}\u{1f}grayscale"),
+        (false, false) => source_key.clone(),
     };
     if let Some(image) = IMAGE_CACHE.with(|cache| {
         cache
@@ -30301,10 +30303,10 @@ fn cached_album_thumbnail(
     let Some(cached_pixels) = thumbnail_pixels(cached_pixels, maximum_dimension) else {
         return slint::Image::default();
     };
-    let image = if grayscale {
+    let image = if round_album {
+        circular_album_thumbnail(&cached_pixels, grayscale)
+    } else if grayscale {
         grayscale_album_card(&cached_pixels)
-    } else if round_album {
-        circular_album_thumbnail(&cached_pixels)
     } else {
         slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
             cached_pixels.pixels.as_ref(),
