@@ -284,7 +284,7 @@ cross-client override state never change a card's sort group.
 PostgreSQL is the live WebGUI catalog, job, Audit, and runtime store. Windows
 keeps its catalog in SQLite and can use the same PostgreSQL service for
 artwork coordination. An explicitly selected, read-only Windows SQLite
-snapshot is authoritative for the catalog, identity,
+snapshot from SQLite schema v2 or v3 is authoritative for the catalog, identity,
 metadata, and processing fields shared by both schemas only after deterministic
 identity/path comparison and explicit **Apply Safe Differences**. PostgreSQL-
 only job, Audit, validation, and browser fields are preserved. Ambiguous or

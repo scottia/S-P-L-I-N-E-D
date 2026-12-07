@@ -5935,7 +5935,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             reconciler.close()
 
     def test_reconciliation_complete_snapshots_preserve_prior_rows_across_one_album_change(self):
-        with closing(self.db.connect()) as db:
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE artists SET splined_version='2.9.0'")
+            db.execute("UPDATE albums SET splined_version='2.9.0'")
             persisted = {
                 "artists": [
                     dict(
@@ -5966,14 +5968,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             Path(__file__).parents[4] / "schema" / "media.sql"
         ).read_text(encoding="utf-8")
 
-        def write_snapshot(path, *, processed=False):
+        def write_snapshot(path, *, version=2, processed=False):
             rows = {
                 table: [dict(row) for row in values]
                 for table, values in persisted.items()
             }
             if processed:
                 timestamp = "2099-02-01T00:00:00+00:00"
-                rows["artists"][0]["updated_at"] = timestamp
+                rows["artists"][0].update(updated_at=timestamp, splined_version=core.VERSION)
                 rows["albums"][0].update(
                     processed_at=timestamp,
                     selected_source="embed-queue",
@@ -5988,10 +5990,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     bypassed=0,
                     timeout_until=None,
                     updated_at=timestamp,
+                    splined_version=core.VERSION,
                 )
             with closing(sqlite3.connect(path)) as source, source:
                 source.executescript(schema_sql)
-                source.execute("PRAGMA user_version=2")
+                source.execute(f"PRAGMA user_version={version}")
                 for table, values in rows.items():
                     sqlite_columns = {
                         str(row[1])
@@ -6008,7 +6011,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         snapshot_b = self.root / "cache" / "complete-after.sqlite"
         snapshot_a.parent.mkdir(parents=True, exist_ok=True)
         write_snapshot(snapshot_a)
-        write_snapshot(snapshot_b, processed=True)
+        write_snapshot(snapshot_b, version=3, processed=True)
+        snapshot_bytes = snapshot_b.read_bytes()
 
         reconciler = SQLiteReconciler(
             self.db,
@@ -6035,6 +6039,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(applied["attempted"], 2)
             self.assertEqual(applied["applied"], 2)
             self.assertEqual(applied["failures"], 0)
+            self.assertEqual(snapshot_b.read_bytes(), snapshot_bytes)
+            self.assertEqual(self.db.upgrade_status(core.VERSION)["catalog_older_major_records"], 0)
             with closing(self.db.connect()) as db:
                 album = db.execute(
                     "SELECT processed_at,selected_source,cover_found,cover_path "
@@ -6058,6 +6064,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             )
             self.assertEqual(repeated["differences"], 0)
             self.assertEqual(reconciler.apply(repeated["run_id"])["attempted"], 0)
+
+            unsupported = self.root / "cache" / "future-schema.sqlite"
+            write_snapshot(unsupported, version=4)
+            with self.assertRaisesRegex(ValueError, "SQLite schema v4 is incompatible"):
+                reconciler.compare(unsupported, str(self.root / "music"), str(self.root / "music"))
+            failed = reconciler.history()["last_run"]
+            self.assertEqual(failed["status"], "failed")
+            self.assertIn("reconciliation supports v2 or v3", failed["error"])
+            self.assertEqual(failed["applied"], 0)
         finally:
             reconciler.close()
 
@@ -7864,8 +7879,18 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     modal.evaluate("element => { element.style.removeProperty('width'); element.style.removeProperty('height'); }")
                     page.set_viewport_size({"width": 1600, "height": 1000})
                     nav.get_by_role("button", name="Library & Files").click()
+                    saved_error = "SQLite schema v4 is incompatible; reconciliation supports v2 or v3"
+                    page.route("**/api/reconciliation", lambda route: route.fulfill(json={
+                        "last_run": {"run_id": "fixture-failed-snap", "status": "failed",
+                                     "differences": 0, "applied": 0, "conflicts": 0,
+                                     "failures": 1, "error": saved_error},
+                        "pending_safe": 0, "differences": [], "settings": {},
+                    }), times=1)
                     nav.get_by_role("button", name=re.compile("^Advanced OFF")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_visible()
+                    reconciliation = page.locator(".sqlite-reconciliation")
+                    expect(reconciliation.locator(".runtime-summary")).to_contain_text(saved_error)
+                    expect(reconciliation.get_by_role("button", name="Apply Safe Differences")).to_be_disabled()
                     nav.get_by_role("button", name=re.compile("^Advanced ON")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_have_count(0)
                     page.get_by_role("button", name="Browse Music Library", exact=True).click()

@@ -29,7 +29,9 @@ from webgui.catalog_authority import (
     mark_windows_authority,
 )
 
-SQLITE_SCHEMA_VERSION = 2
+# The Windows v3 upgrade adds index bookkeeping. Reconciliation reads the
+# same catalog fields from v2 and v3 snapshots.
+SUPPORTED_SQLITE_SCHEMA_VERSIONS = (2, 3)
 SOURCE_SUFFIXES = {".db", ".sqlite", ".sqlite3"}
 DERIVED_COLUMNS = {
     "artists": {
@@ -1125,10 +1127,13 @@ class SQLiteReconciler:
                     legacy.execute("BEGIN")
                     version = int(legacy.execute("PRAGMA user_version").fetchone()[0])
                     available = self._source_tables(legacy)
-                    if version != SQLITE_SCHEMA_VERSION or not {"artists", "albums"}.issubset(available):
+                    if version not in SUPPORTED_SQLITE_SCHEMA_VERSIONS:
+                        versions = " or ".join(f"v{supported}" for supported in SUPPORTED_SQLITE_SCHEMA_VERSIONS)
                         raise ValueError(
-                            f"SQLite schema v{version} is incompatible; reconciliation requires v{SQLITE_SCHEMA_VERSION} with artists and albums"
+                            f"SQLite schema v{version} is incompatible; reconciliation supports {versions}"
                         )
+                    if not {"artists", "albums"}.issubset(available):
+                        raise ValueError("The SQLite snapshot is missing its artists or albums table")
                     if not source_root:
                         inventory = self._read_source(legacy, "picker_inventory", available)
                         if inventory:

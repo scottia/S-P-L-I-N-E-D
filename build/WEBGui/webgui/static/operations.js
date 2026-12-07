@@ -2873,6 +2873,7 @@ async function renderCompReportPolicyEditor(host) {
     const last = result.last_run, settings = result.settings || {};
     savedSettings = {...settings};
     summary.textContent = last ? `Last run ${last.run_id} · ${last.status} · ${last.differences} difference(s) · ${last.applied || 0} applied · ${last.conflicts} conflict(s) · ${last.failures} failure(s)` : "No reconciliation run has been recorded.";
+    if (last?.status === "failed" && last.error) summary.textContent += " · " + last.error;
     summary.classList.toggle("operation-error", Boolean(last?.failures));
     latestRun = last?.run_id || ""; apply.disabled = !latestRun || !result.pending_safe;
     differences.textContent = result.differences?.length ? [...result.differences].reverse().map(item => `${String(item.id).padStart(7, "0")}  ${item.entity_table}  ${item.difference_type}  ${item.resolution}  ${item.application_outcome}  ${item.entity_key}${item.error ? "  ERROR=" + item.error : ""}`).join("\n") : "No recorded differences match this filter.";
