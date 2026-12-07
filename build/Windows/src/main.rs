@@ -2576,7 +2576,7 @@ fn hydrate_navidrome_thumbnails(
             let featured_album_keys = indexed_appearances.featured_album_keys.clone();
             let gallery_paths = if coalesce_local_presentation { local_album_paths.clone() } else { Vec::new() };
             let ready_library_paths = thumbnail_paths_ready(&Vec::new(), &gallery_paths);
-            let provider_absent = overview_provider_key.is_empty() && !refresh_artist_info;
+            let provider_absent = shared_overview && overview_provider_key.is_empty() && !refresh_artist_info;
             let _ = slint::invoke_from_event_loop(move || {
                 if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision {
                     return;
