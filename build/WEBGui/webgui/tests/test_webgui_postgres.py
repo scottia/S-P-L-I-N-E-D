@@ -4857,7 +4857,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
         with closing(self.db.connect()) as db, db:
             db.raw.execute(
-                "UPDATE catalog_generations SET lease_expires_at=now() "
+                "UPDATE catalog_generations SET lease_expires_at=now()-INTERVAL '1 second' "
                 "WHERE generation_id=%s",
                 (generation["generation_id"],),
             )
