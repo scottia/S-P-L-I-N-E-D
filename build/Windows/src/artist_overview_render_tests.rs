@@ -276,6 +276,22 @@ fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
 
 #[test]
 fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() {
+    const CHILD: &str = "SPLINED_TEST_COORDINATION_RENDER_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        // Each GUI fixture needs its own Slint platform instance.
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "artist_overview_render_tests::windows_artist_selection_renders_while_album_coordination_waits_on_artwork",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let output = String::from_utf8_lossy(&result.stdout);
+        assert!(result.status.success() && output.contains("1 passed"), "{output}");
+        return;
+    }
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (sender, events) = mpsc::channel();
     slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
