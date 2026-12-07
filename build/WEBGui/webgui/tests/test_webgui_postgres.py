@@ -7926,10 +7926,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(enhancement.get_by_role("radio", name="Default", exact=True)).to_be_checked()
                     enhancement.get_by_role("radio", name="Custom C").check()
                     enhancement.get_by_role("textbox", name="Custom C preset name").fill("Blue Proof")
+                    for name, value in (("Sharpen", "-8"), ("Softness", "-9")):
+                        slider = enhancement.get_by_role("slider", name=name, exact=True)
+                        expect(slider).to_have_attribute("min", "-20")
+                        expect(slider).to_have_attribute("max", "20")
+                        slider.fill(value)
                     enhancement.get_by_role("slider", name="Tint").fill("35")
                     tint = enhancement.get_by_label("Choose Tint color")
-                    with page.expect_response(lambda r: r.url.endswith("/api/settings/enhancement-preview")):
+                    with page.expect_response(lambda r: r.url.endswith("/api/settings/enhancement-preview")
+                                              and r.request.post_data_json.get("upscale_tint_color") == "#1133cc") as preview:
                         tint.fill("#1133cc")
+                    self.assertTrue(preview.value.ok, preview.value.text())
+                    preview_values = preview.value.request.post_data_json
+                    self.assertEqual((preview_values["upscale_sharpen_percent"], preview_values["upscale_softness_percent"]), (9, 8))
                     before = tomllib.loads(self.config.read_text(encoding="utf-8"))
                     self.assertEqual(before["output"]["upscale_tint_percent"], 0)
                     with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as applied:
@@ -7940,7 +7949,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     persisted = tomllib.loads(self.config.read_text(encoding="utf-8"))
                     self.assertEqual(persisted["output"]["upscale_tint_color"], "#1133CC")
                     self.assertEqual(persisted["output"]["upscale_tint_percent"], 35)
-                    self.assertEqual(persisted["webgui_ui"]["enhancement"]["adjustment_presets"][3]["name"], "Blue Proof")
+                    self.assertEqual((persisted["output"]["upscale_sharpen_percent"], persisted["output"]["upscale_softness_percent"]), (9, 8))
+                    saved_preset = persisted["webgui_ui"]["enhancement"]["adjustment_presets"][3]
+                    self.assertEqual(saved_preset["name"], "Blue Proof")
+                    self.assertEqual(saved_preset["values"][1:3], [-8, -9])
                     nav.get_by_role("button", name="Artwork Embedding").click()
                     embedding = page.locator(".settings-fields-artwork-embedding")
                     expect(embedding.get_by_role("heading", name="Image Directories")).to_be_visible()
@@ -7960,6 +7972,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     nav.get_by_role("button", name="Artwork Enhancement").click()
                     expect(enhancement.get_by_role("textbox", name="Custom C preset name")).to_have_value("Blue Proof")
                     expect(enhancement.get_by_role("slider", name="Tint")).to_have_value("35")
+                    expect(enhancement.get_by_role("slider", name="Sharpen", exact=True)).to_have_value("-8")
+                    expect(enhancement.get_by_role("slider", name="Softness", exact=True)).to_have_value("-9")
                     expect(enhancement.locator(".enhancement-preview.adjusted img")).to_have_attribute(
                         "src", re.compile(r"^data:image/png;base64,")
                     )

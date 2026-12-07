@@ -1220,10 +1220,12 @@ component DefaultResetGlyph inherits Rectangle {
     accessible-role: button;
     accessible-label: "Reset Default values to default";
     accessible-action-default => root.clicked();
-    Text {
-        text: "↺"; color: AppTheme.violet; font-weight: 800;
-        font-size: 18px * AppTheme.ui-scale * AppTheme.font-scale;
-        horizontal-alignment: center; vertical-alignment: center;
+    Path {
+        width: 18px * AppTheme.ui-scale; height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: AppTheme.violet; stroke-width: 2px * AppTheme.ui-scale;
+        commands: "M 4 10 A 8 8 0 1 1 6 18 M 4 4 V 10 H 10";
     }
     reset-hover := TouchArea { mouse-cursor: pointer; clicked => root.clicked(); }
     Tooltip { text: @markdown("Reset Default values to default"); }
@@ -4349,15 +4351,26 @@ export component AppWindow inherits Window {
                                 HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
                                     NeonAction { label: "Use Selected Slider Values"; width: 215px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.settings-preset-select(root.settings-preview-preset-index, true); }
                                     NeonAction { label: "Apply"; width: 70px * AppTheme.ui-scale; clicked => root.settings-preset-apply(); }
-                                    Rectangle { horizontal-stretch: 1; }
+                                    Rectangle { horizontal-stretch: 1;
+                                        if root.settings-preset-status != "": Text {
+                                            width: parent.width; height: parent.height;
+                                            text: root.settings-preset-status; color: AppTheme.secondary-foreground;
+                                            vertical-alignment: center; overflow: elide;
+                                            Tooltip {
+                                                Text {
+                                                    width: min(420px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.65);
+                                                    text: root.settings-preset-status; color: AppTheme.foreground; wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                if root.settings-preset-status != "": Text { text: root.settings-preset-status; color: AppTheme.secondary-foreground; wrap: word-wrap; }
                                 HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 12px * AppTheme.ui-scale;
                                     SettingsHeading { text: "Filter Customization"; }
                                     RadioToggle {
                                         width: 218px * AppTheme.ui-scale;
                                         label: "Reset Custom Sliders"; label-color: #ECC05F; accessible-role: radio-button;
-                                        checked: root.settings-preset-factory-restored;
+                                        checked <=> root.settings-preset-factory-restored;
                                         enabled: root.settings-preview-preset-index > 0 && !root.settings-preset-factory-restored;
                                         toggled(value) => root.settings-preset-reset(false);
                                     }

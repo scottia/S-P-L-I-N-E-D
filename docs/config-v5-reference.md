@@ -196,6 +196,11 @@ See [media database](splined-media-database.md) and the
 | `upscale_tint_color` | `"#FFB36B"` | Tint color in `#RRGGBB` form |
 | `evaluate_final_image` | `true` | Rank the image SPLINED would actually write |
 
+The Artwork Enhancement preset editors center **Sharpen** and **Softness** at
+0%, with a range of −20% to +20%. Negative Sharpen softens the image, and
+negative Softness sharpens it. The preset retains the signed selections. The
+Config v5 fields above retain the effective filter strengths from 0% to 20%.
+
 Upscaling preserves aspect ratio. By default it does not sharpen. Before enlargement,
 SPLINED measures luminance, shadow/highlight clipping, and contrast. It applies
 no correction to balanced artwork; a demonstrably flat or under/overexposed

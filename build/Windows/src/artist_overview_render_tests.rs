@@ -355,6 +355,144 @@ fn windows_settings_source_card_click_loads_provider_policy() {
 }
 
 #[test]
+fn windows_settings_enhancement_resets_and_apply_keep_the_preview_in_place() {
+    if !in_gui_fixture_process(
+        "windows_settings_enhancement_resets_and_apply_keep_the_preview_in_place",
+    ) {
+        return;
+    }
+    use slint::LogicalPosition;
+    use slint::platform::{PointerEventButton, WindowEvent};
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, _) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (config, _) = fixture_config(root.path());
+    let app = Rc::new(
+        ApplicationState::new(
+            config,
+            MediaSnapshot {
+                artist_catalog: None,
+                schema_version: splined_core::media_database::SCHEMA_VERSION,
+                database_path: String::new(),
+                canonical_root: String::new(),
+                local_root: String::new(),
+                albums: Vec::new(),
+            },
+        )
+        .unwrap(),
+    );
+    ui.set_setup_required(false);
+    ui.set_page_index(1);
+    ui.set_settings_section("Enhancement".into());
+    ui.global::<AppTheme>().set_appearance("Dark".into());
+    ui.set_adjustment_preset_rows(model(
+        app.adjustment_presets
+            .iter()
+            .enumerate()
+            .map(|(index, preset)| UiAdjustmentPresetRow {
+                index: index as i32,
+                name: preset.name.as_str().into(),
+                ..Default::default()
+            })
+            .collect(),
+    ));
+    let weak = ui.as_weak();
+    let reset_app = Rc::clone(&app);
+    ui.on_settings_preset_reset(move |factory| {
+        reset_settings_preset(&weak.upgrade().unwrap(), &reset_app, factory)
+    });
+    let weak = ui.as_weak();
+    ui.on_settings_preset_apply(move || {
+        let ui = weak.upgrade().unwrap();
+        let status = if ui.get_settings_preset_status().is_empty() {
+            "Could not save the preset."
+        } else {
+            ""
+        };
+        ui.set_settings_preset_status(status.into());
+    });
+
+    let (width, height) = (1800, 1250);
+    window.set_size(PhysicalSize::new(width, height));
+    ui.show().unwrap();
+    let render = || {
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        window.request_redraw();
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        }));
+        pixels
+    };
+    let preview_top = || {
+        let pixels = render();
+        (350..height)
+            .find(|row| {
+                let pixel = pixels[(row * width + 315) as usize];
+                [pixel.r, pixel.g, pixel.b] == [7, 19, 35]
+            })
+            .expect("Enhancement preview painted")
+    };
+    let click = |x, y| {
+        let position = LogicalPosition::new(x, y);
+        ui.window()
+            .dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        ui.window().dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+    };
+
+    for index in 1..=4 {
+        load_settings_preset(&ui, &app, index);
+        let rows = ui.get_settings_enhancement_rows();
+        let mut picture = rows.row_data(0).unwrap();
+        picture.value = 15;
+        rows.set_row_data(0, picture);
+        click(580.0, preview_top() as f32 - 20.0);
+        assert_eq!(ui.get_settings_preview_preset_index(), index);
+        assert_eq!(
+            settings_preset_adjustments(&ui, &app.config).slider_values(),
+            [0; 11]
+        );
+    }
+
+    let pixels = render();
+    let glyph = (270..310)
+        .find_map(|y| {
+            (350..390)
+                .find(|x| {
+                    let pixel = pixels[(y * width + x) as usize];
+                    [pixel.r, pixel.g, pixel.b] == [154, 114, 210]
+                })
+                .map(|x| (x, y))
+        })
+        .expect("Purple reset arrow painted next to Default");
+    click(glyph.0 as f32, glyph.1 as f32);
+    assert_eq!(ui.get_settings_preview_preset_index(), 0);
+    assert_eq!(
+        settings_preset_adjustments(&ui, &app.config).slider_values(),
+        [2, 4, 0, 10, -5, -1, -6, 0, 0, 0, 0]
+    );
+    let before = preview_top();
+    click(510.0, before as f32 - 57.0);
+    assert_eq!(
+        ui.get_settings_preset_status(),
+        "Could not save the preset."
+    );
+    assert_eq!(preview_top(), before);
+    click(510.0, before as f32 - 57.0);
+    assert!(ui.get_settings_preset_status().is_empty());
+    assert_eq!(preview_top(), before);
+}
+
+#[test]
 fn windows_storage_root_selection_uses_the_selected_workspace_after_close() {
     if !in_gui_fixture_process("windows_storage_root_selection_uses_the_selected_workspace_after_close") {
         return;

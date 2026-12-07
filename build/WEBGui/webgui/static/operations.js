@@ -2100,8 +2100,17 @@ function renderArtistSeparatorImport(host, draft, rerender) {
 function enhancementValues(draft) {
   return ENHANCEMENT_VALUE_FIELDS.map(([, path, fallback]) => Number(settingValue(draft, path, fallback)));
 }
+function effectiveEnhancementValues(values) {
+  const effective = ENHANCEMENT_VALUE_FIELDS.map(([, , fallback], index) => Number(values[index] ?? fallback));
+  const sharpen = Math.max(-20, Math.min(20, effective[1]));
+  const softness = Math.max(-20, Math.min(20, effective[2]));
+  // A negative adjustment runs the opposite filter, as in the Windows editor.
+  effective[1] = Math.min(20, Math.max(0, sharpen) + Math.max(0, -softness));
+  effective[2] = Math.min(20, Math.max(0, softness) + Math.max(0, -sharpen));
+  return effective;
+}
 function applyEnhancementValues(draft, values) {
-  ENHANCEMENT_VALUE_FIELDS.forEach(([, path, fallback], index) => setSettingValue(draft, path, Number(values[index] ?? fallback)));
+  effectiveEnhancementValues(values).forEach((value, index) => setSettingValue(draft, ENHANCEMENT_VALUE_FIELDS[index][1], value));
 }
 function hsvToHex(hue, saturation, value) {
   hue = ((hue % 360) + 360) % 360; saturation = Math.max(0, Math.min(1, saturation)); value = Math.max(0, Math.min(1, value));
@@ -2384,8 +2393,9 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
   const activeValues = enhancementValues(draft);
   const tintColor = value => /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#FFB36B";
   const activeTint = tintColor(settingValue(draft, "output.upscale_tint_color"));
-  const matching = presets.findIndex(preset => preset.saved && tintColor(preset.tint_color) === activeTint
-    && activeValues.every((value, index) => value === preset.values?.[index]));
+  const matching = presets.findIndex(preset => preset.saved && Array.isArray(preset.values)
+    && tintColor(preset.tint_color) === activeTint
+    && effectiveEnhancementValues(preset.values).every((value, index) => value === activeValues[index]));
   let selected = Math.max(0, matching);
   const panel = node("section", "enhancement-defaults-panel");
   panel.append(node("h4", "settings-group-heading", "Enhancement Defaults"));
@@ -2543,7 +2553,7 @@ function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false
     });
     setSliderValues(values, useSaved ? tintColor(preset.tint_color) : activeTint);
   }
-  loadPreset(true);
+  loadPreset(matching < 0);
   if (resetDefault) resetSliders(true);
 }
 

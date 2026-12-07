@@ -18430,7 +18430,7 @@ fn bind_callbacks(
                     if ui.get_media_refresh_running() || app.phase != RunPhase::Idle || app.media_classification_saving {
                         return Err("Wait for the current operation to finish before applying a preset.".to_string());
                     }
-                    let message = save_settings_preset(&ui, &mut app)?;
+                    save_settings_preset(&ui, &mut app)?;
                     let index = ui.get_settings_preview_preset_index() as usize;
                     let mut saved = saved_preferences.borrow_mut();
                     if saved.adjustment_presets.len() == app.adjustment_presets.len() {
@@ -18438,11 +18438,11 @@ fn bind_callbacks(
                     } else {
                         saved.adjustment_presets = app.adjustment_presets.clone();
                     }
-                    Ok(message)
+                    Ok(())
                 })();
                 match result {
-                    Ok(message) => {
-                        ui.set_settings_preset_status(message.into());
+                    Ok(()) => {
+                        ui.set_settings_preset_status("".into());
                         refresh_weak(&weak, &state);
                     }
                     Err(error) => ui.set_settings_preset_status(error.into()),
@@ -20778,17 +20778,24 @@ fn choose_settings_tint(_: [u8; 3]) -> Option<[u8; 3]> {
 
 fn load_settings_preset(ui: &AppWindow, app: &ApplicationState, requested: i32) {
     let active = AdjustmentState::from_config(&app.config);
-    let index = if requested < 0 {
+    let matched = if requested < 0 {
         app.adjustment_presets.iter().position(|preset| {
-            preset.saved
-                && preset.values == active.slider_values()
-                && preset.tint_color.eq_ignore_ascii_case(&active.tint_color)
-        }).unwrap_or(0)
+            if !preset.saved || !preset.tint_color.eq_ignore_ascii_case(&active.tint_color) {
+                return false;
+            }
+            let mut adjusted = active.clone();
+            adjusted.apply_slider_values(preset.values);
+            adjusted.sharpen_percent = adjusted.sharpen_percent.clamp(-20, 20);
+            adjusted.softness_percent = adjusted.softness_percent.clamp(-20, 20);
+            (adjusted.sharpen_percent, adjusted.softness_percent) = adjusted.effective_sharpness();
+            adjusted.slider_values() == active.slider_values()
+        })
     } else {
-        requested as usize
+        Some(requested as usize)
     };
+    let index = matched.unwrap_or(0);
     let Some(preset) = app.adjustment_presets.get(index) else { return };
-    let (values, tint) = if preset.saved && requested >= 0 {
+    let (values, tint) = if preset.saved && matched.is_some() {
         (preset.values, preset.tint_color.as_str())
     } else {
         (active.slider_values(), active.tint_color.as_str())
@@ -20800,9 +20807,6 @@ fn load_settings_preset(ui: &AppWindow, app: &ApplicationState, requested: i32) 
     ];
     let rows = fields.into_iter().zip(values).map(|((name, unit), value)| {
         let mut row = adjustment_row(app, name, value, unit);
-        if matches!(name, "Sharpen" | "Softness") {
-            row.minimum = 0;
-        }
         row.value = value.clamp(row.minimum, row.maximum);
         row
     }).collect::<Vec<_>>();
@@ -20853,7 +20857,7 @@ fn reset_settings_preset(ui: &AppWindow, app: &ApplicationState, factory: bool) 
     ui.set_settings_preset_factory_restored(!factory);
 }
 
-fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<String, String> {
+fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<(), String> {
     let name = ui
         .get_settings_preset_name()
         .trim()
@@ -20900,9 +20904,8 @@ fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<St
     app.adjustment_presets[index] = preferences.adjustment_presets[index].clone();
     app.tint_palette_source.clear();
     ui.set_settings_preset_name(name.as_str().into());
-    let message = format!("Applied preset {name}.");
-    app.push_log(message.clone());
-    Ok(message)
+    app.push_log(format!("Applied preset {name}."));
+    Ok(())
 }
 
 fn render_settings_preview(config: &Config) -> image::RgbaImage {
@@ -32408,6 +32411,8 @@ mod tests {
         super::set_settings_ui(&ui, &app.config);
         app.adjustment_presets[3].saved = true;
         app.adjustment_presets[3].name = "Blue Proof".to_string();
+        app.adjustment_presets[3].values[1] = -8;
+        app.adjustment_presets[3].values[2] = -9;
         app.adjustment_presets[3].values[10] = 35;
         app.adjustment_presets[3].tint_color = "#1133CC".to_string();
 
@@ -32416,11 +32421,21 @@ mod tests {
         assert_eq!(app.config.output.upscale_tint_percent, 0);
         let adjustments = super::settings_preset_adjustments(&ui, &app.config);
         assert_eq!(adjustments.tint_percent, 35);
+        for index in [1, 2] {
+            let slider = ui.get_settings_enhancement_rows().row_data(index).unwrap();
+            assert_eq!((slider.minimum, slider.maximum), (-20, 20));
+        }
 
         let mut enhancement = app.config.clone();
         super::project_adjustment_state(&adjustments, &mut enhancement);
+        assert_eq!(enhancement.output.upscale_sharpen_percent, 9);
+        assert_eq!(enhancement.output.upscale_softness_percent, 8);
         assert_eq!(enhancement.output.upscale_tint_color, "#1133CC");
         assert_eq!(enhancement.output.upscale_tint_percent, 35);
+        app.config = enhancement.clone();
+        super::load_settings_preset(&ui, &app, -1);
+        assert_eq!(ui.get_settings_preview_preset_index(), 3);
+        assert_eq!(super::settings_preset_adjustments(&ui, &app.config).slider_values()[1..3], [-8, -9]);
 
         let blue = super::render_settings_preview(&enhancement);
         enhancement.output.upscale_tint_color = "#CC3311".to_string();

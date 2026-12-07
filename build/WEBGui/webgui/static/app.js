@@ -3,8 +3,8 @@
 const $ = id => document.getElementById(id);
 const ENHANCEMENT_VALUE_FIELDS = [
   ["Picture", "output.upscale_picture_percent", 2, -20, 20, "%"],
-  ["Sharpen", "output.upscale_sharpen_percent", 4, 0, 20, "%"],
-  ["Softness", "output.upscale_softness_percent", 0, 0, 20, "%"],
+  ["Sharpen", "output.upscale_sharpen_percent", 4, -20, 20, "%"],
+  ["Softness", "output.upscale_softness_percent", 0, -20, 20, "%"],
   ["Contrast", "output.upscale_contrast_percent", 10, -20, 20, "%"],
   ["Exposure", "output.upscale_exposure_percent", -5, -20, 20, "%"],
   ["Brightness", "output.upscale_brightness_percent", -1, -20, 20, "%"],
