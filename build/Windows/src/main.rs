@@ -2172,8 +2172,12 @@ fn hydrate_navidrome_thumbnails(
             || requested_artist
                 .as_ref()
                 .is_none_or(|requested| !app.artist_overview_cache.contains_key(requested));
+        let visible_card = !refresh_artist_info && !app.artist_overview_card_albums.is_empty()
+            && app.artist_overview_local_cards.as_ref().is_some_and(|(owner, _)| {
+                focused_artist.as_deref().is_some_and(|artist| artist_projection_identity(artist) == *owner)
+            });
         if !full_refresh {
-            app.artist_overview_loading = needs_refresh;
+            app.artist_overview_loading = needs_refresh && !visible_card;
             app.artist_overview_hydrating = needs_refresh;
             if needs_refresh && app.phase == RunPhase::Idle && !app.operation_busy {
                 app.operation_status = COMPILATION_GATHERING_STATUS.to_string();
@@ -2272,6 +2276,7 @@ fn hydrate_navidrome_thumbnails(
             .unwrap_or_default();
         let shared_document = overview_store.as_ref().and_then(OverviewStore::read);
         let prior_card = shared_document.as_ref().and_then(|profile| profile.card.as_ref());
+        let coalesce_local_presentation = prior_card.is_some();
         let storage = config.storage();
         let mut card_albums = BTreeMap::new();
         let mut native_card_albums = HashMap::new();
@@ -2344,7 +2349,7 @@ fn hydrate_navidrome_thumbnails(
                     local_album_paths.push((album.album_key.clone(), path));
                 }
             }
-            if !local_album_paths.is_empty() {
+            if !coalesce_local_presentation && !local_album_paths.is_empty() {
                 let paths = local_album_paths.clone();
                 let cover_state = Arc::clone(&state);
                 let cover_weak = weak.clone();
@@ -2569,6 +2574,9 @@ fn hydrate_navidrome_thumbnails(
             let files = saved_package.candidates;
             let album_keys = indexed_appearances.album_keys.clone();
             let featured_album_keys = indexed_appearances.featured_album_keys.clone();
+            let gallery_paths = if coalesce_local_presentation { local_album_paths.clone() } else { Vec::new() };
+            let ready_library_paths = thumbnail_paths_ready(&Vec::new(), &gallery_paths);
+            let provider_absent = overview_provider_key.is_empty() && !refresh_artist_info;
             let _ = slint::invoke_from_event_loop(move || {
                 if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) != request_revision {
                     return;
@@ -2583,6 +2591,16 @@ fn hydrate_navidrome_thumbnails(
                     // presentation. Navidrome hydration continues under its
                     // separate flag and must not hold the local UI hostage.
                     mark_local_artist_presentation_ready(&mut app);
+                    if provider_absent {
+                        app.artist_overview_hydrating = false;
+                        if app.operation_status == COMPILATION_GATHERING_STATUS {
+                            app.operation_status = "Artist overview ready".into();
+                            app.operation_tone = "green".into();
+                        }
+                    }
+                    if !gallery_paths.is_empty() {
+                        apply_thumbnail_path_updates(&mut app, Vec::new(), gallery_paths, Vec::new());
+                    }
                     if let Some(present) = presence {
                         app.library.set_artist_art_presence(&artist, present);
                     }
@@ -2637,11 +2655,12 @@ fn hydrate_navidrome_thumbnails(
                         .extend(featured_album_keys);
                 }
                 refresh_weak(&weak_local, &state_local);
-                if let (Some(ui), Some(thumbnail)) = (weak_local.upgrade(), thumbnail) {
-                    notify_ready_library_thumbnails(
-                        &ui,
-                        &HashSet::from([thumbnail.to_string_lossy().into_owned()]),
-                    );
+                if let Some(ui) = weak_local.upgrade() {
+                    let mut paths = ready_library_paths;
+                    if let Some(thumbnail) = thumbnail {
+                        paths.insert(thumbnail.to_string_lossy().into_owned());
+                    }
+                    notify_ready_library_thumbnails(&ui, &paths);
                 }
             });
         }
@@ -2715,15 +2734,19 @@ fn hydrate_navidrome_thumbnails(
                 retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
             }
             let _ = slint::invoke_from_event_loop(move || {
-                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision {
-                    if let Ok(mut app) = state.lock() {
+                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision
+                    && let Ok(mut app) = state.lock()
+                {
+                    let changed = app.artist_overview_hydrating || app.operation_status == COMPILATION_GATHERING_STATUS;
+                    if changed {
                         app.artist_overview_hydrating = false;
                         if app.operation_status == COMPILATION_GATHERING_STATUS {
                             app.operation_status = "Artist overview ready".into();
                             app.operation_tone = "green".into();
                         }
+                        drop(app);
+                        refresh_weak(&weak, &state);
                     }
-                    refresh_weak(&weak, &state);
                 }
             });
             return;
