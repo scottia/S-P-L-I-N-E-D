@@ -274,22 +274,62 @@ fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
     (config, storage)
 }
 
+fn in_gui_fixture_process(test: &str) -> bool {
+    // Each GUI fixture needs its own Slint platform instance.
+    const CHILD: &str = "SPLINED_NATIVE_GUI_FIXTURE";
+    if std::env::var(CHILD).is_ok_and(|name| name == test) {
+        return true;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("artist_overview_render_tests::{test}"), "--test-threads=1"])
+        .env(CHILD, test)
+        .env_remove(splined_core::storage::ROOT_ENV)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&result.stdout);
+    assert!(result.status.success() && output.contains("1 passed"), "{output}");
+    false
+}
+
+#[test]
+fn windows_storage_root_selection_uses_the_selected_workspace_after_close() {
+    if !in_gui_fixture_process("windows_storage_root_selection_uses_the_selected_workspace_after_close") {
+        return;
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, events) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window, sender))).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (config, storage) = fixture_config(root.path());
+    let album = root.path().join("music").join(ARTIST).join("Fixture Album");
+    fs::create_dir_all(&album).unwrap();
+    let (ui, _) = open_overview(&config, &album);
+    set_settings_ui(&ui, &config);
+    let pending = Arc::new(Mutex::new(None));
+    bind_settings_storage_root(&ui, Arc::clone(&pending));
+
+    let alternative = splined_core::storage::Storage::new(root.path().join("alternate")).unwrap();
+    let config_dir = alternative.path("config_windows");
+    fs::create_dir_all(&config_dir).unwrap();
+    let mut legacy = config.clone();
+    legacy.credentials.credential_dir = "credentials".into();
+    let config_path = config_dir.join("config.toml");
+    let text = toml::to_string(&legacy).unwrap();
+    fs::write(&config_path, &text).unwrap();
+    ui.set_settings_next_storage_root(alternative.root().to_string_lossy().into_owned().into());
+    ui.invoke_select_settings_storage_root();
+    wait_for(&events, || !ui.get_settings_storage_checking());
+    assert_eq!(pending.lock().unwrap().as_ref(), Some(&alternative));
+    assert_eq!(Path::new(ui.get_settings_configuration_dir().as_str()), storage.root());
+    let selected = splined_core::config::load_config_at_path(&config_path, root.path()).unwrap();
+    assert_eq!(Path::new(&selected.credentials.credential_dir), alternative.path("credentials_windows"));
+    assert_eq!(fs::read_to_string(&config_path).unwrap(), text);
+    assert!(!alternative.path("credentials_windows").exists());
+}
+
 #[test]
 fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() {
-    const CHILD: &str = "SPLINED_TEST_COORDINATION_RENDER_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        // Each GUI fixture needs its own Slint platform instance.
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "artist_overview_render_tests::windows_artist_selection_renders_while_album_coordination_waits_on_artwork",
-                "--test-threads=1",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let output = String::from_utf8_lossy(&result.stdout);
-        assert!(result.status.success() && output.contains("1 passed"), "{output}");
+    if !in_gui_fixture_process("windows_artist_selection_renders_while_album_coordination_waits_on_artwork") {
         return;
     }
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);

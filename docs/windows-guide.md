@@ -76,7 +76,7 @@ derived paths alongside the separately configurable music locations. See
 
 | Setup path | Purpose |
 | --- | --- |
-| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select it in Setup. `SPLINED_STORAGE_ROOT` overrides the saved selection for that launch. |
+| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select it in Setup. To switch to an existing workspace, enter or browse to its root in **Settings → Library & Files** and select **Use on Next Launch**. Close and reopen SPLINED to apply it. `SPLINED_STORAGE_ROOT` overrides the saved selection for that launch. |
 | Music Library | Collection root and catalog authority. SPLINED reads Album folders below this root. |
 | Various Artist | Optional classification root for Various Artists Albums. It does not create Artist identities. |
 | Soundtracks | Optional, independent classification root for soundtrack Albums. |

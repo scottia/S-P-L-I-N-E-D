@@ -21,6 +21,9 @@ All runtimes:        Config v5
 ## Location and path rules
 
 In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
+To switch to another existing Windows workspace, edit the Storage Root in
+**Settings → Library & Files**, select **Use on Next Launch**, then close and
+reopen SPLINED. Windows uses `_credentials/windows` under the selected root.
 `SPLINED_STORAGE_ROOT` may override it before launch. Under that root,
 Windows **Save & Open Settings** creates `_config/windows/config.toml` and
 `_config/windows/ui.toml`. WebGUI **Save Setup** creates

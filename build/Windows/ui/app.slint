@@ -2139,6 +2139,9 @@ export component AppWindow inherits Window {
     in-out property <string> settings-artist-separator-profile: "Navidrome default";
     in property <string> settings-artist-separator-warning;
     in-out property <string> settings-configuration-dir;
+    in-out property <string> settings-next-storage-root;
+    in-out property <bool> settings-storage-checking: false;
+    in-out property <string> settings-storage-message;
     in-out property <string> settings-database-dir;
     in-out property <string> settings-shared-artist-art-dir;
     in-out property <string> storage-cache-usage: "Calculating…";
@@ -2384,6 +2387,7 @@ export component AppWindow inherits Window {
     callback setup-database-path-edited(string);
     callback setup-storage-edited(string);
     callback open-setup-storage();
+    callback select-settings-storage-root();
     callback test-setup-postgres(string, string, string);
     callback refresh-database-monitor();
     callback browse-backup-directory(string); callback browse-restore-file(); callback browse-setup-settings-file(); callback load-setup-settings-file();
@@ -3818,7 +3822,25 @@ export component AppWindow inherits Window {
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains splined.db, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
                                 Heading { text: "Library And Application Paths"; height: (27px * AppTheme.ui-scale); }
-                                PathSettingField { label: "Storage Root"; value <=> root.settings-configuration-dir; hint: "Set SPLINED_STORAGE_ROOT before launch"; enabled: false; }
+                                PathSettingField {
+                                    label: "Storage Root";
+                                    value <=> root.settings-next-storage-root;
+                                    hint: "Folder containing _config and _db";
+                                    enabled: !root.setup-storage-pinned && !root.settings-storage-checking;
+                                    browse => root.browse-setting-directory("next-storage-root");
+                                }
+                                if !root.setup-storage-pinned: NeonAction {
+                                    width: (208px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale);
+                                    label: root.settings-storage-checking ? "Checking Storage Root…" : "Use on Next Launch";
+                                    tone: "cyan";
+                                    enabled: !root.settings-storage-checking && !root.running && !root.operation-busy && !root.media-refresh-running;
+                                    clicked => root.select-settings-storage-root();
+                                }
+                                if root.setup-storage-pinned || root.settings-storage-message != "": Text {
+                                    text: root.setup-storage-pinned ? "SPLINED_STORAGE_ROOT selects the root for this launch." : root.settings-storage-message;
+                                    color: AppTheme.secondary-foreground;
+                                    wrap: word-wrap;
+                                }
                                 PathSettingField { label: "Music Library *"; value <=> root.settings-music-library; hint: "Existing local or UNC directory"; browse => root.browse-setting-directory("music"); }
                                 PathSettingField { label: "Various Artist"; value <=> root.settings-various-artist-path; hint: "Defaults to Music Library"; browse => root.browse-setting-directory("various-artist"); }
                                 PathSettingField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Music Library"; browse => root.browse-setting-directory("soundtracks"); }

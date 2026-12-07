@@ -7665,6 +7665,8 @@ fn main() -> Result<(), slint::PlatformError> {
 
     // Present the completed workspace before dismissing startup feedback so
     // Windows never exposes an unpainted handoff frame.
+    let pending_storage_root = Arc::new(Mutex::new(None));
+    bind_settings_storage_root(&ui, Arc::clone(&pending_storage_root));
     ui.show()?;
     let _ = startup_window.hide();
     record_startup_timing("startup-event-loop begin".to_string());
@@ -7697,6 +7699,15 @@ fn main() -> Result<(), slint::PlatformError> {
         for path in runtime_temporary_cache_paths(&app.config) {
             splined_core::pipeline::cleanup_run_cache_files(&path);
         }
+    }
+    if let Ok(mut pending) = pending_storage_root.lock()
+        && let Some(storage) = pending.take()
+        && let Err(error) = splined_core::portable::remember_setup_storage_root(&storage)
+    {
+        if let Some(log) = ui_debug_log.as_ref() {
+            log.record(format!("Unable to remember the selected Storage Root: {error}"));
+        }
+        eprintln!("Unable to remember the selected Storage Root: {error}");
     }
     result
 }
@@ -10778,6 +10789,59 @@ fn update_setup_storage_fields(ui: &AppWindow, path: &str) {
     ui.set_settings_sample_dir(display_path(&storage.path("samples")).into());
     ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
     preview_setup_database_path_ui(ui, &database);
+}
+
+fn validate_existing_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
+    splined_core::portable::validate_setup_storage_root(storage)?;
+    let config = splined_core::config::load_config_at_path(
+        &storage.path("config_windows").join("config.toml"),
+        &splined_core::portable::state_root()?,
+    )?;
+    splined_core::settings::validate_operational_config(&config)?;
+    validate_setup_sqlite_storage(&config)
+}
+
+fn bind_settings_storage_root(
+    ui: &AppWindow,
+    pending: Arc<Mutex<Option<splined_core::storage::Storage>>>,
+) {
+    let weak = ui.as_weak();
+    ui.on_select_settings_storage_root(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if ui.get_setup_required() || ui.get_setup_storage_pinned() || ui.get_settings_storage_checking()
+            || ui.get_running() || ui.get_operation_busy() || ui.get_media_refresh_running()
+        {
+            return;
+        }
+        let selected = ui.get_settings_next_storage_root().trim().to_owned();
+        if let Ok(mut target) = pending.lock() {
+            *target = None;
+        }
+        ui.set_settings_storage_checking(true);
+        ui.set_settings_storage_message("Checking the selected Windows workspace…".into());
+        let pending = Arc::clone(&pending);
+        let weak = weak.clone();
+        std::thread::spawn(move || {
+            let checked = splined_core::storage::Storage::new(Path::new(&selected)).and_then(|storage| {
+                validate_existing_storage_workspace(&storage)?;
+                Ok(storage)
+            });
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_settings_storage_checking(false);
+                let saved = checked.and_then(|storage| {
+                    let mut target = pending.lock().map_err(|_| "Storage Root selection is unavailable.".to_string())?;
+                    let root = splined_core::portable::display_path(storage.root());
+                    *target = Some(storage);
+                    Ok(root)
+                });
+                ui.set_settings_storage_message(match saved {
+                    Ok(root) => format!("Next launch will use {root}. Close and reopen SPLINED to apply it."),
+                    Err(error) => error,
+                }.into());
+            });
+        });
+    });
 }
 
 fn open_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
@@ -18642,6 +18706,7 @@ fn bind_callbacks(
                 .upgrade()
                 .map(|ui| match target.as_str() {
                     "configuration" => ui.get_settings_configuration_dir().to_string(),
+                    "next-storage-root" => ui.get_settings_next_storage_root().to_string(),
                     "music" => ui.get_settings_music_library().to_string(),
                     "various-artist" => ui.get_settings_various_artist_path().to_string(),
                     "soundtracks" => ui.get_settings_soundtracks_path().to_string(),
@@ -18658,7 +18723,7 @@ fn bind_callbacks(
                 })
                 .unwrap_or_default();
             let description = match target.as_str() {
-                "configuration" => "Choose the SPLINED Storage Root",
+                "configuration" | "next-storage-root" => "Choose the SPLINED Storage Root",
                 "music" => "Choose the existing SPLINED Media Library",
                 "various-artist" => "Choose the Various Artist folder",
                 "soundtracks" => "Choose the Soundtracks folder",
@@ -18685,6 +18750,10 @@ fn bind_callbacks(
                             ui.set_setup_postgres_validated(false);
                             update_setup_storage_fields(&ui, &path);
                             ui.set_settings_configuration_dir(path.into());
+                        }
+                        "next-storage-root" if !ui.get_setup_required() && !ui.get_setup_storage_pinned()
+                            && !ui.get_settings_storage_checking() => {
+                            ui.set_settings_next_storage_root(path.into());
                         }
                         "music" => ui.set_settings_music_library(path.into()),
                         "various-artist" => ui.set_settings_various_artist_path(path.into()),
@@ -18956,13 +19025,7 @@ fn bind_service_callbacks(
             std::thread::spawn(move || {
                 let result = (|| {
                     let storage = splined_core::storage::Storage::new(Path::new(&selected))?;
-                    splined_core::portable::validate_setup_storage_root(&storage)?;
-                    let config = splined_core::config::load_config_at_path(
-                        &storage.path("config_windows").join("config.toml"),
-                        &splined_core::portable::state_root()?,
-                    )?;
-                    splined_core::settings::validate_operational_config(&config)?;
-                    validate_setup_sqlite_storage(&config)?;
+                    validate_existing_storage_workspace(&storage)?;
                     open_storage_workspace(&storage)
                 })();
                 let _ = slint::invoke_from_event_loop(move || match result {
@@ -20930,10 +20993,13 @@ fn apply_saved_non_library_settings(
 fn set_settings_ui(ui: &AppWindow, config: &Config) {
     set_media_state_policy_palette(ui);
     if let Some(storage) = config.storage().or_else(|| splined_core::portable::installation_storage().ok()) {
-        ui.set_settings_configuration_dir(
-            splined_core::portable::display_path(storage.root()).into(),
-        );
+        let root = splined_core::portable::display_path(storage.root());
+        ui.set_settings_configuration_dir(root.clone().into());
+        if ui.get_settings_next_storage_root().is_empty() {
+            ui.set_settings_next_storage_root(root.into());
+        }
     }
+    ui.set_setup_storage_pinned(std::env::var_os(splined_core::storage::ROOT_ENV).is_some());
     ui.set_settings_music_library(
         splined_core::portable::display_path(Path::new(&config.library.music_library)).into(),
     );
@@ -21035,7 +21101,6 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
             .into(),
     );
     if ui.get_setup_required() {
-        ui.set_setup_storage_pinned(std::env::var_os(splined_core::storage::ROOT_ENV).is_some());
         update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str());
     }
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
