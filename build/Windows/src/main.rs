@@ -961,6 +961,15 @@ struct SavedArtistPackage {
     portrait: Option<PathBuf>,
     banner: Option<PathBuf>,
     presence: Option<bool>,
+    candidates: Vec<LocalArtistArtwork>,
+}
+
+#[derive(Clone, Debug)]
+struct LocalArtistArtwork {
+    label: &'static str,
+    path: String,
+    width: u32,
+    height: u32,
 }
 
 /// Compose the native biography paragraph with DirectWrite metrics.  Slint
@@ -974,7 +983,7 @@ fn layout_artist_biography(
 ) -> Vec<UiBiographyLine> {
     biography_layout::compose(
         biography,
-        width_px.max(80.0),
+        width_px,
         15.0 * font_scale.clamp(0.5, 3.0),
         generated,
     )
@@ -2100,6 +2109,7 @@ fn hydrate_navidrome_thumbnails(
     let Some((
         config,
         albums,
+        owned_artwork_albums,
         local_artists,
         needs_refresh,
         lookup_override,
@@ -2137,6 +2147,18 @@ fn hydrate_navidrome_thumbnails(
                 cover_path: album.snapshot.cover_path.clone(),
             })
             .collect::<Vec<_>>();
+        let owned_artwork_albums = focused_artist.as_deref().map_or_else(Vec::new, |artist| {
+            app.library
+                .owned_artist_art_albums(artist)
+                .map(|(album, owner_ids)| {
+                    (
+                        album.snapshot.path.clone(),
+                        album.snapshot.album_mbid.clone(),
+                        owner_ids.to_string(),
+                    )
+                })
+                .collect()
+        });
         // A completed artist hydration is authoritative for this session even
         // when Navidrome has no image for one of its albums. Missing artwork
         // must not trigger the entire API sequence again on every click.
@@ -2177,6 +2199,7 @@ fn hydrate_navidrome_thumbnails(
         (
             app.config.clone(),
             albums,
+            owned_artwork_albums,
             local_artists,
             needs_refresh,
             lookup_override,
@@ -2360,21 +2383,26 @@ fn hydrate_navidrome_thumbnails(
         };
         // Saved Artist Art is an independent local package. Show it while the
         // slower Navidrome biography, appearances, and candidates hydrate.
-        let saved_package = requested_artist
+        let saved_package = focused_artist
             .as_deref()
             .map(|artist| {
-                saved_artist_package_for_albums(
-                    &albums,
+                let targets = artist_art_read_targets_for_albums(
+                    owned_artwork_albums.iter().map(|(path, release, owner_ids)| {
+                        (artist, path.as_str(), release.as_str(), owner_ids.as_str())
+                    }),
                     artist,
                     &indexed_artist_mbid,
                     &configured_shared_artist_art_dir(&config),
-                )
+                );
+                read_local_artist_artwork(targets)
             })
             .unwrap_or_default();
-        let saved_portrait_thumbnail = requested_artist.as_ref().and_then(|_| {
-            saved_package.portrait.as_deref().or(saved_package.banner.as_deref())
-                .and_then(|source| artist_thumbnail_source(source).ok())
-        });
+        let local_candidates: ArtistArtworkCandidates = saved_package
+            .candidates
+            .iter()
+            .map(|item| (item.label.to_string(), item.path.clone()))
+            .collect();
+        let saved_portrait_thumbnail = saved_package.portrait.clone().or_else(|| saved_package.banner.clone());
         if let Some(path) = saved_portrait_thumbnail.as_deref() {
             preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
         }
@@ -2394,15 +2422,7 @@ fn hydrate_navidrome_thumbnails(
                         .or_else(|| Some(source.to_path_buf()))
                 })
         });
-        let saved_banner = saved_package.banner.as_deref().map(|source| {
-            let cache = thumbnail_directory(&config, "artist-banners");
-            artist_banner_for_overview(
-                source,
-                &cache,
-                requested_artist.as_deref().unwrap_or("artist"),
-            )
-            .unwrap_or_else(|_| source.to_path_buf())
-        });
+        let saved_banner = saved_package.banner.clone();
         let (cached_portrait, cached_banner, cached_similar, cached_genres, cached_top_songs, cached_biography) =
             if let (Some(store), Some(document)) = (overview_store.as_ref(), shared_document.as_ref()) {
                 let provider = document.provider_for(&overview_provider_key);
@@ -2469,6 +2489,8 @@ fn hydrate_navidrome_thumbnails(
             let known_biography = unknown_profile.is_some() || stored_biography;
             let shared_overview = overview_store.is_some();
             let presence = saved_package.presence;
+            let local_candidates_for_ui = local_candidates.clone();
+            let files = saved_package.candidates;
             let album_keys = indexed_appearances.album_keys.clone();
             let featured_album_keys = indexed_appearances.featured_album_keys.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -2487,6 +2509,23 @@ fn hydrate_navidrome_thumbnails(
                     mark_local_artist_presentation_ready(&mut app);
                     if let Some(present) = presence {
                         app.library.set_artist_art_presence(&artist, present);
+                    }
+                    let artist_key = artist_projection_identity(&artist);
+                    let candidates = merge_local_artist_artwork(
+                        &local_candidates_for_ui, &app.artist_overview_artwork_candidates,
+                    );
+                    let range = candidate_resolution_range(&app.config);
+                    let cards = files.iter().enumerate().map(|(offset, file)| {
+                        artist_art_candidate(
+                            range, offset, file.label, &file.path, file.width, file.height,
+                        )
+                    }).collect();
+                    app.artist_overview_local_cards = Some((artist_key, cards));
+                    app.artist_overview_artwork_candidates = candidates;
+                    if let Some(cached) = app.artist_overview_cache.get_mut(&artist) {
+                        cached.artwork_candidates = merge_local_artist_artwork(
+                            &local_candidates_for_ui, &cached.artwork_candidates,
+                        );
                     }
                     if let Some(path) = portrait {
                         if let Some(thumbnail) = thumbnail.as_deref() {
@@ -2526,8 +2565,9 @@ fn hydrate_navidrome_thumbnails(
                 }
             });
         }
-        // Shared biography I/O follows publication of the local Artist and
-        // Albums. It never delays the initial workspace or scans the library.
+        // Local artwork, candidates and indexed Albums have been published.
+        // A fresh shared profile can skip provider work, but never this native
+        // Artist presentation or the authoritative biography lookup below.
         let mut biography_store = None;
         let mut shared_biography = None;
         if let Some(artist) = requested_artist.as_deref() {
@@ -2605,7 +2645,7 @@ fn hydrate_navidrome_thumbnails(
             });
             return;
         }
-        if !needs_refresh {
+        if !needs_refresh && overview_revision.is_none() {
             return;
         }
         let local_album_keys = local_album_paths
@@ -2616,6 +2656,7 @@ fn hydrate_navidrome_thumbnails(
         let has_unknown_profile = unknown_profile.is_some();
         let shares_biography = biography_store.is_some();
         let biography_refresh_config = refresh_artist_info.then(|| config.clone());
+        let local_banner = saved_banner.clone();
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
             if overview_store.is_some() && overview_revision.is_none() {
                 return Err("Artist Overview provider refresh is unavailable or already active.".into());
@@ -2746,18 +2787,20 @@ fn hydrate_navidrome_thumbnails(
                         .await
                         .ok()
                         .flatten();
-                    let saved_artist_art = local_artist_art_for_albums(
-                        &albums,
-                        local_artist,
-                        &indexed_artist_mbid,
-                        &configured_shared_artist_art_dir(&config),
-                    );
-                    let saved_artist_banner = local_artist_banner_for_albums(
-                        &albums,
-                        local_artist,
-                        &indexed_artist_mbid,
-                        &configured_shared_artist_art_dir(&config),
-                    );
+                    let (saved_artist_art, saved_artist_banner) = if requested_artist.is_some() {
+                        (saved_portrait.clone(), local_banner.clone())
+                    } else {
+                        (
+                            local_artist_art_for_albums(
+                                &albums, local_artist, &indexed_artist_mbid,
+                                &configured_shared_artist_art_dir(&config),
+                            ),
+                            local_artist_banner_for_albums(
+                                &albums, local_artist, &indexed_artist_mbid,
+                                &configured_shared_artist_art_dir(&config),
+                            ),
+                        )
+                    };
                     let library_artist_art = saved_artist_art
                         .as_deref()
                         .or(saved_artist_banner.as_deref())
@@ -2833,12 +2876,7 @@ fn hydrate_navidrome_thumbnails(
                         let similar_artists = similar_artists.into_iter()
                             .map(|(_, (name, path, _, _))| (name, path))
                             .collect::<Vec<_>>();
-                        let dedicated_banner = local_artist_banner_for_albums(
-                            &albums,
-                            local_artist,
-                            &indexed_artist_mbid,
-                            &configured_shared_artist_art_dir(&config),
-                        );
+                        let dedicated_banner = saved_artist_banner;
                         let has_saved_banner = dedicated_banner.is_some();
                         let navidrome_banner = if dedicated_banner.is_none() {
                             companion.cache_artist_info_art(&info, &artist_banner_cache, 1500)
@@ -2962,7 +3000,7 @@ fn hydrate_navidrome_thumbnails(
                                 path.to_string_lossy().into_owned(),
                             ));
                         }
-                        if let Some(path) = raw_banner.as_ref()
+                        if !has_saved_banner && let Some(path) = raw_banner.as_ref()
                             && !artwork_candidates.iter().any(|(_, candidate)| {
                                 candidate.eq_ignore_ascii_case(&path.to_string_lossy())
                             })
@@ -2970,29 +3008,12 @@ fn hydrate_navidrome_thumbnails(
                             artwork_candidates.push((
                                 if banner_uses_artist_art {
                                     "Navidrome metadata"
-                                } else if has_saved_banner {
-                                    "Saved artist banner"
                                 } else {
                                     "Navidrome banner"
                                 }.to_string(),
                                 path.to_string_lossy().into_owned(),
                             ));
                         }
-                        artwork_candidates.extend(local_artist_art_candidates(
-                            albums
-                                .iter()
-                                .map(|album| {
-                                    (
-                                        album.artist.as_str(),
-                                        album.path.as_str(),
-                                        album.album_mbid.as_str(),
-                                        album.artist_mbid.as_str(),
-                                    )
-                                }),
-                            local_artist,
-                            &indexed_artist_mbid,
-                            &configured_shared_artist_art_dir(&config),
-                        ));
                         let artist_key = local_artist.trim().to_lowercase();
                         artist_metadata = Some(ArtistOverviewMetadata {
                             artist_key,
@@ -3174,6 +3195,10 @@ fn hydrate_navidrome_thumbnails(
             {
                 metadata.banner_path = path.to_string_lossy().into_owned();
                 metadata.banner_uses_artist_art = false;
+            }
+            if let Some(metadata) = artist_metadata.as_mut() {
+                metadata.artwork_candidates =
+                    merge_local_artist_artwork(&local_candidates, &metadata.artwork_candidates);
             }
             (artist_paths, album_paths, artist_ids, artist_metadata)
         });
@@ -4053,6 +4078,11 @@ fn artist_art_read_targets_for_albums<'a>(
     targets.retain(|target| target.managed);
 
     let artist_identity = artist_projection_identity(artist);
+    let folder_identity = |name: &str| {
+        let name = artist_projection_identity(&name.replace('&', "and"));
+        name.strip_prefix("the").unwrap_or(&name).to_string()
+    };
+    let artist_folder_identity = folder_identity(artist);
     let mut physical = HashMap::<String, (PathBuf, usize)>::new();
     for (album_artist, album_path, _, _) in albums {
         if artist_projection_identity(album_artist) != artist_identity {
@@ -4064,7 +4094,7 @@ fn artist_art_read_targets_for_albums<'a>(
         let parent_matches = parent
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| artist_projection_identity(name) == artist_identity);
+            .is_some_and(|name| !artist_folder_identity.is_empty() && folder_identity(name) == artist_folder_identity);
         if !parent_matches {
             continue;
         }
@@ -4171,31 +4201,11 @@ fn local_artist_banner_for_albums(
     })
 }
 
-fn saved_artist_package_for_albums(
-    albums: &[ThumbnailAlbumTarget],
-    artist: &str,
-    indexed_artist_mbid: &str,
-    directory: &Path,
-) -> SavedArtistPackage {
-    let targets = artist_art_read_targets_for_albums(
-        albums.iter().map(|album| {
-            (
-                album.artist.as_str(),
-                album.path.as_str(),
-                album.album_mbid.as_str(),
-                album.artist_mbid.as_str(),
-            )
-        }),
-        artist,
-        indexed_artist_mbid,
-        directory,
-    );
+fn read_local_artist_artwork(targets: Vec<ArtistArtTarget>) -> SavedArtistPackage {
     let mut package = SavedArtistPackage::default();
     let mut readable = !targets.is_empty();
+    let mut seen = HashSet::new();
     for target in targets {
-        if package.portrait.is_some() && package.banner.is_some() {
-            break;
-        }
         let banner_stem = if target.managed {
             format!("banner-{}", target.stem.trim_start_matches("artist-"))
         } else {
@@ -4210,18 +4220,18 @@ fn saved_artist_package_for_albums(
                 continue;
             }
         };
-        let mut portrait = None;
-        let mut banner = None;
+        let mut portraits = Vec::new();
+        let mut banners = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else {
                 readable = false;
                 continue;
             };
             let path = entry.path();
-            let result = if package.portrait.is_none() && is_artwork_stem(&path, &target.stem) {
-                &mut portrait
-            } else if package.banner.is_none() && is_artwork_stem(&path, &banner_stem) {
-                &mut banner
+            let (label, result) = if is_artwork_stem(&path, &target.stem) {
+                ("Local artist file", &mut portraits)
+            } else if is_artwork_stem(&path, &banner_stem) {
+                ("Local artist banner", &mut banners)
             } else {
                 continue;
             };
@@ -4243,23 +4253,30 @@ fn saved_artist_package_for_albums(
             if !kind.is_file() || kind.is_symlink() {
                 continue;
             }
-            if inspect_image(&path).is_err() {
+            let Ok(image) = inspect_image(&path) else {
                 readable = false;
                 continue;
-            }
+            };
             let modified = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .unwrap_or(UNIX_EPOCH);
-            if result
-                .as_ref()
-                .is_none_or(|(previous, _)| modified >= *previous)
-            {
-                *result = Some((modified, path));
-            }
+            result.push((modified, LocalArtistArtwork {
+                label, path: path.to_string_lossy().into_owned(), width: image.width, height: image.height,
+            }));
         }
-        package.portrait = package.portrait.or_else(|| portrait.map(|(_, path)| path));
-        package.banner = package.banner.or_else(|| banner.map(|(_, path)| path));
+        for (mut entries, preferred) in [(portraits, &mut package.portrait), (banners, &mut package.banner)] {
+            entries.sort_by(|(left_time, left), (right_time, right)| {
+                right_time.cmp(left_time)
+                    .then_with(|| left.path.to_lowercase().cmp(&right.path.to_lowercase()))
+            });
+            if preferred.is_none() {
+                *preferred = entries.first().map(|(_, file)| PathBuf::from(&file.path));
+            }
+            package.candidates.extend(entries.into_iter().filter_map(|(_, file)| {
+                seen.insert(file.path.to_lowercase()).then_some(file)
+            }));
+        }
     }
     package.presence = if package.portrait.is_some() || package.banner.is_some() {
         Some(true)
@@ -4290,45 +4307,15 @@ fn local_artist_art_candidates<'a>(
     indexed_artist_mbid: &str,
     cache_dir: &Path,
 ) -> Vec<(String, String)> {
-    let mut result = Vec::new();
-    for target in artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir)
-    {
-        let banner_stem = if target.managed {
-            format!("banner-{}", target.stem.trim_start_matches("artist-"))
-        } else {
-            "banner".to_string()
-        };
-        if let Some(path) = newest_local_artwork_file(&target.directory, &[&banner_stem], true) {
-            result.push((
-                "Local artist banner".to_string(),
-                path.to_string_lossy().into_owned(),
-            ));
-        }
-        let Ok(entries) = fs::read_dir(&target.directory) else {
-            continue;
-        };
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            let is_artist_art = is_artwork_stem(&path, &target.stem);
-            let supported = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| {
-                    matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "jpg" | "jpeg" | "png" | "webp"
-                    )
-                });
-            if is_artist_art && supported && inspect_image(&path).is_ok() {
-                result.push((
-                    "Local artist file".to_string(),
-                    path.to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    result.sort();
-    result.dedup_by(|left, right| left.1.eq_ignore_ascii_case(&right.1));
-    result
+    read_local_artist_artwork(artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir))
+        .candidates.into_iter().map(|file| (file.label.to_string(), file.path)).collect()
+}
+
+fn merge_local_artist_artwork(local: &[(String, String)], previous: &[(String, String)]) -> ArtistArtworkCandidates {
+    let provider = previous.iter().filter(|(label, _)| {
+        artist_art_candidate_source(label) != "local" && label != "Saved artist banner"
+    }).cloned().collect();
+    merge_artist_art_candidates(local.to_vec(), provider, Vec::new())
 }
 
 fn merge_artist_art_candidates(
@@ -6130,6 +6117,9 @@ fn load_application_state_with_startup_feedback()
         .expect("startup catalog loader must return an application state");
     Ok((state, setup_required, startup_error, window))
 }
+
+#[cfg(all(test, windows))]
+mod artist_overview_render_tests;
 
 fn main() -> Result<(), slint::PlatformError> {
     if let Some(result) = splined_core::storage_maintenance::command() {
@@ -8446,6 +8436,73 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
     Ok(())
 }
 
+fn candidate_resolution_range(config: &Config) -> Range {
+    Range {
+        min: config.range.min,
+        ideal: config.range.ideal,
+        max: config.range.max,
+        ladder: config.range.ladder,
+    }
+}
+
+fn artist_art_candidate(
+    range: Range,
+    offset: usize,
+    label: &str,
+    path: &str,
+    width: u32,
+    height: u32,
+) -> CandidateState {
+    let range_class = format!("{:?}", range.classify(width.min(height)));
+    let source = artist_art_candidate_source(label);
+    let role = label.to_ascii_lowercase();
+    CandidateState {
+        index: 800_000 + offset,
+        source: source.to_string(),
+        dimensions: format!("{width} × {height}"),
+        width,
+        height,
+        projected_width: width,
+        projected_height: height,
+        source_range_class: range_class.clone(),
+        range_class,
+        policy_status: "accept".to_string(),
+        policy_reason: label.to_string(),
+        image_type: if role.contains("background") || role.contains("banner") {
+            "ArtistBanner"
+        } else {
+            "ArtistImage"
+        }.to_string(),
+        cache_path: path.to_string(),
+        url: String::new(),
+        local_origin: if source == "local" { path.to_string() } else { String::new() },
+        acceptable: true,
+        strict_override_active: false,
+        upscaled: false,
+        approved: true,
+        recommended: offset == 0,
+        selected: false,
+    }
+}
+
+fn passive_local_artist_cards(app: &ApplicationState) -> &[CandidateState] {
+    if app.library.view != LibraryView::Artists
+        || app.library.focused_album_key.is_some()
+        || app.artist_artwork_mode
+        || !app.candidates.is_empty()
+        || app.operation_busy
+        || app.phase != RunPhase::Idle
+    {
+        return &[];
+    }
+    app.artist_overview_local_cards
+        .as_ref()
+        .filter(|(key, _)| {
+            overview_artist_name(app).is_some_and(|artist| artist_projection_identity(artist) == *key)
+        })
+        .map_or(&[], |(_, cards)| cards.as_slice())
+}
+
 fn load_artist_art_candidates(
     app: &mut ApplicationState,
     artist: &str,
@@ -8456,12 +8513,7 @@ fn load_artist_art_candidates(
     if artist.trim().is_empty() {
         return Err("Select an artist before finding Artist Art.".to_string());
     }
-    let range = Range {
-        min: app.config.range.min,
-        ideal: app.config.range.ideal,
-        max: app.config.range.max,
-        ladder: app.config.range.ladder,
-    };
+    let range = candidate_resolution_range(&app.config);
     app.candidates.clear();
     app.artist_artwork_mode = true;
     app.selected_candidate = None;
@@ -8487,41 +8539,7 @@ fn load_artist_art_candidates(
                 continue;
             }
         };
-        let range_class = format!("{:?}", range.classify(info.width.min(info.height)));
-        let source = artist_art_candidate_source(label);
-        app.candidates.push(CandidateState {
-            index: 800_000 + offset,
-            source: source.to_string(),
-            dimensions: format!("{} × {}", info.width, info.height),
-            width: info.width,
-            height: info.height,
-            projected_width: info.width,
-            projected_height: info.height,
-            source_range_class: range_class.clone(),
-            range_class,
-            policy_status: "accept".to_string(),
-            policy_reason: label.clone(),
-            image_type: if label.to_ascii_lowercase().contains("background")
-                || label.to_ascii_lowercase().contains("banner")
-            {
-                "ArtistBanner".to_string()
-            } else {
-                "ArtistImage".to_string()
-            },
-            cache_path: path.clone(),
-            url: String::new(),
-            local_origin: if source == "local" {
-                path.clone()
-            } else {
-                String::new()
-            },
-            acceptable: true,
-            strict_override_active: false,
-            upscaled: false,
-            approved: true,
-            recommended: offset == 0,
-            selected: false,
-        });
+        app.candidates.push(artist_art_candidate(range, offset, label, path, info.width, info.height));
     }
     let artist_config = app.config.clone();
     for source in &mut app.sources {
@@ -16399,14 +16417,28 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         ui.on_candidate_selected(move |index| {
-            if let Ok(mut app) = state.lock()
-                && app.select_candidate(index.max(0) as usize)
-                && app.artist_artwork_mode
-            {
-                app.operation_status =
-                    "Candidate selected · use blue/pink preview radios to stage Artist Art"
-                        .to_string();
-                app.operation_tone = "orange".to_string();
+            if let Ok(mut app) = state.lock() {
+                let index = index.max(0) as usize;
+                if let Some(path) = passive_local_artist_cards(&app).iter()
+                    .find(|card| card.index == index).map(|card| card.cache_path.clone())
+                    && let Some(artist) = overview_artist_name(&app).map(str::to_owned)
+                {
+                    let mbid = indexed_artist_search_mbid(&app.library, &artist);
+                    if load_artist_art_candidates(&mut app, &artist, &[], &[], &mbid).is_ok()
+                        && let Some(index) = app.candidates.iter()
+                            .find(|candidate| candidate.cache_path == path).map(|candidate| candidate.index)
+                    {
+                        app.select_candidate(index);
+                    }
+                } else {
+                    app.select_candidate(index);
+                }
+                if app.artist_artwork_mode && app.selected_candidate.is_some() {
+                    app.operation_status =
+                        "Candidate selected · use blue/pink preview radios to stage Artist Art"
+                            .to_string();
+                    app.operation_tone = "orange".to_string();
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -23608,16 +23640,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         artist_list_artwork_path.clone()
     };
-    // The list cache is the same circular Artist presentation used by
-    // WebGUI.  Prefer it for the overview thumbnail even when a raw square
-    // portrait is also available for editing and full-resolution preview.
-    let artist_overview_thumbnail_path = if Path::new(&artist_list_artwork_path).is_file() {
-        artist_list_artwork_path.as_str()
-    } else {
-        artist_artwork_path.as_str()
-    };
     ui.set_artist_overview_has_artwork(!artist_artwork_path.trim().is_empty());
-    ui.set_artist_overview_artwork(load_scaled_image(artist_overview_thumbnail_path, 320));
+    ui.set_artist_overview_artwork(load_scaled_image(&artist_artwork_path, 320));
     ui.set_selected_artwork_artist_art(load_round_artist_preview(
         &artist_artwork_path,
         1400,
@@ -23990,6 +24014,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .count() as i32,
     );
 
+    let local_artist_cards = passive_local_artist_cards(&state);
     let sources = state
         .sources
         .iter()
@@ -24004,12 +24029,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 (false, true) => "Album-Only",
                 (false, false) => "Deactivated",
             };
+            let passive_count = (source.name.eq_ignore_ascii_case("local") && !local_artist_cards.is_empty())
+                .then_some(local_artist_cards.len() as i32);
             UiSourceRow {
                 name: SharedString::from(source.name.clone()),
                 label: SharedString::from(source_display_name(&source.name)),
                 icon: SharedString::from(source_icon(&source.name)),
-                count: source.candidate_count as i32,
-                artist_count: source.artist_candidate_count as i32,
+                count: passive_count.map_or(source.candidate_count as i32, |count| count + source.cover_candidate_count as i32),
+                artist_count: passive_count.unwrap_or(source.artist_candidate_count as i32),
                 cover_count: source.cover_candidate_count as i32,
                 status: SharedString::from(source.status.clone()),
                 mode: SharedString::from(mode),
@@ -24033,9 +24060,13 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .collect(),
     ));
 
-    let candidates = state
-        .visible_candidates()
-        .into_iter()
+    let candidates = if local_artist_cards.is_empty() {
+        state.visible_candidates()
+    } else {
+        local_artist_cards.iter()
+            .filter(|candidate| state.candidate_is_visible(candidate))
+            .collect()
+    }.into_iter()
         .map(|candidate| UiCandidateRow {
             index: candidate.index as i32,
             source: SharedString::from(source_display_name(&candidate.source)),
@@ -24066,6 +24097,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     for source in &state.sources {
         candidate_filters.push(candidate_filter_row(
             &state,
+            local_artist_cards,
             "source",
             &source.name,
             &source.name,
@@ -24084,11 +24116,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ("Other", "Other"),
     ]
     .into_iter()
-    .map(|(key, label)| candidate_filter_row(&state, "type", key, label))
+    .map(|(key, label)| candidate_filter_row(&state, local_artist_cards, "type", key, label))
     .collect::<Vec<_>>();
     let candidate_policy_filters = ["Acceptable", "Strict"]
         .into_iter()
-        .map(|key| candidate_filter_row(&state, "policy", key, key))
+        .map(|key| candidate_filter_row(&state, local_artist_cards, "policy", key, key))
         .collect::<Vec<_>>();
     let candidate_range_filters = [
         ("Ideal", "Ideal"),
@@ -24099,7 +24131,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ("BelowMinimum", "Below minimum"),
     ]
     .into_iter()
-    .map(|(key, label)| candidate_filter_row(&state, "range", key, label))
+    .map(|(key, label)| candidate_filter_row(&state, local_artist_cards, "range", key, label))
     .collect::<Vec<_>>();
     candidate_filters.extend(candidate_type_filters.iter().cloned());
     candidate_filters.extend(candidate_policy_filters.iter().cloned());
@@ -30119,6 +30151,7 @@ fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
 
 fn candidate_filter_row(
     state: &ApplicationState,
+    local_artist_cards: &[CandidateState],
     dimension: &str,
     key: &str,
     label: &str,
@@ -30127,7 +30160,11 @@ fn candidate_filter_row(
         dimension: SharedString::from(dimension),
         key: SharedString::from(key),
         label: SharedString::from(label),
-        count: state.candidate_filter_count(dimension, key) as i32,
+        count: if local_artist_cards.is_empty() {
+            state.candidate_filter_count(dimension, key)
+        } else {
+            state.candidate_filter_count_for(local_artist_cards, dimension, key)
+        } as i32,
         state: SharedString::from(state.candidate_filter_disposition(dimension, key).label()),
     }
 }
@@ -34963,7 +35000,12 @@ mod tests {
             release_year: String::new(),
             cover_path: String::new(),
         }];
-        let package = super::saved_artist_package_for_albums(&albums, "Akon", artist_id, &managed);
+        let package = super::read_local_artist_artwork(super::artist_art_read_targets_for_albums(
+            albums.iter().map(|album| (
+                album.artist.as_str(), album.path.as_str(), album.album_mbid.as_str(), album.artist_mbid.as_str(),
+            )),
+            "Akon", artist_id, &managed,
+        ));
         assert_eq!(package.portrait, Some(portrait));
         assert_eq!(package.banner, Some(banner));
         let candidates = super::local_artist_art_candidates(

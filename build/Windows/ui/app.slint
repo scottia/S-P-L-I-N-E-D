@@ -2924,8 +2924,7 @@ export component AppWindow inherits Window {
                                                 // rendered wrapped-line advance on Windows. Use the observed
                                                 // text advance so collapsed mode contains exactly five rows.
                                                 property <length> biography-font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale;
-                                                property <length> biography-line-height: (22px * AppTheme.ui-scale) * AppTheme.font-scale;
-                                                property <length> biography-collapsed-height: self.biography-line-height * 5;
+                                                property <length> biography-line-height: self.biography-font-size * 1.42;
                                                 property <string> biography-source: root.artist-overview-biography == "" ? (root.artist-overview-navidrome-linked ? "Navidrome has not returned an artist biography for this artist." : "No matching Navidrome artist was found; check the Artist lookup name or ID.") : root.artist-overview-biography;
                                                 // Keep the biography as a left-anchored floating block beside the
                                                 // portrait. It must not stretch all the way to the overview's right
@@ -2933,14 +2932,6 @@ export component AppWindow inherits Window {
                                                 // The unused tail remains flexible as the overview is resized.
                                                 property <length> biography-lane-width: max((80px * AppTheme.ui-scale), artist-scroll.visible-width - (artist-scroll.visible-width < (760px * AppTheme.ui-scale) ? (120px * AppTheme.ui-scale) : (170px * AppTheme.ui-scale)) - (52px * AppTheme.ui-scale));
                                                 property <length> biography-block-width: min(self.biography-lane-width, max((280px * AppTheme.ui-scale), self.biography-lane-width * 0.90));
-                                                property <float> biography-width-px: max((80px * AppTheme.ui-scale), self.biography-block-width) / 1px;
-                                                // Compose once at the full width. The Biography itself is the
-                                                // expansion control; no visible suffix or separate control object
-                                                // consumes paragraph width.
-                                                property <[UiBiographyLine]> biography-full-lines: root.layout-artist-biography(self.biography-source, self.biography-width-px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated);
-                                                property <bool> biography-overflows: root.artist-overview-biography != "" && self.biography-full-lines.length > 5;
-                                                property <[UiBiographyLine]> biography-lines: self.biography-full-lines;
-                                                property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
                                                 vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); clip: true; border-radius: (8px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale);
                                                 // The approved banner is already framed to the WebGUI 1400:600
                                                 // contract; the Overview then uses the same cover presentation.
@@ -3022,30 +3013,33 @@ export component AppWindow inherits Window {
                                                                 }
                                                             }
                                                             biography-area := Rectangle {
+                                                                // Use the rendered lane width and match the WebGUI's bold,
+                                                                // inter-word justified copy and line spacing.
+                                                                property <[UiBiographyLine]> biography-lines: biography-copy.width > 0px ? root.layout-artist-biography(overview-panel.biography-source, biography-copy.width / 1px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated) : [];
+                                                                property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
                                                                 // Expansion may add at most five more lines. A transient zero-width
                                                                 // text measurement must never create a giant header that moves the
                                                                 // rest of Artist/Album Overview outside the viewport.
-                                                                height: root.artist-summary-visible ? (174px * AppTheme.ui-scale) : overview-panel.biography-line-height * overview-panel.biography-visible-line-count;
+                                                                height: root.artist-summary-visible ? (174px * AppTheme.ui-scale) : overview-panel.biography-line-height * self.biography-visible-line-count;
                                                                 horizontal-stretch: 1; background: transparent;
-                                                                biography-copy := VerticalLayout {
+                                                                biography-copy := Rectangle {
                                                                     visible: !root.artist-summary-visible;
                                                                     width: min(parent.width, overview-panel.biography-block-width); height: parent.height;
-                                                                    spacing: (0px * AppTheme.ui-scale);
-                                                                    for line[index] in overview-panel.biography-lines: Rectangle {
+                                                                    clip: true;
+                                                                    for line[index] in biography-area.biography-lines: Rectangle {
                                                                         visible: index < (root.artist-biography-expanded ? 10 : 5);
-                                                                        // A hidden repeater still participates in Slint layout unless
-                                                                        // its extent is collapsed. Keep the interactive expansion row
-                                                                        // directly beneath the fifth/tenth visible line.
+                                                                        y: index * overview-panel.biography-line-height;
+                                                                        width: parent.width;
                                                                         height: self.visible ? overview-panel.biography-line-height : 0px;
                                                                         for word in line.words: Text {
                                                                             x: word.x * 1px;
-                                                                            width: max(word.width * 1px + (3px * AppTheme.ui-scale), self.preferred-width);
+                                                                            width: self.preferred-width;
                                                                             height: parent.height;
                                                                             text: word.text;
                                                                             color: #ffffff;
                                                                             font-family: "Segoe UI";
                                                                             font-size: overview-panel.biography-font-size;
-                                                                            font-weight: 800;
+                                                                            font-weight: 700;
                                                                             vertical-alignment: center;
                                                                         }
                                                                     }
@@ -3053,7 +3047,7 @@ export component AppWindow inherits Window {
                                                                 // The composed paragraph is the only expansion surface. This
                                                                 // avoids a suffix control, extra row, or fragile inline hit box.
                                                                 TouchArea {
-                                                                    visible: !root.artist-summary-visible && overview-panel.biography-overflows;
+                                                                    visible: !root.artist-summary-visible && root.artist-overview-biography != "" && biography-area.biography-lines.length > 5;
                                                                     width: biography-copy.width; height: biography-copy.height;
                                                                     mouse-cursor: pointer;
                                                                     clicked => { root.artist-biography-expanded = !root.artist-biography-expanded; }

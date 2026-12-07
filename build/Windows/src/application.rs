@@ -1433,6 +1433,22 @@ impl LibraryState {
         self.artist_indices(artist)
     }
 
+    /// Album owner evidence for reading Artist Art. Credited appearances must
+    /// never expose another Artist's physical artwork folder.
+    pub fn owned_artist_art_albums(
+        &self,
+        artist: &str,
+    ) -> impl Iterator<Item = (&AlbumEntry, &str)> {
+        let lookups = self.artist_presentation_lookups();
+        let identity = Self::presentation_identity(&lookups.aliases, artist);
+        self.albums.iter().filter_map(move |album| {
+            let (owner, ids) = self.artist_owner_label(album);
+            (self.catalog_album_category(album) == AlbumLibraryGroup::Artist
+                && Self::presentation_identity(&lookups.aliases, owner) == identity)
+                .then_some((album, ids))
+        })
+    }
+
     /// Build the Artist-to-Album projection once for callers that need to
     /// classify every visible Artist. Calling `artist_state_album_indices`
     /// for each sidebar row would rebuild the complete projection once per
@@ -4350,6 +4366,7 @@ pub struct ApplicationState {
     pub artist_overview_track_paths: HashMap<String, Vec<String>>,
     pub artist_overview_album_ratings: HashMap<String, u32>,
     pub artist_overview_artwork_candidates: Vec<(String, String)>,
+    pub artist_overview_local_cards: Option<(String, Vec<CandidateState>)>,
     pub artist_overview_top_songs: Vec<String>,
     pub artist_overview_top_songs_loading: bool,
     /// None marks an in-flight request; Some includes an empty successful result.
@@ -4640,6 +4657,7 @@ impl ApplicationState {
             artist_overview_track_paths: HashMap::new(),
             artist_overview_album_ratings: HashMap::new(),
             artist_overview_artwork_candidates: Vec::new(),
+            artist_overview_local_cards: None,
             artist_overview_top_songs: Vec::new(),
             artist_overview_top_songs_loading: false,
             artist_top_songs_cache: HashMap::new(),
@@ -5369,25 +5387,23 @@ impl ApplicationState {
     pub fn visible_candidates(&self) -> Vec<&CandidateState> {
         self.candidates
             .iter()
-            .filter(|candidate| {
-                self.candidate_source_filter.as_ref().is_none_or(|source| {
-                    if source.eq_ignore_ascii_case("local") {
-                        candidate.is_local()
-                    } else {
-                        candidate.source.eq_ignore_ascii_case(source)
-                    }
-                })
-            })
-            .filter(|candidate| {
-                self.candidate_range_filter
-                    .as_ref()
-                    .is_none_or(|range| range_filter_matches(&candidate.range_class, range))
-            })
-            .filter(|candidate| self.candidate_passes_dimension(candidate, "source"))
-            .filter(|candidate| self.candidate_passes_dimension(candidate, "type"))
-            .filter(|candidate| self.candidate_passes_dimension(candidate, "policy"))
-            .filter(|candidate| self.candidate_passes_dimension(candidate, "range"))
+            .filter(|candidate| self.candidate_is_visible(candidate))
             .collect()
+    }
+
+    pub fn candidate_is_visible(&self, candidate: &CandidateState) -> bool {
+        self.candidate_source_filter.as_ref().is_none_or(|source| {
+            if source.eq_ignore_ascii_case("local") {
+                candidate.is_local()
+            } else {
+                candidate.source.eq_ignore_ascii_case(source)
+            }
+        }) && self.candidate_range_filter
+            .as_ref()
+            .is_none_or(|range| range_filter_matches(&candidate.range_class, range))
+            && ["source", "type", "policy", "range"]
+                .into_iter()
+                .all(|dimension| self.candidate_passes_dimension(candidate, dimension))
     }
 
     fn candidate_filter_sets(
@@ -5562,8 +5578,16 @@ impl ApplicationState {
     }
 
     pub fn candidate_filter_count(&self, dimension: &str, key: &str) -> usize {
-        let candidate_count = self
-            .candidates
+        self.candidate_filter_count_for(&self.candidates, dimension, key)
+    }
+
+    pub fn candidate_filter_count_for(
+        &self,
+        candidates: &[CandidateState],
+        dimension: &str,
+        key: &str,
+    ) -> usize {
+        let candidate_count = candidates
             .iter()
             .filter(|candidate| candidate.matches_filter(dimension, key))
             .count();
