@@ -1974,25 +1974,51 @@ async function browseLibrarySetting(input, label, library) {
   const back = node("button", "minor-button", "Up"), cancel = node("button", "minor-button", "Cancel"), choose = node("button", "operation-button", "Select this folder");
   for (const button of [back, cancel, choose]) button.type = "button";
   actions.append(back, cancel, choose); chooser.append(heading, current, directories, actions); document.body.append(chooser);
-  let selected = input.value.trim();
-  choose.disabled = true;
-  async function load(path) {
-    const query = new URLSearchParams({path: path || "", library: String(library)});
-    const value = await api("/api/settings/library-directories?" + query);
-    choose.disabled = false;
-    selected = value.current; current.textContent = value.current; back.disabled = !value.parent; clear(directories);
-    back.onclick = () => value.parent && runAction(() => load(value.parent));
-    for (const item of value.directories) {
-      const button = node("button", "server-directory-row", "📁  " + item.name); button.type = "button";
-      button.addEventListener("click", () => runAction(() => load(item.path))); directories.append(button);
-    }
-    if (!value.directories.length) directories.append(node("p", "settings-subcopy", "No child folders"));
+  const request = new AbortController();
+  let folder = null, loading = false;
+  function updateNavigation() {
+    choose.disabled = loading || !folder;
+    back.disabled = loading || !folder?.parent;
+    directories.inert = loading;
+    directories.setAttribute("aria-busy", String(loading));
   }
+  async function load(path) {
+    if (loading || !chooser.open) return;
+    loading = true;
+    updateNavigation();
+    try {
+      const query = new URLSearchParams({path, library: String(library)});
+      const value = await api("/api/settings/library-directories?" + query, {signal: request.signal});
+      if (!chooser.open) return;
+      folder = value;
+      current.textContent = folder.current;
+      clear(directories);
+      for (const item of folder.directories) {
+        const button = node("button", "server-directory-row", "📁  " + item.name); button.type = "button";
+        button.addEventListener("click", () => runAction(() => load(item.path))); directories.append(button);
+      }
+      if (!folder.directories.length) directories.append(node("p", "settings-subcopy", "No child folders"));
+    } catch (error) {
+      if (chooser.open) throw error;
+    } finally {
+      loading = false;
+      updateNavigation();
+    }
+  }
+  back.addEventListener("click", () => { if (folder?.parent) runAction(() => load(folder.parent)); });
   cancel.addEventListener("click", () => chooser.close());
-  choose.addEventListener("click", () => { input.value = selected; input.dispatchEvent(new Event("input", {bubbles: true})); chooser.close(); });
-  chooser.addEventListener("close", () => chooser.remove(), {once: true});
+  choose.addEventListener("click", () => {
+    if (loading || !folder || !chooser.open) return;
+    input.value = folder.current;
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    chooser.close();
+  });
+  chooser.addEventListener("close", () => { request.abort(); chooser.remove(); }, {once: true});
   chooser.showModal();
-  try { await load(selected); } catch (error) { await load(""); setStatus(error.message, "error"); }
+  try { await load(input.value.trim()); } catch (error) {
+    await load("");
+    if (chooser.open) setStatus(error.message, "error");
+  }
 }
 function settingsInput(host, descriptor, path, draft, bindings, saved) {
   const label = node("label", "setting-field"), title = node("span", "setting-label", descriptor.label);

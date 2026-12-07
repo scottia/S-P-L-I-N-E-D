@@ -7875,8 +7875,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     scan_toggle = page.get_by_role("checkbox", name=re.compile("Scan Mode"))
                     scan_toggle.check()
                     page.get_by_role("button", name="Browse Scan Folder", exact=True).click()
-                    chooser.get_by_role("button", name=re.compile("Compilations")).click()
-                    chooser.get_by_role("button", name="Select this folder").click()
+                    directory_pattern = "**/api/settings/library-directories?**"
+                    held_directory = []
+
+                    def is_compilation_directory(request):
+                        url = urlsplit(request.url)
+                        return (url.path == "/api/settings/library-directories"
+                                and dict(parse_qsl(url.query)).get("path") == str(comp.parent))
+
+                    def hold_compilation_directory(route):
+                        if is_compilation_directory(route.request):
+                            held_directory.append(route)
+                        else:
+                            route.continue_()
+
+                    page.route(directory_pattern, hold_compilation_directory)
+                    with page.expect_request(is_compilation_directory):
+                        chooser.get_by_role("button", name=re.compile("Compilations")).click()
+                    choose_folder = chooser.get_by_role("button", name="Select this folder")
+                    expect(choose_folder).to_be_disabled()
+                    expect(chooser.get_by_role("button", name="Cancel")).to_be_enabled()
+                    held_directory[0].continue_()
+                    page.unroute(directory_pattern, hold_compilation_directory)
+                    expect(chooser.locator(".server-directory-current")).to_have_text(str(comp.parent))
+                    choose_folder.click()
                     expect(page.get_by_role("textbox", name="Scan Folder")).to_have_value(str(comp.parent))
                     nav.get_by_role("button", name="Connections").click()
                     expect(page.get_by_role("textbox", name="Credentials Path")).to_have_value(str(self.root / "credentials"))
