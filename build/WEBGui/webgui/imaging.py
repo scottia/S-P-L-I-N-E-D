@@ -8,6 +8,15 @@ import math
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 
 
+from splined import enhancement_output_values
+from splined_artist_art import AdjustmentProfile, apply_adjustments
+
+
+def apply_enhancement_defaults(image, output):
+    values, tint = enhancement_output_values(output)
+    return apply_adjustments(image, AdjustmentProfile(*values, tint_color=tint))
+
+
 def adjusted(source, values=None):
     values = values or {}
 

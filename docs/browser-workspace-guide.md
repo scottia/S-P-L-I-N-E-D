@@ -57,16 +57,21 @@ Sections** is one workspace-wide state.
 
 - **Library & Files** owns library, cache, log, credential, Artist Art, and
   optional Scan Folder paths. A blank Scan Folder uses Music Library.
-- **Media Classification** appears above Artwork and owns configurable status
+- **Media Classification** appears above Artwork Sources and owns configurable status
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
   live Album Status Key. The fixed Status DOT list puts the single Dark Grey
   OVERRIDE DOT at position 2 when sharing is on. Dark Grey is its single-swatch baseline. With sharing off, the nine
   visible rows are numbered consecutively.
-- **Artwork & Embedding** shows fixed filename stems and formats, preservation,
-  embedded size, optional sample output, Enhancement Defaults/presets,
-  fitment, Resolution Range, and bounded enlargement.
 - **Artwork Sources** owns provider order and source-policy controls.
+- **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
+  Select Default or Custom A–D, edit the name and
+  sliders, and choose **Apply** to save and activate the preset. The Tint
+  slider includes a color picker.
+- **Artwork Embedding** contains Image Directories and File Features, including
+  samples, fixed filename stems and formats, preservation, animated WebP
+  preview, square artwork, and the embedded thumbnail preference. Resolution
+  Range controls candidate sizes and bounded enlargement below File Features.
 - **Connections** edits and tests the supported credential files. Saved secrets
   are masked, separate from Config v5, and blank secret fields retain their
   existing values. With Advanced enabled, the same section exposes

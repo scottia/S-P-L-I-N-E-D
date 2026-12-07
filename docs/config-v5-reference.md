@@ -45,11 +45,16 @@ container-visible media paths for existing installations.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
   banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
-  Key. This section appears above Artwork.
-- **Artwork & Embedding**: fixed filename stems and formats, preservation,
-  square artwork, embedded thumbnail preference, optional sample images,
-  Enhancement Defaults/presets, and Resolution Range.
+  Key. This section appears above Artwork Sources.
 - **Artwork Sources**: provider order, exclusions, and selected-provider policy.
+- **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
+  Select Default or Custom A–D, edit the name and
+  sliders, and choose **Apply** to save and activate the preset. The Tint
+  slider includes a color picker.
+- **Artwork Embedding** contains Image Directories and File Features, including
+  samples, fixed filename stems and formats, preservation, animated WebP
+  preview, square artwork, and the embedded thumbnail preference. Resolution
+  Range controls candidate sizes and bounded enlargement below File Features.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
   [Artist & Album state policy](media-state-classification-policy.md). WebGUI

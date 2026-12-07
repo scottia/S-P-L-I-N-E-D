@@ -2494,7 +2494,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertIn("Actual source resolution preserved", preserved["reason"])
 
         self.runtime.cfg["output"]["upscale_below_ideal"] = True
-        self.runtime.cfg["output"]["upscale_max_percent"] = 200
+        self.runtime.cfg["output"].update(
+            upscale_max_percent=200, upscale_tint_percent=100, upscale_tint_color="#1133CC"
+        )
         enlarged = self.services.preview(
             {"image": image, "kind": "cover", "upscale": True}
         )
@@ -2503,6 +2505,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertIn("200% ceiling", enlarged["reason"])
         self.assertEqual(enlarged["upscale_percent"], 200.0)
         self.assertTrue(enlarged["upscale_limited"])
+        with Image.open(self.services.catalog.image_source(enlarged["image"])) as enhanced:
+            self.assertEqual(enhanced.convert("RGB").getpixel((50, 50)), (17, 51, 204))
 
         ideal_source = self.runtime.cache / "near-ideal-cover.png"
         Image.new("RGB", (1500, 1500), "navy").save(ideal_source)
@@ -7617,6 +7621,53 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     )
                     expect(page.locator("#fallbackReport")).not_to_contain_text(
                         "Other Song"
+                    )
+                    # Both Settings sections follow the native layout. Only
+                    # Apply commits the selected profile and its tint.
+                    page.locator("#settingsButton").click()
+                    nav = page.locator(".settings-nav")
+                    expect(nav.get_by_role("button", name="Artwork Embedding")).to_be_visible()
+                    labels = nav.locator("button").all_text_contents()
+                    self.assertEqual(
+                        [label.split("  ", 1)[-1] for label in labels[:6]],
+                        ["Library & Files", "Media Classification", "Artwork Sources",
+                         "Artwork Enhancement", "Artwork Embedding", "Connections"],
+                    )
+                    nav.get_by_role("button", name="Artwork Enhancement").click()
+                    enhancement = page.locator(".settings-fields-artwork-enhancement")
+                    expect(enhancement.locator('input[type="range"]')).to_have_count(11)
+                    expect(enhancement.get_by_role("heading", name="Resolution Range")).to_have_count(0)
+                    expect(enhancement.get_by_role("heading", name="Filter Customization")).to_be_visible()
+                    expect(enhancement.get_by_role("radio")).to_have_count(5)
+                    expect(enhancement.get_by_role("radio", name="Default")).to_be_checked()
+                    enhancement.get_by_role("radio", name="Custom C").check()
+                    enhancement.get_by_role("textbox", name="Custom C preset name").fill("Blue Proof")
+                    enhancement.get_by_role("slider", name="Tint").fill("35")
+                    tint = enhancement.get_by_label("Choose Tint color")
+                    with page.expect_response(lambda r: r.url.endswith("/api/settings/enhancement-preview")):
+                        tint.fill("#1133cc")
+                    before = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                    self.assertEqual(before["output"]["upscale_tint_percent"], 0)
+                    with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as applied:
+                        enhancement.get_by_role("button", name="Apply", exact=True).click()
+                    self.assertTrue(applied.value.ok, applied.value.text())
+                    expect(page.locator("#statusText")).to_contain_text("Applied preset Blue Proof")
+                    expect(enhancement.get_by_role("radio", name="Custom C")).to_be_checked()
+                    persisted = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["output"]["upscale_tint_color"], "#1133CC")
+                    self.assertEqual(persisted["output"]["upscale_tint_percent"], 35)
+                    self.assertEqual(persisted["webgui_ui"]["enhancement"]["adjustment_presets"][3]["name"], "Blue Proof")
+                    nav.get_by_role("button", name="Artwork Embedding").click()
+                    embedding = page.locator(".settings-fields-artwork-embedding")
+                    expect(embedding.get_by_role("heading", name="Image Directories")).to_be_visible()
+                    expect(embedding.get_by_role("heading", name="File Features")).to_be_visible()
+                    expect(embedding.get_by_role("textbox", name="V/A / OST Artist Images Directory")).to_have_attribute("readonly", "")
+                    expect(embedding.get_by_role("heading", name="Resolution Range")).to_have_count(1)
+                    nav.get_by_role("button", name="Artwork Enhancement").click()
+                    expect(enhancement.get_by_role("textbox", name="Custom C preset name")).to_have_value("Blue Proof")
+                    expect(enhancement.get_by_role("slider", name="Tint")).to_have_value("35")
+                    expect(enhancement.locator(".enhancement-preview.adjusted img")).to_have_attribute(
+                        "src", re.compile(r"^data:image/png;base64,")
                     )
                     browser.close()
             finally:

@@ -1105,26 +1105,6 @@ component SettingsRange inherits Rectangle {
     }
 }
 
-component SettingsEnhancementSlider inherits Rectangle {
-    in property <UiAdjustmentRow> item;
-    callback changed(string, float);
-    border-width: 1px; border-radius: 4px * AppTheme.ui-scale;
-    border-color: AppTheme.border; background: AppTheme.card;
-    VerticalLayout {
-        padding: 7px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
-        HorizontalLayout {
-            Text { text: root.item.name; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; }
-            Text { text: root.item.value + root.item.unit; color: AppTheme.cyan; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; }
-        }
-        SettingsRange {
-            label: root.item.name; minimum: root.item.minimum; maximum: root.item.maximum; value: root.item.value;
-            changed(value, dragging) => {
-                root.changed(root.item.name, (value - root.item.minimum) / max(1, root.item.maximum - root.item.minimum));
-            }
-        }
-    }
-}
-
 component MediaClassificationCheck inherits Rectangle {
     in property <string> label;
     in property <bool> checked;
@@ -1175,6 +1155,33 @@ component SettingsColorSwatch inherits Rectangle {
         key-pressed(event) => { if (event.text == Key.Return || event.text == " ") { root.open(); return accept; } reject }
     }
     TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { keys.focus(); root.open(); } }
+}
+
+component SettingsEnhancementSlider inherits Rectangle {
+    in property <UiAdjustmentRow> item;
+    in property <color> tint-swatch;
+    callback changed(int);
+    callback choose-tint();
+    border-width: 1px; border-radius: 4px * AppTheme.ui-scale;
+    border-color: AppTheme.border; background: AppTheme.card;
+    VerticalLayout {
+        padding: 7px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
+        HorizontalLayout {
+            Text { text: root.item.name; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; }
+            if root.item.name == "Tint": SettingsColorSwatch {
+                width: 26px * AppTheme.ui-scale; height: 17px * AppTheme.ui-scale;
+                label: "Choose Tint color"; swatch: root.tint-swatch;
+                activated(x, y) => root.choose-tint();
+            }
+            Text { text: root.item.value + root.item.unit; color: AppTheme.cyan; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; }
+        }
+        SettingsRange {
+            label: root.item.name; minimum: root.item.minimum; maximum: root.item.maximum; value: root.item.value;
+            changed(value, dragging) => {
+                root.changed(value);
+            }
+        }
+    }
 }
 
 component ThemeColorInput inherits VerticalLayout {
@@ -1796,6 +1803,10 @@ export component AppWindow inherits Window {
     in property <float> theme-wheel-marker-y: 0.5;
     in-out property <int> preset-confirm-index: -1;
     in-out property <int> settings-preview-preset-index: 0;
+    in-out property <string> settings-preset-name;
+    in-out property <string> settings-preset-tint: "#FFB36B";
+    in-out property <color> settings-tint-swatch: #ffb36b;
+    in-out property <string> settings-preset-status;
     in-out property <bool> enhancement-help-visible: false;
     in property <UiArtistOverviewLegendCounts> artist-overview-legend-counts;
     in property <[UiStateLegendRule]> album-dot-legend;
@@ -2348,9 +2359,10 @@ export component AppWindow inherits Window {
     callback reset-enhancement-preview(); callback activate-detailed-adjustments();
     callback apply-built-in-filter(int); callback adjustment-preset-pressed(int); callback adjustment-preset-confirmed(int, string);
     callback request-artist-compilation-repair(); callback launch-artist-compilation-report(bool);
-    callback tint-color-changed(string);
-    callback adjustment-preset-name-changed(int, string); callback adjustment-preset-save(int); callback adjustment-preset-apply(int);
-    callback settings-preset-select(int);
+    callback settings-preset-select(int, bool);
+    callback settings-preset-apply();
+    callback settings-adjustment-changed(int, int);
+    callback settings-choose-tint();
     function open-theme-picker(target: string, x: length, y: length) {
         root.theme-color-target-changed(target);
         root.theme-picker-x = max(0px, min(x, root.width - root.theme-picker-width));
@@ -2368,7 +2380,7 @@ export component AppWindow inherits Window {
     callback show-embed-queue();
     callback embed-panel-start-staged(); callback embed-panel-set-paused(bool); callback embed-panel-set-pause-all(bool);
     callback embed-panel-retry(int); callback embed-panel-remove(int); callback embed-panel-remove-all();
-    callback apply-enhancement-defaults(); callback browse-setting-directory(string); callback browse-sample-directory(); callback browse-artist-separator-profile();
+    callback browse-setting-directory(string); callback browse-sample-directory(); callback browse-artist-separator-profile();
     callback setup-database-path-edited(string);
     callback setup-storage-edited(string);
     callback open-setup-storage();
@@ -2398,8 +2410,14 @@ export component AppWindow inherits Window {
         AppTheme.ui-scale = root.display-scale-percent / 100.0;
         AppTheme.font-scale = root.responsive-font-factor;
     }
-    changed page-index => { root.theme-picker-open = false; }
-    changed settings-section => { root.theme-picker-open = false; }
+    changed page-index => {
+        root.theme-picker-open = false;
+        if root.page-index == 1 && root.settings-section == "Enhancement" { root.settings-preset-select(-1, false); }
+    }
+    changed settings-section => {
+        root.theme-picker-open = false;
+        if root.page-index == 1 && root.settings-section == "Enhancement" { root.settings-preset-select(-1, false); }
+    }
     changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; }
     property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.running || root.awaiting-candidate || root.awaiting-musicbrainz || root.compilation-report-artist-album;
     property <bool> operation-visible: root.operation-active || root.compilation-track-rows.length > 0 || root.compilation-report-visible;
@@ -3782,8 +3800,9 @@ export component AppWindow inherits Window {
                         Text { text: "SETTINGS SECTIONS"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (26px * AppTheme.ui-scale); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "⌂"; label: "Library & Files"; selected: root.settings-section == "Library"; activated => { root.settings-section = "Library"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◉"; label: "Media Classification"; selected: root.settings-section == "Media Classification"; activated => { root.settings-section = "Media Classification"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork & Embedding"; selected: root.settings-section == "Artwork"; activated => { root.settings-section = "Artwork"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◎"; label: "Artwork Sources"; selected: root.settings-section == "Sources"; activated => { root.settings-section = "Sources"; } }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Enhancement"; selected: root.settings-section == "Enhancement"; activated => { root.settings-section = "Enhancement"; } }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Embedding"; selected: root.settings-section == "Embedding"; activated => { root.settings-section = "Embedding"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◇"; label: "Connections"; selected: root.settings-section == "Connections"; activated => { root.settings-section = "Connections"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Backup / Restore"; selected: root.settings-section == "Backup"; activated => { root.settings-section = "Backup"; root.refresh-archived-backups(); root.page-index = 2; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "▶"; label: "Processing & Logs"; selected: root.settings-section == "Runtime"; activated => { root.settings-section = "Runtime"; } }
@@ -4202,18 +4221,28 @@ export component AppWindow inherits Window {
                         }
                     }
                 }
-                if root.settings-section == "Artwork": NeonPanel { horizontal-stretch: 1;
+                if root.settings-section == "Enhancement" || root.settings-section == "Embedding": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Heading { text: "Artwork & Embedding"; color: AppTheme.violet; horizontal-stretch: 1; }
-                            NeonAction { width: 72px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
+                            Heading { text: root.settings-section == "Enhancement" ? "Artwork Enhancement" : "Artwork Embedding"; color: AppTheme.violet; horizontal-stretch: 1; }
+                            if root.settings-section == "Embedding": NeonAction { width: 72px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
-                        Text { text: root.settings-section == "Artwork" ? "Set the rules for saved cover.* / artist.* / banner.* files and embedded track thumbnails." : "Set candidate resolution goals and preview the default image adjustments."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
+                        Text { text: root.settings-section == "Enhancement" ? "Set enhancement defaults before saving artwork." : "Set file, scaling, and thumbnail preferences for embedding."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         artwork-settings-scroll := ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                if root.settings-section == "Artwork": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                SettingsHelpTip { summary: "What is saved, and what is embedded?"; detail: "WRITE Cover saves full-quality cover.* in an Artist Album folder. EMBED Batch also saves a chosen or upscaled full-resolution cover when staging it. Stage several Artist Albums, then Start All Staged to embed a preference-sized square in every supported track while you continue browsing. COMP fallback remains track-scoped."; }
-                                Heading { text: "Output Files"; height: (27px * AppTheme.ui-scale); }
+                                if root.settings-section == "Embedding": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
+                                Heading { text: "Image Directories"; height: (27px * AppTheme.ui-scale); }
+                                HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                                    Label { text: "V/A / OST Artist Images Directory"; width: (230px * AppTheme.ui-scale); }
+                                    LineEdit { text <=> root.settings-shared-artist-art-dir; placeholder-text: "Persistent Artist Art for shared album folders"; enabled: false; horizontal-stretch: 1; }
+                                }
+                                Heading { text: "Sample Images"; height: (27px * AppTheme.ui-scale); }
+                                SettingToggle { label: "Write Sample Cover Images"; value <=> root.settings-sample-write; }
+                                if root.settings-sample-write: HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                                    Label { text: "Sample Images Directory"; width: (230px * AppTheme.ui-scale); }
+                                    LineEdit { text <=> root.settings-sample-dir; placeholder-text: "Artist / Album Sample Library"; enabled: false; horizontal-stretch: 1; }
+                                }
+                                Heading { text: "File Features"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     Label { text: "Default Filename Stems"; width: (230px * AppTheme.ui-scale); }
                                     Text { text: "cover · artist · banner"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
@@ -4234,28 +4263,43 @@ export component AppWindow inherits Window {
                                 SettingField { label: "Square Round-To"; value <=> root.settings-square-round-to; hint: "16"; }
                                 SettingField { label: "Embedded Thumbnail Preference"; value <=> root.settings-embedded-thumbnail-size; hint: "1200 px (300–4000)"; }
                                 SettingsHelpTip { summary: "Will the thumbnail preference shrink cover.*?"; detail: "No. The preference sets the square embedded image size for audio tracks; the saved cover.* retains its full resolution. EMBED Batch writes a chosen or upscaled cover.* while staging; track embedding waits for Start All Staged."; }
-                                Heading { text: "V/A / OST Artist Images Directory"; height: (27px * AppTheme.ui-scale); }
-                                HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Label { text: "Artist Images Directory"; width: (230px * AppTheme.ui-scale); }
-                                    LineEdit { text <=> root.settings-shared-artist-art-dir; placeholder-text: "Persistent Artist Art for shared album folders"; enabled: false; horizontal-stretch: 1; }
+                                Heading { text: "Resolution Range"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHelpTip { summary: "What do these resolution values mean?"; detail: "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale below Ideal permits an optional larger preview, bounded by Max upscale percent. Existing native art above Ideal is preserved instead of being reduced."; }
+                                SettingField { label: "Minimum"; value <=> root.settings-range-min; hint: "1200"; }
+                                SettingField { label: "Ideal"; value <=> root.settings-range-ideal; hint: "1800"; }
+                                SettingField { label: "Maximum"; value <=> root.settings-range-max; hint: "2400"; }
+                                SettingField { label: "Ladder"; value <=> root.settings-range-ladder; hint: "3600"; }
+                                SettingToggle { label: "Upscale Below Ideal"; value <=> root.settings-upscale-below-ideal; }
+                                SettingField { label: "Max Upscale Percent"; value <=> root.settings-upscale-max-percent; hint: "100–800"; }
+                                SettingToggle { label: "Enhancement Upscale Defaults"; value <=> root.settings-upscale-adaptive; }
+                                SettingToggle { label: "Evaluate Final Image"; value <=> root.settings-evaluate-final; }
                                 }
-                                Heading { text: "Sample Images"; height: (27px * AppTheme.ui-scale); }
-                                SettingToggle { label: "Write Sample Cover Images"; value <=> root.settings-sample-write; }
-                                if root.settings-sample-write: HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Label { text: "Sample Images Directory"; width: (230px * AppTheme.ui-scale); }
-                                    LineEdit { text <=> root.settings-sample-dir; placeholder-text: "Artist / Album Sample Library"; enabled: false; horizontal-stretch: 1; }
-                                }
-                                }
-                                if root.settings-section == "Artwork": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
+                                if root.settings-section == "Enhancement": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 Heading { text: "Enhancement Defaults"; height: 25px * AppTheme.ui-scale; }
-                                for preset in root.adjustment-preset-rows: HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
-                                    Text { text: preset.index == 0 ? "Default" : "Custom " + (preset.index == 1 ? "A" : (preset.index == 2 ? "B" : (preset.index == 3 ? "C" : "D"))); color: AppTheme.secondary-foreground; width: 76px * AppTheme.ui-scale; vertical-alignment: center; }
-                                    LineEdit { text: preset.name; width: min(145px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.23); edited(value) => root.adjustment-preset-name-changed(preset.index, value); }
+                                for preset in root.adjustment-preset-rows: HorizontalLayout { height: 34px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                    property <string> slot-name: preset.index == 0 ? "Default" : "Custom " + (preset.index == 1 ? "A" : (preset.index == 2 ? "B" : (preset.index == 3 ? "C" : "D")));
+                                    MediaClassificationCheck {
+                                        label: parent.slot-name; accessible-role: radio-button;
+                                        checked: root.settings-preview-preset-index == preset.index;
+                                        toggled(value) => root.settings-preset-select(preset.index, false);
+                                    }
+                                    Label { text: parent.slot-name; width: 82px * AppTheme.ui-scale; }
+                                    LineEdit {
+                                        text: root.settings-preview-preset-index == preset.index ? root.settings-preset-name : preset.name;
+                                        enabled: root.settings-preview-preset-index == preset.index;
+                                        accessible-label: "Preset name";
+                                        width: min(160px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.29);
+                                        edited(value) => { root.settings-preset-name = value; }
+                                    }
                                     Text { text: preset.summary; color: AppTheme.secondary-foreground; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
-                                    NeonAction { label: "Save Current"; width: 100px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.adjustment-preset-save(preset.index); }
-                                    NeonAction { label: "Apply"; width: 58px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; enabled: preset.saved; clicked => { root.settings-preview-preset-index = 0; root.adjustment-preset-apply(preset.index); } }
                                 }
-                                NeonAction { label: "Use Suggested Slider Values"; width: 220px * AppTheme.ui-scale; height: 29px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.apply-enhancement-defaults(); }
+                                HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                                    NeonAction { label: "Use Selected Slider Values"; width: 215px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.settings-preset-select(root.settings-preview-preset-index, true); }
+                                    NeonAction { label: "Apply"; width: 70px * AppTheme.ui-scale; clicked => root.settings-preset-apply(); }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                                if root.settings-preset-status != "": Text { text: root.settings-preset-status; color: AppTheme.secondary-foreground; wrap: word-wrap; }
+                                Heading { text: "Filter Customization"; height: 25px * AppTheme.ui-scale; }
                                 enhancement-preview := NeonPanel { width: max(1px, artwork-settings-scroll.visible-width - 18px); height: 150px * AppTheme.ui-scale; clip: true;
                                     property <length> divider-width: 2px * AppTheme.ui-scale;
                                     property <length> pane-width: (self.width - self.divider-width) / 2;
@@ -4280,21 +4324,12 @@ export component AppWindow inherits Window {
                                         width: slider-grid.item-width; height: slider-grid.item-height; item: row;
                                         x: (index - floor(index / slider-grid.columns) * slider-grid.columns) * (self.width + slider-grid.gap);
                                         y: floor(index / slider-grid.columns) * (self.height + slider-grid.gap);
-                                        changed(name, position) => root.adjustment-set(name, position);
+                                        tint-swatch: root.settings-tint-swatch;
+                                        changed(value) => root.settings-adjustment-changed(index, value);
+                                        choose-tint => root.settings-choose-tint();
                                     }
                                 }
-                                SettingsHelpTip { summary: "Do adjustment controls write artwork now?"; detail: "No. The current/adjusted preview and the eleven image controls change enhancement defaults. Artwork files are changed only by a later explicit WRITE or EMBED action in the workspace."; }
-                                SettingField { label: "Tint Color (#RRGGBB)"; value <=> root.settings-upscale-tint-color; hint: "#FFB36B"; edited(value) => root.tint-color-changed(value); }
-                                SettingsHelpTip { summary: "What do these resolution values mean?"; detail: "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale below Ideal permits an optional larger preview, bounded by Max upscale percent. Existing native art above Ideal is preserved instead of being reduced."; }
-                                Heading { text: "Resolution Range"; height: (27px * AppTheme.ui-scale); }
-                                SettingField { label: "Minimum"; value <=> root.settings-range-min; hint: "1200"; }
-                                SettingField { label: "Ideal"; value <=> root.settings-range-ideal; hint: "1800"; }
-                                SettingField { label: "Maximum"; value <=> root.settings-range-max; hint: "2400"; }
-                                SettingField { label: "Ladder"; value <=> root.settings-range-ladder; hint: "3600"; }
-                                SettingToggle { label: "Upscale Below Ideal"; value <=> root.settings-upscale-below-ideal; }
-                                SettingField { label: "Max Upscale Percent"; value <=> root.settings-upscale-max-percent; hint: "100–800"; }
-                                SettingToggle { label: "Enhancement Upscale Defaults"; value <=> root.settings-upscale-adaptive; }
-                                SettingToggle { label: "Evaluate Final Image"; value <=> root.settings-evaluate-final; }
+                                SettingsHelpTip { summary: "Do adjustment controls write artwork now?"; detail: "Apply saves the selected preset and makes it the enhancement default for later artwork processing."; }
                                 }
                             }
                         }
@@ -4425,8 +4460,9 @@ export component AppWindow inherits Window {
                         Text { text: "SETTINGS SECTIONS"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (26px * AppTheme.ui-scale); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "⌂"; label: "Library & Files"; selected: false; activated => { root.settings-section = "Library"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◉"; label: "Media Classification"; selected: false; activated => { root.settings-section = "Media Classification"; root.page-index = 1; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork & Embedding"; selected: false; activated => { root.settings-section = "Artwork"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◎"; label: "Artwork Sources"; selected: false; activated => { root.settings-section = "Sources"; root.page-index = 1; } }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Enhancement"; selected: false; activated => { root.settings-section = "Enhancement"; root.page-index = 1; } }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Embedding"; selected: false; activated => { root.settings-section = "Embedding"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◇"; label: "Connections"; selected: false; activated => { root.settings-section = "Connections"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Backup / Restore"; selected: true; activated => root.refresh-archived-backups(); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "▶"; label: "Processing & Logs"; selected: false; activated => { root.settings-section = "Runtime"; root.page-index = 1; } }

@@ -581,11 +581,16 @@ Settings uses task-based sections:
 | --- | --- |
 | **Library & Files** | Library, SQLite, cache, log, credential, shared Artist Art, ignored folders, and Refresh DB |
 | **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
-| **Artwork & Embedding** | Output preservation, file formats, square policy, embedded size, WebP preview, samples, Enhancement Defaults/presets, and Resolution Range |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
+| **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
+| **Artwork Embedding** | Image directories, optional samples, file formats, preservation, square artwork, WebP preview, embedded thumbnail size, and Resolution Range |
 | **Connections** | Provider credential files and connection tests |
 | **Backup / Restore** | Independent Settings archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
 | **Processing & Logs** | Read/Write default, history, timeouts, logging, retention, and status bar |
+
+In **Artwork Enhancement**, select Default or Custom A–D. Edit the preset
+name, sliders, and the color swatch beside Tint, then choose **Apply** to
+save that preset and use it for subsequent artwork processing.
 
 With **Advanced** enabled, Connections also contains the editable
 [`media-state-classification.json`](media-state-classification-policy.md)

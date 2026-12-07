@@ -6725,8 +6725,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         && (ui.get_settings_disable_intro_message() != app.disable_intro_message
                             || ui.get_settings_disable_confirmation_messages()
                                 != app.disable_confirmation_messages))
-                    || (["Artwork", "Media Classification"].contains(&section.as_str())
-                        && app.enhancement_settings_dirty)
+                    || (section == "Embedding" && ui.get_settings_animate_webp_preview() != app.animate_webp_preview)
+                    || (section == "Media Classification" && app.enhancement_settings_dirty)
                     || (section == "Media Classification" && app.media_classification_dirty)
             });
         ui.set_settings_section_dirty(dirty);
@@ -13207,7 +13207,7 @@ fn bind_callbacks(
                 preferences.status_bar_position = position.to_string();
                 preferences.status_bar_size = size.to_string();
                 preferences.display_scale_percent = display_scale;
-                let saving_enhancement = matches!(ui.get_settings_section().as_str(), "Artwork" | "Media Classification");
+                let saving_enhancement = ui.get_settings_section() == "Media Classification";
                 if saving_enhancement && let Ok(app) = state.lock() {
                     preferences.adjustment_presets = app.adjustment_presets.clone();
                     preferences.banner_theme_styles = app.banner_theme_styles.clone();
@@ -17413,49 +17413,6 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_tint_color_changed(move |color| {
-            let selected = color.trim();
-            if selected.len() != 7
-                || !selected.starts_with('#')
-                || !selected[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return;
-            }
-            if let Ok(mut app) = state.lock() {
-                app.tint_palette_source.clear();
-                app.adjustments.tint_color = selected.to_ascii_uppercase();
-                app.upscale_preview_only = true;
-                clear_rendered_preview_for_adjustment(&mut app);
-            }
-            revision.fetch_add(1, Ordering::SeqCst);
-            if let Some(ui) = weak.upgrade()
-                && let Ok(app) = state.lock()
-            {
-                set_settings_adjustment_ui(&ui, &app, true);
-            }
-            refresh_weak(&weak, &state);
-            if weak.upgrade().is_some_and(|ui| ui.get_page_index() == 1) {
-                schedule_settings_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            } else {
-                schedule_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            }
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_adjustment_reset(move |name| {
             if let Ok(mut app) = state.lock() {
                 reset_adjustment(&mut app, name.as_str());
@@ -17533,45 +17490,6 @@ fn bind_callbacks(
                 );
             } else {
                 schedule_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            }
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_apply_enhancement_defaults(move || {
-            if let Ok(mut app) = state.lock() {
-                app.adjustments.picture_percent = 2;
-                app.adjustments.sharpen_percent = 4;
-                app.adjustments.softness_percent = 0;
-                app.adjustments.contrast_percent = 10;
-                app.adjustments.exposure_percent = -5;
-                app.adjustments.brightness_percent = -1;
-                app.adjustments.gamma_percent = -6;
-                app.adjustments.color_temperature = 0;
-                app.adjustments.hue_degrees = 0;
-                app.adjustments.darkness_percent = 0;
-                app.adjustments.tint_percent = 0;
-                app.adjustments.tint_color = "#FFB36B".to_string();
-                app.upscale_preview_only = true;
-                clear_rendered_preview_for_adjustment(&mut app);
-                app.push_log("Restored the suggested enhancement defaults.".to_string());
-            }
-            if let Some(ui) = weak.upgrade()
-                && let Ok(app) = state.lock()
-            {
-                set_settings_adjustment_ui(&ui, &app, true);
-            }
-            refresh_weak(&weak, &state);
-            if weak.upgrade().is_some_and(|ui| ui.get_page_index() == 1) {
-                schedule_settings_adjustment_preview(
                     Arc::clone(&state),
                     weak.clone(),
                     Arc::clone(&revision),
@@ -17681,35 +17599,21 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_adjustment_preset_name_changed(move |index, name| {
-            let trimmed = name.trim().chars().take(18).collect::<String>();
-            if trimmed.is_empty() {
-                return;
-            }
-            if let Ok(mut app) = state.lock()
-                && let Some(preset) = app.adjustment_presets.get_mut(index as usize)
+        let revision = Arc::clone(&adjustment_preview_revision);
+        let gate = Arc::clone(&adjustment_preview_gate);
+        ui.on_settings_preset_select(move |index, keep_name| {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(app) = state.lock()
             {
-                preset.name = trimmed;
-                app.enhancement_settings_dirty = true;
-            }
-            refresh_weak(&weak, &state);
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        ui.on_adjustment_preset_save(move |index| {
-            if let Ok(mut app) = state.lock() {
-                let values = app.adjustments.slider_values();
-                let tint_color = app.adjustments.tint_color.clone();
-                if let Some(preset) = app.adjustment_presets.get_mut(index as usize) {
-                    preset.values = values;
-                    preset.tint_color = tint_color;
-                    preset.saved = true;
-                    app.enhancement_settings_dirty = true;
+                let name = ui.get_settings_preset_name();
+                load_settings_preset(&ui, &app, index);
+                if keep_name {
+                    ui.set_settings_preset_name(name);
                 }
             }
-            refresh_weak(&weak, &state);
+            schedule_settings_adjustment_preview(
+                Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+            );
         });
     }
     {
@@ -17717,15 +17621,17 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_adjustment_preset_apply(move |index| {
-            let values = state.lock().ok().and_then(|app| {
-                app.adjustment_presets
-                    .get(index as usize)
-                    .filter(|preset| preset.saved)
-                    .map(|preset| (preset.values, preset.tint_color.clone()))
-            });
-            if let Some((values, tint_color)) = values {
-                apply_adjustment_values(&state, &weak, &revision, &gate, values, Some(tint_color));
+        ui.on_settings_adjustment_changed(move |index, value| {
+            if let Some(ui) = weak.upgrade() {
+                let rows = ui.get_settings_enhancement_rows();
+                if let Some(mut row) = rows.row_data(index as usize) {
+                    row.value = value.clamp(row.minimum, row.maximum);
+                    rows.set_row_data(index as usize, row);
+                    ui.set_settings_preset_status("".into());
+                    schedule_settings_adjustment_preview(
+                        Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+                    );
+                }
             }
         });
     }
@@ -17734,15 +17640,50 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_settings_preset_select(move |index| {
-            let values = state.lock().ok().and_then(|app| {
-                app.adjustment_presets
-                    .get(index as usize)
-                    .filter(|preset| preset.saved)
-                    .map(|preset| (preset.values, preset.tint_color.clone()))
-            });
-            if let Some((values, tint_color)) = values {
-                apply_adjustment_values(&state, &weak, &revision, &gate, values, Some(tint_color));
+        ui.on_settings_choose_tint(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(rgb) = choose_settings_tint(rgb_from_hex(ui.get_settings_preset_tint().as_str()))
+            {
+                set_settings_preset_tint(&ui, &hex_from_rgb(rgb));
+                ui.set_settings_preset_status("".into());
+                schedule_settings_adjustment_preview(
+                    Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+                );
+            }
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let saved_preferences = Rc::clone(&last_preferences);
+        let restore_pending = Arc::clone(&interface_restore_pending_restart);
+        ui.on_settings_preset_apply(move || {
+            if let Some(ui) = weak.upgrade() {
+                let result = (|| {
+                    if restore_pending.load(Ordering::SeqCst) {
+                        return Err("Restart SPLINED to finish restoring Settings before applying a preset.".to_string());
+                    }
+                    let mut app = state.lock().map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                    if ui.get_media_refresh_running() || app.phase != RunPhase::Idle || app.media_classification_saving {
+                        return Err("Wait for the current operation to finish before applying a preset.".to_string());
+                    }
+                    let message = save_settings_preset(&ui, &mut app)?;
+                    let index = ui.get_settings_preview_preset_index() as usize;
+                    let mut saved = saved_preferences.borrow_mut();
+                    if saved.adjustment_presets.len() == app.adjustment_presets.len() {
+                        saved.adjustment_presets[index] = app.adjustment_presets[index].clone();
+                    } else {
+                        saved.adjustment_presets = app.adjustment_presets.clone();
+                    }
+                    Ok(message)
+                })();
+                match result {
+                    Ok(message) => {
+                        ui.set_settings_preset_status(message.into());
+                        refresh_weak(&weak, &state);
+                    }
+                    Err(error) => ui.set_settings_preset_status(error.into()),
+                }
             }
         });
     }
@@ -18808,16 +18749,9 @@ fn bind_service_callbacks(
                     prior_preferences.album_frame_theme_baseline_styles.clone();
                 replacement.appearance_mode = prior_preferences.appearance_mode.clone();
                 preserve_filter_state(&mut replacement, &prior_preferences);
-                replacement.animate_webp_preview = if section == "Artwork" {
-                    ui.get_settings_animate_webp_preview()
-                } else {
-                    prior_preferences.animate_webp_preview
-                };
+                replacement.animate_webp_preview = prior_preferences.animate_webp_preview;
                 replacement.enhancement_settings_dirty =
                     prior_preferences.enhancement_settings_dirty;
-                if section == "Artwork" && ui.get_settings_preview_preset_index() != 0 {
-                    replacement.adjustments = prior_preferences.adjustments.clone();
-                }
                 drop(prior_preferences);
                 if section == "Library" {
                     let mut preferences = splined_core::settings::load_ui_preferences()?;
@@ -18826,28 +18760,6 @@ fn bind_service_callbacks(
                         replacement.disable_intro_message,
                         replacement.disable_confirmation_messages,
                     );
-                    splined_core::settings::save_ui_preferences(&preferences)?;
-                }
-                if section == "Artwork" {
-                    let mut preferences = splined_core::settings::load_ui_preferences()?;
-                    preferences.adjustment_presets = replacement.adjustment_presets.clone();
-                    preferences.banner_theme_styles = replacement.banner_theme_styles.clone();
-                    preferences.album_frame_theme_styles =
-                        replacement.album_frame_theme_styles.clone();
-                    preferences.banner_sync_frame_letters = replacement.banner_sync_frame_letters;
-                    preferences.banner_random_harmony = replacement.banner_random_harmony;
-                    preferences.wheel_hue_shift_degrees = replacement.wheel_hue_shift_degrees;
-                    preferences.wheel_brightness_percent = replacement.wheel_brightness_percent;
-                    preferences.banner_theme_baseline_styles =
-                        replacement.banner_theme_baseline_styles.clone();
-                    preferences.album_frame_theme_baseline_styles =
-                        replacement.album_frame_theme_baseline_styles.clone();
-                    splined_core::settings::save_ui_preferences(&preferences)?;
-                    replacement.enhancement_settings_dirty = false;
-                }
-                if section == "Artwork" {
-                    let mut preferences = splined_core::settings::load_ui_preferences()?;
-                    preferences.animate_webp_preview = replacement.animate_webp_preview;
                     splined_core::settings::save_ui_preferences(&preferences)?;
                 }
                 replacement.intro_dismissed = intro_dismissed || replacement.disable_intro_message;
@@ -20048,70 +19960,147 @@ fn bind_service_callbacks(
     }
 }
 
+fn set_settings_preset_tint(ui: &AppWindow, tint: &str) {
+    ui.set_settings_preset_tint(tint.into());
+    ui.set_settings_tint_swatch(theme_swatch_color(tint));
+}
+
+#[cfg(windows)]
+fn choose_settings_tint([red, green, blue]: [u8; 3]) -> Option<[u8; 3]> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+
+    let mut custom_colors = [0; 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: unsafe { GetActiveWindow() }.0,
+        rgbResult: u32::from_le_bytes([red, green, blue, 0]),
+        lpCustColors: custom_colors.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut dialog) } == 0 {
+        return None;
+    }
+    let [red, green, blue, _] = dialog.rgbResult.to_le_bytes();
+    Some([red, green, blue])
+}
+
+#[cfg(not(windows))]
+fn choose_settings_tint(_: [u8; 3]) -> Option<[u8; 3]> {
+    None
+}
+
+fn load_settings_preset(ui: &AppWindow, app: &ApplicationState, requested: i32) {
+    let active = AdjustmentState::from_config(&app.config);
+    let index = if requested < 0 {
+        app.adjustment_presets.iter().position(|preset| {
+            preset.saved
+                && preset.values == active.slider_values()
+                && preset.tint_color.eq_ignore_ascii_case(&active.tint_color)
+        }).unwrap_or(0)
+    } else {
+        requested as usize
+    };
+    let Some(preset) = app.adjustment_presets.get(index) else { return };
+    let (values, tint) = if preset.saved && requested >= 0 {
+        (preset.values, preset.tint_color.as_str())
+    } else {
+        (active.slider_values(), active.tint_color.as_str())
+    };
+    let fields = [
+        ("Picture", "%"), ("Sharpen", "%"), ("Softness", "%"), ("Contrast", "%"),
+        ("Exposure", "%"), ("Brightness", "%"), ("Gamma", "%"), ("Color", ""),
+        ("Hue", "\u{b0}"), ("Darkness", "%"), ("Tint", "%"),
+    ];
+    let rows = fields.into_iter().zip(values).map(|((name, unit), value)| {
+        let mut row = adjustment_row(app, name, value, unit);
+        if matches!(name, "Sharpen" | "Softness") {
+            row.minimum = 0;
+        }
+        row.value = value.clamp(row.minimum, row.maximum);
+        row
+    }).collect::<Vec<_>>();
+    ui.set_settings_enhancement_rows(model(rows));
+    ui.set_settings_preview_preset_index(index as i32);
+    ui.set_settings_preset_name(preset.name.as_str().into());
+    set_settings_preset_tint(ui, tint);
+    ui.set_settings_preset_status("".into());
+}
+
+fn settings_preset_adjustments(ui: &AppWindow, config: &Config) -> AdjustmentState {
+    let mut adjustments = AdjustmentState::from_config(config);
+    let mut values = adjustments.slider_values();
+    for (value, row) in values.iter_mut().zip(ui.get_settings_enhancement_rows().iter()) {
+        *value = row.value;
+    }
+    adjustments.apply_slider_values(values);
+    adjustments.tint_color = ui.get_settings_preset_tint().to_string();
+    adjustments
+}
+
+fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<String, String> {
+    let name = ui
+        .get_settings_preset_name()
+        .trim()
+        .chars()
+        .take(18)
+        .collect::<String>();
+    if name.is_empty() {
+        return Err("Enter a name for this preset.".to_string());
+    }
+    let index = ui.get_settings_preview_preset_index() as usize;
+    let mut preferences = splined_core::settings::load_ui_preferences()?;
+    if preferences.adjustment_presets.len() != app.adjustment_presets.len() {
+        preferences.adjustment_presets = splined_core::settings::default_adjustment_presets();
+    }
+    let preset = preferences
+        .adjustment_presets
+        .get_mut(index)
+        .ok_or_else(|| "Select a preset before applying adjustments.".to_string())?;
+    let mut prior_config = app.config.clone();
+    if app.media_classification_dirty {
+        let persisted = splined_core::config::load_config()?;
+        prior_config.media_classification = persisted.media_classification;
+        prior_config.media_classification_local = persisted.media_classification_local;
+    }
+    let mut config = prior_config.clone();
+    let adjustments = settings_preset_adjustments(ui, &config);
+    project_adjustment_state(&adjustments, &mut config);
+    preset.name = name.clone();
+    preset.values = adjustments.slider_values();
+    preset.tint_color = adjustments.tint_color;
+    preset.saved = true;
+    let mut config = splined_core::settings::save_config(&config)?;
+    if let Err(error) = splined_core::settings::save_ui_preferences(&preferences) {
+        return match splined_core::settings::save_config(&prior_config) {
+            Ok(_) => Err(error),
+            Err(restore) => Err(format!("{error} Unable to restore prior Config v5: {restore}")),
+        };
+    }
+    if app.media_classification_dirty {
+        config.media_classification = app.config.media_classification.clone();
+        config.media_classification_local = app.config.media_classification_local.clone();
+    }
+    app.apply_saved_runtime_config(config)?;
+    app.adjustment_presets[index] = preferences.adjustment_presets[index].clone();
+    app.tint_palette_source.clear();
+    ui.set_settings_preset_name(name.as_str().into());
+    let message = format!("Applied preset {name}.");
+    app.push_log(message.clone());
+    Ok(message)
+}
+
 fn render_settings_preview(config: &Config) -> image::RgbaImage {
     static SAMPLE: OnceLock<image::RgbaImage> = OnceLock::new();
-    let mut adjusted = SAMPLE
-        .get_or_init(|| {
-            image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
-                .expect("the bundled SPLINED preview logo must decode")
-                .thumbnail(560, 560)
-                .to_rgba8()
-        })
-        .clone();
-    let [
-        picture,
-        sharpen,
-        softness,
-        contrast,
-        exposure,
-        brightness,
-        gamma,
-        color,
-        hue,
-        darkness,
-        tint,
-    ] = AdjustmentState::from_config(config)
-        .slider_values()
-        .map(|value| value as f32);
-    // Match the settings-only CSS preview filter in WebGUI.
-    let bright = (1.0 + (exposure + brightness + gamma - darkness) / 120.0).max(0.35);
-    let contrast = (1.0 + (contrast + sharpen - softness) / 100.0).max(0.4);
-    let saturation = (1.0 + (picture + color.abs() * 0.08 + tint.abs() * 0.05) / 60.0).max(0.0);
-    let (sin, cos) = (hue + color * 0.25).to_radians().sin_cos();
-    let hue_matrix = [
-        [
-            0.213 + 0.787 * cos - 0.213 * sin,
-            0.715 - 0.715 * cos - 0.715 * sin,
-            0.072 - 0.072 * cos + 0.928 * sin,
-        ],
-        [
-            0.213 - 0.213 * cos + 0.143 * sin,
-            0.715 + 0.285 * cos + 0.140 * sin,
-            0.072 - 0.072 * cos - 0.283 * sin,
-        ],
-        [
-            0.213 - 0.213 * cos - 0.787 * sin,
-            0.715 - 0.715 * cos + 0.715 * sin,
-            0.072 + 0.928 * cos + 0.072 * sin,
-        ],
-    ];
-    for pixel in adjusted.pixels_mut().filter(|pixel| pixel[3] > 0) {
-        let rgb = [pixel[0], pixel[1], pixel[2]].map(|channel| {
-            let bright = (f32::from(channel) / 255.0 * bright).clamp(0.0, 1.0);
-            ((bright - 0.5) * contrast + 0.5).clamp(0.0, 1.0)
-        });
-        let luma = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
-        let rgb = rgb.map(|channel| (luma + (channel - luma) * saturation).clamp(0.0, 1.0));
-        for (channel, weights) in hue_matrix.iter().enumerate() {
-            let value: f32 = weights
-                .iter()
-                .zip(rgb)
-                .map(|(weight, channel)| weight * channel)
-                .sum();
-            pixel[channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    }
-    adjusted
+    let sample = SAMPLE.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
+            .expect("the bundled SPLINED preview logo must decode")
+            .thumbnail(560, 560)
+            .to_rgba8()
+    });
+    apply_selected_image_adjustments(image::DynamicImage::ImageRgba8(sample.clone()), &config.output)
+        .into_rgba8()
 }
 
 fn publish_settings_preview(ui: &AppWindow, adjusted: &image::RgbaImage) {
@@ -20427,32 +20416,12 @@ fn apply_saved_non_library_settings(
 ) -> Result<(), String> {
     let coordination_changed =
         app.config.scan.postgres_coordination != config.scan.postgres_coordination;
-    let preview_adjustments = (section == "Artwork" && ui.get_settings_preview_preset_index() != 0)
-        .then(|| app.adjustments.clone());
     app.apply_saved_runtime_config(config)?;
-    if let Some(adjustments) = preview_adjustments {
-        app.adjustments = adjustments;
-    }
-    if section == "Artwork" {
-        app.animate_webp_preview = ui.get_settings_animate_webp_preview();
+    if section == "Embedding" {
         let mut preferences = splined_core::settings::load_ui_preferences()?;
-        preferences.animate_webp_preview = app.animate_webp_preview;
+        preferences.animate_webp_preview = ui.get_settings_animate_webp_preview();
         splined_core::settings::save_ui_preferences(&preferences)?;
-    }
-    if section == "Artwork" {
-        let mut preferences = splined_core::settings::load_ui_preferences()?;
-        preferences.adjustment_presets = app.adjustment_presets.clone();
-        preferences.banner_theme_styles = app.banner_theme_styles.clone();
-        preferences.album_frame_theme_styles = app.album_frame_theme_styles.clone();
-        preferences.banner_sync_frame_letters = app.banner_sync_frame_letters;
-        preferences.banner_random_harmony = app.banner_random_harmony;
-        preferences.wheel_hue_shift_degrees = app.wheel_hue_shift_degrees;
-        preferences.wheel_brightness_percent = app.wheel_brightness_percent;
-        preferences.banner_theme_baseline_styles = app.banner_theme_baseline_styles.clone();
-        preferences.album_frame_theme_baseline_styles =
-            app.album_frame_theme_baseline_styles.clone();
-        splined_core::settings::save_ui_preferences(&preferences)?;
-        app.enhancement_settings_dirty = false;
+        app.animate_webp_preview = preferences.animate_webp_preview;
     }
     app.push_log(format!("Validated and saved {section} settings."));
     if coordination_changed {
@@ -20840,14 +20809,7 @@ fn apply_settings_section_ui(
             config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
         }
-        "Artwork" => {
-            config.scan.shared_artist_art_dir =
-                ui.get_settings_shared_artist_art_dir().trim().to_string();
-            if config.scan.shared_artist_art_dir.is_empty() {
-                return Err("V/A / OST Artist Images directory is required.".to_string());
-            }
-            config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
-            config.output.file_name = ui.get_settings_file_name().trim().to_string();
+        "Embedding" => {
             config.output.preserve_file = ui.get_settings_preserve_file();
             config.output.square = ui.get_settings_square();
             config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
@@ -20858,41 +20820,12 @@ fn apply_settings_section_ui(
                 "Embedded Thumbnail Preference",
             )?;
             config.samples.sample_write = ui.get_settings_sample_write();
-            config.samples.sample_dir = ui.get_settings_sample_dir().trim().to_string();
             config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
             config.output.upscale_max_percent = parse_setting(
                 &ui.get_settings_upscale_max_percent(),
                 "Maximum upscale percent",
             )?;
             config.output.upscale_adaptive_defaults = ui.get_settings_upscale_adaptive();
-            if ui.get_settings_preview_preset_index() == 0 {
-                config.output.upscale_picture_percent =
-                    parse_setting(&ui.get_settings_upscale_picture(), "Picture adjustment")?;
-                config.output.upscale_sharpen_percent =
-                    parse_setting(&ui.get_settings_upscale_sharpen(), "Sharpen adjustment")?;
-                config.output.upscale_softness_percent =
-                    parse_setting(&ui.get_settings_upscale_softness(), "Softness adjustment")?;
-                config.output.upscale_contrast_percent =
-                    parse_setting(&ui.get_settings_upscale_contrast(), "Contrast adjustment")?;
-                config.output.upscale_exposure_percent =
-                    parse_setting(&ui.get_settings_upscale_exposure(), "Exposure adjustment")?;
-                config.output.upscale_brightness_percent = parse_setting(
-                    &ui.get_settings_upscale_brightness(),
-                    "Brightness adjustment",
-                )?;
-                config.output.upscale_gamma_percent =
-                    parse_setting(&ui.get_settings_upscale_gamma(), "Gamma adjustment")?;
-                config.output.upscale_color_temperature =
-                    parse_setting(&ui.get_settings_upscale_color(), "Color temperature")?;
-                config.output.upscale_hue_degrees =
-                    parse_setting(&ui.get_settings_upscale_hue(), "Hue")?;
-                config.output.upscale_darkness_percent =
-                    parse_setting(&ui.get_settings_upscale_darkness(), "Darkness")?;
-                config.output.upscale_tint_percent =
-                    parse_setting(&ui.get_settings_upscale_tint(), "Tint")?;
-                config.output.upscale_tint_color =
-                    ui.get_settings_upscale_tint_color().trim().to_string();
-            }
             config.output.evaluate_final_image = ui.get_settings_evaluate_final();
             config.range.min = parse_setting(&ui.get_settings_range_min(), "Range minimum")?;
             config.range.ideal = parse_setting(&ui.get_settings_range_ideal(), "Range ideal")?;
@@ -20901,50 +20834,6 @@ fn apply_settings_section_ui(
         }
         "Media Classification" => {
             config.media_classification = config.media_classification.normalized();
-        }
-        "Enhancement" => {
-            config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
-            config.output.upscale_max_percent = parse_setting(
-                &ui.get_settings_upscale_max_percent(),
-                "Maximum upscale percent",
-            )?;
-            config.output.upscale_adaptive_defaults = ui.get_settings_upscale_adaptive();
-            // A Custom A–D radio previews that slot in the existing comparison
-            // area. Saving its name/values must not silently replace the global
-            // enhancement defaults in Config v5.
-            if ui.get_settings_preview_preset_index() == 0 {
-                config.output.upscale_picture_percent =
-                    parse_setting(&ui.get_settings_upscale_picture(), "Picture adjustment")?;
-                config.output.upscale_sharpen_percent =
-                    parse_setting(&ui.get_settings_upscale_sharpen(), "Sharpen adjustment")?;
-                config.output.upscale_softness_percent =
-                    parse_setting(&ui.get_settings_upscale_softness(), "Softness adjustment")?;
-                config.output.upscale_contrast_percent =
-                    parse_setting(&ui.get_settings_upscale_contrast(), "Contrast adjustment")?;
-                config.output.upscale_exposure_percent =
-                    parse_setting(&ui.get_settings_upscale_exposure(), "Exposure adjustment")?;
-                config.output.upscale_brightness_percent = parse_setting(
-                    &ui.get_settings_upscale_brightness(),
-                    "Brightness adjustment",
-                )?;
-                config.output.upscale_gamma_percent =
-                    parse_setting(&ui.get_settings_upscale_gamma(), "Gamma adjustment")?;
-                config.output.upscale_color_temperature =
-                    parse_setting(&ui.get_settings_upscale_color(), "Color temperature")?;
-                config.output.upscale_hue_degrees =
-                    parse_setting(&ui.get_settings_upscale_hue(), "Hue")?;
-                config.output.upscale_darkness_percent =
-                    parse_setting(&ui.get_settings_upscale_darkness(), "Darkness")?;
-                config.output.upscale_tint_percent =
-                    parse_setting(&ui.get_settings_upscale_tint(), "Tint")?;
-                config.output.upscale_tint_color =
-                    ui.get_settings_upscale_tint_color().trim().to_string();
-            }
-            config.output.evaluate_final_image = ui.get_settings_evaluate_final();
-            config.range.min = parse_setting(&ui.get_settings_range_min(), "Range minimum")?;
-            config.range.ideal = parse_setting(&ui.get_settings_range_ideal(), "Range ideal")?;
-            config.range.max = parse_setting(&ui.get_settings_range_max(), "Range maximum")?;
-            config.range.ladder = parse_setting(&ui.get_settings_range_ladder(), "Range ladder")?;
         }
         "Sources" => {
             config.sources.cover_sources = split_values(ui.get_settings_source_order().as_str());
@@ -21875,6 +21764,16 @@ fn schedule_settings_adjustment_preview(
     revision: Arc<AtomicU64>,
     gate: Arc<Mutex<()>>,
 ) {
+    let draft = weak.upgrade().and_then(|ui| {
+        if ui.get_page_index() != 1 || ui.get_settings_section() != "Enhancement" {
+            return None;
+        }
+        let app = state.lock().ok()?;
+        let mut config = app.config.clone();
+        let adjustments = settings_preset_adjustments(&ui, &config);
+        project_adjustment_state(&adjustments, &mut config);
+        Some(config)
+    });
     let ticket = revision.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(80));
@@ -21887,11 +21786,14 @@ fn schedule_settings_adjustment_preview(
         if revision.load(Ordering::SeqCst) != ticket {
             return;
         }
-        let config = state.lock().map(|app| {
-            let mut config = app.config.clone();
-            project_adjustments(&app, &mut config);
-            config
-        });
+        let config = match draft {
+            Some(config) => Ok(config),
+            None => state.lock().map(|app| {
+                let mut config = app.config.clone();
+                project_adjustments(&app, &mut config);
+                config
+            }),
+        };
         let result = config
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())
             .map(|config| render_settings_preview(&config));
@@ -24314,14 +24216,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         adjustment_row(&state, "Darkness", adjustment.darkness_percent, "%"),
         adjustment_row(&state, "Tint", adjustment.tint_percent, "%"),
     ];
-    let mut settings_rows = adjustment_rows.clone();
-    for row in &mut settings_rows[1..3] {
-        row.minimum = 0;
-        row.value = row.value.max(0);
-    }
-    sync_ui_rows(ui.get_settings_enhancement_rows(), settings_rows, |rows| {
-        ui.set_settings_enhancement_rows(rows);
-    });
     ui.set_detail_adjustment_rows(model(adjustment_rows[0..3].to_vec()));
     ui.set_light_adjustment_rows(model(vec![
         adjustment_rows[3].clone(),
@@ -31596,6 +31490,59 @@ mod tests {
         assert_eq!(normalize_status_bar_intensity("Off"), "Off");
         assert_eq!(normalize_status_bar_position("Middle"), "Middle");
         assert_eq!(normalize_status_bar_size("Large"), "Large");
+    }
+
+    #[test]
+    fn enhancement_settings_preview_and_persisted_values_use_the_selected_preset() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window))).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        };
+        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
+        super::set_settings_ui(&ui, &app.config);
+        app.adjustment_presets[3].saved = true;
+        app.adjustment_presets[3].name = "Blue Proof".to_string();
+        app.adjustment_presets[3].values[10] = 35;
+        app.adjustment_presets[3].tint_color = "#1133CC".to_string();
+
+        super::load_settings_preset(&ui, &app, 3);
+        assert_eq!(ui.get_settings_preset_name(), "Blue Proof");
+        assert_eq!(app.config.output.upscale_tint_percent, 0);
+        let adjustments = super::settings_preset_adjustments(&ui, &app.config);
+        assert_eq!(adjustments.tint_percent, 35);
+
+        let mut enhancement = app.config.clone();
+        super::project_adjustment_state(&adjustments, &mut enhancement);
+        assert_eq!(enhancement.output.upscale_tint_color, "#1133CC");
+        assert_eq!(enhancement.output.upscale_tint_percent, 35);
+
+        let blue = super::render_settings_preview(&enhancement);
+        enhancement.output.upscale_tint_color = "#CC3311".to_string();
+        assert_ne!(blue, super::render_settings_preview(&enhancement));
+        ui.set_settings_preserve_file(!enhancement.output.preserve_file);
+        ui.set_settings_range_ideal("1700".into());
+        super::apply_settings_section_ui(&ui, &mut enhancement, "Embedding").unwrap();
+        assert_eq!(enhancement.range.ideal, 1700);
+        assert_ne!(enhancement.output.preserve_file, app.config.output.preserve_file);
+        assert_eq!(enhancement.output.upscale_tint_percent, 35);
     }
 
     #[test]

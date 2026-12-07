@@ -5427,6 +5427,31 @@ def aisplined_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def enhancement_output_values(output: dict[str, Any]) -> tuple[list[int], str]:
+    """Read the Config v5 slider values in shared preset order."""
+    ranges = (
+        ("upscale_picture_percent", -20, 20, 2),
+        ("upscale_sharpen_percent", 0, 20, 4),
+        ("upscale_softness_percent", 0, 20, 0),
+        ("upscale_contrast_percent", -20, 20, 10),
+        ("upscale_exposure_percent", -20, 20, -5),
+        ("upscale_brightness_percent", -20, 20, -1),
+        ("upscale_gamma_percent", -20, 20, -6),
+        ("upscale_color_temperature", -100, 100, 0),
+        ("upscale_hue_degrees", -180, 180, 0),
+        ("upscale_darkness_percent", 0, 100, 0),
+        ("upscale_tint_percent", -100, 100, 0),
+    )
+    values = [
+        _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
+        for name, minimum, maximum, default in ranges
+    ]
+    tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):
+        raise SplinedError("[output].upscale_tint_color must be a #RRGGBB color.")
+    return values, tint_color
+
+
 def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separator: bool = False) -> None:
     logging_verbosity(cfg)
     mode = str(cfg.get("mode", "read")).strip().lower()
@@ -5544,23 +5569,7 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
         output.get("evaluate_final_image", True),
         "[output].evaluate_final_image",
     )
-    for name, minimum, maximum, default in (
-        ("upscale_picture_percent", -20, 20, 2),
-        ("upscale_sharpen_percent", 0, 20, 4),
-        ("upscale_softness_percent", 0, 20, 0),
-        ("upscale_contrast_percent", -20, 20, 10),
-        ("upscale_exposure_percent", -20, 20, -5),
-        ("upscale_brightness_percent", -20, 20, -1),
-        ("upscale_gamma_percent", -20, 20, -6),
-        ("upscale_color_temperature", -100, 100, 0),
-        ("upscale_hue_degrees", -180, 180, 0),
-        ("upscale_darkness_percent", 0, 100, 0),
-        ("upscale_tint_percent", -100, 100, 0),
-    ):
-        _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
-    tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
-    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):
-        raise SplinedError("[output].upscale_tint_color must be a #RRGGBB color.")
+    enhancement_output_values(output)
     scan_timeout_hours(cfg)
 
 

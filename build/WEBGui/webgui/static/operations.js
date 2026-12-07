@@ -2105,13 +2105,6 @@ function hsvToHex(hue, saturation, value) {
     : hue < 180 ? [0, chroma, x] : hue < 240 ? [0, x, chroma] : hue < 300 ? [x, 0, chroma] : [chroma, 0, x];
   return "#" + [red, green, blue].map(channel => Math.round((channel + match) * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
 }
-function enhancementPreviewFilter(values) {
-  const [picture, sharpen, softness, contrast, exposure, brightness, gamma, color, hue, darkness, tint] = values;
-  const bright = Math.max(.35, 1 + (exposure + brightness + gamma - darkness) / 120);
-  const contrastValue = Math.max(.4, 1 + (contrast + sharpen - softness) / 100);
-  const saturation = Math.max(0, 1 + (picture + Math.abs(color) * .08 + Math.abs(tint) * .05) / 60);
-  return `brightness(${bright}) contrast(${contrastValue}) saturate(${saturation}) hue-rotate(${hue + color * .25}deg)`;
-}
 function normalizeMediaClassification(value, mediaContract) {
   const baseline = structuredClone(mediaContract?.defaults || {}), source = value && typeof value === "object" ? value : {};
   const result = {...baseline, ...source};
@@ -2377,45 +2370,162 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   hueRange.addEventListener("input", () => { graphical.wheel_hue_shift_degrees = Number(hueRange.value); hueLabel.firstChild.textContent = `Hue Range · ${hueRange.value}°`; wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`); });
   brightnessRange.addEventListener("input", () => { graphical.wheel_brightness_percent = Number(brightnessRange.value); brightnessLabel.firstChild.textContent = `Brightness · ${brightnessRange.value}%`; wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100))); });
 
-  if (mediaContract) { host.append(panel); return; }
-  const defaultsPanel = node("section", "enhancement-defaults-panel"); defaultsPanel.append(node("h4", "", "Enhancement Defaults"));
-  const presetRows = node("div", "preset-rows");
-  graphical.adjustment_presets.forEach((preset, index) => {
-    const row = node("div", "preset-row"), slot = node("span", "", index ? `Custom ${"ABCD"[index - 1]}` : "Default"), name = node("input"); name.value = preset.name; name.maxLength = 32; name.addEventListener("input", () => preset.name = name.value);
-    const summary = node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet");
-    const save = node("button", "operation-button", "Save Current"); save.type = "button"; save.addEventListener("click", () => { preset.values = enhancementValues(draft); preset.tint_color = settingValue(draft, "output.upscale_tint_color", "#FFB36B"); preset.saved = true; summary.textContent = preset.values.join(" · "); });
-    const apply = node("button", "operation-button", "Apply"); apply.type = "button"; apply.disabled = !preset.saved; apply.addEventListener("click", () => { applyEnhancementValues(draft, preset.values); setSettingValue(draft, "output.upscale_tint_color", preset.tint_color || "#FFB36B"); rerender(); });
-    row.append(slot, name, summary, save, apply); presetRows.append(row);
-  });
-  defaultsPanel.append(presetRows);
-  const suggest = node("button", "operation-button suggested-values", "Use Suggested Slider Values"); suggest.type = "button"; suggest.addEventListener("click", () => { applyEnhancementValues(draft, GRAPHICAL_ENHANCEMENT_DEFAULTS.adjustment_presets[0].values); rerender(); }); defaultsPanel.append(suggest);
-  const compare = node("div", "enhancement-compare"), current = node("div", "enhancement-preview current", "CURRENT"), adjusted = node("div", "enhancement-preview adjusted", "ADJUSTED"); compare.append(current, adjusted); defaultsPanel.append(compare);
-  const sliders = node("div", "enhancement-default-sliders");
-  ENHANCEMENT_VALUE_FIELDS.forEach(([label, path, fallback, minimum, maximum, suffix]) => {
-    const row = node("label", "enhancement-default-slider"), top = node("span"), value = node("b"), input = node("input"); input.type = "range"; input.min = minimum; input.max = maximum; input.value = settingValue(draft, path, fallback);
-    const update = () => { value.textContent = `${input.value}${suffix}`; setSettingValue(draft, path, Number(input.value)); adjusted.style.filter = enhancementPreviewFilter(enhancementValues(draft)); };
-    top.append(node("span", "", label), value); row.append(top, input); input.addEventListener("input", update); update(); sliders.append(row);
-  });
-  defaultsPanel.append(sliders); panel.append(defaultsPanel); host.append(panel);
+  host.append(panel);
 }
-function renderArtworkEnhancementPresets(host, draft, rerender) {
+
+function renderArtworkEnhancement(host, draft, applyPreset) {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
-  setSettingValue(draft, "webgui_ui.enhancement", graphical);
+  const presets = graphical.adjustment_presets;
+  const activeValues = enhancementValues(draft);
+  const tintColor = value => /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#FFB36B";
+  const activeTint = tintColor(settingValue(draft, "output.upscale_tint_color"));
+  const matching = presets.findIndex(preset => preset.saved && tintColor(preset.tint_color) === activeTint
+    && activeValues.every((value, index) => value === preset.values?.[index]));
+  let selected = Math.max(0, matching);
   const panel = node("section", "enhancement-defaults-panel");
-  panel.append(node("h4", "", "Enhancement Defaults"), node("p", "settings-subcopy", "Preset names and values remain portable with Config v5 Settings. Processing sliders below update the default enhancement profile."));
+  panel.append(node("h4", "settings-group-heading", "Enhancement Defaults"));
   const presetRows = node("div", "preset-rows");
-  graphical.adjustment_presets.forEach((preset, index) => {
-    const row = node("div", "preset-row"), slot = node("span", "", index ? `Custom ${"ABCD"[index - 1]}` : "Default"), name = node("input");
-    name.value = preset.name; name.maxLength = 32; name.addEventListener("input", () => preset.name = name.value);
-    const summary = node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet");
-    const save = node("button", "operation-button", "Save Current"); save.type = "button";
-    save.addEventListener("click", () => { preset.values = enhancementValues(draft); preset.tint_color = settingValue(draft, "output.upscale_tint_color", "#FFB36B"); preset.saved = true; rerender(); });
-    const apply = node("button", "operation-button", "Apply"); apply.type = "button"; apply.disabled = !preset.saved;
-    apply.addEventListener("click", () => { applyEnhancementValues(draft, preset.values); setSettingValue(draft, "output.upscale_tint_color", preset.tint_color || "#FFB36B"); rerender(); });
-    row.append(slot, name, summary, save, apply); presetRows.append(row);
+  const rows = presets.map((preset, index) => {
+    const label = index ? "Custom " + "ABCD"[index - 1] : "Default";
+    const row = node("div", "preset-row"), choice = node("label", "preset-choice");
+    const radio = node("input");
+    radio.type = "radio";
+    radio.name = "enhancement-preset";
+    radio.addEventListener("change", () => {
+      selected = index;
+      loadPreset();
+    });
+    choice.append(radio, node("span", "", label));
+    const name = node("input");
+    name.maxLength = 18;
+    name.setAttribute("aria-label", label + " preset name");
+    row.append(choice, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
+    presetRows.append(row);
+    return {radio, name};
   });
-  panel.append(presetRows); host.append(panel);
+  panel.append(presetRows);
+
+  const actions = node("div", "enhancement-preset-actions");
+  const use = node("button", "operation-button", "Use Selected Slider Values");
+  use.type = "button";
+  use.addEventListener("click", () => {
+    const name = rows[selected].name.value;
+    loadPreset();
+    rows[selected].name.value = name;
+  });
+  const apply = node("button", "operation-button", "Apply");
+  apply.type = "button";
+  actions.append(use, apply);
+  panel.append(actions, settingsAction(apply, async () => {
+    const name = rows[selected].name.value.trim();
+    if (!name) throw new Error("Enter a name for this preset.");
+    const values = sliders.map(({input}) => Number(input.value));
+    const preset = {name, values, tint_color: tint.value.toUpperCase(), saved: true};
+    await applyPreset(selected, preset, graphical);
+  }), node("h4", "settings-group-heading", "Filter Customization"));
+
+  const sample = "/assets/splined-watermark.png";
+  const compare = node("div", "enhancement-compare");
+  function previewPane(label, className) {
+    const pane = node("div", "enhancement-preview " + className), image = node("img");
+    image.src = sample;
+    image.alt = "";
+    pane.append(node("span", "", label), image);
+    compare.append(pane);
+    return image;
+  }
+  previewPane("CURRENT", "current");
+  const adjusted = previewPane("ADJUSTED", "adjusted");
+  const previewStatus = node("p", "operation-error");
+  previewStatus.setAttribute("role", "status");
+  previewStatus.hidden = true;
+  panel.append(compare, previewStatus);
+
+  const grid = node("div", "enhancement-default-sliders");
+  const tint = node("input");
+  tint.type = "color";
+  tint.title = "Choose Tint color";
+  tint.setAttribute("aria-label", "Choose Tint color");
+  tint.addEventListener("input", schedulePreview);
+  const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
+    const row = node("div", "enhancement-default-slider"), top = node("div");
+    const title = node("label", "", label), value = node("b"), input = node("input");
+    input.id = "enhancement-slider-" + label.toLowerCase();
+    title.htmlFor = input.id;
+    input.type = "range";
+    input.min = minimum;
+    input.max = maximum;
+    input.addEventListener("input", () => {
+      value.textContent = input.value + suffix;
+      schedulePreview();
+    });
+    top.append(title);
+    if (label === "Tint") top.append(tint);
+    top.append(value);
+    row.append(top, input);
+    grid.append(row);
+    return {input, value, suffix};
+  });
+  panel.append(grid);
+  settingsHelp(panel, "When are these adjustments used?", "Apply saves the selected preset and makes it the enhancement default for later artwork processing.");
+  host.append(panel);
+
+  let timer, request;
+  function schedulePreview() {
+    clearTimeout(timer);
+    request?.abort();
+    timer = setTimeout(async () => {
+      if (!panel.isConnected) return;
+      const controller = new AbortController();
+      request = controller;
+      const payload = {};
+      applyEnhancementValues(payload, sliders.map(({input}) => Number(input.value)));
+      payload.output.upscale_tint_color = tint.value;
+      try {
+        const result = await post("/api/settings/enhancement-preview", payload.output, {signal: controller.signal});
+        if (!controller.signal.aborted && panel.isConnected) {
+          adjusted.src = result.image;
+          previewStatus.hidden = true;
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && panel.isConnected) {
+          previewStatus.textContent = error.message;
+          previewStatus.hidden = false;
+        }
+      }
+    }, 120);
+  }
+
+  function loadPreset(useActive = false) {
+    const preset = presets[selected];
+    const useSaved = !useActive && preset.saved;
+    const values = useSaved ? preset.values || [] : activeValues;
+    rows.forEach(({radio, name}, index) => {
+      radio.checked = selected === index;
+      name.disabled = selected !== index;
+      name.value = presets[index].name;
+    });
+    sliders.forEach(({input, value, suffix}, index) => {
+      input.value = values[index] ?? activeValues[index];
+      value.textContent = input.value + suffix;
+    });
+    tint.value = useSaved ? tintColor(preset.tint_color) : activeTint;
+    schedulePreview();
+  }
+  loadPreset(true);
 }
+
+function renderArtworkDirectory(host, label, value) {
+  const field = node("label", "setting-field");
+  const path = node("input");
+  path.type = "text";
+  path.readOnly = true;
+  path.value = value;
+  field.append(node("span", "", label), path);
+  host.append(field);
+  return field;
+}
+
 function settingsHelp(host, summary, detail) {
   const help = node("details", "settings-help"), heading = node("summary", "", "ⓘ  " + summary);
   help.append(heading, node("p", "", detail)); host.append(help); return help;
@@ -2963,7 +3073,19 @@ async function openSettings() {
         content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
       }, contract.media_classification, fields.dataset.selectedSwatch, classificationView);
     }
-    if (section.id === "artwork") renderArtworkEnhancementPresets(fields, draft, () => renderSection(active, true));
+    if (section.id === "artwork-enhancement") {
+      renderArtworkEnhancement(fields, draft, (index, preset, graphical) => saveCurrentSection(
+        section,
+        "Applied preset " + preset.name,
+        config => {
+          applyEnhancementValues(config, preset.values);
+          setSettingValue(config, "output.upscale_tint_color", preset.tint_color);
+          const enhancement = structuredClone(graphical);
+          enhancement.adjustment_presets[index] = preset;
+          setSettingValue(config, "webgui_ui.enhancement", enhancement);
+        },
+      ));
+    }
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
       renderPortableSettings(fields, async restored => {
@@ -2985,7 +3107,7 @@ async function openSettings() {
     state.artistSourceEnabled = Array.from(ARTIST_IMAGE_SOURCES).filter(key => artistSourceConfigured(key));
     state.enabledSources = state.sourceOrder.filter(key => !saved.config.sources?.exclude_cover_sources?.includes(key) && saved.config.source_policies?.[key]?.enabled !== false);
   }
-  async function saveCurrentSection(section, message = section.label + " settings saved") {
+  async function saveCurrentSection(section, message = section.label + " settings saved", updateConfig) {
     const ignoredBefore = JSON.stringify(settingValue(saved.config, "library.ignored_subs", []));
     applySettingsInputs(draft, bindings);
     if (section.id === "library") {
@@ -2998,8 +3120,10 @@ async function openSettings() {
       }
     }
     const settingUp = saved.setup_required;
+    const config = structuredClone(draft);
+    if (updateConfig) updateConfig(config);
     const payload = {
-      config: draft,
+      config,
       save_media_classification: section.id === "media-classification",
       media_classification_revision: saved.media_classification_revision,
     };
@@ -3030,7 +3154,7 @@ async function openSettings() {
     const header = node("header", "settings-content-header"), copy = node("div");
     copy.append(node("h3", "", section.label), node("p", "", section.description)); header.append(copy);
     content.append(header);
-    if (section.id !== "backup") {
+    if (!["backup", "artwork-enhancement"].includes(section.id)) {
       const save = node("button", "", saved.setup_required ? "Save Setup" : "Save " + section.label); save.type = "button";
       header.append(save);
       content.append(settingsAction(save, () => saveCurrentSection(section)));
@@ -3051,12 +3175,15 @@ async function openSettings() {
     } else if (section.id === "library") {
       settingsHelp(fields, "Which folders does SPLINED use?", "Scan Mode may select a narrower server-visible folder. WebGUI derives its application paths from the Storage Root set in the deployment.");
     }
-    if (section.id === "artwork") settingsHelp(fields, "What is saved, and what is embedded?", "WRITE saves cover.*, artist.*, or banner.* files. EMBED Batch also stages a preference-sized square thumbnail for supported tracks; it does not shrink the saved full-resolution cover.");
+    if (section.id === "artwork-embedding") {
+      fields.append(node("h4", "settings-group-heading", "Image Directories"));
+      renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", draft.scan.shared_artist_art_dir || "");
+      fields.append(node("h4", "settings-group-heading", "Sample Images"));
+    }
     if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
-        : section.id === "artwork" ? (path.startsWith("range.") ? "Resolution Range" : path.startsWith("output.upscale_") || path === "output.evaluate_final_image" ? "Enhancement Defaults" : path.startsWith("output.") ? "Artwork & Embedding" : path === "scan.shared_artist_art_dir" ? "V/A / OST Artist Images Directory" : "Sample Images")
         : "";
       if (section.id === "connections") {
         void renderConnectionSettings(fields, credentialProvider);
@@ -3065,16 +3192,21 @@ async function openSettings() {
       }
       for (const descriptor of section.fields || []) {
         if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
+        if (section.id === "artwork-enhancement" &&
+            (descriptor.path === "output.upscale_tint_color" || ENHANCEMENT_VALUE_FIELDS.some(([, path]) => path === descriptor.path))) continue;
+        if (section.id === "artwork-embedding" && descriptor.path === "range.min") {
+          fields.append(node("h4", "settings-group-heading", "Resolution Range"));
+          settingsHelp(fields, "What do these resolution values mean?", "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale Below Ideal permits a larger preview, bounded by Max Upscale Percent.");
+        }
         const group = groupFor(descriptor.path);
         if (group && group !== displayedGroup) { fields.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
-        settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
-      }
-      if (section.id === "artwork") {
-        const sampleToggle = bindings.find(item => item.path === "samples.sample_write")?.input;
-        const sampleDirectory = bindings.find(item => item.path === "samples.sample_dir")?.input;
-        if (sampleToggle && sampleDirectory) {
-          const updateSamplePath = () => { sampleDirectory.disabled = !sampleToggle.checked; sampleDirectory.required = sampleToggle.checked; sampleDirectory.placeholder = sampleToggle.checked ? "Choose a persistent directory" : "Enable Write Sample Cover Images to set a path"; };
-          sampleToggle.addEventListener("change", updateSamplePath); updateSamplePath();
+        const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
+        if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
+          const directory = renderArtworkDirectory(fields, "Sample Images Directory", draft.samples.sample_dir || "");
+          const updateSamplePath = () => { directory.hidden = !input.checked; };
+          input.addEventListener("change", updateSamplePath);
+          updateSamplePath();
+          fields.append(node("h4", "settings-group-heading", "File Features"));
         }
       }
       if (section.id === "library") {

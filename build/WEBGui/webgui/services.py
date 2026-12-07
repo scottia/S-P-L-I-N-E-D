@@ -2873,6 +2873,8 @@ class Services:
             kind=kind,
         )
         policy_source_width, policy_source_height = image.size
+        if upscale_requested and upscale_enabled and kind in {"cover", "artist", "banner"}:
+            image = imaging.apply_enhancement_defaults(image, output)
         upscaled = False
         if upscale_requested and upscale_enabled and kind != "cover":
             image, upscaled, _ = imaging.upscale_to_policy(

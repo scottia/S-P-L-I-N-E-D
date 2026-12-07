@@ -21,10 +21,10 @@ class SettingsContractTests(unittest.TestCase):
         self.assertEqual(self.contract["config_version"], 5)
         section_ids = [section["id"] for section in self.contract["sections"]]
         self.assertEqual(len(section_ids), len(set(section_ids)))
-        self.assertNotIn("enhancement", section_ids)
-        self.assertLess(
-            section_ids.index("media-classification"),
-            section_ids.index("artwork"),
+        self.assertNotIn("artwork", section_ids)
+        self.assertEqual(
+            section_ids[section_ids.index("media-classification"):section_ids.index("connections") + 1],
+            ["media-classification", "sources", "artwork-enhancement", "artwork-embedding", "connections"],
         )
         self.assertNotIn("catalog", section_ids)
         self.assertEqual(self.contract["sections"][section_ids.index("backup")]["label"], "Settings Files (.SPL)")
@@ -111,11 +111,14 @@ class SettingsContractTests(unittest.TestCase):
         for field in ("scan.cache_dir", "scan.temporary_cache_dir", "scan.shared_artist_art_dir",
                       "credentials.credential_dir", "samples.sample_dir"):
             self.assertNotIn(field, fields)
-        artwork_paths = [field["path"] for field in sections["artwork"]["fields"]]
-        self.assertLess(
-            artwork_paths.index("output.upscale_picture_percent"),
-            artwork_paths.index("output.file_name"),
-        )
+        enhancement = [field["path"] for field in sections["artwork-enhancement"]["fields"]]
+        embedding = [field["path"] for field in sections["artwork-embedding"]["fields"]]
+        self.assertIn("output.upscale_tint_color", enhancement)
+        self.assertEqual(embedding[:2], ["samples.sample_write", "output.file_name"])
+        range_start = embedding.index("range.min")
+        self.assertEqual(embedding[range_start - 1], "output.embedded_thumbnail_size")
+        self.assertEqual(embedding[range_start:range_start + 4], ["range.min", "range.ideal", "range.max", "range.ladder"])
+        self.assertFalse(set(enhancement).intersection(embedding))
         self.assertEqual(
             fields["verbosity"]["choices"],
             ["none", "info", "debug", "warning", "error"],

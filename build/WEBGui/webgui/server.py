@@ -36,6 +36,7 @@ from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
 from webgui.storage import configured_storage, installation_storage
+from webgui import imaging
 from webgui import index_coordinator as indexer
 from webgui.media_state_policy import (
     database_media_state_policy,
@@ -959,6 +960,15 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             save_classification=payload.get("save_media_classification", True) is True,
             shared_revision=payload.get("media_classification_revision"),
         )
+
+    @app.post("/api/settings/enhancement-preview")
+    def enhancement_preview(output: dict):
+        with Image.open(ASSETS / "assets/splined-watermark.png") as sample:
+            sample.thumbnail((560, 560), Image.Resampling.LANCZOS)
+            image = imaging.apply_enhancement_defaults(sample, output)
+        preview = BytesIO()
+        image.save(preview, format="PNG")
+        return {"image": "data:image/png;base64," + base64.b64encode(preview.getvalue()).decode("ascii")}
 
     @app.get("/api/settings/media-classification")
     def classification_settings():
