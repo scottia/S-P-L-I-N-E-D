@@ -3569,6 +3569,7 @@ fn refresh_visible_navidrome_thumbnails(
         album_targets,
         fallback_keys,
         retained_paths,
+        music,
         hydration_request_keys,
         inventory_revision,
     )) = state.lock().ok().map(|mut app| {
@@ -3636,14 +3637,27 @@ fn refresh_visible_navidrome_thumbnails(
                 app.thumbnail_hydration_attempts.remove(&request_key);
             }
         }
-        let artist_targets = artist_names
-            .iter()
-            .filter_map(|artist| {
-                focused_artist_art_target(&app, artist)
-                    .ok()
-                    .map(|target| (artist.clone(), target))
-            })
-            .collect::<Vec<_>>();
+        let mut owned = app.library.visible_artist_art_albums(&artist_names);
+        let shared_art = configured_shared_artist_art_dir(&app.config);
+        let artist_targets = artist_names.iter().map(|artist| {
+            let key = artist.trim().to_ascii_lowercase();
+            let indexed_mbid = app.library.artist_appearance_musicbrainz_ids.get(&key)
+                .map_or("", String::as_str);
+            let albums = owned.remove(artist).unwrap_or_default();
+            let targets = artist_art_read_targets_for_albums(
+                albums.iter().map(|(album, owner_ids)| (
+                    artist.as_str(), album.snapshot.path.as_str(),
+                    album.snapshot.album_mbid.as_str(), *owner_ids,
+                )),
+                artist, indexed_mbid, &shared_art,
+            );
+            (artist.clone(), targets)
+        }).collect::<Vec<_>>();
+        let music = PathBuf::from(if app.library.local_root.is_empty() {
+            &app.config.library.music_library
+        } else {
+            &app.library.local_root
+        });
         (
             app.config.clone(),
             artist_names,
@@ -3651,6 +3665,7 @@ fn refresh_visible_navidrome_thumbnails(
             album_targets,
             fallback_keys,
             retained_paths,
+            music,
             hydration_request_keys,
             app.library.artist_inventory_revision,
         )
@@ -3668,16 +3683,32 @@ fn refresh_visible_navidrome_thumbnails(
         let result =
             (|| -> Result<(ThumbnailPaths, ThumbnailPaths, ArtistNavidromeIds, Vec<String>), String> {
                 let mut verified_artists = Vec::new();
-                let mut artist_paths = artist_targets
-                    .iter()
-                    .filter_map(|(artist, target)| {
-                        let path = local_artist_thumbnail_source_at_target(target)?;
+                let storage = config.storage();
+                let mut saved_provider_art = HashMap::new();
+                let mut artist_paths = Vec::new();
+                for (artist, targets) in artist_targets {
+                    let overview = storage.as_ref().map(|storage| OverviewStore::new(storage.clone(), &artist));
+                    let profile = overview.as_ref().and_then(OverviewStore::read);
+                    let package = storage.as_ref().and_then(|storage| {
+                        let art = profile.as_ref()?.card.as_ref()?.art.as_ref()?;
+                        let stamps = artist_art_target_stamps(&targets, &music, storage)?;
+                        if art.targets != stamps {
+                            return None;
+                        }
+                        reuse_artist_art(art, &music, storage)
+                    }).unwrap_or_else(|| read_local_artist_artwork(targets));
+                    let local = package.portrait.or(package.banner).or_else(|| {
+                        let store = overview.as_ref()?;
+                        let local = &profile.as_ref()?.local;
+                        store.artwork(&local.portrait).or_else(|| store.artwork(&local.banner))
+                    });
+                    if let Some(path) = local.filter(|path| preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE)) {
                         verified_artists.push(artist.clone());
-                        artist_thumbnail_source(&path)
-                            .ok()
-                            .map(|thumbnail| (artist.clone(), thumbnail))
-                    })
-                    .collect::<Vec<_>>();
+                        artist_paths.push((artist, path));
+                    } else if let (Some(store), Some(profile)) = (overview, profile) {
+                        saved_provider_art.insert(artist, (store, profile.provider_key, profile.provider.portrait));
+                    }
+                }
                 for artist in &artist_names {
                     if !artist_paths.iter().any(|(name, _)| name == artist)
                         && let Some(path) = retained_paths.get(&format!("artist:{}", artist.to_ascii_lowercase()))
@@ -3706,7 +3737,7 @@ fn refresh_visible_navidrome_thumbnails(
                         path.map(|path| (album.album_key.clone(), path))
                     })
                     .collect::<Vec<_>>();
-                let missing_artist_names = artist_names
+                let mut missing_artist_names = artist_names
                     .iter()
                     .filter(|artist| {
                         !artist_paths
@@ -3724,8 +3755,27 @@ fn refresh_visible_navidrome_thumbnails(
                             .any(|(key, _)| key.eq_ignore_ascii_case(&album.album_key))
                     })
                     .collect::<Vec<_>>();
-                for (_, path) in artist_paths.iter().chain(album_paths.iter()) {
-                    preload_scaled_image(&path.to_string_lossy(), 64);
+                for (_, path) in &album_paths {
+                    preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
+                }
+                if missing_artist_names.is_empty() && missing_album_targets.is_empty() {
+                    return Ok((artist_paths, album_paths, Vec::new(), verified_artists));
+                }
+                let credential = splined_core::credential_store::credential_path(&config, "Navidrome")
+                    .and_then(|path| NavidromeCredential::load(&path));
+                if let Ok(credential) = &credential {
+                    let provider_key = artist_overview::provider_key(&credential.server_url);
+                    missing_artist_names.retain(|artist| {
+                        if let Some((store, key, portrait)) = saved_provider_art.get(artist)
+                            && key == &provider_key
+                            && let Some(path) = store.artwork(portrait)
+                            && preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE)
+                        {
+                            artist_paths.push((artist.clone(), path));
+                            return false;
+                        }
+                        true
+                    });
                 }
                 if missing_artist_names.is_empty() && missing_album_targets.is_empty() {
                     return Ok((artist_paths, album_paths, Vec::new(), verified_artists));
@@ -3749,9 +3799,7 @@ fn refresh_visible_navidrome_thumbnails(
                         );
                     });
                 }
-                let credential_path =
-                    splined_core::credential_store::credential_path(&config, "Navidrome")?;
-                let credential = NavidromeCredential::load(&credential_path)?;
+                let credential = credential?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
                 let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
                 let artist_cache = thumbnail_directory(&config, "artists");
@@ -3856,7 +3904,18 @@ fn refresh_visible_navidrome_thumbnails(
         let _ = slint::invoke_from_event_loop(move || {
             VISIBLE_THUMBNAIL_WORK_ACTIVE.store(false, Ordering::Release);
             match result {
-                Ok((artist_paths, album_paths, artist_ids, verified_artists)) => {
+                Ok((mut artist_paths, album_paths, artist_ids, verified_artists)) => {
+                    if let Ok(app) = state.lock() {
+                        artist_paths.retain(|(artist, _)| {
+                            if verified_artists.contains(artist) {
+                                return true;
+                            }
+                            let name = artist.trim().to_ascii_lowercase();
+                            let retained = retained_paths.get(&format!("artist:{name}")).map(PathBuf::as_path);
+                            let current = app.library.artist_artwork_paths.get(&name).map(Path::new);
+                            current == retained
+                        });
+                    }
                     publish_library_thumbnail_paths(
                         &state,
                         &weak,
@@ -4161,6 +4220,7 @@ fn local_artist_art_at_target(target: &ArtistArtTarget) -> Option<PathBuf> {
     newest_local_artwork_file(&target.directory, &[&target.stem], true)
 }
 
+#[cfg(test)]
 fn local_artist_thumbnail_source_at_target(target: &ArtistArtTarget) -> Option<PathBuf> {
     local_artist_art_at_target(target).or_else(|| {
         let banner_stem = if target.managed {
@@ -4506,13 +4566,20 @@ fn artist_art_target_stamps(
     storage: &splined_core::storage::Storage,
 ) -> Option<Vec<artist_overview::CardArtTarget>> {
     let mut evidence = Vec::new();
+    let mut directories = HashMap::new();
     for target in targets {
         let directory = &target.directory;
-        if let Some(stamp) = artist_overview::file_stamp(directory, true) {
+        let entry = directories.entry(directory).or_insert_with(|| {
+            artist_overview::file_stamp(directory, true).and_then(|stamp| {
+                artist_overview::portable_reference(directory, music, storage)
+                    .map(|reference| (stamp, reference))
+            })
+        });
+        if let Some((stamp, reference)) = entry {
             evidence.push(artist_overview::CardArtTarget {
-                directory: artist_overview::portable_reference(directory, music, storage)?,
+                directory: reference.clone(),
                 stem: target.stem.clone(),
-                stamp,
+                stamp: *stamp,
             });
         } else if !target.managed || !fs::symlink_metadata(directory)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -4561,17 +4628,21 @@ fn reuse_artist_art(
     for image in &art.images {
         let path = artist_overview::resolve_picture(&image.picture.reference, music, storage)?;
         let (directory, _) = image.picture.reference.rsplit_once('/')?;
-        let target = art.targets.iter().find(|target| target.directory == directory)?;
-        let (label, stem, slot) = match image.role.as_str() {
-            "artist" => ("Local artist file", target.stem.clone(), &mut package.portrait),
-            "banner" => (
-                "Local artist banner",
-                target.stem.strip_prefix("artist-").map_or_else(|| "banner".into(), |key| format!("banner-{key}")),
-                &mut package.banner,
-            ),
+        let (label, slot) = match image.role.as_str() {
+            "artist" => ("Local artist file", &mut package.portrait),
+            "banner" => ("Local artist banner", &mut package.banner),
             _ => return None,
         };
-        if !is_artwork_stem(&path, &stem) || artist_overview::file_stamp(&path, false) != Some(image.picture.stamp)
+        let matches_target = art.targets.iter().filter(|target| target.directory == directory).any(|target| {
+            if image.role == "artist" {
+                return is_artwork_stem(&path, &target.stem);
+            }
+            let stem = target.stem.strip_prefix("artist-").map_or_else(
+                || "banner".into(), |key| format!("banner-{key}"),
+            );
+            is_artwork_stem(&path, &stem)
+        });
+        if !matches_target || artist_overview::file_stamp(&path, false) != Some(image.picture.stamp)
             || image.width == 0 || image.height == 0
         {
             return None;

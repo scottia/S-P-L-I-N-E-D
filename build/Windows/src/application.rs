@@ -1471,6 +1471,29 @@ impl LibraryState {
         })
     }
 
+    pub fn visible_artist_art_albums<'a>(
+        &'a self,
+        artists: &BTreeSet<String>,
+    ) -> HashMap<String, Vec<(&'a AlbumEntry, &'a str)>> {
+        if artists.is_empty() {
+            return HashMap::new();
+        }
+        let lookups = self.artist_presentation_lookups();
+        let requested = artists.iter().map(|artist| {
+            (Self::presentation_identity(&lookups.aliases, artist), artist)
+        }).collect::<HashMap<_, _>>();
+        let mut albums = HashMap::<String, Vec<_>>::new();
+        for album in &self.albums {
+            let (owner, ids) = self.artist_owner_label(album);
+            if let Some(artist) = requested.get(&Self::presentation_identity(&lookups.aliases, owner))
+                && self.catalog_album_category(album) == AlbumLibraryGroup::Artist
+            {
+                albums.entry((*artist).clone()).or_default().push((album, ids));
+            }
+        }
+        albums
+    }
+
     /// Build the Artist-to-Album projection once for callers that need to
     /// classify every visible Artist. Calling `artist_state_album_indices`
     /// for each sidebar row would rebuild the complete projection once per

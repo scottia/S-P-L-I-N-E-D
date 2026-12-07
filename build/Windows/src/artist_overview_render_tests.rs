@@ -49,6 +49,7 @@ const PROVIDER_PORTRAIT: [u8; 3] = [39, 51, 230];
 
 struct Provider {
     address: SocketAddr,
+    requests: Arc<AtomicU64>,
     online: Arc<AtomicBool>,
     restored: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
@@ -62,6 +63,8 @@ impl Provider {
         let online = Arc::new(AtomicBool::new(true));
         let restored = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let requests = Arc::new(AtomicU64::new(0));
+        let worker_requests = Arc::clone(&requests);
         let flags = (online.clone(), restored.clone(), stop.clone());
         let worker = std::thread::spawn(move || {
             for mut stream in listener.incoming().map_while(Result::ok) {
@@ -87,6 +90,7 @@ impl Provider {
                     .split('.')
                     .next()
                     .unwrap_or("");
+                worker_requests.fetch_add(1, Ordering::Relaxed);
                 let artist = serde_json::json!({"id":"artist", "name":ARTIST, "musicBrainzId": MBID, "coverArt":"provider-portrait"});
                 let biography = if flags.1.load(Ordering::SeqCst) {
                     format!("Restored. {BIOGRAPHY}")
@@ -123,6 +127,7 @@ impl Provider {
         });
         Self {
             address,
+            requests,
             online,
             restored,
             stop,
@@ -243,6 +248,23 @@ fn assert_artwork(ui: &AppWindow) {
     assert_eq!(ui.get_selected_artwork_dimensions(), "128 × 128");
 }
 
+fn wait_for_local_artist_thumbnail(ui: &AppWindow, events: &mpsc::Receiver<GuiEvent>) {
+    ui.invoke_library_thumbnail_needed(ARTIST.into(), "artist".into());
+    wait_for(events, || {
+        let rows = ui.get_library_rows();
+        (0..rows.row_count()).filter_map(|index| rows.row_data(index)).any(|row| {
+            if row.key != ARTIST || row.kind != "artist" {
+                return false;
+            }
+            row.artwork.to_rgba8().is_some_and(|image| {
+                let center = (image.height() as usize / 2) * image.width() as usize
+                    + image.width() as usize / 2;
+                image.as_slice().get(center).is_some_and(|pixel| [pixel.r, pixel.g, pixel.b] == PORTRAIT)
+            })
+        })
+    });
+}
+
 fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
     let storage = splined_core::storage::Storage::new(root.join("v2_common")).unwrap();
     let mut config = Config::default();
@@ -260,13 +282,19 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     const REOPEN_FIXTURE: &str = "SPLINED_TEST_OVERVIEW_REOPEN_FIXTURE";
     if let Some(root) = std::env::var_os(REOPEN_FIXTURE) {
         let root = PathBuf::from(root);
-        let (config, _) = fixture_config(&root);
+        let (config, storage) = fixture_config(&root);
         let album = root.join("music").join("The 50 Cent").join("Fixture Album");
         let (ui, state) = open_overview(&config, &album);
         window.set_size(PhysicalSize::new(1050, 850));
         let seed = std::env::var_os("SPLINED_MATERIALIZED_SEED").is_some();
         let reuse = std::env::var_os("SPLINED_MATERIALIZED_REUSE").is_some();
         let cover_scans = ALBUM_DISCOVERY.load(Ordering::Relaxed);
+        let store = OverviewStore::new(storage, ARTIST);
+        if store.read().and_then(|profile| profile.card).and_then(|card| card.art).is_some() {
+            let artist_scans = ARTIST_DISCOVERY.load(Ordering::Relaxed);
+            wait_for_local_artist_thumbnail(&ui, &events);
+            assert_eq!(ARTIST_DISCOVERY.load(Ordering::Relaxed), artist_scans);
+        }
         ui.invoke_library_row_activated(ARTIST.into(), false);
         wait_for(&events, || {
             (seed || ui.get_artist_overview_biography().contains("In 2003,"))
@@ -346,6 +374,8 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     let key = artist_overview::provider_key(&provider.url());
     let (ui, state) = open_overview(&config, &album);
     window.set_size(PhysicalSize::new(1050, 850));
+    wait_for_local_artist_thumbnail(&ui, &events);
+    assert_eq!(provider.requests.load(Ordering::Relaxed), 0);
     ui.invoke_library_row_activated(ARTIST.into(), false);
     wait_for(&events, || {
         ui.get_artist_overview_biography().contains("In 2003,")
@@ -375,6 +405,12 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
         .set_artist_artwork_path(ARTIST, &provider_portrait);
     sync_ui(&ui, &state);
     assert_artwork(&ui);
+    let requests = provider.requests.load(Ordering::Relaxed);
+    let artist_scans = ARTIST_DISCOVERY.load(Ordering::Relaxed);
+    state.lock().unwrap().thumbnail_hydration_attempts.remove("artist:50 cent");
+    wait_for_local_artist_thumbnail(&ui, &events);
+    assert_eq!(ARTIST_DISCOVERY.load(Ordering::Relaxed), artist_scans);
+    assert_eq!(provider.requests.load(Ordering::Relaxed), requests);
     ui.invoke_library_row_activated(ARTIST.into(), false);
     wait_for(&events, || !state.lock().unwrap().artist_overview_hydrating);
     assert_artwork(&ui);
