@@ -68,10 +68,10 @@ impl Storage {
         Some(Self::new(directory.parent()?.parent()?))
     }
 
-    pub fn thumbnails(&self, kind: &str) -> PathBuf {
+    pub fn thumbnail_cache(&self) -> PathBuf {
         let credential = self.path("credentials_windows").join("navidrome.json");
-        let mode = if credential.is_file() { "navidrome" } else { "default" };
-        self.path(&format!("{mode}_{kind}"))
+        let mode = if credential.is_file() { "navidrome" } else { "default_thumb_cache" };
+        self.path(mode)
     }
 }
 
@@ -91,6 +91,23 @@ mod tests {
     }
 
     #[test]
+    fn active_registry_has_62_directories_and_excludes_legacy_thumbnail_sources() {
+        let files = ["album_outbox", "comp_outbox", "queue_sqlite"];
+        let directories: std::collections::BTreeSet<_> = paths().iter().flat_map(|(purpose, relative)| {
+            Path::new(relative).ancestors().skip(usize::from(files.contains(&purpose.as_str())))
+                .filter(|path| !path.as_os_str().is_empty())
+        }).collect();
+        assert_eq!(directories.len(), 62);
+        let legacy: HashMap<String, String> = serde_json::from_str(include_str!(
+            "../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"
+        )).unwrap();
+        assert_eq!(legacy.len(), 8);
+        assert!(legacy.iter().all(|(purpose, path)| {
+            !paths().contains_key(purpose) && !directories.contains(Path::new(path))
+        }));
+    }
+
+    #[test]
     fn windows_config_uses_derived_storage_without_touching_legacy_paths() {
         let fixture = tempfile::tempdir().unwrap();
         let storage = Storage::new(fixture.path().join("v2_common")).unwrap();
@@ -106,12 +123,16 @@ mod tests {
         assert_eq!(Path::new(&loaded.scan.cache_dir), storage.path("sqlite"));
         assert_eq!(Path::new(&loaded.scan.temporary_cache_dir), storage.path("tmp"));
         assert_eq!(Path::new(&loaded.credentials.credential_dir), storage.path("credentials_windows"));
-        assert_eq!(storage.thumbnails("artist_portraits"), storage.path("default_artist_portraits"));
+        assert_eq!(storage.thumbnail_cache(), storage.path("default_thumb_cache"));
+        let other_credential = storage.path("credentials_webgui").join("navidrome.json");
+        std::fs::create_dir_all(other_credential.parent().unwrap()).unwrap();
+        std::fs::write(other_credential, "{}").unwrap();
+        assert_eq!(storage.thumbnail_cache(), storage.path("default_thumb_cache"));
         let credential = storage.path("credentials_windows").join("navidrome.json");
         std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
         std::fs::write(credential, "{}").unwrap();
-        assert_eq!(storage.thumbnails("artist_portraits"), storage.path("navidrome_artist_portraits"));
-        assert!(!storage.path("navidrome_artist_portraits").exists());
+        assert_eq!(storage.thumbnail_cache(), storage.path("navidrome"));
+        assert!(!storage.path("navidrome").exists());
         assert!(!fixture.path().join("_common").exists());
     }
 }

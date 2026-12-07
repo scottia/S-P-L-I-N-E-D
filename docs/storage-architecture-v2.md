@@ -67,19 +67,11 @@ splined/v2_common/
     art/
       artist_art/
     default_thumb_cache/
-      default_album_artwork/
-      default_artist_banners/
-      default_artist_overview/
-      default_artist_portraits/
     embedding_queue/
       postgres/
       sqlite/
       staged_artwork/
     navidrome/
-      navidrome_album_artwork/
-      navidrome_artist_banners/
-      navidrome_artist_overview/
-      navidrome_artist_portraits/
     similar_artists/
       active_thumbs/
       inactive_thumbs/
@@ -96,7 +88,7 @@ splined/v2_common/
 | `_cache/artwork` | Original artwork and repair evidence. Existing recovery and committed-intermediate rules apply. |
 | `_cache/samples` | Owner-enabled sample output. |
 | `_shared/embedding_queue` | Ordinary Album queue and verified staged artwork. Windows stores `embed-queue.sqlite` under `sqlite/`. WebGUI owns its jobs in PostgreSQL and stores artwork under `staged_artwork/`. COMP remains direct. |
-| `_shared/navidrome` and `_shared/default_thumb_cache` | Thumbnail variants selected by credential presence for each client. Application-created variant directories are lazy. |
+| `_shared/navidrome` and `_shared/default_thumb_cache` | Each client selects the flat Navidrome or default cache by the presence of its own Navidrome credential. The clients read saved local artwork directly when using local sources. |
 | `_db` | Windows catalog at `sqlite/splined.db`. PostgreSQL data is engine-managed. Both retry JSON files sit beside its logical `data/` directory so artwork writes can still record pending coordination during a PostgreSQL outage. |
 | `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. Full encrypted Settings archives use `config/windows` and `config/webgui`. |
 | `_logs` | Runtime and retained file diagnostics. Durable processing history remains with its existing database. |
@@ -108,6 +100,35 @@ In the [supplied splined-dev Compose](../build/WEBGui/docker/compose.splined-dev
 Under **Settings → Artwork Embedding**, WebGUI displays the resolved Artist Images and Sample Images directories as read-only container paths. The existing `_cache` bind covers `_cache/samples`, and the Artist Images bind covers `_shared/art/artist_art`. The sample path is shown when **Write Sample Cover Images** is enabled.
 
 For existing installations, manually place your Config v5, Windows interface TOML, credentials, and other required data under the new layout before selecting it. Keep your existing library paths and scan scope. Source directories remain available for the owner-managed move. Continue to use the existing Workflow 20 for candidate testing.
+
+## Production directory routing
+
+The independent owner-tree fixture compares full relative paths, including parent directories. The approved and active counts are both 62, with zero missing and zero unexpected. The two coordination JSON files and the SQLite queue database are files. The 14 binds in the supplied Compose service still map to their original targets and access modes.
+
+| Approved directories | Production readers and writers |
+| --- | --- |
+| `_backups/config/{windows,webgui}` | Windows Settings archive callbacks and `backup.rs`, and WebGUI `settings_archive.py`, write client-specific archives. Restore reads the selected archive. |
+| `_backups/db_backups/sqlite` and its `diagnostics`, `snapshots`, and `schema_upgrades` | Windows `backup.rs` exports and reads backups, diagnostics and snapshots. Windows `media_database.rs` writes schema-upgrade recovery copies. WebGUI `server.py` and `reconciliation.py` read published snapshots. |
+| `_backups/db_backups/postgres` | Reserved for PostgreSQL backup output handled by the operator. |
+| `_cache`, `_cache/tmp` | WebGUI `Runtime` and Windows Config v5 resolve the processing roots. WebGUI `TemporaryWorkspaces` and Windows temporary cache handling own session and run cleanup. |
+| `_cache/tmp/artist_search` | Retained for Artist Search staging. The current Windows Navidrome search reads and publishes the shared rendition in `_shared/navidrome`. Maintenance can examine earlier search files here. |
+| `_cache/tmp/{artist_art_candidates,album_art_candidates,musicbrainz_cover_previews}` | Windows `main.rs` and `scan_runtime.rs` use `DownloadCache` for Artist, Album and MusicBrainz candidate discovery and readback. WebGUI `services.py` stages and reads Album candidates in its owned workspace. |
+| `_cache/tmp/{embedded_previews,prepared_previews,prepared_comp,uploads,web_images}` | Windows `local_artwork.rs` and WebGUI `backend/splined.py` cache verified front pictures. WebGUI `services.py`, `server.py`, and `PreviewApp.image` stage the remaining listed workspaces and load their outputs for preview or explicit processing. |
+| `_cache/comp/{comp_report,comp_work}` | Windows `main.rs`, `local_artwork.rs` and `scan_runtime.rs`, and WebGUI `catalog.py` and `services.py`, write and read report previews and owned COMP discoveries. |
+| `_cache/artwork/{embedded_originals,comp_repair}` | WebGUI `services.py`, `catalog.py`, and `tempfiles.py` write and read controlled originals, repair images and lifecycle markers. |
+| `_cache/samples` | Windows `scan_runtime.rs` and WebGUI `backend/splined.py` and `splined_scan.py` write enabled samples and discover existing ones. |
+| `_config/{windows,webgui}`, `_credentials/{windows,webgui}` | Windows `settings.rs` and `credential_store.rs`, and WebGUI `Runtime`, Settings handlers and provider integrations, read and write their own TOMLs and credentials. |
+| `_db/sqlite`, `_db/postgres`, `_db/postgres/data` | Windows `media_database.rs` opens and writes the SQLite catalog. WebGUI `Services` writes and replays the coordination files at the PostgreSQL parent. The PostgreSQL service alone owns its physical data directory. |
+| `_logs/{sqlite,postgres}` and each `run` | Windows `initialize_ui_debug_log` and WebGUI `Services`, `backend/splined.py`, and COMP Repair write and apply lifecycle handling to runtime logs. |
+| `_logs/history/{postgres,sqlite}` | Reserved for retained diagnostic history files. Both clients keep authoritative processing history in their existing databases. |
+| `_shared/art/artist_art` | Windows Artist Art save and discovery in `main.rs`, and WebGUI `splined_artist_art.py`, `catalog.py` and `services.py`, resolve and save the same managed packages. |
+| `_shared/default_thumb_cache` | The flat default cache target is selected per client when its Navidrome credential is absent. WebGUI can serve compatible files directly in this directory. Current local artwork reads use the original files, with no active default thumbnail generator. |
+| `_shared/navidrome` | Windows `NavidromeCompanion` and WebGUI `PreviewApp` read, validate, claim and publish the same flat provider rendition files. |
+| `_shared/embedding_queue/{sqlite,staged_artwork,postgres}` | Windows `embed_queue.rs` reads and writes its SQLite queue. WebGUI `Services` stages, verifies and reads ordinary Album artwork. The `postgres` directory is reserved for queue-owned files. WebGUI job records stay in PostgreSQL. |
+| `_shared/similar_artists/{active_thumbs,inactive_thumbs}` | These approved buckets retain their active and inactive artwork scopes. WebGUI can serve existing images there, and maintenance can review copies left by earlier builds. The current provider writer publishes the shared original in `_shared/navidrome`. The views apply the indexed active or inactive presentation. |
+| `_shared/unknown_artist/{unknown_banner,unknown_portrait,unknown_biography}` | Windows `prepare_unknown_artist_art` and the WebGUI UNKNOWN Artist action initialize and read the packaged banner and portrait. `unknown_biography` is reserved for a shared template file. Current biography generation and restore use native code and database records. |
+
+The other approved directories are structural parents of the listed locations. Application startup creates directories when a runtime needs them. Maintenance preserves the eight retired locations as explicit source paths and leaves their directories in place after file reconciliation.
 
 ## Shared artwork filenames and owner maintenance
 
@@ -125,7 +146,7 @@ COMP Report and embedded Track previews each use their approved cache directory 
 | `_db` and `_logs` | Native catalog files, PostgreSQL physical data, coordination outboxes, and run diagnostics retain their engine ownership and current lifecycle. |
 | `_shared` | Managed Artist Art and shared cache names follow the identities above. Both clients use the packaged Unknown Artist asset names. Staged Album artwork remains pinned to its existing queue owner and payload digest. |
 
-The explicit maintenance preview records every approved directory and file purpose with its Windows and WebGUI visibility. It examines managed Artist Art, Navidrome renditions in former role directories and the old Artist-search cache, embedded and COMP Report previews, known sample filenames, and packaged-name UNKNOWN Artist images. It preserves operation-owned work, unrelated default thumbnails, client settings and credentials, historical backups, database internals, retry files, recovery pairs, and pinned queue assets.
+The explicit maintenance preview records all 62 approved directories and the fixed file purposes with their Windows and WebGUI visibility. The eight retired thumbnail category directories appear only in the separate legacy source report and can supply reviewed inputs. It examines managed Artist Art, Navidrome renditions in former role directories and the old Artist-search cache, embedded and COMP Report previews, known sample filenames, and packaged-name UNKNOWN Artist images. It preserves operation-owned work, unrelated default thumbnails, client settings and credentials, historical backups, database internals, retry files, recovery pairs, and pinned queue assets.
 
 The preview compares original modification timestamps within one verified identity, format, dimensions, orientation, and transparency footprint. A newer valid legacy file can replace an older canonical file with different content. A file with an ambiguous digest, an opaque or pinned reference, an invalid image, a tied timestamp with differing pixels, or a distinct rendition is listed for review. Old `circle-v2`, `web-v1`, and `source-v1` files stay in place where a matching unmasked rendition cannot be proven. Run the reviewed reconciliation before launching clients if you want them to reuse eligible files from those former locations.
 

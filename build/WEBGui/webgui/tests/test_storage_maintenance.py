@@ -119,7 +119,7 @@ class StorageMaintenanceTests(unittest.TestCase):
     def test_navidrome_consolidates_newest_valid_variant_and_preserves_distinct_or_pinned(self):
         root = self.storage.path("navidrome")
         similar = self.storage.path("active_thumbs")
-        portrait = self.storage.path("navidrome_artist_portraits")
+        portrait = self.storage.root / maintenance.LEGACY_THUMBNAIL_PATHS["navidrome_artist_portraits"]
         for directory in (root, similar, portrait):
             directory.mkdir(parents=True, exist_ok=True)
         filename = navidrome_artwork_filename("https://navidrome.invalid", "fixture-cover", 192)
@@ -137,6 +137,9 @@ class StorageMaintenanceTests(unittest.TestCase):
                 original_new = already_new.read_bytes()
         plan = self.plan()
         self.assertEqual(len(plan["corrections"]), 2)
+        self.assertNotIn("navidrome_artist_portraits", plan["layout"])
+        self.assertEqual(plan["legacy_thumbnail_sources"]["navidrome_artist_portraits"]["entries_examined"], 1)
+        self.assertEqual(len(plan["legacy_thumbnail_sources"]), 8)
         outcome = maintenance.apply(self.storage, json.dumps(plan).encode(), None, finish=True)
         self.assertEqual(outcome["redundant_files_removed"], 4)
         self.assertEqual((root / filename).read_bytes(), newest)
@@ -144,6 +147,7 @@ class StorageMaintenanceTests(unittest.TestCase):
         self.assertEqual(already_new.read_bytes(), original_new)
         self.assertEqual(len(list(similar.iterdir())), 2)
         self.assertEqual(list(portrait.iterdir()), [])
+        self.assertFalse((self.storage.root / maintenance.LEGACY_THUMBNAIL_PATHS["default_album_artwork"]).exists())
         self.assertTrue(any("opaque or pinned" in item["reason"] for item in plan["unresolved"]))
         self.assertTrue(any("conflicting dimensions" in item["reason"] for item in plan["unresolved"]))
 

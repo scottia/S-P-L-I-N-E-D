@@ -223,8 +223,8 @@ fn navidrome_thumbnail_cache_root(config: &Config) -> PathBuf {
     Path::new(&config.scan.temporary_cache_dir).join("navidrome-thumbnails")
 }
 
-fn thumbnail_directory(config: &Config, kind: &str, legacy: &str) -> PathBuf {
-    config.storage().map(|storage| storage.thumbnails(kind))
+fn thumbnail_directory(config: &Config, legacy: &str) -> PathBuf {
+    config.storage().map(|storage| storage.thumbnail_cache())
         .unwrap_or_else(|| navidrome_thumbnail_cache_root(config).join(legacy))
 }
 
@@ -2347,7 +2347,7 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
                     let cache =
-                        thumbnail_directory(&config, "artist_overview", "artist-overview-sources");
+                        thumbnail_directory(&config, "artist-overview-sources");
                     if config.storage().is_some() {
                         return Some(source.to_path_buf());
                     }
@@ -2357,7 +2357,7 @@ fn hydrate_navidrome_thumbnails(
                 })
         });
         let saved_banner = saved_package.banner.as_deref().map(|source| {
-            let cache = thumbnail_directory(&config, "artist_banners", "artist-banners");
+            let cache = thumbnail_directory(&config, "artist-banners");
             artist_banner_for_overview(
                 source,
                 &cache,
@@ -2514,10 +2514,10 @@ fn hydrate_navidrome_thumbnails(
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
             let cache_root = navidrome_thumbnail_cache_root(&config);
-            let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
-            let artist_banner_cache = thumbnail_directory(&config, "artist_banners", "artist-banners");
+            let artist_cache = thumbnail_directory(&config, "artists");
+            let artist_banner_cache = thumbnail_directory(&config, "artist-banners");
             let similar_artist_cache = cache_root.join("similar-artists");
-            let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
+            let album_cache = thumbnail_directory(&config, "albums");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -3397,8 +3397,8 @@ fn refresh_visible_navidrome_thumbnails(
                 let credential = NavidromeCredential::load(&credential_path)?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
                 let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
-                let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
-                let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
+                let artist_cache = thumbnail_directory(&config, "artists");
+                let album_cache = thumbnail_directory(&config, "albums");
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -15330,7 +15330,7 @@ fn bind_callbacks(
                     } else {
                         None
                     };
-                    let cache = thumbnail_directory(&app.config, "artist_banners", "artist-banners");
+                    let cache = thumbnail_directory(&app.config, "artist-banners");
                     let zoom = app.artist_banner_zoom;
                     let horizontal = app.artist_banner_horizontal;
                     let vertical = app.artist_banner_vertical;
@@ -15548,7 +15548,7 @@ fn bind_callbacks(
                 // replaced after validation so the other client sees it.
                 let preserve_file = false;
                 let banner_cache =
-                    thumbnail_directory(&app.config, "artist_banners", "artist-banners");
+                    thumbnail_directory(&app.config, "artist-banners");
                 let refresh_fallback_banner = app.artist_overview_cache
                     .get(&artist.trim().to_ascii_lowercase())
                     .is_none_or(|entry| entry.banner_uses_artist_art || entry.banner_path.is_empty());

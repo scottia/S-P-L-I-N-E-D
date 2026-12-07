@@ -10,14 +10,28 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 const VERSION: u32 = 2;
 const CORRECTABLE: &[&str] = &[
-    "artist_art", "navidrome", "navidrome_album_artwork", "navidrome_artist_banners",
-    "navidrome_artist_overview", "navidrome_artist_portraits", "active_thumbs", "inactive_thumbs",
-    "default_album_artwork", "default_artist_banners", "default_artist_overview", "default_artist_portraits",
+    "artist_art", "navidrome", "default_thumb_cache", "active_thumbs", "inactive_thumbs",
     "artist_search", "embedded_previews", "comp_report", "samples", "unknown_banner", "unknown_portrait",
 ];
+
+fn legacy_thumbnail_paths() -> &'static BTreeMap<String, String> {
+    static PATHS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    PATHS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"))
+            .expect("valid checked-in legacy thumbnail sources")
+    })
+}
+
+fn source_directory(storage: &crate::storage::Storage, purpose: &str) -> PathBuf {
+    match legacy_thumbnail_paths().get(purpose) {
+        Some(relative) => storage.root().join(relative),
+        None => storage.path(purpose),
+    }
+}
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct AlbumReference {
@@ -69,26 +83,27 @@ fn report(path: &Path, value: &Value) -> Result<(), String> {
     })
 }
 
-fn storage_layout(storage: &crate::storage::Storage) -> BTreeMap<String, &'static str> {
-    fn state(path: &Path) -> &'static str {
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if is_alias(&metadata) => "aliased",
-            Ok(_) => "present",
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
-            Err(_) => "unavailable",
-        }
+fn storage_path_state(path: &Path) -> &'static str {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if is_alias(&metadata) => "aliased",
+        Ok(_) => "present",
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
+        Err(_) => "unavailable",
     }
+}
+
+fn storage_layout(storage: &crate::storage::Storage) -> BTreeMap<String, &'static str> {
     let mut layout = BTreeMap::new();
     let paths = crate::storage::paths();
     for (purpose, relative) in paths {
-        layout.insert(purpose.clone(), state(&storage.path(purpose)));
+        layout.insert(purpose.clone(), storage_path_state(&storage.path(purpose)));
         for parent in Path::new(relative).ancestors().skip(1)
             .filter(|path| !path.as_os_str().is_empty())
         {
             let name = parent.to_string_lossy();
             if !paths.values().any(|value| value == &name) {
                 layout.entry(format!("directory:{name}"))
-                    .or_insert_with(|| state(&storage.root().join(parent)));
+                    .or_insert_with(|| storage_path_state(&storage.root().join(parent)));
             }
         }
     }
@@ -105,16 +120,16 @@ fn safe_component(value: &str) -> bool {
 }
 
 fn checked_path(
-    storage: &crate::storage::Storage, purpose: &str, parents: &[String], name: &str,
+    storage: &crate::storage::Storage, purpose: &str, parents: &[String], name: &str, source: bool,
 ) -> Result<PathBuf, String> {
-    if !CORRECTABLE.contains(&purpose)
+    if !(CORRECTABLE.contains(&purpose) || source && legacy_thumbnail_paths().contains_key(purpose))
         || (!parents.is_empty() && (purpose != "samples" || parents.len() != 2))
         || !safe_component(name)
         || !parents.iter().all(|component| safe_component(component))
     {
         return Err("Invalid storage filename in the reviewed plan.".into());
     }
-    let path = storage.path(purpose).join(parents.iter().collect::<PathBuf>()).join(name);
+    let path = source_directory(storage, purpose).join(parents.iter().collect::<PathBuf>()).join(name);
     for ancestor in path.ancestors().take_while(|ancestor| *ancestor != storage.root()) {
         match fs::symlink_metadata(ancestor) {
             Ok(metadata) if is_alias(&metadata) => return Err("A reviewed storage path uses an alias.".into()),
@@ -165,6 +180,9 @@ fn inventory() -> Result<Value, String> {
     let config = load_config_at_path(&storage.path("config_windows").join("config.toml"), storage.root())?;
     let database = database_path(&config.scan.cache_dir);
     let layout = storage_layout(&storage);
+    let legacy_thumbnail_sources: BTreeMap<_, _> = legacy_thumbnail_paths().keys()
+        .map(|purpose| (purpose, storage_path_state(&source_directory(&storage, purpose))))
+        .collect();
     match fs::metadata(&database) {
         Ok(metadata) if metadata.is_file() => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -173,6 +191,7 @@ fn inventory() -> Result<Value, String> {
             fs::read_dir(database.parent().expect("catalog parent"))
                 .map_err(|error| format!("Unable to inspect the SQLite directory: {error}"))?;
             return Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout,
+            "legacy_thumbnail_sources": legacy_thumbnail_sources,
                 "artists": [], "sqlite_references": [], "opaque_references": []}));
         }
         _ => return Err("The configured SQLite catalog is unavailable.".into()),
@@ -209,14 +228,15 @@ fn inventory() -> Result<Value, String> {
             .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         // Report filenames only. Cache payloads can contain private paths.
         let mut files = Vec::new();
-        for purpose in CORRECTABLE {
-            inspect_names(&storage.path(purpose), if *purpose == "samples" { 2 } else { 0 }, &mut files)?;
+        for purpose in CORRECTABLE.iter().copied().chain(legacy_thumbnail_paths().keys().map(String::as_str)) {
+            inspect_names(&source_directory(&storage, purpose), if purpose == "samples" { 2 } else { 0 }, &mut files)?;
         }
         let opaque = opaque.join("\n").to_lowercase();
         files.sort();
         files.dedup();
         let protected: Vec<_> = files.iter().filter(|name| opaque.contains(&name.to_lowercase())).collect();
-        Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout, "artists": artists,
+        Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout,
+            "legacy_thumbnail_sources": legacy_thumbnail_sources, "artists": artists,
             "sqlite_references": references, "opaque_references": protected}))
     })
 }
@@ -232,7 +252,7 @@ fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Res
     }
     let mut renames = Vec::new();
     for correction in &plan.corrections {
-        let path = checked_path(storage, &correction.purpose, &correction.subdirectories, &correction.destination)?;
+        let path = checked_path(storage, &correction.purpose, &correction.subdirectories, &correction.destination, false)?;
         if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return Err("A canonical file has not been staged or is unsafe.".into());
         }
@@ -241,7 +261,7 @@ fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Res
             return Err("A canonical file does not match the approved winner.".into());
         }
         for original in &correction.files {
-            let source = checked_path(storage, &original.purpose, &original.subdirectories, &original.name)?;
+            let source = checked_path(storage, &original.purpose, &original.subdirectories, &original.name, true)?;
             renames.push((source, path.clone()));
         }
     }
@@ -294,6 +314,21 @@ fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn former_thumbnail_paths_can_only_be_maintenance_sources() {
+        let fixture = tempfile::tempdir().unwrap();
+        let storage = crate::storage::Storage::new(fixture.path()).unwrap();
+        let layout = storage_layout(&storage);
+        for (purpose, relative) in legacy_thumbnail_paths() {
+            assert!(!layout.contains_key(purpose));
+            let directory = storage.root().join(relative);
+            let name = "thumbnail.png";
+            assert_eq!(checked_path(&storage, purpose, &[], name, true).unwrap(), directory.join(name));
+            assert!(checked_path(&storage, purpose, &[], name, false).is_err());
+            assert!(!directory.exists());
+        }
+    }
 
     #[test]
     fn verifies_and_updates_only_reviewed_sqlite_references() {

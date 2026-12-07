@@ -40,18 +40,11 @@
   "queue_postgres": "_shared/embedding_queue/postgres",
   "queue_sqlite": "_shared/embedding_queue/sqlite/embed-queue.sqlite",
   "staged_artwork": "_shared/embedding_queue/staged_artwork",
-  "default_album_artwork": "_shared/default_thumb_cache/default_album_artwork",
-  "default_artist_banners": "_shared/default_thumb_cache/default_artist_banners",
-  "default_artist_overview": "_shared/default_thumb_cache/default_artist_overview",
-  "default_artist_portraits": "_shared/default_thumb_cache/default_artist_portraits",
   "navidrome": "_shared/navidrome",
-  "navidrome_album_artwork": "_shared/navidrome/navidrome_album_artwork",
-  "navidrome_artist_banners": "_shared/navidrome/navidrome_artist_banners",
-  "navidrome_artist_overview": "_shared/navidrome/navidrome_artist_overview",
-  "navidrome_artist_portraits": "_shared/navidrome/navidrome_artist_portraits",
   "active_thumbs": "_shared/similar_artists/active_thumbs",
   "inactive_thumbs": "_shared/similar_artists/inactive_thumbs",
   "unknown_biography": "_shared/unknown_artist/unknown_biography",
   "unknown_banner": "_shared/unknown_artist/unknown_banner",
-  "unknown_portrait": "_shared/unknown_artist/unknown_portrait"
+  "unknown_portrait": "_shared/unknown_artist/unknown_portrait",
+  "default_thumb_cache": "_shared/default_thumb_cache"
 }

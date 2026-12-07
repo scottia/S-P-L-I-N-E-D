@@ -1119,13 +1119,12 @@ class Catalog:
             or inside(source, self.artist_art)
             or self.cache is not None and inside(source, self.cache)
             or self.temporary_cache is not None and inside(source, self.temporary_cache)
-            or self.storage is not None and any(
-                inside(source, root) for root in (
-                    self.storage.path("navidrome"),
-                    self.storage.thumbnails("artist_portraits"),
-                    self.storage.path("active_thumbs"),
-                    self.storage.path("inactive_thumbs"),
-                )
+            or self.storage is not None and (
+                any(source.parent == root and inside(source, root) for root in (
+                    self.storage.path("navidrome"), self.storage.thumbnail_cache(),
+                ))
+                or any(inside(source, self.storage.path(purpose))
+                       for purpose in ("active_thumbs", "inactive_thumbs"))
             )
         )
 
@@ -2209,7 +2208,7 @@ class Catalog:
 
     def _artist_portrait_directory(self) -> Path | None:
         if self.storage is not None:
-            return self.storage.thumbnails("artist_portraits")
+            return self.storage.thumbnail_cache()
         return self.cache / "navidrome-thumbnails" / "artists" if self.cache is not None else None
 
     def _shared_navidrome_path(self, credential, remote_artist, size):

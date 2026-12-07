@@ -1975,8 +1975,8 @@ mod tests {
             .with_shared_storage(Some(storage.clone()));
         let companion = restart();
         let restarted = restart();
-        let portrait = storage.path("navidrome_artist_portraits");
-        let album = storage.path("navidrome_album_artwork");
+        let portrait = storage.path("active_thumbs");
+        let album = storage.path("default_thumb_cache");
         let (first, second) = tokio::join!(
             companion.cache_cover_art("cover-1", &portrait, 512),
             restarted.cache_cover_art("cover-1", &album, 512),
@@ -2057,6 +2057,10 @@ with patch("webgui.catalog.requests.get", side_effect=download) as request:
             assert_eq!(request_count(), 1);
             assert_eq!(fs::read_dir(storage.path("navidrome")).unwrap().count(), 2);
         }
+        let retired: std::collections::HashMap<String, String> = serde_json::from_str(include_str!(
+            "../../../WEBGui/webgui/storage-legacy-thumbnail-paths.json"
+        )).unwrap();
+        assert!(retired.values().all(|path| !storage.root().join(path).exists()));
     }
 
     #[tokio::test]

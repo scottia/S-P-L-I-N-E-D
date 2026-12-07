@@ -69,9 +69,9 @@ class Storage:
     def workspaces(self):
         return {kind: self.path(purpose) for kind, purpose in WORKSPACES.items()}
 
-    def thumbnails(self, kind):
-        mode = "navidrome" if (self.path("credentials_webgui") / "navidrome.json").is_file() else "default"
-        return self.path(f"{mode}_{kind}")
+    def thumbnail_cache(self):
+        mode = "navidrome" if (self.path("credentials_webgui") / "navidrome.json").is_file() else "default_thumb_cache"
+        return self.path(mode)
 
     def apply_to(self, cfg):
         for table, keys in OLD_SETTINGS.items():

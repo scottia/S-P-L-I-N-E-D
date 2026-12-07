@@ -31,11 +31,12 @@ OLD_NAVIDROME = re.compile(r"([0-9a-f]{64})\.(?:png|img)", re.ASCII | re.I)
 EMBEDDED = re.compile(r"(?:front|embedded)-([0-9a-f]{64})\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
 OLD_WEB_PREVIEW = re.compile(r"splined-track-preview-[0-9a-f]{24}\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
 SAMPLE = re.compile(r"(.+)\.sample\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
+LEGACY_THUMBNAIL_PATHS = json.loads(
+    Path(__file__).with_name("storage-legacy-thumbnail-paths.json").read_text(encoding="utf-8")
+)
 NAVIDROME_SOURCES = (
-    "navidrome", "navidrome_album_artwork", "navidrome_artist_banners",
-    "navidrome_artist_overview", "navidrome_artist_portraits", "active_thumbs", "inactive_thumbs",
-    "default_album_artwork", "default_artist_banners", "default_artist_overview", "default_artist_portraits",
-    "artist_search",
+    "navidrome", "default_thumb_cache", "active_thumbs", "inactive_thumbs", "artist_search",
+    *LEGACY_THUMBNAIL_PATHS,
 )
 PREVIEW_SOURCES = ("comp_report", "embedded_previews")
 UNKNOWN_ASSETS = {
@@ -121,7 +122,15 @@ def _variant(path, extension):
         return (image.width, image.height, orientation, fingerprint)
 
 
-def _approved_path(root, purpose, subdirectories, name, path_type=Path):
+def _source_relative(purpose):
+    return LEGACY_THUMBNAIL_PATHS[purpose] if purpose in LEGACY_THUMBNAIL_PATHS else PATHS[purpose]
+
+
+def _source_directory(storage, purpose):
+    return storage.root / _source_relative(purpose)
+
+
+def _approved_path(root, purpose, subdirectories, name, path_type=Path, *, source=False):
     if purpose not in CORRECTABLE or (subdirectories and (purpose != "samples" or len(subdirectories) != 2)):
         raise ValueError("The filename is outside the supported storage purposes")
     parts = [*subdirectories, name]
@@ -129,14 +138,16 @@ def _approved_path(root, purpose, subdirectories, name, path_type=Path):
            not isinstance(part, str) or not part or part in (".", "..")
            or re.search(r'[\\/:*?"<>|\x00-\x1f]', part) or part.endswith((".", " ")) for part in parts):
         raise ValueError("The plan contains an unsafe path component")
-    path = path_type(root).joinpath(*PurePosixPath(PATHS[purpose]).parts, *parts)
+    if not source and purpose in LEGACY_THUMBNAIL_PATHS:
+        raise ValueError("A retired thumbnail directory cannot be a destination")
+    path = path_type(root).joinpath(*PurePosixPath(_source_relative(purpose)).parts, *parts)
     if path_type is Path and path.resolve() != path:
         raise ValueError("The plan contains a filesystem alias")
     return path
 
 
 def _record_path(root, record, path_type=Path):
-    return _approved_path(root, record["purpose"], record["subdirectories"], record["name"], path_type)
+    return _approved_path(root, record["purpose"], record["subdirectories"], record["name"], path_type, source=True)
 
 
 def _target_path(root, item, path_type=Path):
@@ -185,15 +196,15 @@ def _changes(rows, corrections, root, path_type):
 
 
 def _storage_files(storage, purpose):
-    folder = storage.path(purpose)
+    folder = _source_directory(storage, purpose)
     if folder.resolve() != folder:
         raise ValueError(f"Cannot audit aliased storage directory: {purpose}")
     if not folder.is_dir():
         return []
     if purpose != "samples":
-        approved_children = set(PATHS.values())
+        directory_boundaries = set(PATHS.values()) | set(LEGACY_THUMBNAIL_PATHS.values())
         return sorted(path for path in folder.iterdir()
-                      if path.relative_to(storage.root).as_posix() not in approved_children)
+                      if path.relative_to(storage.root).as_posix() not in directory_boundaries)
 
     # Samples have exactly two owner-selected Artist/Album directory levels.
     def entries(path, depth):
@@ -291,9 +302,10 @@ def preview(storage, windows, database):
     unresolved, by_target = [], defaultdict(list)
     inspected = {purpose: _storage_files(storage, purpose) for purpose in sorted(CORRECTABLE)}
     for purpose in inspected:
-        if (windows.get("layout", {}).get(purpose) in ("present", "unavailable", "aliased")
-                and not storage.path(purpose).is_dir()):
-            unresolved.append({"path": PATHS[purpose],
+        if ((windows.get("legacy_thumbnail_sources", {}).get(purpose)
+             or windows.get("layout", {}).get(purpose)) in ("present", "unavailable", "aliased")
+                and not _source_directory(storage, purpose).is_dir()):
+            unresolved.append({"path": _source_relative(purpose),
                                "reason": "The Windows location could not be verified through the WebGUI mounts"})
     navidrome_labels = defaultdict(set)
     for purpose in NAVIDROME_SOURCES:
@@ -303,7 +315,7 @@ def preview(storage, windows, database):
 
     for purpose, files in inspected.items():
         for path in files:
-            subdirectories = list(path.parent.relative_to(storage.path(purpose)).parts)
+            subdirectories = list(path.parent.relative_to(_source_directory(storage, purpose)).parts)
             relative = path.relative_to(storage.root).as_posix()
             if purpose == "artist_art" and (match := MANAGED_ART.fullmatch(path.name)):
                 role, identity, extension = [part.lower() for part in match.groups()]
@@ -349,7 +361,7 @@ def preview(storage, windows, database):
                 continue
             records, variants = [], set()
             for source_purpose, path in sources:
-                if _approved_path(storage.root, source_purpose, parts, path.name) != path or not path.is_file():
+                if _approved_path(storage.root, source_purpose, parts, path.name, source=True) != path or not path.is_file():
                     raise ValueError("The reviewed source is unsafe or unavailable")
                 evidence = _evidence(path)
                 if OLD_NAVIDROME.fullmatch(path.name) and purpose == "navidrome":
@@ -402,7 +414,19 @@ def preview(storage, windows, database):
 
     return {
         "version": VERSION, "windows_root": windows["windows_root"], "webgui_root": str(storage.root),
-        "layout": _storage_audit(storage, inspected, windows), "corrections": corrections,
+        "layout": _storage_audit(storage, inspected, windows),
+        "legacy_thumbnail_sources": {
+            purpose: {
+                "path": relative,
+                "windows": windows.get("legacy_thumbnail_sources", {}).get(
+                    purpose, windows.get("layout", {}).get(purpose, "unverified"),
+                ),
+                "webgui": "present" if _source_directory(storage, purpose).is_dir() else "absent or not mounted",
+                "entries_examined": len(inspected[purpose]),
+            }
+            for purpose, relative in LEGACY_THUMBNAIL_PATHS.items()
+        },
+        "corrections": corrections,
         "sqlite_references": sqlite, "postgres_references": postgres, "unresolved": unresolved,
     }
 
