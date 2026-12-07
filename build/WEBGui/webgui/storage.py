@@ -2,6 +2,7 @@
 
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 
 PATHS = json.loads(Path(__file__).with_name("storage-paths.json").read_text(encoding="utf-8"))
@@ -22,6 +23,30 @@ OLD_SETTINGS = {
     "lastfm": ("credential_file",),
     "musicbrainz": ("token_file",),
 }
+
+
+def artist_art_name_key(name):
+    from splined_artist_unicode import search_literal
+
+    return "name-" + sha256(search_literal(name).encode()).hexdigest()[:32]
+
+
+def navidrome_artwork_filename(server, cover_id, size):
+    identity = f"{server.strip().rstrip('/')}\n{cover_id.strip()}\n{size}"
+    return f"navidrome-{size}-{sha256(identity.encode()).hexdigest()}.png"
+
+
+def sample_component(value):
+    whitespace = " \t\n\r\v\f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+    name = "".join(
+        "_" if ord(char) < 32 or 127 <= ord(char) <= 159 or char in '<>:"/\\|?*' else char
+        for char in value.strip(whitespace)
+    )
+    return name.strip(whitespace).rstrip(" .") or "unknown"
+
+
+def sample_path(root, artist, album, provider, extension):
+    return root / sample_component(artist) / sample_component(album) / f"{sample_component(provider)}.sample.{extension}"
 
 
 class Storage:

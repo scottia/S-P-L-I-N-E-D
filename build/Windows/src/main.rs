@@ -2340,7 +2340,7 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
                     let cache = thumbnail_directory(&config, "artist_portraits", "artists");
-                    cached_circular_artist_thumbnail(source, &cache, artist).ok()
+                    artist_thumbnail_source(&config, source, &cache, artist).ok()
                 })
         });
         if let Some(path) = saved_portrait_thumbnail.as_deref() {
@@ -2354,6 +2354,9 @@ fn hydrate_navidrome_thumbnails(
                 .and_then(|source| {
                     let cache =
                         thumbnail_directory(&config, "artist_overview", "artist-overview-sources");
+                    if config.storage().is_some() {
+                        return Some(source.to_path_buf());
+                    }
                     artist_portrait_for_overview(source, &cache, artist)
                         .ok()
                         .or_else(|| Some(source.to_path_buf()))
@@ -2650,12 +2653,12 @@ fn hydrate_navidrome_thumbnails(
                         .as_deref()
                         .or(saved_artist_banner.as_deref())
                         .and_then(|source| {
-                            cached_circular_artist_thumbnail(source, &artist_cache, local_artist)
+                            artist_thumbnail_source(&config, source, &artist_cache, local_artist)
                                 .ok()
                         })
                         .or_else(|| {
                             current_artist_art.as_deref().and_then(|source| {
-                                cached_circular_artist_thumbnail(source, &artist_cache, &artist.id)
+                                artist_thumbnail_source(&config, source, &artist_cache, &artist.id)
                                     .ok()
                             })
                         });
@@ -2698,9 +2701,11 @@ fn hydrate_navidrome_thumbnails(
                                 let member = indexed_artists.contains(&artist_projection_identity(&artist.name));
                                 storage.path(if member { "active_thumbs" } else { "inactive_thumbs" })
                             }).unwrap_or_else(|| similar_artist_cache.clone());
+                            let shared_storage = similar_storage.is_some();
                             async move {
+                                let size = if shared_storage { 192 } else { 160 };
                                 let downloaded = companion
-                                    .cache_artist_art(&artist, &similar_artist_cache, 160)
+                                    .cache_artist_art(&artist, &similar_artist_cache, size)
                                     .await
                                     .ok()
                                     .flatten();
@@ -3338,7 +3343,7 @@ fn refresh_visible_navidrome_thumbnails(
                     .filter_map(|(artist, target)| {
                         let path = local_artist_thumbnail_source_at_target(target)?;
                         verified_artists.push(artist.clone());
-                        cached_circular_artist_thumbnail(&path, &artist_cache, artist)
+                        artist_thumbnail_source(&config, &path, &artist_cache, artist)
                             .ok()
                             .map(|thumbnail| (artist.clone(), thumbnail))
                     })
@@ -3460,8 +3465,8 @@ fn refresh_visible_navidrome_thumbnails(
                         for (artist, path) in loaded {
                             artist_ids.push((artist.name.clone(), artist.id.clone()));
                             if let Some(path) = path {
-                                if let Ok(thumbnail) = cached_circular_artist_thumbnail(
-                                    &path,
+                                if let Ok(thumbnail) = artist_thumbnail_source(
+                                    &config, &path,
                                     &artist_cache,
                                     &artist.id,
                                 ) {
@@ -3797,14 +3802,7 @@ fn artist_art_targets_for_albums_with_projection<'a>(
     // Never use its unqualified artist.* for Artist Art. Callers that have
     // established an appearance-only Artist explicitly opt into the managed
     // target below without writing into another Artist's tree.
-    let name_key = |value: &str| {
-        let digest = Sha256::digest(value.trim().to_lowercase().as_bytes());
-        let hash = digest[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        format!("name-{hash}")
-    };
+    let name_key = splined_core::storage::artist_art_name_key;
     let artist_key = if artist_ids.len() == 1 {
         let id = artist_ids.iter().next().expect("one Artist ID");
         format!("mbid-{id}")
@@ -3814,7 +3812,11 @@ fn artist_art_targets_for_albums_with_projection<'a>(
     let mut managed_keys = vec![artist_key];
     managed_keys.extend(artist_ids.into_iter().map(|id| format!("mbid-{id}")));
     artist_aliases.insert(artist.trim().to_string());
-    managed_keys.extend(artist_aliases.into_iter().map(|alias| name_key(&alias)));
+    managed_keys.extend(artist_aliases.iter().map(|alias| name_key(alias)));
+    managed_keys.extend(artist_aliases.iter().map(|alias| {
+        let legacy = splined_core::storage::sha256_hex(alias.trim().to_lowercase().as_bytes());
+        format!("name-{}", &legacy[..32])
+    }));
     let mut seen_managed = BTreeSet::new();
     for key in managed_keys {
         if seen_managed.insert(key.clone()) {
@@ -4208,6 +4210,19 @@ fn retain_saved_artist_thumbnail(
 
 fn mark_local_artist_presentation_ready(app: &mut ApplicationState) {
     app.artist_overview_loading = false;
+}
+
+fn artist_thumbnail_source(
+    config: &Config,
+    source: &Path,
+    cache_directory: &Path,
+    artist: &str,
+) -> Result<PathBuf, String> {
+    if config.storage().is_some() {
+        inspect_image(source)?;
+        return Ok(source.to_path_buf());
+    }
+    cached_circular_artist_thumbnail(source, cache_directory, artist)
 }
 
 fn cached_circular_artist_thumbnail(
@@ -6035,6 +6050,13 @@ fn load_application_state_with_startup_feedback()
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    if let Some(result) = splined_core::storage_maintenance::command() {
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     record_startup_timing("startup-process begin".to_string());
     // Local and bounded: fail before any database, provider, or catalog work
     // when the embedded shared lifecycle contract is invalid.
@@ -15782,7 +15804,7 @@ fn bind_callbacks(
                             app.library.set_artist_art_presence(&artist, true);
                             let cache = thumbnail_directory(&app.config, "artist_portraits", "artists");
                             if let Ok(thumbnail) =
-                                cached_circular_artist_thumbnail(target, &cache, &artist)
+                                artist_thumbnail_source(&app.config, target, &cache, &artist)
                             {
                                 app.library.set_artist_artwork_path(&artist, &thumbnail);
                             }

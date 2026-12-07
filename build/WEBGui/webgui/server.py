@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 import splined as core
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
 from webgui.catalog import ASSETS, ArtistProjectionPending
-from webgui.database import Database
+from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
@@ -83,11 +83,7 @@ class Context:
         image_signing_key=None,
     ):
         self.config_file = Path(config_file).resolve()
-        self.explicit_url = (
-            database_url
-            or os.environ.get("SPLINED_DATABASE_URL", "")
-            or ("postgresql://" if os.environ.get("PGHOST") else "")
-        )
+        self.explicit_url = database_url or deployment_database_url()
         self.start_worker = start_worker
         self.image_signing_key = image_signing_key
         self.runtime = None

@@ -593,12 +593,10 @@ def _write_sample_if_enabled(
     summary: core.Summary,
 ) -> Path:
     if not samples_enabled:
-        return (
-            sample_dir
-            / core.sanitize(sample_release.artist_credit)
-            / core.sanitize(sample_release.title)
-            / f"{core.sanitize(candidate.source)}.sample.{core.EXTENSIONS[candidate.format]}"
-        )
+        from webgui.storage import sample_path
+
+        return sample_path(sample_dir, sample_release.artist_credit, sample_release.title,
+                           candidate.source, core.EXTENSIONS[candidate.format])
     sample_path, unchanged = core.write_sample(sample_dir, sample_release, candidate, preserve)
     summary.samples_unchanged += int(unchanged)
     summary.samples_written += int(not unchanged)

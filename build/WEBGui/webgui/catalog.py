@@ -37,6 +37,7 @@ from splined_artist_separator import ArtistSeparator, parse as parse_artist_sepa
 from splined_compilation_authority_policy import replace_embedded_artwork
 from splined_media_tags import first_artist_value
 from interaction.artist_search import discover_artist_images, discover_artist_profile
+from webgui.storage import artist_art_name_key, navidrome_artwork_filename
 from webgui.database import Database
 from webgui import imaging
 from webgui.comp_report_policy import (
@@ -463,44 +464,33 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def embedded_track_image(path: Path, *, cache: Path | None = None, identity: str = "") -> bytes | None:
+def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
     artwork = embedded_track_artwork_bytes(path)
     if not artwork:
         return None
-    preview = None
-    if cache is not None:
-        digest = sha256(b"web-v1\x00" + identity.encode() + b"\x00" + artwork).hexdigest()
-        preview = cache / f"{digest}.png"
-        try:
-            body = preview.read_bytes()
-            with Image.open(BytesIO(body)) as opened:
-                opened.verify()
-            return body
-        except (OSError, ValueError):
-            pass
     try:
         with Image.open(BytesIO(artwork)) as opened:
+            extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}.get(opened.format)
+            if extension is None or opened.width * opened.height > 64 * 1024 * 1024:
+                return None
             image = ImageOps.exif_transpose(opened)
             image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
             output = BytesIO()
             image.convert("RGB").save(output, format="PNG")
-            result = output.getvalue()
-    except (OSError, ValueError):
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
-    if preview is not None:
+
+    # Cache the verified front picture itself. The browser's rendered PNG
+    # is a response variant, and never creates another persistent file.
+    if cache is not None:
+        path = cache / f"front-{sha256(artwork).hexdigest()}.{extension}"
         try:
-            cache.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=cache, delete=False) as stage:
-                temporary = Path(stage.name)
-                try:
-                    stage.write(result)
-                    stage.close()
-                    os.replace(temporary, preview)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            if not path.is_file() or path.is_symlink() or path.read_bytes() != artwork:
+                cache.mkdir(parents=True, exist_ok=True)
+                core.atomic_write(path, artwork)
         except OSError:
             pass
-    return result
+    return output.getvalue()
 
 
 def embedded_album_artwork_summary(
@@ -2221,10 +2211,102 @@ class Catalog:
             return self.storage.thumbnails("artist_portraits")
         return self.cache / "navidrome-thumbnails" / "artists" if self.cache is not None else None
 
+    @staticmethod
+    def _shared_navidrome_path(directory, credential, remote_artist, size):
+        cover_id = str(remote_artist.get("coverArt") or "").strip()
+        server = str(credential.get("server_url") or "").strip()
+        if directory is None or not server or not cover_id:
+            return None
+        return directory / navidrome_artwork_filename(server, cover_id, size)
+
+    @staticmethod
+    def _valid_shared_navidrome_png(path):
+        if path is None or path.is_symlink() or not path.is_file():
+            return False
+        try:
+            with Image.open(path) as opened:
+                if opened.format != "PNG" or opened.mode != "RGBA" or opened.width * opened.height > 64 * 1024 * 1024:
+                    return False
+                opened.load()
+                return True
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+
+    def _existing_shared_navidrome_path(self, path):
+        if self._valid_shared_navidrome_png(path):
+            return path
+        if path is None:
+            return None
+        # The older Windows cache used the same request digest without the
+        # rendition prefix. Its original bytes are usable without a rename.
+        digest = path.stem.rsplit("-", 1)[-1]
+        for extension, format_name in (("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")):
+            legacy = path.with_name(f"{digest}.{extension}")
+            if legacy.is_symlink() or not legacy.is_file():
+                continue
+            try:
+                with Image.open(legacy) as image:
+                    if image.format == format_name:
+                        image.load()
+                        return legacy
+            except (OSError, ValueError, Image.DecompressionBombError):
+                continue
+        return None
+
+    def _read_thumbnail_credential(self):
+        try:
+            value = json.loads((self.credentials / "navidrome.json").read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _cache_shared_navidrome_thumbnail(self, directory, credential, remote_artist, size):
+        path = self._shared_navidrome_path(directory, credential, remote_artist, size)
+        cached = self._existing_shared_navidrome_path(path)
+        if path is None or cached is not None:
+            return cached
+        base = str(credential["server_url"]).strip().rstrip("/")
+        response = requests.get(
+            base + "/rest/getCoverArt.view",
+            params={**self._navidrome_auth_query(credential),
+                    "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
+            timeout=20, allow_redirects=False,
+        )
+        response.raise_for_status()
+        if len(response.content) > 8 * 1024 * 1024:
+            raise ValueError("Navidrome thumbnail exceeds 8 MB")
+        with Image.open(BytesIO(response.content)) as opened:
+            if opened.width * opened.height > 64 * 1024 * 1024:
+                raise ValueError("Navidrome thumbnail exceeds the pixel limit")
+            artwork = opened.convert("RGBA")
+            artwork.info.clear()
+        directory.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(prefix=".navidrome-", suffix=".png", dir=directory, delete=False) as staged:
+            temporary = Path(staged.name)
+            try:
+                artwork.save(staged, format="PNG")
+            except Exception:
+                staged.close()
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            if not self._valid_shared_navidrome_png(path):
+                os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return path
+
     def _navidrome_thumbnail_path(self, artist, variant: str = "web-v1") -> Path | None:
         directory = self._artist_portrait_directory()
         if directory is None:
             return None
+        if self.storage is not None:
+            remote = self.navidrome_artist_directory.get(normalized_artist_identity(artist["artist_name"]))
+            if remote is None:
+                return None
+            size = 1500 if variant == "web-artist-search-v1" else 192
+            path = self._shared_navidrome_path(directory, self._read_thumbnail_credential(), remote, size)
+            return self._existing_shared_navidrome_path(path)
         # Bind persistent provider pixels to both the durable row and visible
         # Artist identity. A catalog refresh may legitimately reuse a
         # transport key; an old Bette Midler cache entry must never become an
@@ -2244,6 +2326,14 @@ class Catalog:
         size: int = 192,
         variant: str = "web-v1",
     ) -> Path | None:
+        if self.storage is not None:
+            with self.thumbnail_download_slots:
+                path = self._cache_shared_navidrome_thumbnail(
+                    self._artist_portrait_directory(), credential, remote_artist, size,
+                )
+            if path is not None:
+                self.portrait_cache.pop(str(artist["artist_key"]), None)
+            return path
         cached = self._navidrome_thumbnail_path(artist, variant)
         if cached is not None:
             return cached
@@ -2288,6 +2378,8 @@ class Catalog:
     ) -> Path | None:
         """Cache provider-authorized Similar Artist imagery behind a local URL."""
         directory = self._similar_thumbnail_directory(active)
+        if self.storage is not None:
+            return self._cache_shared_navidrome_thumbnail(directory, credential, remote_artist, 192)
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2330,6 +2422,11 @@ class Catalog:
     ) -> Path | None:
         """Return an already cached Similar Artist image without blocking metadata."""
         directory = self._similar_thumbnail_directory(active)
+        if self.storage is not None:
+            path = self._shared_navidrome_path(
+                directory, self._read_thumbnail_credential(), remote_artist, 192,
+            )
+            return self._existing_shared_navidrome_path(path)
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2977,11 +3074,11 @@ class Catalog:
         artist_id = str(artist["artist_key"])
         portrait_identity = self._artist_portrait_identity(artist)
         raw_id = str(artist["musicbrainz_artistid"] or "").strip()
-        name_identity = (
-            "name-"
-            + sha256(str(artist["artist_name"]).strip().casefold().encode("utf-8"))
-            .digest()[:16]
-            .hex()
+        name = str(artist["artist_name"])
+        name_identity = artist_art_name_key(name)
+        legacy_names = (
+            "name-" + sha256(name.strip().lower().encode()).hexdigest()[:32],
+            "name-" + sha256(name.strip().casefold().encode()).hexdigest()[:32],
         )
         try:
             identity = "mbid-" + str(UUID(raw_id))
@@ -3019,6 +3116,10 @@ class Catalog:
         targets.append(managed)
         if managed_name != managed:
             targets.append(managed_name)
+        targets.extend(
+            ArtistArtTarget(self.artist_art, "artist-" + key, True)
+            for key in dict.fromkeys(legacy_names) if key != name_identity
+        )
         portrait = saved_package(targets).portrait
         # Re-resolve local Artist Art before consulting the session cache. A
         # Windows write or external artist.* creation must replace an older
@@ -3128,8 +3229,12 @@ class Catalog:
         for name in names:
             if not name:
                 continue
-            identity = sha256(name.casefold().encode("utf-8")).digest()[:16].hex()
-            append(ArtistArtTarget(self.artist_art, "artist-name-" + identity, True))
+            append(ArtistArtTarget(self.artist_art, "artist-" + artist_art_name_key(name), True))
+
+        for name in filter(None, names):
+            for legacy in (name.lower(), name.casefold()):
+                identity = sha256(legacy.encode()).hexdigest()[:32]
+                append(ArtistArtTarget(self.artist_art, "artist-name-" + identity, True))
 
         for target in base:
             append(target)
@@ -3763,8 +3868,7 @@ class Catalog:
         if track is None:
             raise KeyError("COMP track not found")
         folder = self.storage.path("comp_report") if self.storage else None
-        artwork = embedded_track_image(Path(track["path"]), cache=folder,
-                                      identity=f"{album_id}\0{track_key}") if folder else embedded_track_image(Path(track["path"]))
+        artwork = embedded_track_image(Path(track["path"]), cache=folder)
         metadata: dict[str, object] = {"image": None, "width": 0, "height": 0, "bytes": 0}
         if artwork:
             with Image.open(BytesIO(artwork)) as opened:
@@ -3794,8 +3898,7 @@ class Catalog:
         if not recorded or not inside(folder, self.music) or not inside(path, folder):
             raise KeyError("Recorded COMP thumbnail not found")
         folder = self.storage.path("comp_report") if self.storage else None
-        artwork = embedded_track_image(path, cache=folder,
-                                      identity=f"{album_id}\0{track_key}") if folder else embedded_track_image(path)
+        artwork = embedded_track_image(path, cache=folder)
         if not artwork:
             raise KeyError("Recorded COMP thumbnail is unavailable")
         return artwork

@@ -3,9 +3,33 @@
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
+use sha2::{Digest, Sha256};
 
 pub const ROOT_ENV: &str = "SPLINED_STORAGE_ROOT";
 static PATHS: OnceLock<HashMap<String, String>> = OnceLock::new();
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        write!(hex, "{byte:02x}").expect("writing to a String");
+    }
+    hex
+}
+
+pub fn artist_art_name_key(name: &str) -> String {
+    let name = crate::artist_unicode::search_literal(name);
+    format!("name-{}", &sha256_hex(name.as_bytes())[..32])
+}
+
+pub fn navidrome_artwork_digest(server: &str, cover_id: &str, size: u32) -> String {
+    let identity = format!("{}\n{}\n{size}", server.trim().trim_end_matches('/'), cover_id.trim());
+    sha256_hex(identity.as_bytes())
+}
+
+pub fn navidrome_artwork_filename(server: &str, cover_id: &str, size: u32) -> String {
+    format!("navidrome-{size}-{}.png", navidrome_artwork_digest(server, cover_id, size))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Storage(PathBuf);
@@ -52,6 +76,16 @@ impl Storage {
 mod tests {
     use super::*;
     use crate::config::{Config, load_config_at_path};
+
+    #[test]
+    fn shared_artwork_filenames_follow_the_unicode_and_provider_contract() {
+        assert_eq!(artist_art_name_key("Straße"), artist_art_name_key(" STRASSE "));
+        assert_eq!(artist_art_name_key("Ｃafé"), artist_art_name_key("Cafe\u{301}"));
+        let server = "https://navidrome.invalid/";
+        let name = navidrome_artwork_filename(server, " cover-1 ", 192);
+        assert_eq!(name, format!("navidrome-192-{}.png", sha256_hex(b"https://navidrome.invalid\ncover-1\n192")));
+        assert_ne!(name, navidrome_artwork_filename(server, "cover-1", 1500));
+    }
 
     #[test]
     fn windows_config_uses_derived_storage_without_touching_legacy_paths() {

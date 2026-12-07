@@ -641,7 +641,7 @@ pub fn embedded_candidate(
         Ok(image::ImageFormat::WebP) => "webp",
         _ => return Err("Embedded front cover is not JPEG, PNG, or WebP.".to_string()),
     };
-    let path = cache_path(cache_dir, "embedded", audio_path, &bytes, extension);
+    let path = cache_dir.join(format!("front-{}.{extension}", crate::storage::sha256_hex(&bytes)));
     install_embedded_preview_cache(&path, &bytes)?;
     DownloadedCandidate::from_existing_path("embedded", path, 0, "").map(Some)
 }

@@ -41,6 +41,7 @@ pub mod scan_tags;
 pub mod settings;
 pub mod settings_archive;
 pub mod storage;
+pub mod storage_maintenance;
 pub mod source;
 pub mod source_history;
 pub mod source_policy;

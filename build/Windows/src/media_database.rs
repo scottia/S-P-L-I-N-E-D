@@ -5085,6 +5085,30 @@ fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, Stri
     )
 }
 
+/// Explicit maintenance uses the normal SQLite path, mapping and client lock.
+/// Opening a maintenance connection does not run any catalog migrations.
+pub(crate) fn with_storage_maintenance_database<T>(
+    config: &Config,
+    write: bool,
+    action: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let database = DatabasePathAccess::new(
+        &database_path(&config.scan.cache_dir),
+        config.scan.sqlite_shared,
+        write && config.scan.windows_client_lock,
+    )?;
+    let flags = if write {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let mut connection = Connection::open_with_flags(database.path(), flags)
+        .map_err(db_error("open SQLite storage-maintenance connection"))?;
+    connection.busy_timeout(Duration::from_secs(30))
+        .map_err(db_error("configure SQLite maintenance timeout"))?;
+    action(&mut connection)
+}
+
 pub fn load_unknown_artist_biography(
     config: &Config,
     artist: &str,

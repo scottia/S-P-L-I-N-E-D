@@ -10,11 +10,31 @@ import unittest
 from webgui import source_root
 from webgui.runtime import Runtime
 from webgui.services import Services, _storage_path
-from webgui.storage import Storage
+from webgui.storage import PATHS, Storage, sample_path
 from webgui.tempfiles import TemporaryWorkspaces, mark_conversion_backup
 
 
 class StoragePathsTests(unittest.TestCase):
+    def test_approved_directories_and_file_leaves_match_the_storage_contract(self):
+        from pathlib import PurePosixPath
+
+        guide = (source_root() / "docs/storage-architecture-v2.md").read_text(encoding="utf-8")
+        tree = guide.split("splined/v2_common/\n", 1)[1].split("```", 1)[0]
+        parts = []
+        leaves = set()
+        for line in tree.splitlines():
+            depth = (len(line) - len(line.lstrip())) // 2
+            parts = parts[:depth - 1] + [line.strip().rstrip("/")]
+            leaves.add("/".join(parts))
+        resolved = {part.as_posix() for entry in PATHS.values()
+                    for part in [PurePosixPath(entry), *PurePosixPath(entry).parents]
+                    if part != PurePosixPath(".")}
+        self.assertEqual(resolved, leaves | {"_shared/embedding_queue/sqlite/embed-queue.sqlite"})
+        self.assertEqual(
+            sample_path(PurePosixPath("_cache/samples"), " Straße ", "Live\x85 / 2020.", "local", "jpg").as_posix(),
+            "_cache/samples/Straße/Live_ _ 2020/local.sample.jpg",
+        )
+
     def test_canonical_config_and_scoped_session_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = Path(directory)

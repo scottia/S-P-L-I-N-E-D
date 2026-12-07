@@ -270,6 +270,69 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertTrue(exported.startswith("SPLINED-SETTINGS/1\n"))
                     self.assertNotIn("storage_root", exported)
 
+    def test_storage_name_reconciliation_resumes_after_postgres_unavailability(self):
+        from hashlib import sha256
+        from pathlib import PureWindowsPath
+        from webgui import storage_maintenance as maintenance
+        from webgui.storage import artist_art_name_key
+
+        storage = Storage(self.root / "v2_common")
+        directory = storage.path("artist_art")
+        directory.mkdir(parents=True)
+        legacy_key = "name-" + sha256("straße".encode()).hexdigest()[:32]
+        legacy_name = f"artist-{legacy_key}.png"
+        canonical_name = f"artist-{artist_art_name_key('Straße')}.png"
+        legacy, canonical = directory / legacy_name, directory / canonical_name
+        for path, color, second in ((legacy, "blue", 200), (canonical, "red", 100)):
+            Image.new("RGBA", (64, 64), color).save(path)
+            os.utime(path, ns=(second * 10**9, second * 10**9))
+        winner = legacy.read_bytes()
+        staged = storage.path("staged_artwork") / "fixture.png"
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(b"pinned payload")
+        staged_hash = sha256(staged.read_bytes()).hexdigest()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET cover_path=?,cover_name=?,cover_names_json=? WHERE album_key=?",
+                       (str(legacy), legacy_name, json.dumps([legacy_name]), self.row["album_key"]))
+            db.execute("INSERT INTO web_jobs(id,kind,payload) VALUES(?,?,CAST(? AS jsonb))",
+                       ("fixture-pinned", "embed-album",
+                        json.dumps({"prepared_file": staged.name, "sha256": staged_hash})))
+        windows_root = PureWindowsPath(r"N:\fixture\v2_common")
+        windows = {
+            "version": 1, "windows_root": str(windows_root),
+            "artists": [{"name": "Straße", "keys": [legacy_key]}],
+            "opaque_references": [],
+            "sqlite_references": [{
+                "key": "fixture-win", "name": legacy_name, "names": json.dumps([legacy_name]),
+                "path": str(windows_root / "_shared" / "art" / "artist_art" / legacy_name),
+            }],
+        }
+        plan = maintenance.preview(storage, windows, self.db)
+        self.assertEqual(len(plan["postgres_references"]), 1)
+        self.assertEqual(len(plan["sqlite_references"]), 1)
+        approved = json.dumps(plan).encode()
+        with self.assertRaisesRegex(ValueError, "PostgreSQL is needed"):
+            maintenance.apply(storage, approved, None)
+        self.assertEqual(canonical.read_bytes(), winner)
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(len(list(directory.glob("*.displaced"))), 1)
+        with self.assertRaisesRegex(ValueError, "native Windows reference update"):
+            maintenance.apply(storage, approved, self.db, finish=True)
+        first = maintenance.apply(storage, approved, self.db)
+        self.assertEqual(first["postgres_references_verified"], 1)
+        self.assertTrue(legacy.is_file())
+        # Exercise receipt validation independently of the native SQLite fixture.
+        receipt = {"version": 1, "plan_sha256": sha256(approved).hexdigest(), "references_verified": 1}
+        result = maintenance.apply(storage, approved, self.db, finish=True, windows_receipt=receipt)
+        self.assertEqual(result["redundant_files_removed"], 2)
+        with closing(self.db.connect()) as db, db:
+            row = db.execute("SELECT cover_path,cover_name FROM albums WHERE album_key=?",
+                             (self.row["album_key"],)).fetchone()
+            self.assertEqual((row["cover_path"], row["cover_name"]), (str(canonical), canonical_name))
+            row = db.execute("SELECT payload FROM web_jobs WHERE id='fixture-pinned'").fetchone()
+            self.assertEqual(row["payload"]["sha256"], staged_hash)
+        self.assertEqual(staged.read_bytes(), b"pinned payload")
+
     def test_full_settings_backup_restores_credentials_and_active_policy_revisions(self):
         self._isolate_shared_policies()
         storage = Storage(self.root / "v2_common")

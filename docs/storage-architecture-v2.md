@@ -108,3 +108,64 @@ In the [supplied splined-dev Compose](../build/WEBGui/docker/compose.splined-dev
 Under **Settings → Artwork Embedding**, WebGUI displays the resolved Artist Images and Sample Images directories as read-only container paths. The existing `_cache` bind covers `_cache/samples`, and the Artist Images bind covers `_shared/art/artist_art`. The sample path is shown when **Write Sample Cover Images** is enabled.
 
 For existing installations, manually place your Config v5, Windows interface TOML, credentials, and other required data under the new layout before selecting it. Keep your existing library paths and scan scope. Source directories remain available for the owner-managed move. Continue to use the existing Workflow 20 for candidate testing.
+
+## Shared artwork filenames and owner maintenance
+
+The Windows and WebGUI managed Artist Art paths use `artist-mbid-<uuid>.png` and `banner-mbid-<uuid>.png` for MBID-backed artwork. Name-based packages use `artist-name-<hash>` or `banner-name-<hash>`. The hash is the first 32 lowercase hex characters of SHA-256 over the trimmed, NFKC-normalized, Unicode-casefolded name. For example, Straße and STRASSE have the same filename identity. This calculation leaves catalog keys and Artist credit ownership alone.
+
+Navidrome cache filenames use `navidrome-<requested-size>-<sha256>.png`. The digest binds the server, cover-art identifier, and requested rendition size. Both clients reuse the validated unmasked PNG. Windows and WebGUI display round portraits in the view. The 192-pixel request and the full artwork search rendition remain separate. COMP Report caches the verified embedded bytes as `front-<sha256>.<jpg|png|webp>`. WebGUI generates its response PNG in memory. These names are independent of the clients’ drive letters, mount prefixes, and catalog row keys.
+
+| Storage group | Filename and ownership boundary |
+| --- | --- |
+| `_backups` | Settings archives use `.spl` in the client’s backup folder. Historical archives, SQLite snapshots with metadata, diagnostics and schema-upgrade recovery files keep their original names. |
+| `_cache` | Shared samples use the Artist and Album folders and `<source>.sample.<ext>`. COMP Report and embedded previews use the front-picture digest. Temporary candidates and prepared work retain operation identifiers. Recovery image and marker pairs stay together. |
+| `_config` and `_credentials` | Both use `config.toml` and provider-specific credential names in their client folders. Windows keeps its separate `ui.toml`. |
+| `_db` and `_logs` | Native catalog files, PostgreSQL physical data, coordination outboxes, and run diagnostics retain their engine ownership and current lifecycle. |
+| `_shared` | Managed Artist Art and shared cache names follow the identities above. Both clients use the packaged Unknown Artist asset names. Staged Album artwork remains pinned to its existing queue owner and payload digest. |
+
+The explicit maintenance command reconciles proven managed Artist Art aliases under `_shared/art/artist_art`. It compares original modification timestamps only within one catalog-backed identity, artwork role, format, dimensions, orientation, and transparency footprint. A newer verified legacy file can replace an older canonical file with different content. It reports tied timestamps, conflicting dimensions or variants, unknown Artist names, invalid images, and opaque database references for review. Older `circle-v2` and `web-v1` cache files without a provable equivalent rendition stay in place. Historical backups, signed or pinned Embedding Queue artwork, recovery files and their markers stay in their existing lifecycles.
+
+### Preview, apply, and resume
+
+Stop the Windows application and the WebGUI service and workers before taking the final inventory. Keep PostgreSQL available. Use the normal Windows Storage Root and the equivalent Compose storage mounts. Store the JSON reports outside `v2_common`; the commands below use a temporary, read-only bind for those reports in the maintenance container.
+
+1. From the Windows candidate directory, generate the read-only SQLite inventory. The native process uses its existing Config v5 and SQLite configuration.
+
+   ```powershell
+   $run = Start-Process -FilePath .\splined.exe -ArgumentList '--storage-name-report','windows-inventory.json' -WindowStyle Hidden -Wait -PassThru
+   if ($run.ExitCode -ne 0) { throw 'Review windows-inventory.json before continuing.' }
+   ```
+
+2. Put `windows-inventory.json` in the directory from which you run Compose on the NAS. Produce a plan and review its corrections, original modification times, database references, and unresolved entries. Keep the approved plan byte for byte.
+
+   ```sh
+   docker compose --profile media run --rm --no-deps -T --entrypoint python \
+     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names preview \
+     --windows-report /maintenance/windows-inventory.json > reviewed-plan.json
+   ```
+
+3. After approving the plan, stage and verify the canonical files and update the applicable PostgreSQL references. Redundant filenames remain available at this point. A temporarily displaced canonical file is held beside the artwork until both native reference updates have been verified.
+
+   ```sh
+   docker compose --profile media run --rm --no-deps -T --entrypoint python \
+     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names apply \
+     --plan /maintenance/reviewed-plan.json --writers-stopped
+   ```
+
+4. Copy `reviewed-plan.json` back to the Windows candidate directory. Update the reviewed SQLite references and generate the readback receipt. This step can be omitted when `sqlite_references` is empty in the reviewed plan.
+
+   ```powershell
+   $run = Start-Process -FilePath .\splined.exe -ArgumentList '--storage-name-apply','reviewed-plan.json','windows-receipt.json','--writers-stopped' -WindowStyle Hidden -Wait -PassThru
+   if ($run.ExitCode -ne 0) { throw 'Review windows-receipt.json. Keep the staged files and original plan.' }
+   ```
+
+5. Put `windows-receipt.json` beside the reviewed plan on the NAS. Resume PostgreSQL reconciliation if necessary, verify the receipt, and retire redundant files. Omit the `--windows-receipt` argument when the plan contains no SQLite references.
+
+   ```sh
+   docker compose --profile media run --rm --no-deps -T --entrypoint python \
+     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names resume \
+     --plan /maintenance/reviewed-plan.json --windows-receipt /maintenance/windows-receipt.json \
+     --writers-stopped
+   ```
+
+If either database is unavailable for an applicable reference or an update fails, keep the writers stopped and retry the failed step with the same reviewed plan. The operation verifies file digests and readback of committed references before cleanup. A changed input or unexpected occupant requires a fresh review. Run maintenance only through these explicit commands. Ordinary startup and Workflow 20 leave existing filenames in place. Case-only behavior on the actual SMB share and production correction counts remain owner validation.

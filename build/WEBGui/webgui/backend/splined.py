@@ -4952,9 +4952,10 @@ def canonical_cover_outputs(
 
 
 def write_sample(sample_dir: Path, rel: Release, c: Candidate, preserve: bool) -> tuple[Path,bool]:
-    album_dir = sample_dir / sanitize(rel.artist_credit) / sanitize(rel.title)
-    album_dir.mkdir(parents=True, exist_ok=True)
-    content = c.path.read_bytes(); canonical = album_dir / f"{sanitize(c.source)}.sample.{EXTENSIONS[c.format]}"; dest, unchanged = choose_destination(canonical, content, preserve)
+    from webgui.storage import sample_path
+
+    canonical = sample_path(sample_dir, rel.artist_credit, rel.title, c.source, EXTENSIONS[c.format])
+    content = c.path.read_bytes(); dest, unchanged = choose_destination(canonical, content, preserve)
     if not unchanged: atomic_write(dest,content)
     return dest, unchanged
 
