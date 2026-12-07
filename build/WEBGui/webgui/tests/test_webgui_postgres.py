@@ -231,8 +231,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     settings = client.get("/api/settings").json()
                     self.assertTrue(settings["setup_required"])
                     self.assertFalse(config_file.exists())
+                    directories = {
+                        "artist_art": str(storage / "_shared" / "art" / "artist_art"),
+                        "samples": str(storage / "_cache" / "samples"),
+                    }
+                    self.assertEqual(settings["artwork_directories"], directories)
                     config = settings["config"]
                     config["library"]["music_library"] = self.cfg["library"]["music_library"]
+                    config["scan"]["shared_artist_art_dir"] = str(self.root / "legacy-artist-art")
+                    config["samples"]["sample_dir"] = str(self.root / "legacy-samples")
+                    config["samples"]["sample_write"] = True
                     payload = {"config": config, "save_media_classification": False}
                     invalid = client.post(
                         "/api/settings", json={**payload, "portable_settings": '{"config":{}}'},
@@ -245,11 +253,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     saved = client.post("/api/settings", json=payload, headers=headers)
                     self.assertEqual(saved.status_code, 200, saved.text)
                     self.assertFalse(saved.json()["setup_required"])
+                    self.assertEqual(saved.json()["artwork_directories"], directories)
+                    self.assertEqual(client.get("/api/settings").json()["artwork_directories"], directories)
                     self.assertFalse(client.get("/api/status").json()["setup_required"])
                     on_disk = tomllib.loads(config_file.read_text(encoding="utf-8"))
                     self.assertEqual(on_disk["storage_root"], str(storage))
                     self.assertEqual(on_disk["library"]["music_library"], self.cfg["library"]["music_library"])
                     self.assertNotIn("temporary_cache_dir", on_disk["scan"])
+                    self.assertNotIn("shared_artist_art_dir", on_disk["scan"])
+                    self.assertNotIn("sample_dir", on_disk["samples"])
+                    self.assertTrue(on_disk["samples"]["sample_write"])
                     if content:
                         self.assertEqual(on_disk["output"]["embedded_thumbnail_size"], 600)
                         self.assertEqual(on_disk["webgui_ui"]["appearance"], "Chalk")
@@ -7661,7 +7674,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     embedding = page.locator(".settings-fields-artwork-embedding")
                     expect(embedding.get_by_role("heading", name="Image Directories")).to_be_visible()
                     expect(embedding.get_by_role("heading", name="File Features")).to_be_visible()
-                    expect(embedding.get_by_role("textbox", name="V/A / OST Artist Images Directory")).to_have_attribute("readonly", "")
+                    artist_directory = embedding.get_by_role("textbox", name="V/A / OST Artist Images Directory")
+                    expect(artist_directory).to_have_attribute("readonly", "")
+                    expect(artist_directory).to_have_value(str(self.root / "artist-art"))
+                    embedding.get_by_role("checkbox", name="Write Sample Cover Images").check()
+                    sample_directory = embedding.get_by_role("textbox", name="Sample Images Directory")
+                    expect(sample_directory).to_have_attribute("readonly", "")
+                    expect(sample_directory).to_have_value(str(self.root / "cache" / "samples"))
                     expect(embedding.get_by_role("heading", name="Resolution Range")).to_have_count(1)
                     nav.get_by_role("button", name="Artwork Enhancement").click()
                     expect(enhancement.get_by_role("textbox", name="Custom C preset name")).to_have_value("Blue Proof")

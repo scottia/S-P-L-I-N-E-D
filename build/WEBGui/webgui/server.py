@@ -268,6 +268,10 @@ class Context:
         ))
         return {
             "config": cfg,
+            "artwork_directories": {
+                "artist_art": str(core.runtime_artist_art_dir(self.config_file, cfg).resolve()),
+                "samples": str(core.runtime_sample_dir(self.config_file, cfg).resolve()),
+            },
             "setup_required": self.setup_required(),
             "media_classification_revision": shared_revision,
             "database_configured": bool(self.runtime),

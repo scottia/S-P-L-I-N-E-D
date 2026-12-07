@@ -3177,7 +3177,7 @@ async function openSettings() {
     }
     if (section.id === "artwork-embedding") {
       fields.append(node("h4", "settings-group-heading", "Image Directories"));
-      renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", draft.scan.shared_artist_art_dir || "");
+      renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", saved.artwork_directories.artist_art);
       fields.append(node("h4", "settings-group-heading", "Sample Images"));
     }
     if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
@@ -3202,7 +3202,7 @@ async function openSettings() {
         if (group && group !== displayedGroup) { fields.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
         const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
         if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
-          const directory = renderArtworkDirectory(fields, "Sample Images Directory", draft.samples.sample_dir || "");
+          const directory = renderArtworkDirectory(fields, "Sample Images Directory", saved.artwork_directories.samples);
           const updateSamplePath = () => { directory.hidden = !input.checked; };
           input.addEventListener("change", updateSamplePath);
           updateSamplePath();

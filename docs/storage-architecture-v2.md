@@ -105,4 +105,6 @@ On Windows, the ordinary Album queue verifies the effective SQLite journal mode.
 
 In the [supplied splined-dev Compose](../build/WEBGui/docker/compose.splined-dev.yaml), WebGUI sees its configuration and credentials, the required shared directories, its retry JSON directory, and read-only SQLite snapshots. Keep the PostgreSQL service's physical data on server-local database storage. The separate PostgreSQL host backing supplies the logical `_db/postgres/data` path. WebGUI's `_db/postgres` mount backs the two retry files, and the container masks the `data` mount point.
 
+Under **Settings → Artwork Embedding**, WebGUI displays the resolved Artist Images and Sample Images directories as read-only container paths. The existing `_cache` bind covers `_cache/samples`, and the Artist Images bind covers `_shared/art/artist_art`. The sample path is shown when **Write Sample Cover Images** is enabled.
+
 For existing installations, manually place your Config v5, Windows interface TOML, credentials, and other required data under the new layout before selecting it. Keep your existing library paths and scan scope. Source directories remain available for the owner-managed move. Continue to use the existing Workflow 20 for candidate testing.

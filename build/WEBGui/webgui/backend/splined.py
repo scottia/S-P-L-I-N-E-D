@@ -257,6 +257,17 @@ def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
     return runtime_cache_dir(config_file, cfg)
 
 
+def runtime_sample_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("samples")
+    configured = str(section(cfg, "samples").get("sample_dir", "")).strip()
+    if configured:
+        return resolve_path(config_file, configured)
+    return runtime_cache_dir(config_file, cfg) / "samples"
+
+
 def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
     from webgui.storage import configured_storage
 
