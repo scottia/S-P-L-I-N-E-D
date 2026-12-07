@@ -54,7 +54,6 @@ fn render_selection(
     let album_scans = ALBUM_DISCOVERY.load(Ordering::Relaxed);
     let artist_scans = ARTIST_DISCOVERY.load(Ordering::Relaxed);
     let models = ROW_MODELS.load(Ordering::Relaxed);
-    state.lock().unwrap().artist_overview_local_cards = None;
     let start = Instant::now();
     ui.invoke_library_row_activated(artist.into(), false);
     wait_for(events, || {
@@ -73,6 +72,7 @@ fn render_selection(
         renderer.render(&mut pixels, 1050);
     }));
     let duration = start.elapsed().as_secs_f64() * 1000.0;
+    wait_for(events, || !state.lock().unwrap().artist_overview_hydrating);
     println!(
         "{label}: {duration:.2} ms, {} decodes, {} Album scans, {} Artist scans, {} live row models",
         IMAGE_FILE_DECODES.load(Ordering::Relaxed) - decodes,
