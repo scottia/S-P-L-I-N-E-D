@@ -136,19 +136,21 @@ Stop the Windows application and the WebGUI service and workers before taking th
    if ($run.ExitCode -ne 0) { throw 'Review windows-inventory.json before continuing.' }
    ```
 
-2. Put `windows-inventory.json` in the directory from which you run Compose on the NAS. Produce a plan and review its corrections, original modification times, database references, and unresolved entries. Keep the approved plan byte for byte.
+2. Put `windows-inventory.json` in an existing private report directory on the NAS. From the existing Compose project directory, select that report directory for the temporary bind. Produce a plan and review its corrections, original modification times, database references, and unresolved entries. Keep the approved plan byte for byte.
 
    ```sh
+   read -r -p 'Absolute path to the private report directory: ' MAINTENANCE_DIR
+   test -d "$MAINTENANCE_DIR" && test -f "$MAINTENANCE_DIR/windows-inventory.json" || exit 1
    docker compose --profile media run --rm --no-deps -T --entrypoint python \
-     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names preview \
-     --windows-report /maintenance/windows-inventory.json > reviewed-plan.json
+     -v "$MAINTENANCE_DIR:/maintenance:ro" splined-dev -m webgui storage-names preview \
+     --windows-report /maintenance/windows-inventory.json > "$MAINTENANCE_DIR/reviewed-plan.json"
    ```
 
 3. After approving the plan, stage and verify the canonical files and update the applicable PostgreSQL references. Redundant filenames remain available at this point. A temporarily displaced canonical file is held beside the artwork until both native reference updates have been verified.
 
    ```sh
    docker compose --profile media run --rm --no-deps -T --entrypoint python \
-     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names apply \
+     -v "$MAINTENANCE_DIR:/maintenance:ro" splined-dev -m webgui storage-names apply \
      --plan /maintenance/reviewed-plan.json --writers-stopped
    ```
 
@@ -163,7 +165,7 @@ Stop the Windows application and the WebGUI service and workers before taking th
 
    ```sh
    docker compose --profile media run --rm --no-deps -T --entrypoint python \
-     -v "$PWD:/maintenance:ro" splined-dev -m webgui storage-names resume \
+     -v "$MAINTENANCE_DIR:/maintenance:ro" splined-dev -m webgui storage-names resume \
      --plan /maintenance/reviewed-plan.json --windows-receipt /maintenance/windows-receipt.json \
      --writers-stopped
    ```
