@@ -298,7 +298,7 @@ pub struct RefreshSlot;
 impl RefreshSlot {
     pub fn acquire() -> Option<Self> {
         ACTIVE_PROVIDER_REFRESHES
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
                 (active < 2).then_some(active + 1)
             })
             .ok()
