@@ -7813,6 +7813,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                          "Artwork Enhancement", "Artwork Embedding", "Connections"],
                     )
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_have_count(0)
+                    settings_title = page.locator(".settings-content-header h3")
+                    palette = settings_title.evaluate("""element => {
+                        const color = document.createElement("span");
+                        color.style.color = "var(--violet)";
+                        element.append(color);
+                        const heading = getComputedStyle(color).color;
+                        color.style.color = "var(--cyan)";
+                        const help = getComputedStyle(color).color;
+                        color.remove();
+                        return {heading, help};
+                    }""")
+                    expect(settings_title).to_have_css("color", palette["heading"])
+                    expect(page.locator(".settings-fields .settings-help summary").first).to_have_css("color", palette["help"])
+                    expect(page.locator(".settings-fields .setting-label").filter(has_text="Music Library").first).to_have_css("color", "rgb(236, 192, 95)")
                     nav.get_by_role("button", name=re.compile("^Advanced OFF")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_visible()
                     nav.get_by_role("button", name=re.compile("^Advanced ON")).click()

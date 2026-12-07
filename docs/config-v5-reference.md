@@ -33,7 +33,10 @@ The WebGUI root is visible to the server. See
 [Storage Architecture v2](storage-architecture-v2.md) for the defaults and
 the derived directory layout.
 
-Storage paths come from the selected root. Preserve music-library, category,
+The selected root supplies storage defaults. Windows stores explicitly selected
+Artist Images, Sample Images, and Log Directory overrides in the
+`[windows_directories]` table and saves the four backup paths in `ui.toml`.
+Portable Settings leaves these paths local. Preserve music-library, category,
 and scan settings independently. Relative Windows media paths resolve from the
 portable or packaged state directory. Relative WebGUI media paths resolve from
 the active Config v5 directory. Retain absolute mapped-drive, UNC, and
@@ -436,11 +439,11 @@ Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
 Full Settings backups package the client TOML files, credentials, active
-settings policy snapshots, and JSON contracts in one `.SPL`. In WebGUI, enter
+settings policy snapshots, and JSON contracts in one `.SPL`. In either client, enter
 a password to encrypt the backup. With a blank password, anyone with the file
 can read its credentials. Resetting a forgotten password permanently deletes
-the selected backup, with an option to create a new one. The server can remove
-its saved copy. Deleting a download directly requires browser support for
+the selected backup, with an option to create a new one. WebGUI can remove its
+server copy. Deleting a download from WebGUI requires browser support for
 granting access to the file's folder. Cancel keeps the selected file.
 The active TOMLs continue to hold configuration and interface
 preferences. Windows and WebGUI restore to their own settings and credential
@@ -451,7 +454,7 @@ snapshots in the archive for reference.
 Full PostgreSQL recovery uses a consistent database dump plus its config,
 credential, staged-artwork, external Artist Art, and music volumes.
 See the [server deployment guide](webgui-docker-deployment.md).
-On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
+On Windows use **Settings → Settings Files (.SPL)**. Rust-owned UI preferences keep
 independent directories, schedules, and retention limits for Settings archives,
 restorable SQLite Database Backups, secret-free Diagnostic `.json`, and
 authoritative SQLite Database Snapshots used by read-only WebGUI

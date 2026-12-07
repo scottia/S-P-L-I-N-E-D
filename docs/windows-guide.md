@@ -579,18 +579,28 @@ Settings uses task-based sections:
 
 | Section | Owns |
 | --- | --- |
-| **Library & Files** | Library, SQLite, cache, log, credential, shared Artist Art, ignored folders, and Refresh DB |
+| **Library & Files** | Library, SQLite, cache, ignored folders, and Refresh DB. The SQLite catalog reset appears only with Advanced enabled. |
 | **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
 | **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
 | **Artwork Embedding** | Image directories, optional samples, file formats, preservation, square artwork, WebP preview, embedded thumbnail size, and Resolution Range |
-| **Connections** | Provider credential files and connection tests |
-| **Backup / Restore** | Independent Settings archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
+| **Connections** | Read-only Credential Path, provider credential files, and connection tests |
+| **Settings Files (.SPL)** | Portable Settings, full Windows archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
 | **Processing & Logs** | Read/Write default, history, timeouts, logging, retention, and status bar |
 
 In **Artwork Enhancement**, select Default or Custom A–D. Edit the preset
 name, sliders, and the color swatch beside Tint, then choose **Apply** to
 save that preset and use it for subsequent artwork processing.
+**Reset Default Sliders** loads the original Default values into the editor.
+Choose **Apply** to save them.
+
+Use **Browse** or enter an absolute folder for V/A / OST Artist Images and
+Sample Images under **Artwork Embedding**, and for Log Directory under
+**Processing & Logs**. Save the corresponding section. Clearing these fields
+restores their Storage Root defaults. File logging uses the selected folder
+on the next launch. For shared Artist artwork and reconciliation snapshots,
+choose a Windows-visible folder that maps to the corresponding WebGUI mount
+when both clients need the same files.
 
 With **Advanced** enabled, Connections also contains the editable
 [`media-state-classification.json`](media-state-classification-policy.md)
@@ -653,12 +663,13 @@ paths. Validation completes before activation.
 
 The suggested filename is `SPLINED-Settings-v<running application version>.SPL`.
 The portable file header identifies its format and Config v5 compatibility.
-Windows keeps four backup types. **Save Backup Preferences** records schedules
-and retention. Backup destinations come from the selected Storage Root.
+Windows keeps four backup types. **Save Backup Preferences** records each
+directory, schedule and retention setting. The Storage Root supplies each
+default directory. Use **Browse** in each backup type to select a folder.
 
 | Type | File | Contents |
 | --- | --- | --- |
-| Full Settings Backup | `.spl` | Password-protected Config v5, interface settings, Windows credentials, local policy JSON, available coordinated PostgreSQL policy snapshots, and applicable JSON contracts |
+| Full Settings Backup | `.spl` | Config v5, interface settings, Windows credentials, local policy JSON, available coordinated PostgreSQL policy snapshots, and applicable JSON contracts. Enter a password to encrypt the file. |
 | SQLite Database Backup | `.sqlite` | Consistent, restorable online backup of `splined.db`; Advanced can optionally include managed V/A / OST Artist images for compatibility |
 | Diagnostic Summary | `.json` | Secret-free support information; not restorable |
 | SQLite Database Snapshot | `.sqlite` | Validated authoritative Windows snapshot for read-only WebGUI reconciliation; never includes backup-only image tables |
@@ -668,7 +679,8 @@ file count. The default maximum is five; zero keeps all matching files.
 Scheduled work uses the last explicitly saved Backup preferences and runs while
 SPLINED is open and idle. Scheduled Settings archives save the selected
 configuration and interface preferences. Use **Back Up Settings (.SPL)** for
-an encrypted backup that includes credentials and policies.
+a full backup that includes credentials and policies. Anyone with a
+passwordless full backup can read its credentials.
 Retention removes only older timestamped SPLINED files of that type and current
 Windows producer, never unrelated files or artifacts belonging to another type.
 The four yellow status rows report the configured directory, full schedule,
@@ -677,7 +689,8 @@ matching file count/limit, and total matching artifact size.
 For complete protection:
 
 1. Save pending Settings changes.
-2. Enter a backup password and select **Back Up Settings (.SPL)**. The file
+2. Select **Back Up Settings (.SPL)**. To encrypt the file, fill in **Add a
+   password (optional)** before creating it. The file
    includes both TOMLs, so it preserves presets, theme, pane sizes, filter
    locks, banner/frame styles, and baselines. If PostgreSQL coordination is
    enabled, the connected server must be available to capture its policies.
@@ -700,9 +713,12 @@ Snapshot. Every restore remains explicit and manual. Settings and credentials
 use atomic replacement. SQLite restore validates the selected database, uses
 the established safe replacement path, and reloads the Media Library.
 
-For a full Settings archive, finish basic Windows Setup, select **Restore
-Saved Settings**, choose the encrypted file, and enter its password. The
-current Storage Root supplies the destination paths. Windows restores local
+For a full Settings archive, finish basic Windows Setup, choose the file
+under **Restore Full Settings (.SPL)**, and enter its password if one was set.
+**Reset forgotten password** confirms permanent deletion of the selected
+backup and offers to create a fresh backup with an optional password.
+**Cancel** preserves the original. The current Storage Root supplies the
+default destination paths. Windows restores local
 policy files and retains the archived PostgreSQL policy snapshots as
 references. Use the WebGUI backup to recover active PostgreSQL policies.
 

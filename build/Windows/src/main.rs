@@ -10194,6 +10194,98 @@ fn selected_restore_path(ui: &AppWindow) -> String {
     }
 }
 
+fn bind_backup_password_reset(ui: &AppWindow) {
+    use splined_core::settings_archive::BackupPasswordReset;
+    let selected = Arc::new(Mutex::new(None::<BackupPasswordReset>));
+    let weak = ui.as_weak();
+    let inspected = Arc::clone(&selected);
+    ui.on_prepare_backup_password_reset(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let target = ui.get_restore_path().to_string();
+        if target.is_empty() || ui.get_backup_reset_busy() || ui.get_running() {
+            return;
+        }
+        ui.set_backup_reset_busy(true);
+        ui.set_backup_reset_message(SharedString::default());
+        let weak = weak.clone();
+        let inspected = Arc::clone(&inspected);
+        std::thread::spawn(move || {
+            let result = BackupPasswordReset::inspect(Path::new(target.as_str()));
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_backup_reset_busy(false);
+                if ui.get_restore_path().as_str() != target || !ui.get_restore_password_prompt_visible() {
+                    return;
+                }
+                match result {
+                    Ok(archive) => {
+                        let Ok(mut current) = inspected.lock() else { return };
+                        *current = Some(archive);
+                        ui.set_backup_reset_create_new(false);
+                        ui.set_replacement_backup_password(SharedString::default());
+                        ui.set_backup_reset_visible(true);
+                    }
+                    Err(error) => ui.set_backup_reset_message(error.into()),
+                }
+            });
+        });
+    });
+    let weak = ui.as_weak();
+    ui.on_confirm_backup_password_reset(move |create_new, password| {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_backup_reset_visible() || ui.get_backup_reset_busy()
+            || ui.get_running() || ui.get_media_refresh_running()
+        {
+            return;
+        }
+        let Ok(current) = selected.lock() else { return };
+        let Some(archive) = current.clone() else { return };
+        if create_new && (ui.get_setup_required() || ui.get_settings_section_dirty() || password.len() > 1024) {
+            ui.set_backup_reset_message("Save Settings and use an optional password of up to 1024 UTF-8 bytes before creating a replacement backup.".into());
+            return;
+        }
+        let directory = ui.get_settings_backup_directory().to_string();
+        if create_new && directory.trim().is_empty() {
+            ui.set_backup_reset_message("Choose the Settings Backup Directory before creating a replacement backup.".into());
+            return;
+        }
+        if create_new
+            && let Err(error) = splined_core::config::validate_local_directory(directory.as_str(), "Settings Backup Directory")
+        {
+            ui.set_backup_reset_message(error.into());
+            return;
+        }
+        ui.set_backup_reset_busy(true);
+        let weak = weak.clone();
+        let password = password.to_string();
+        std::thread::spawn(move || {
+            let result = archive.delete();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                ui.set_backup_reset_busy(false);
+                if let Err(error) = result {
+                    ui.set_backup_reset_message(error.into());
+                    return;
+                }
+                ui.set_backup_reset_visible(false);
+                ui.set_restore_password_prompt_visible(false);
+                ui.set_backup_password(SharedString::default());
+                ui.set_replacement_backup_password(SharedString::default());
+                if ui.get_settings_restore_path() == ui.get_restore_path() {
+                    ui.set_settings_restore_path(SharedString::default());
+                }
+                ui.set_restore_path(SharedString::default());
+                ui.set_service_status("Selected Settings backup deleted.".into());
+                refresh_archived_backups_ui(&ui, false);
+                refresh_backup_status_ui(&ui);
+                if create_new {
+                    ui.invoke_backup_action("backup-settings".into(), directory.into(), password.into(), true, true, false, true, false);
+                }
+            });
+        });
+    });
+}
+
 fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => PathBuf::from(ui.get_database_backup_directory().as_str()),
@@ -13780,6 +13872,14 @@ fn bind_callbacks(
                 .ok_or_else(|| "Unable to capture Backup preferences.".to_string())?;
                 let mut preferences = splined_core::settings::load_ui_preferences()?;
                 retain_saved_backup_preferences(&mut preferences, &captured);
+                for (label, path) in [
+                    ("Saved Settings Backup Directory", &preferences.settings_backup_directory),
+                    ("SQLite Database Backup Directory", &preferences.database_backup_directory),
+                    ("Diagnostic Summary Backup Directory", &preferences.diagnostics_backup_directory),
+                    ("Snapshot Directory", &preferences.snapshot_backup_directory),
+                ] {
+                    splined_core::config::validate_local_directory(path, label)?;
+                }
                 for (label, value) in [
                     ("Saved Settings Max Files", preferences.max_settings_backup_files.as_str()),
                     ("SQLite Database Max Files", preferences.max_database_backup_files.as_str()),
@@ -18266,12 +18366,29 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
+        ui.on_settings_preset_reset(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(app) = state.lock()
+            {
+                reset_settings_preset(&ui, &app);
+            }
+            schedule_settings_adjustment_preview(
+                Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+            );
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let revision = Arc::clone(&adjustment_preview_revision);
+        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_settings_adjustment_changed(move |index, value| {
             if let Some(ui) = weak.upgrade() {
                 let rows = ui.get_settings_enhancement_rows();
                 if let Some(mut row) = rows.row_data(index as usize) {
                     row.value = value.clamp(row.minimum, row.maximum);
                     rows.set_row_data(index as usize, row);
+                    ui.set_settings_preset_factory_restored(false);
                     ui.set_settings_preset_status("".into());
                     schedule_settings_adjustment_preview(
                         Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
@@ -18290,6 +18407,7 @@ fn bind_callbacks(
                 && let Some(rgb) = choose_settings_tint(rgb_from_hex(ui.get_settings_preset_tint().as_str()))
             {
                 set_settings_preset_tint(&ui, &hex_from_rgb(rgb));
+                ui.set_settings_preset_factory_restored(false);
                 ui.set_settings_preset_status("".into());
                 schedule_settings_adjustment_preview(
                     Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
@@ -18851,9 +18969,15 @@ fn bind_callbacks(
                             ui.set_settings_database_dir(path.clone().into());
                             inspect_setup_database_path_ui(&ui, &path);
                         }
-                        "artist-art" => ui.set_settings_shared_artist_art_dir(path.into()),
+                        "artist-art" => {
+                            ui.set_settings_shared_artist_art_dir(path.into());
+                            ui.set_settings_section_dirty(true);
+                        }
                         "temporary" => ui.set_settings_temporary_cache_dir(path.into()),
-                        "logs" => ui.set_settings_log_dir(path.into()),
+                        "logs" => {
+                            ui.set_settings_log_dir(path.into());
+                            ui.set_settings_section_dirty(true);
+                        }
                         "credentials" => ui.set_settings_credential_dir(path.into()),
                         _ => {}
                     }
@@ -18875,6 +18999,7 @@ fn bind_callbacks(
                 let _ = slint::invoke_from_event_loop(move || {
                     if let (Some(path), Some(ui)) = (selected, weak.upgrade()) {
                         ui.set_settings_sample_dir(path.into());
+                        ui.set_settings_section_dirty(true);
                     }
                 });
             });
@@ -20144,6 +20269,7 @@ fn bind_service_callbacks(
             },
         );
     }
+    bind_backup_password_reset(ui);
     {
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
@@ -20174,6 +20300,14 @@ fn bind_service_callbacks(
                     ui.set_service_status(
                         "Wait for Refresh DB to finish before backing up or restoring.".into(),
                     );
+                    return;
+                }
+                if matches!(action.as_str(), "backup-settings" | "backup-database" | "backup-diagnostics" | "create-snapshot")
+                    && let Err(error) = splined_core::config::validate_local_directory(path.as_str(), "Backup Directory")
+                {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_service_status(error.into());
+                    }
                     return;
                 }
                 if action.as_str() == "backup-settings"
@@ -20259,7 +20393,8 @@ fn bind_service_callbacks(
                             backup_file_in_directory(&path, "splined-settings", "spl")
                                 .and_then(|path| splined_core::settings_archive::export(&path, &config, &password))
                                 .map(|saved| {
-                                    (format!("Encrypted Settings backup created: {}", saved.display()), None)
+                                    let protection = if password.is_empty() { "Passwordless" } else { "Encrypted" };
+                                    (format!("{protection} Settings backup created: {}", saved.display()), None)
                                 })
                         }
                         ("backup-database", Some(config)) => {
@@ -20430,7 +20565,7 @@ fn bind_service_callbacks(
                                 if let Some(ui) = weak.upgrade() {
                                     refresh_archived_backups_ui(&ui, true);
                                     refresh_backup_status_ui(&ui);
-                                    ui.set_backup_password(SharedString::default());
+                                    ui.set_new_backup_password(SharedString::default());
                                 }
                             }
                             Err(error) => {
@@ -20440,9 +20575,11 @@ fn bind_service_callbacks(
                                     error
                                 };
                                 if let Some(ui) = weak.upgrade()
+                                    && action == "restore"
                                     && (error.contains("requires a password")
                                         || error.contains("password is incorrect"))
                                 {
+                                    ui.set_restore_path(path.to_string_lossy().into_owned().into());
                                     ui.set_restore_password_prompt_visible(true);
                                 }
                                 if let Ok(mut app) = state.lock() {
@@ -20669,6 +20806,7 @@ fn load_settings_preset(ui: &AppWindow, app: &ApplicationState, requested: i32) 
     ui.set_settings_preview_preset_index(index as i32);
     ui.set_settings_preset_name(preset.name.as_str().into());
     set_settings_preset_tint(ui, tint);
+    ui.set_settings_preset_factory_restored(false);
     ui.set_settings_preset_status("".into());
 }
 
@@ -20681,6 +20819,24 @@ fn settings_preset_adjustments(ui: &AppWindow, config: &Config) -> AdjustmentSta
     adjustments.apply_slider_values(values);
     adjustments.tint_color = ui.get_settings_preset_tint().to_string();
     adjustments
+}
+
+fn reset_settings_preset(ui: &AppWindow, app: &ApplicationState) {
+    let name = (ui.get_settings_preview_preset_index() == 0).then(|| ui.get_settings_preset_name());
+    load_settings_preset(ui, app, 0);
+    let original = splined_core::settings::default_adjustment_presets().remove(0);
+    let rows = ui.get_settings_enhancement_rows();
+    for (index, value) in original.values.into_iter().enumerate() {
+        if let Some(mut row) = rows.row_data(index) {
+            row.value = value;
+            rows.set_row_data(index, row);
+        }
+    }
+    if let Some(name) = name {
+        ui.set_settings_preset_name(name);
+    }
+    set_settings_preset_tint(ui, &original.tint_color);
+    ui.set_settings_preset_factory_restored(true);
 }
 
 fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<String, String> {
@@ -21445,17 +21601,23 @@ fn apply_settings_section_ui(
             update_artist_separator_setting(ui, config)?;
             config.scan.scan_mode = ui.get_settings_scan_mode();
             config.scan.cache_dir = ui.get_settings_database_dir().trim().to_string();
-            config.scan.shared_artist_art_dir =
-                ui.get_settings_shared_artist_art_dir().trim().to_string();
-            if config.scan.shared_artist_art_dir.is_empty() {
-                return Err("V/A / OST Artist Images directory is required.".to_string());
-            }
             config.scan.temporary_cache_dir =
                 ui.get_settings_temporary_cache_dir().trim().to_string();
             config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
         }
         "Embedding" => {
+            let artist_art = ui.get_settings_shared_artist_art_dir();
+            let samples = ui.get_settings_sample_dir();
+            config.windows_directories.artist_art = windows_directory_override(
+                config, "artist_art", artist_art.as_str(),
+                "V/A / OST Artist Images Directory",
+            )?;
+            config.windows_directories.samples = windows_directory_override(
+                config, "samples", samples.as_str(), "Sample Images Directory",
+            )?;
+            config.scan.shared_artist_art_dir = artist_art.trim().to_owned();
+            config.samples.sample_dir = samples.trim().to_owned();
             config.output.preserve_file = ui.get_settings_preserve_file();
             config.output.square = ui.get_settings_square();
             config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
@@ -21509,11 +21671,10 @@ fn apply_settings_section_ui(
             config.logging.retention_days =
                 parse_setting(&ui.get_settings_log_retention(), "Log retention")?;
             config.logging.database_audit = ui.get_settings_database_audit();
-            config.scan.log_dir = ui.get_settings_log_dir().trim().to_string();
-            splined_core::database_audit::configure(
-                config.logging.database_audit,
-                Path::new(&config.scan.log_dir),
-            );
+            let logs = ui.get_settings_log_dir();
+            config.windows_directories.logs =
+                windows_directory_override(config, "sqlite_logs", logs.as_str(), "Log Directory")?;
+            config.scan.log_dir = logs.trim().to_owned();
         }
         "Connections" => {
             config.aisplined.enabled = ui.get_settings_ai_enabled();
@@ -21530,11 +21691,34 @@ fn apply_settings_section_ui(
             ));
         }
     }
+    if let Some(storage) = config.storage() {
+        config.apply_storage(&storage);
+    }
+    if section == "Runtime" {
+        splined_core::database_audit::configure(
+            config.logging.database_audit,
+            Path::new(&config.scan.log_dir),
+        );
+    }
     Ok(())
+}
+
+fn windows_directory_override(
+    config: &Config, purpose: &str, value: &str, label: &str,
+) -> Result<String, String> {
+    let Some(storage) = config.storage() else { return Ok(String::new()) };
+    let value = value.trim();
+    splined_core::config::validate_local_directory(value, label)?;
+    if storage.path(purpose) == Path::new(value) {
+        return Ok(String::new());
+    }
+    Ok(value.to_owned())
 }
 
 fn safe_reset_config(current: &Config) -> Config {
     let mut reset = Config::default();
+    reset.storage_root = current.storage_root.clone();
+    reset.windows_directories = current.windows_directories.clone();
     reset.library.music_library = current.library.music_library.clone();
     reset.library.various_artist_path = current.library.various_artist_path.clone();
     reset.library.soundtracks_path = current.library.soundtracks_path.clone();
@@ -32225,6 +32409,15 @@ mod tests {
         let blue = super::render_settings_preview(&enhancement);
         enhancement.output.upscale_tint_color = "#CC3311".to_string();
         assert_ne!(blue, super::render_settings_preview(&enhancement));
+        app.adjustment_presets[0].values[0] = 16;
+        app.adjustment_presets[0].tint_color = "#DDAABB".into();
+        super::reset_settings_preset(&ui, &app);
+        assert_eq!(ui.get_settings_preview_preset_index(), 0);
+        assert!(ui.get_settings_preset_factory_restored());
+        let original = super::settings_preset_adjustments(&ui, &app.config);
+        assert_eq!(original.slider_values(), [2, 4, 0, 10, -5, -1, -6, 0, 0, 0, 0]);
+        assert_eq!(original.tint_color, "#FFB36B");
+        assert_eq!(app.adjustment_presets[0].values[0], 16);
         ui.set_settings_preserve_file(!enhancement.output.preserve_file);
         ui.set_settings_range_ideal("1700".into());
         super::apply_settings_section_ui(&ui, &mut enhancement, "Embedding").unwrap();
