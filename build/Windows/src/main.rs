@@ -5171,147 +5171,138 @@ fn coordination_writers(states: &HashMap<String, AlbumWriteState>) -> HashMap<St
         .collect()
 }
 
-fn refresh_coordinated_album_artwork(
-    app: &mut ApplicationState,
-    album_keys: &[String],
-) -> Vec<String> {
-    let mut invalidated = Vec::new();
-    let configured = app.config.output.file_name.trim().to_string();
-    for album_key in album_keys {
-        let Some(index) = app
-            .library
-            .albums
-            .iter()
-            .position(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
-        else {
-            continue;
-        };
-        let snapshot = &app.library.albums[index].snapshot;
-        let album_path = PathBuf::from(&snapshot.path);
-        invalidate_album_embedded_check(&album_path);
-        invalidate_selected_artwork_album(&album_path);
-        let replacement = current_local_album_artwork_file(&album_path, &[configured.as_str()]);
-        let key = snapshot.album_key.to_ascii_lowercase();
-        let previous = app
-            .library
-            .album_artwork_paths
-            .get(&key)
-            .cloned()
-            .unwrap_or_else(|| snapshot.cover_path.clone());
-        if !previous.trim().is_empty() {
-            invalidated.push(previous.clone());
-        }
-        match replacement {
-            Some(path) => {
-                let Ok(info) = inspect_image(&path) else {
-                    continue;
-                };
-                let value = path.to_string_lossy().into_owned();
-                if let Err(error) = persist_opposing_album_artwork(
-                    &app.config,
-                    album_key,
-                    &album_path,
-                    Some(&RuntimeArtworkMaterial {
-                        path: path.clone(),
-                        format: format!("{:?}", info.format).to_ascii_uppercase(),
-                        width: info.width,
-                        height: info.height,
-                    }),
-                ) {
-                    app.push_log(format!(
-                        "Unable to persist refreshed opposing Album artwork for {album_key}: {error}"
-                    ));
-                }
-                let snapshot = &mut app.library.albums[index].snapshot;
-                snapshot.cover_path = value.clone();
-                snapshot.cover_name = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                snapshot.cover_format = format!("{:?}", info.format).to_ascii_uppercase();
-                snapshot.cover_width = i64::from(info.width);
-                snapshot.cover_height = i64::from(info.height);
-                snapshot.has_local_artwork = true;
-                app.library
-                    .album_artwork_paths
-                    .insert(key.clone(), value.clone());
-                if app
-                    .library
-                    .focused_album_key
-                    .as_ref()
-                    .is_some_and(|focused| focused.eq_ignore_ascii_case(album_key))
-                {
-                    app.current_cover_path = value.clone();
-                }
-                invalidated.push(value);
-            }
-            None => {
-                if let Err(error) =
-                    persist_opposing_album_artwork(&app.config, album_key, &album_path, None)
-                {
-                    app.push_log(format!(
-                        "Unable to persist missing opposing Album artwork for {album_key}: {error}"
-                    ));
-                }
-                let snapshot = &mut app.library.albums[index].snapshot;
-                snapshot.cover_path.clear();
-                snapshot.cover_name.clear();
-                snapshot.cover_format.clear();
-                snapshot.cover_width = 0;
-                snapshot.cover_height = 0;
-                snapshot.has_local_artwork = false;
-                app.library.album_artwork_paths.remove(&key);
-                if app
-                    .library
-                    .focused_album_key
-                    .as_ref()
-                    .is_some_and(|focused| focused.eq_ignore_ascii_case(album_key))
-                {
-                    app.current_cover_path.clear();
-                }
-            }
-        }
+struct CoordinatedAlbumArtworkTarget {
+    key: String,
+    path: PathBuf,
+    indexed_cover: String,
+}
+
+fn read_coordinated_album_artwork(
+    config: &Config,
+    path: &Path,
+) -> Result<Option<RuntimeArtworkMaterial>, String> {
+    let Some(path) = current_local_album_artwork_file(path, &[config.output.file_name.trim()]) else {
+        return Ok(None);
+    };
+    let info = inspect_image(&path)?;
+    Ok(Some(RuntimeArtworkMaterial {
+        path,
+        format: format!("{:?}", info.format).to_ascii_uppercase(),
+        width: info.width,
+        height: info.height,
+    }))
+}
+
+fn coordinated_album_artwork_index(
+    app: &ApplicationState,
+    target: &CoordinatedAlbumArtworkTarget,
+    inventory_revision: u64,
+) -> Option<usize> {
+    if app.library.artist_inventory_revision != inventory_revision {
+        return None;
     }
-    invalidated.sort();
-    invalidated.dedup();
-    invalidated
+    app.library.albums.iter().position(|album| {
+        album.opposing_override
+            && album.snapshot.album_key.eq_ignore_ascii_case(&target.key)
+            && Path::new(&album.snapshot.path) == target.path
+            && album.snapshot.cover_path == target.indexed_cover
+    })
 }
 
 fn apply_album_coordination_states(
-    app: &mut ApplicationState,
+    state: &Mutex<ApplicationState>,
     states: &HashMap<String, AlbumWriteState>,
     previous: &mut HashMap<String, AlbumWriteState>,
+    read_artwork: impl Fn(&Config, &Path) -> Result<Option<RuntimeArtworkMaterial>, String>,
 ) -> (bool, Vec<String>) {
-    let changed_albums = states
-        .iter()
-        .filter(|(album_key, state)| previous.get(*album_key) != Some(*state))
-        .filter(|(_, state)| state.writer.eq_ignore_ascii_case("webgui"))
-        .map(|(album_key, _)| album_key.clone())
-        .collect::<Vec<_>>();
     let writers = coordination_writers(states);
-    let changed = app.album_override_writers != writers || !changed_albums.is_empty();
-    for album in &mut app.library.albums {
-        let opposing_override = writers
-            .get(&album.snapshot.album_key.to_ascii_lowercase())
-            .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"));
-        if album.opposing_override != opposing_override {
-            album.opposing_override = opposing_override;
-            app.library
-                .artist_classification_index
-                .dirty_album_paths
-                .insert(album.snapshot.path.to_lowercase());
+    let (changed, targets, config, inventory_revision) = {
+        let Ok(mut app) = state.lock() else { return (false, Vec::new()) };
+        let mut targets = Vec::new();
+        let mut dirty = Vec::new();
+        for album in &mut app.library.albums {
+            let key = album.snapshot.album_key.to_ascii_lowercase();
+            let opposing_override = writers.get(&key).is_some_and(|writer| writer.eq_ignore_ascii_case("webgui"));
+            if album.opposing_override != opposing_override {
+                album.opposing_override = opposing_override;
+                dirty.push(album.snapshot.path.to_lowercase());
+            }
+            if opposing_override && states.get(&key) != previous.get(&key) {
+                targets.push(CoordinatedAlbumArtworkTarget {
+                    key,
+                    path: PathBuf::from(&album.snapshot.path),
+                    indexed_cover: album.snapshot.cover_path.clone(),
+                });
+            }
         }
-    }
-    app.album_override_writers = writers;
-    let invalidated = refresh_coordinated_album_artwork(app, &changed_albums);
-    if changed {
-        app.library.note_catalog_evidence_changed();
-    }
+        app.library.artist_classification_index.dirty_album_paths.extend(dirty);
+        let changed = app.album_override_writers != writers || !targets.is_empty();
+        app.album_override_writers = writers;
+        if changed {
+            app.library.note_catalog_evidence_changed();
+        }
+        (changed, targets, app.config.clone(), app.library.artist_inventory_revision)
+    };
     *previous = states.clone();
+
+    let mut invalidated = Vec::new();
+    for target in targets {
+        // NAS reads and SQLite inventory writes can take minutes on startup.
+        // The Slint event loop must be able to acquire state during both.
+        let Ok(material) = read_artwork(&config, &target.path) else { continue };
+        if !state.lock().is_ok_and(|app| coordinated_album_artwork_index(&app, &target, inventory_revision).is_some()) {
+            continue;
+        }
+        let persisted = persist_opposing_album_artwork(&config, &target.key, &target.path, material.as_ref());
+        let Ok(mut app) = state.lock() else { break };
+        let Some(index) = coordinated_album_artwork_index(&app, &target, inventory_revision) else {
+            continue;
+        };
+        match persisted {
+            Ok(false) => continue,
+            Ok(true) => {}
+            Err(error) => app.push_log(format!(
+                "Unable to persist refreshed opposing Album artwork for {}: {error}", target.key
+            )),
+        }
+        if let Some(path) = app.library.album_artwork_paths.remove(&target.key) {
+            invalidated.push(path);
+        }
+        if !target.indexed_cover.is_empty() {
+            invalidated.push(target.indexed_cover.clone());
+        }
+        let snapshot = &mut app.library.albums[index].snapshot;
+        snapshot.has_local_artwork = material.is_some();
+        let cover = if let Some(material) = material {
+            let value = material.path.to_string_lossy().into_owned();
+            snapshot.cover_path.clone_from(&value);
+            snapshot.cover_name = material.path.file_name().and_then(|name| name.to_str()).unwrap_or_default().into();
+            snapshot.cover_format = material.format;
+            snapshot.cover_width = i64::from(material.width);
+            snapshot.cover_height = i64::from(material.height);
+            invalidated.push(value.clone());
+            app.library.album_artwork_paths.insert(target.key.clone(), value.clone());
+            value
+        } else {
+            snapshot.cover_path.clear();
+            snapshot.cover_name.clear();
+            snapshot.cover_format.clear();
+            snapshot.cover_width = 0;
+            snapshot.cover_height = 0;
+            String::new()
+        };
+        if app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(&target.key)) {
+            app.current_cover_path = cover;
+        }
+        app.library.mark_album_classification_evidence(index);
+        drop(app);
+        invalidate_album_embedded_check(&target.path);
+        invalidate_selected_artwork_album(&target.path);
+    }
+    invalidated.sort();
+    invalidated.dedup();
     (changed, invalidated)
 }
-
 fn normalized_track_coordination_path(root: &str, path: &str) -> Option<String> {
     let normalize = |value: &str| {
         value
@@ -6105,16 +6096,9 @@ fn start_album_coordination_worker(
                 if let Ok(states) =
                     effective_write_states_for_catalog(&database, &coordination_root)
                 {
-                    let (changed, invalidated) = worker_state
-                        .lock()
-                        .map(|mut app| {
-                            apply_album_coordination_states(
-                                &mut app,
-                                &states,
-                                &mut known_states,
-                            )
-                        })
-                        .unwrap_or_default();
+                    let (changed, invalidated) = apply_album_coordination_states(
+                        &worker_state, &states, &mut known_states, read_coordinated_album_artwork,
+                    );
                     if changed {
                         let target_weak = weak.clone();
                         let refresh_state = Arc::clone(&worker_state);
@@ -6171,14 +6155,10 @@ fn start_album_coordination_worker(
                             &coordination_root,
                         )
                             .ok()
-                            .and_then(|states| {
-                                worker_state.lock().ok().map(|mut app| {
-                                    apply_album_coordination_states(
-                                        &mut app,
-                                        &states,
-                                        &mut known_states,
-                                    )
-                                })
+                            .map(|states| {
+                                apply_album_coordination_states(
+                                    &worker_state, &states, &mut known_states, read_coordinated_album_artwork,
+                                )
                             })
                             .unwrap_or_default();
                         if changed {
@@ -35652,6 +35632,11 @@ mod tests {
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.library.focused_album_key = Some("release-id".to_string());
         app.current_cover_path = stale.to_string_lossy().into_owned();
+        let app = Mutex::new(app);
+        let read_artwork = |config: &Config, path: &std::path::Path| {
+            assert!(app.try_lock().is_ok(), "Album artwork I/O occupied the UI state lock");
+            super::read_coordinated_album_artwork(config, path)
+        };
         let mut previous = HashMap::new();
         let mut states = HashMap::from([(
             "release-id".to_string(),
@@ -35662,8 +35647,7 @@ mod tests {
             },
         )]);
 
-        let (changed, invalidated) =
-            apply_album_coordination_states(&mut app, &states, &mut previous);
+        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
         assert!(changed);
         assert!(
             invalidated
@@ -35671,16 +35655,15 @@ mod tests {
                 .any(|path| path == stale.to_str().unwrap())
         );
         assert_eq!(
-            app.library.albums[0].snapshot.cover_path,
+            app.lock().unwrap().library.albums[0].snapshot.cover_path,
             current.to_string_lossy()
         );
-        assert_eq!(app.current_cover_path, current.to_string_lossy());
+        assert_eq!(app.lock().unwrap().current_cover_path, current.to_string_lossy());
 
         let state = states.get_mut("release-id").unwrap();
         state.event_id = "webgui-2".to_string();
         state.revision = 2;
-        let (changed, invalidated) =
-            apply_album_coordination_states(&mut app, &states, &mut previous);
+        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
         assert!(changed);
         assert!(
             invalidated
@@ -35693,17 +35676,29 @@ mod tests {
         let state = states.get_mut("release-id").unwrap();
         state.event_id = "webgui-3".to_string();
         state.revision = 3;
-        let (changed, invalidated) =
-            apply_album_coordination_states(&mut app, &states, &mut previous);
+        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
         assert!(changed);
         assert!(
             invalidated
                 .iter()
                 .any(|path| path == current.to_str().unwrap())
         );
-        assert!(app.library.albums[0].snapshot.cover_path.is_empty());
-        assert!(app.current_cover_path.is_empty());
-        assert!(!app.library.album_artwork_paths.contains_key("release-id"));
+        {
+            let app = app.lock().unwrap();
+            assert!(app.library.albums[0].snapshot.cover_path.is_empty());
+            assert!(app.current_cover_path.is_empty());
+            assert!(!app.library.album_artwork_paths.contains_key("release-id"));
+        }
+
+        let state = states.get_mut("release-id").unwrap();
+        state.event_id = "webgui-4".into();
+        state.revision = 4;
+        apply_album_coordination_states(&app, &states, &mut previous, |_, _| {
+            // Model a newer local cover arriving while the worker is reading.
+            app.lock().unwrap().library.albums[0].snapshot.cover_path = "newer-cover.png".into();
+            Ok(None)
+        });
+        assert_eq!(app.lock().unwrap().library.albums[0].snapshot.cover_path, "newer-cover.png");
     }
 
     #[test]

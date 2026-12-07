@@ -275,6 +275,44 @@ fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
 }
 
 #[test]
+fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, events) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let (config, _) = fixture_config(root.path());
+    let album = root.path().join("music").join(ARTIST).join("Fixture Album");
+    fs::create_dir_all(&album).unwrap();
+    let (ui, state) = open_overview(&config, &album);
+    window.set_size(PhysicalSize::new(1050, 850));
+    let worker_state = Arc::clone(&state);
+    let (reading, started) = mpsc::channel();
+    let (resume, waiting) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let states = HashMap::from([("fixture-release".into(), AlbumWriteState {
+            writer: "webgui".into(), event_id: "fixture-write".into(), revision: 1,
+        })]);
+        apply_album_coordination_states(&worker_state, &states, &mut HashMap::new(), |_, _| {
+            reading.send(()).unwrap();
+            waiting.recv_timeout(Duration::from_secs(15)).unwrap();
+            Ok(None)
+        });
+    });
+
+    started.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(state.try_lock().is_ok());
+    ui.invoke_library_row_activated(ARTIST.into(), false);
+    wait_for(&events, || ui.get_artist_overview_name() == ARTIST);
+    assert!(window.draw_if_needed(|renderer| {
+        renderer.render(&mut vec![Rgb8Pixel::default(); 1050 * 850], 1050);
+    }));
+    assert!(!worker.is_finished(), "Artist Overview waited for artwork coordination");
+    resume.send(()).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (sender, events) = mpsc::channel();
