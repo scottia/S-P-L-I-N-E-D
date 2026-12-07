@@ -2144,6 +2144,49 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertNotEqual(updated["albums"][0]["cover"], album["cover"])
         self.assertEqual(store.read()["card_revision"], version + 1)
 
+    def test_artist_thumbnail_reuses_materialized_portrait_with_local_priority(self):
+        from webgui.artist_overview import Store, overview, provider_key
+
+        storage = Storage(self.root / "v2_common")
+        storage.path("credentials_webgui").mkdir(parents=True)
+        storage.path("navidrome").mkdir(parents=True)
+        server = "http://navidrome.invalid"
+        (storage.path("credentials_webgui") / "navidrome.json").write_text(
+            json.dumps({"server_url": server}), encoding="utf-8",
+        )
+        provider_portrait = storage.path("navidrome") / "navidrome-192-fixture.png"
+        Image.new("RGB", (192, 192), "purple").save(provider_portrait)
+        artist_id = str(self.row["artist_key"])
+        store = Store(storage, "Test Artist")
+        provider = provider_key(server)
+        attempt = store.begin(provider, False)
+        store.finish(provider, attempt, overview(portrait=store.reference(provider_portrait)))
+        config = tomlkit.parse(self.config.read_text(encoding="utf-8"))
+        storage.apply_to(config)
+        storage.config_file.parent.mkdir(parents=True)
+        storage.config_file.write_text(tomlkit.dumps(config), encoding="utf-8")
+
+        with patch("webgui.catalog.PreviewApp._navidrome_artists_by_name",
+                      side_effect=AssertionError("cached thumbnail requested Navidrome")), \
+                TestClient(create_app(storage.config_file, self.url, token="", start_worker=False)) as client:
+            detail = client.get("/api/artist/overview", params={"id": artist_id})
+            self.assertEqual(detail.status_code, 200, detail.text)
+            self.assertTrue(store.read()["card"]["art"]["images"])
+            with patch("webgui.catalog.local_candidates",
+                       side_effect=AssertionError("unchanged thumbnail rediscovered Artist Art")):
+                thumbnail = client.get("/api/artist/thumbnail", params={"id": artist_id})
+            self.assertEqual(thumbnail.status_code, 200, thumbnail.text[:160])
+            self.assertEqual(thumbnail.content, self.artist_portrait.read_bytes())
+
+            Image.new("RGB", (196, 196), "green").save(self.artist_portrait)
+            updated = client.get("/api/artist/thumbnail", params={"id": artist_id})
+            self.assertEqual(updated.content, self.artist_portrait.read_bytes())
+
+            self.artist_portrait.unlink()
+            fallback = client.get("/api/artist/thumbnail", params={"id": artist_id})
+            self.assertEqual(fallback.status_code, 200, fallback.text[:160])
+            self.assertEqual(fallback.content, provider_portrait.read_bytes())
+
     def test_postgres_track_credit_projects_featured_album_for_selected_artist(self):
         folder = self.root / "music" / "Album Owner" / "Guest Release"
         folder.mkdir(parents=True)

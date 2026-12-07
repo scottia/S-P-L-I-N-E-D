@@ -3111,7 +3111,7 @@ class Catalog:
             })
         return result
 
-    def artist_thumbnail_path(self, artist) -> Path | None:
+    def artist_thumbnail_path(self, artist, *, local_only=False) -> Path | None:
         artist_id = str(artist["artist_key"])
         portrait_identity = self._artist_portrait_identity(artist)
         raw_id = str(artist["musicbrainz_artistid"] or "").strip()
@@ -3162,6 +3162,8 @@ class Catalog:
             for key in dict.fromkeys(legacy_names) if key != name_identity
         )
         portrait = saved_package(targets).portrait
+        if local_only:
+            return portrait if portrait is not None and self.allowed_image_path(portrait) else None
         # Re-resolve local Artist Art before consulting the session cache. A
         # Windows write or external artist.* creation must replace an older
         # provider portrait without requiring a WebGUI restart.
@@ -3284,14 +3286,19 @@ class Catalog:
     def artist_thumbnail(self, artist_id: str) -> Path:
         """Resolve saved Artist Art without emitting speculative 404 requests."""
         with closing(self._connect_artist_catalog()) as db:
-            album_inputs = self._artist_owner_inputs(db)
-            artist, aliases = self._artist_identity_rows(
-                db, artist_id, require_eligible=True, album_inputs=album_inputs,
-            )
+            if self.storage is None:
+                album_inputs = self._artist_owner_inputs(db)
+                artist, aliases = self._artist_identity_rows(
+                    db, artist_id, require_eligible=True, album_inputs=album_inputs,
+                )
+            else:
+                artist, aliases, _, album_inputs = self._overview_identity(db, artist_id)
             primary_keys = {
                 str(row["art004_album_key"])
                 for row in aliases if "art004_album_key" in row
             }
+            if album_inputs is None:
+                album_inputs = self._artist_owner_inputs(db, sorted(primary_keys))
             primary_rows = [
                 row for row in album_inputs
                 if str(row["album_key"]) in primary_keys and self.artist_album_allowed(row)
@@ -3300,9 +3307,33 @@ class Catalog:
             artist, aliases, primary_rows,
             allow_managed_without_owned_album=True,
         )
-        portrait = saved_package(targets).portrait
+        candidates = [artist, *(row for row in aliases if row is not artist)]
+        portrait = None
+        if self.storage is not None:
+            store = OverviewStore(self.storage, str(artist["artist_name"]))
+            document = store.read()
+            prior = (document or {}).get("card") or {}
+            images, art = self._overview_artwork(targets, prior.get("art"), reuse_only=True)
+            if art is None:
+                package = saved_package(targets)
+                portrait = package.portrait or package.banner
+            else:
+                portrait = next((path for role, path, _ in images if role == "artist"), None)
+                if portrait is None:
+                    portrait = next((path for role, path, _ in images if role == "banner"), None)
+            if portrait is None:
+                portrait = next((path for row in candidates
+                                 if (path := self.artist_thumbnail_path(row, local_only=True))), None)
+            if portrait is None and document is not None:
+                local = document["local"]
+                portrait = store.artwork(local["portrait"]) or store.artwork(local["banner"])
+                if portrait is None:
+                    key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
+                    portrait = store.artwork(store.provider_for(document, key)["portrait"])
+        else:
+            portrait = saved_package(targets).portrait
         if portrait is None:
-            for candidate in [artist, *(row for row in aliases if row is not artist)]:
+            for candidate in candidates:
                 portrait = self.artist_thumbnail_path(candidate)
                 if portrait is not None:
                     break
@@ -3637,8 +3668,11 @@ class Catalog:
                     self.overview_identities.popitem(last=False)
         return artist, aliases, token if cacheable else None, album_inputs
 
-    def _overview_artwork(self, targets, prior, *, refresh=False):
+    def _overview_artwork(self, targets, prior, *, refresh=False, reuse_only=False):
         """Use file identity and the ordered target folders to validate local art."""
+        if reuse_only and not prior:
+            return [], None
+
         def stamps():
             result = []
             for target in targets:
@@ -3675,6 +3709,9 @@ class Catalog:
                 }))
             else:
                 return images, prior
+
+        if reuse_only:
+            return [], None
 
         captured = []
         images.clear()
@@ -3817,6 +3854,7 @@ class Catalog:
             artist_images, card_art = self._overview_artwork(targets, prior_card.get("art"), refresh=refresh_card)
             portrait = next((path for role, path, _ in artist_images if role == "artist"), None)
             banner = next((path for role, path, _ in artist_images if role == "banner"), None)
+            portrait = portrait or banner
             candidate_meta = {path: meta for _, path, meta in artist_images}
             choices = ((role, path) for role, path, _ in artist_images)
         else:
