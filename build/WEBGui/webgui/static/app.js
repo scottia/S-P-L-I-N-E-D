@@ -3781,7 +3781,10 @@ async function chooseArtist(id, select = true) {
     ++state.searchRequest; ++state.artistMetadataRequest;
     clearFocusCandidates(); resetFocusAdjustments();
     state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-    state.editorMode = "artist"; state.workspace = "find";
+    state.editorMode = "artist";
+    // A library bootstrap can populate the Overview without choosing a tab.
+    // Once loading starts, later tab choices also survive the async response.
+    if (select) state.workspace = "find";
     // Preserve the file-list DOM and its decoded thumbnails during loading.
     renderHero(); renderSources(); renderCandidates(); renderWorkspace();
     setStatus("Loading artist and existing artwork…", "busy");
@@ -3791,7 +3794,7 @@ async function chooseArtist(id, select = true) {
     state.artist = artist; state.artistMetadata = overview.metadata || null; state.compAlbums = compAlbums; state.compGroups = [];
     const listedArtist = state.artists.find(item => item.id === artist.id);
     if (listedArtist && artist.portrait) listedArtist.portrait = artist.portrait;
-    state.album = null; state.editorMode = "artist"; state.workspace = "find";
+    state.album = null; state.editorMode = "artist";
     if (pending?.selectAlbums) markSelectedArtist(artist);
     if (pending && state.pendingArtistSelection === pending) state.pendingArtistSelection = null;
     state.candidates = state.artist.local_candidates || []; resetCandidateFilters();

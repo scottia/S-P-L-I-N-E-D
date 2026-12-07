@@ -7298,37 +7298,24 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#embedTab").click()
                     expect(page.locator(".queue-card.state-staged")).to_have_count(2)
 
-                    # Recreate the authenticated service against the same
-                    # PostgreSQL schema and persistent cache, then sign in as
-                    # a new server session and verify the staged preview card.
+                    # Recreate the service against the same PostgreSQL schema
+                    # and persistent cache and restore the authenticated session.
                     server.should_exit = True
                     server_thread.join(timeout=15)
                     self.assertFalse(server_thread.is_alive())
                     app, server, server_thread = launch_test_server()
-                    # The authenticated GUI polls job state every 1.5 seconds,
-                    # so network-idle is not a stable readiness contract after
-                    # a server restart.  The assertions below wait for the
-                    # durable session and asynchronous library bootstrap.
-                    page.reload(wait_until="domcontentloaded")
-                    # The authenticated session is intentionally durable. It
-                    # can restore just after the login form first paints, so
-                    # wait for bootstrap to settle and sign in only when the
-                    # prior session was not restored.
-                    page.wait_for_timeout(250)
-                    body_class = page.locator("body").get_attribute("class") or ""
-                    if "authenticated" not in body_class.split():
-                        expect(page.locator("#loginForm")).to_be_visible()
-                        page.locator("#loginUsername").fill("browser-admin")
-                        page.locator("#loginPassword").fill("RenderedBrowser123")
-                        page.locator("#loginForm button[type=submit]").click()
+                    # Enter the queue while the initial Artist Overview is
+                    # still loading. Its response must respect the tab choice.
+                    held_overview.clear()
+                    page.route(overview_pattern, hold_artist_overview)
+                    with page.expect_request(lambda request: urlsplit(request.url).path == "/api/artist/overview"):
+                        page.reload(wait_until="domcontentloaded")
                     expect(page.locator("body")).to_have_class("authenticated")
-                    # Authentication becomes visible before the asynchronous
-                    # library/bootstrap render completes.  Wait for that load
-                    # so its default workspace render cannot race this click.
-                    expect(
-                        page.locator("#artistList button", has_text="Test Artist")
-                    ).to_be_visible(timeout=15000)
                     page.locator("#embedTab").click()
+                    expect(page.locator("#embedView")).to_be_visible()
+                    held_overview[0].continue_()
+                    page.unroute(overview_pattern, hold_artist_overview)
+                    page.wait_for_function("() => state.artist !== null")
                     expect(page.locator("#embedView")).to_be_visible()
                     expect(page.locator(".queue-card.state-staged")).to_have_count(2)
                     expect(page.locator("#embedQueue")).not_to_contain_text(
