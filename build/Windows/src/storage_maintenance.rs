@@ -1,4 +1,4 @@
-//! Explicit native SQLite participation in shared artwork filename maintenance.
+//! Explicit native SQLite participation in Storage v2 filename maintenance.
 
 use crate::config::load_config_at_path;
 use crate::media_database::{database_path, with_storage_maintenance_database};
@@ -6,9 +6,18 @@ use crate::portable::installation_storage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use crate::storage::sha256_hex;
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const VERSION: u32 = 2;
+const CORRECTABLE: &[&str] = &[
+    "artist_art", "navidrome", "navidrome_album_artwork", "navidrome_artist_banners",
+    "navidrome_artist_overview", "navidrome_artist_portraits", "active_thumbs", "inactive_thumbs",
+    "default_album_artwork", "default_artist_banners", "default_artist_overview", "default_artist_portraits",
+    "artist_search", "embedded_previews", "comp_report", "samples", "unknown_banner", "unknown_portrait",
+];
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct AlbumReference {
@@ -31,8 +40,18 @@ struct Winner {
 
 #[derive(Deserialize)]
 struct Correction {
+    purpose: String,
+    subdirectories: Vec<String>,
+    files: Vec<Source>,
     destination: String,
     winner: Winner,
+}
+
+#[derive(Deserialize)]
+struct Source {
+    purpose: String,
+    subdirectories: Vec<String>,
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -50,10 +69,102 @@ fn report(path: &Path, value: &Value) -> Result<(), String> {
     })
 }
 
+fn storage_layout(storage: &crate::storage::Storage) -> BTreeMap<String, &'static str> {
+    fn state(path: &Path) -> &'static str {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if is_alias(&metadata) => "aliased",
+            Ok(_) => "present",
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
+            Err(_) => "unavailable",
+        }
+    }
+    let mut layout = BTreeMap::new();
+    let paths = crate::storage::paths();
+    for (purpose, relative) in paths {
+        layout.insert(purpose.clone(), state(&storage.path(purpose)));
+        for parent in Path::new(relative).ancestors().skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            let name = parent.to_string_lossy();
+            if !paths.values().any(|value| value == &name) {
+                layout.entry(format!("directory:{name}"))
+                    .or_insert_with(|| state(&storage.root().join(parent)));
+            }
+        }
+    }
+    layout
+}
+
+fn safe_component(value: &str) -> bool {
+    let name = Path::new(value);
+    name.components().count() == 1
+        && name.file_name() == Some(OsStr::new(value))
+        && !value.ends_with(['.', ' '])
+        && !value.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        && !value.chars().any(char::is_control)
+}
+
+fn checked_path(
+    storage: &crate::storage::Storage, purpose: &str, parents: &[String], name: &str,
+) -> Result<PathBuf, String> {
+    if !CORRECTABLE.contains(&purpose)
+        || (!parents.is_empty() && (purpose != "samples" || parents.len() != 2))
+        || !safe_component(name)
+        || !parents.iter().all(|component| safe_component(component))
+    {
+        return Err("Invalid storage filename in the reviewed plan.".into());
+    }
+    let path = storage.path(purpose).join(parents.iter().collect::<PathBuf>()).join(name);
+    for ancestor in path.ancestors().take_while(|ancestor| *ancestor != storage.root()) {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if is_alias(&metadata) => return Err("A reviewed storage path uses an alias.".into()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(path)
+}
+
+fn is_alias(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn inspect_names(directory: &Path, nested: usize, names: &mut Vec<String>) -> Result<(), String> {
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if is_alias(&metadata) => return Err("A naming inventory directory uses an alias.".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    }
+    for entry in fs::read_dir(directory).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|error| error.to_string())?;
+        if is_alias(&metadata) {
+            continue;
+        }
+        if nested != 0 && metadata.is_dir() {
+            inspect_names(&entry.path(), nested - 1, names)?;
+        } else if nested == 0 && metadata.is_file() {
+            if let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn inventory() -> Result<Value, String> {
     let storage = installation_storage()?;
     let config = load_config_at_path(&storage.path("config_windows").join("config.toml"), storage.root())?;
     let database = database_path(&config.scan.cache_dir);
+    let layout = storage_layout(&storage);
     match fs::metadata(&database) {
         Ok(metadata) if metadata.is_file() => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -61,7 +172,7 @@ fn inventory() -> Result<Value, String> {
             // evidence of absence. An offline or inaccessible root is not.
             fs::read_dir(database.parent().expect("catalog parent"))
                 .map_err(|error| format!("Unable to inspect the SQLite directory: {error}"))?;
-            return Ok(json!({"version": 1, "windows_root": storage.root(),
+            return Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout,
                 "artists": [], "sqlite_references": [], "opaque_references": []}));
         }
         _ => return Err("The configured SQLite catalog is unavailable.".into()),
@@ -83,27 +194,29 @@ fn inventory() -> Result<Value, String> {
         }).collect();
         let mut album_rows = db.prepare(
             "SELECT album_key, cover_path, cover_name, cover_names_json FROM albums
-             WHERE instr(lower(replace(cover_path, char(92), '/')), '/_shared/art/artist_art/') > 0",
+             WHERE instr('/' || lower(replace(cover_path, char(92), '/')), '/_shared/') > 0
+                OR instr('/' || lower(replace(cover_path, char(92), '/')), '/_cache/') > 0",
         ).map_err(|error| error.to_string())?;
         let references = album_rows.query_map([], |row| Ok(AlbumReference {
             key: row.get(0)?, path: row.get(1)?, name: row.get(2)?, names: row.get(3)?,
         })).map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         let mut cache_rows = db.prepare(
-            "SELECT payload_json FROM cache_entries WHERE instr(lower(payload_json), 'artist_art') > 0",
+            "SELECT payload_json FROM cache_entries",
         ).map_err(|error| error.to_string())?;
         let opaque = cache_rows.query_map([], |row| row.get::<_, String>(0))
             .map_err(|error| error.to_string())?
             .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
         // Report filenames only. Cache payloads can contain private paths.
-        let files = fs::read_dir(storage.path("artist_art")).map(|entries| {
-            entries.filter_map(Result::ok).filter_map(|entry| entry.file_name().into_string().ok())
-                .collect::<Vec<_>>()
-        }).unwrap_or_default();
-        let protected: Vec<_> = files.iter().filter(|name| {
-            opaque.iter().any(|payload| payload.to_lowercase().contains(&name.to_lowercase()))
-        }).collect();
-        Ok(json!({"version": 1, "windows_root": storage.root(), "artists": artists,
+        let mut files = Vec::new();
+        for purpose in CORRECTABLE {
+            inspect_names(&storage.path(purpose), if *purpose == "samples" { 2 } else { 0 }, &mut files)?;
+        }
+        let opaque = opaque.join("\n").to_lowercase();
+        files.sort();
+        files.dedup();
+        let protected: Vec<_> = files.iter().filter(|name| opaque.contains(&name.to_lowercase())).collect();
+        Ok(json!({"version": VERSION, "windows_root": storage.root(), "layout": layout, "artists": artists,
             "sqlite_references": references, "opaque_references": protected}))
     })
 }
@@ -114,33 +227,31 @@ fn apply(plan_bytes: &[u8]) -> Result<Value, String> {
 
 fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Result<Value, String> {
     let plan: Plan = serde_json::from_slice(plan_bytes).map_err(|error| error.to_string())?;
-    if plan.version != 1 || storage.root() != plan.windows_root {
+    if plan.version != VERSION || storage.root() != plan.windows_root {
         return Err("The reviewed plan does not match this Windows Storage Root.".into());
     }
-    let directory = storage.path("artist_art");
+    let mut renames = Vec::new();
     for correction in &plan.corrections {
-        let name = Path::new(&correction.destination);
-        if name.components().count() != 1 || name.file_name() != Some(OsStr::new(&correction.destination)) {
-            return Err("Invalid shared artwork filename in the plan.".into());
-        }
-        let path = directory.join(name);
+        let path = checked_path(storage, &correction.purpose, &correction.subdirectories, &correction.destination)?;
         if !fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
             return Err("A canonical file has not been staged or is unsafe.".into());
         }
-        let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        let bytes = fs::read(&path).map_err(|error| error.to_string())?;
         if sha256_hex(&bytes) != correction.winner.sha256 {
             return Err("A canonical file does not match the approved winner.".into());
         }
+        for original in &correction.files {
+            let source = checked_path(storage, &original.purpose, &original.subdirectories, &original.name)?;
+            renames.push((source, path.clone()));
+        }
     }
     for change in &plan.sqlite_references {
-        let old = Path::new(&change.old.path);
-        let new = Path::new(&change.new.path);
-        if change.old.key != change.new.key
-            || old.parent() != Some(directory.as_path())
-            || new.parent() != Some(directory.as_path())
-            || !plan.corrections.iter().any(|item| new.file_name() == Some(OsStr::new(&item.destination)))
-        {
-            return Err("An SQLite reference in the reviewed plan is outside the approved artwork directory.".into());
+        if change.old.key != change.new.key || !renames.iter().any(|(old, new)| {
+            let normalized = |path: &Path| path.to_string_lossy().replace('\\', "/");
+            normalized(old) == normalized(Path::new(&change.old.path))
+                && normalized(new) == normalized(Path::new(&change.new.path))
+        }) {
+            return Err("An SQLite reference does not match the reviewed filenames.".into());
         }
     }
     if !plan.sqlite_references.is_empty() {
@@ -176,7 +287,7 @@ fn apply_at_storage(plan_bytes: &[u8], storage: &crate::storage::Storage) -> Res
             Ok(())
         })?;
     }
-    Ok(json!({"version": 1, "plan_sha256": sha256_hex(plan_bytes),
+    Ok(json!({"version": VERSION, "plan_sha256": sha256_hex(plan_bytes),
         "references_verified": plan.sqlite_references.len()}))
 }
 
@@ -211,8 +322,10 @@ mod tests {
         ).unwrap();
         db.execute("INSERT INTO albums VALUES('other','/music/cover.png','cover.png','[]','preserve')", []).unwrap();
         let plan = json!({
-            "version": 1, "windows_root": storage.root(),
-            "corrections": [{"destination": name, "winner": {"sha256": sha256_hex(&pixels)}}],
+            "version": VERSION, "windows_root": storage.root(),
+            "corrections": [{"purpose": "artist_art", "destination": name, "subdirectories": [],
+                             "winner": {"sha256": sha256_hex(&pixels)},
+                             "files": [{"purpose": "artist_art", "subdirectories": [], "name": "legacy.png"}]}],
             "sqlite_references": [{
                 "old": {"key": "approved", "path": legacy, "name": "legacy.png", "names": "[\"legacy.png\"]"},
                 "new": {"key": "approved", "path": target, "name": name, "names": serde_json::to_string(&[name]).unwrap()},

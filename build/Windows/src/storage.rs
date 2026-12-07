@@ -8,6 +8,13 @@ use sha2::{Digest, Sha256};
 pub const ROOT_ENV: &str = "SPLINED_STORAGE_ROOT";
 static PATHS: OnceLock<HashMap<String, String>> = OnceLock::new();
 
+pub(crate) fn paths() -> &'static HashMap<String, String> {
+    PATHS.get_or_init(|| {
+        serde_json::from_str(include_str!("../../WEBGui/webgui/storage-paths.json"))
+            .expect("valid checked-in storage paths")
+    })
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(64);
@@ -51,11 +58,7 @@ impl Storage {
     }
 
     pub fn path(&self, purpose: &str) -> PathBuf {
-        let paths = PATHS.get_or_init(|| {
-            serde_json::from_str(include_str!("../../WEBGui/webgui/storage-paths.json"))
-                .expect("valid checked-in storage paths")
-        });
-        paths[purpose].split('/').fold(self.0.clone(), |path, part| path.join(part))
+        paths()[purpose].split('/').fold(self.0.clone(), |path, part| path.join(part))
     }
 
     pub fn for_config_dir(directory: &Path) -> Option<Result<Self, String>> {

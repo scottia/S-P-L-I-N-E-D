@@ -1121,6 +1121,7 @@ class Catalog:
             or self.temporary_cache is not None and inside(source, self.temporary_cache)
             or self.storage is not None and any(
                 inside(source, root) for root in (
+                    self.storage.path("navidrome"),
                     self.storage.thumbnails("artist_portraits"),
                     self.storage.path("active_thumbs"),
                     self.storage.path("inactive_thumbs"),
@@ -2211,13 +2212,12 @@ class Catalog:
             return self.storage.thumbnails("artist_portraits")
         return self.cache / "navidrome-thumbnails" / "artists" if self.cache is not None else None
 
-    @staticmethod
-    def _shared_navidrome_path(directory, credential, remote_artist, size):
+    def _shared_navidrome_path(self, credential, remote_artist, size):
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         server = str(credential.get("server_url") or "").strip()
-        if directory is None or not server or not cover_id:
+        if not server or not cover_id:
             return None
-        return directory / navidrome_artwork_filename(server, cover_id, size)
+        return self.storage.path("navidrome") / navidrome_artwork_filename(server, cover_id, size)
 
     @staticmethod
     def _valid_shared_navidrome_png(path):
@@ -2225,7 +2225,8 @@ class Catalog:
             return False
         try:
             with Image.open(path) as opened:
-                if opened.format != "PNG" or opened.mode != "RGBA" or opened.width * opened.height > 64 * 1024 * 1024:
+                if (opened.format != "PNG" or opened.mode != "RGBA" or opened.get_format_mimetype() == "image/apng"
+                        or opened.width * opened.height > 64 * 1024 * 1024):
                     return False
                 opened.load()
                 return True
@@ -2233,36 +2234,7 @@ class Catalog:
             return False
 
     def _existing_shared_navidrome_path(self, path):
-        if path is None:
-            return None
-        directory = path.parent
-        shared = directory.parent.parent
-        portrait_folders = (
-            shared / "navidrome" / "navidrome_artist_portraits",
-            shared / "similar_artists" / "active_thumbs",
-            shared / "similar_artists" / "inactive_thumbs",
-        )
-        directories = portrait_folders if shared.name == "_shared" and directory in portrait_folders else (directory,)
-        for cache in directories:
-            candidate = cache / path.name
-            if self._valid_shared_navidrome_png(candidate):
-                return candidate
-        # The older Windows cache used the same request digest without the
-        # rendition prefix. Its original bytes are usable without a rename.
-        digest = path.stem.rsplit("-", 1)[-1]
-        for cache in directories:
-            for extension, format_name in (("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")):
-                legacy = cache / f"{digest}.{extension}"
-                if legacy.is_symlink() or not legacy.is_file():
-                    continue
-                try:
-                    with Image.open(legacy) as image:
-                        if image.format == format_name and image.width * image.height <= 64 * 1024 * 1024:
-                            image.load()
-                            return legacy
-                except (OSError, ValueError, Image.DecompressionBombError):
-                    continue
-        return None
+        return path if self._valid_shared_navidrome_png(path) else None
 
     def _read_thumbnail_credential(self):
         try:
@@ -2271,43 +2243,57 @@ class Catalog:
         except (OSError, ValueError, TypeError):
             return {}
 
-    def _cache_shared_navidrome_thumbnail(self, directory, credential, remote_artist, size):
-        path = self._shared_navidrome_path(directory, credential, remote_artist, size)
-        cached = self._existing_shared_navidrome_path(path)
-        if path is None or cached is not None:
-            return cached
-        base = str(credential["server_url"]).strip().rstrip("/")
-        response = requests.get(
-            base + "/rest/getCoverArt.view",
-            params={**self._navidrome_auth_query(credential),
-                    "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
-            timeout=20, allow_redirects=False,
-        )
-        response.raise_for_status()
-        if len(response.content) > 8 * 1024 * 1024:
-            raise ValueError("Navidrome thumbnail exceeds 8 MB")
-        with Image.open(BytesIO(response.content)) as opened:
-            if opened.width * opened.height > 64 * 1024 * 1024:
-                raise ValueError("Navidrome thumbnail exceeds the pixel limit")
-            artwork = opened.convert("RGBA")
-            artwork.info.clear()
-        directory.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(prefix=".navidrome-", suffix=".png", dir=directory, delete=False) as staged:
-            temporary = Path(staged.name)
+    def _cache_shared_navidrome_thumbnail(self, credential, remote_artist, size):
+        path = self._shared_navidrome_path(credential, remote_artist, size)
+        if path is None or self._valid_shared_navidrome_png(path):
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        claim = path.with_name(f".{path.name}.pending")
+        deadline = time.monotonic() + 45
+        while True:
             try:
-                artwork.save(staged, format="PNG")
-            except Exception:
-                staged.close()
-                temporary.unlink(missing_ok=True)
-                raise
+                with claim.open("xb"):
+                    pass
+            except FileExistsError:
+                if self._valid_shared_navidrome_png(path):
+                    return path
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Navidrome artwork cache publication is still claimed")
+                time.sleep(0.05)
+            else:
+                break
+        temporary = None
         try:
-            cached = self._existing_shared_navidrome_path(path)
-            if cached is not None:
-                return cached
+            if self._valid_shared_navidrome_png(path):
+                return path
+            base = str(credential["server_url"]).strip().rstrip("/")
+            response = requests.get(
+                base + "/rest/getCoverArt.view",
+                params={**self._navidrome_auth_query(credential),
+                        "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
+                timeout=20, allow_redirects=False,
+            )
+            response.raise_for_status()
+            if len(response.content) > 8 * 1024 * 1024:
+                raise ValueError("Navidrome thumbnail exceeds 8 MB")
+            with Image.open(BytesIO(response.content)) as opened:
+                if opened.width * opened.height > 64 * 1024 * 1024:
+                    raise ValueError("Navidrome thumbnail exceeds the pixel limit")
+                artwork = opened.convert("RGBA")
+                artwork.info.clear()
+            with tempfile.NamedTemporaryFile(
+                prefix=".navidrome-", suffix=".png", dir=path.parent, delete=False,
+            ) as staged:
+                temporary = Path(staged.name)
+                artwork.save(staged, format="PNG")
             os.replace(temporary, path)
+            return path
         finally:
-            temporary.unlink(missing_ok=True)
-        return path
+            try:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            finally:
+                claim.unlink(missing_ok=True)
 
     def _navidrome_thumbnail_path(self, artist, variant: str = "web-v1") -> Path | None:
         directory = self._artist_portrait_directory()
@@ -2318,7 +2304,7 @@ class Catalog:
             if remote is None:
                 return None
             size = 1500 if variant == "web-artist-search-v1" else 192
-            path = self._shared_navidrome_path(directory, self._read_thumbnail_credential(), remote, size)
+            path = self._shared_navidrome_path(self._read_thumbnail_credential(), remote, size)
             return self._existing_shared_navidrome_path(path)
         # Bind persistent provider pixels to both the durable row and visible
         # Artist identity. A catalog refresh may legitimately reuse a
@@ -2341,9 +2327,7 @@ class Catalog:
     ) -> Path | None:
         if self.storage is not None:
             with self.thumbnail_download_slots:
-                path = self._cache_shared_navidrome_thumbnail(
-                    self._artist_portrait_directory(), credential, remote_artist, size,
-                )
+                path = self._cache_shared_navidrome_thumbnail(credential, remote_artist, size)
             if path is not None:
                 self.portrait_cache.pop(str(artist["artist_key"]), None)
             return path
@@ -2387,12 +2371,12 @@ class Catalog:
         return path
 
     def _cache_navidrome_similar_thumbnail(
-        self, remote_artist: dict[str, object], credential: dict[str, object], *, active=False
+        self, remote_artist: dict[str, object], credential: dict[str, object]
     ) -> Path | None:
         """Cache provider-authorized Similar Artist imagery behind a local URL."""
-        directory = self._similar_thumbnail_directory(active)
         if self.storage is not None:
-            return self._cache_shared_navidrome_thumbnail(directory, credential, remote_artist, 192)
+            return self._cache_shared_navidrome_thumbnail(credential, remote_artist, 192)
+        directory = self._similar_thumbnail_directory()
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2425,21 +2409,17 @@ class Catalog:
             Path(temporary).unlink(missing_ok=True)
         return path
 
-    def _similar_thumbnail_directory(self, active):
-        if self.storage is not None:
-            return self.storage.path("active_thumbs" if active else "inactive_thumbs")
+    def _similar_thumbnail_directory(self):
         return self.cache / "navidrome-thumbnails" / "similar" if self.cache is not None else None
 
     def _navidrome_similar_thumbnail_path(
-        self, remote_artist: dict[str, object], *, active=False
+        self, remote_artist: dict[str, object]
     ) -> Path | None:
         """Return an already cached Similar Artist image without blocking metadata."""
-        directory = self._similar_thumbnail_directory(active)
         if self.storage is not None:
-            path = self._shared_navidrome_path(
-                directory, self._read_thumbnail_credential(), remote_artist, 192,
-            )
+            path = self._shared_navidrome_path(self._read_thumbnail_credential(), remote_artist, 192)
             return self._existing_shared_navidrome_path(path)
+        directory = self._similar_thumbnail_directory()
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2483,13 +2463,7 @@ class Catalog:
         ):
             raise FileNotFoundError("Similar Artist artwork is unavailable")
         remote_artist = {"id": provider_id, "name": name, "coverArt": cover_art}
-        active = False
-        if self.storage is not None:
-            with closing(self.connect()) as db:
-                identity = normalized_artist_identity(name)
-                active = any(normalized_artist_identity(row["artist_name"]) == identity for row in
-                             db.execute("SELECT artist_name FROM artists"))
-        cached = self._navidrome_similar_thumbnail_path(remote_artist, active=active)
+        cached = self._navidrome_similar_thumbnail_path(remote_artist)
         if cached is not None:
             return cached
         credential_path = self.credentials / "navidrome.json"
@@ -2501,9 +2475,9 @@ class Catalog:
         # main Artist thumbnails so opening an overview cannot create an
         # unbounded burst of Navidrome requests.
         with self.thumbnail_download_slots:
-            cached = self._navidrome_similar_thumbnail_path(remote_artist, active=active)
+            cached = self._navidrome_similar_thumbnail_path(remote_artist)
             if cached is None:
-                cached = self._cache_navidrome_similar_thumbnail(remote_artist, credential, active=active)
+                cached = self._cache_navidrome_similar_thumbnail(remote_artist, credential)
         if cached is None:
             raise FileNotFoundError("Similar Artist artwork is unavailable")
         return cached
@@ -4601,7 +4575,7 @@ class Catalog:
                             # sequential 20-second artwork downloads.  Reuse an
                             # authorized cached provider image when one exists;
                             # the browser supplies an initial-letter fallback.
-                            portrait = self._navidrome_similar_thumbnail_path(item, active=local is not None)
+                            portrait = self._navidrome_similar_thumbnail_path(item)
                         portrait_url = self.image(portrait) if portrait is not None else self._navidrome_similar_thumbnail_url(item)
                         projected.append(
                             {

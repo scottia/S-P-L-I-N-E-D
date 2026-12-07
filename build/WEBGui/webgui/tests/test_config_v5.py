@@ -7,6 +7,7 @@ import tomllib
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 import splined
 from webgui.runtime import Runtime
@@ -88,10 +89,12 @@ class ConfigV5ParityTests(unittest.TestCase):
             config["verbosity"] = "debug"
             config["scan"]["log_dir"] = str(root / "logs")
             config["logging"]["retention_days"] = 14
-            first = splined.init_debug_log(config_file, config)
+            with (patch.object(splined.time, "strftime", return_value="same-tick"),
+                  patch.object(splined.time, "time_ns", return_value=123)):
+                first = splined.init_debug_log(config_file, config)
+                second = splined.init_debug_log(config_file, config)
             self.assertIsNotNone(first)
             assert first is not None
-            second = splined.init_debug_log(config_file, config)
             try:
                 self.assertIsNotNone(second)
                 assert second is not None

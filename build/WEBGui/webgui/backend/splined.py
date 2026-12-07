@@ -1399,14 +1399,12 @@ def embedded_artwork_preview(path: Path, cache: Path) -> dict[str, Any] | None:
     if cache.exists() and (cache.is_symlink() or not cache.is_dir()):
         return None
     cache.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(
-        str(path).encode("utf-8", "surrogateescape") + data
-    ).hexdigest()[:24]
-    preview = cache / f"splined-track-preview-{digest}.{EXTENSIONS[fmt]}"
+    digest = hashlib.sha256(data).hexdigest()
+    preview = cache / f"front-{digest}.{EXTENSIONS[fmt]}"
     if preview.is_symlink():
         return None
-    if not preview.is_file():
-        preview.write_bytes(data)
+    if not preview.is_file() or preview.read_bytes() != data:
+        atomic_write(preview, data)
     return {
         "path": str(preview),
         "width": int(width),
@@ -1912,7 +1910,8 @@ def init_debug_log(config_file: Path, cfg: dict[str, Any]) -> Path | None:
             pass
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    unique = f"{time.time_ns() % 1_000_000_000:09d}"
+    # PIDs can repeat across containers and successive runs can share a clock tick.
+    unique = f"{time.time_ns() % 1_000_000_000:09d}-{secrets.token_hex(8)}"
     _RUNTIME_LOG_PATH = (
         run_dir
         / f"splined-{_RUNTIME_VERBOSITY}-{stamp}-{unique}-p{os.getpid()}.log"

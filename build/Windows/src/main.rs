@@ -2333,15 +2333,9 @@ fn hydrate_navidrome_thumbnails(
                 )
             })
             .unwrap_or_default();
-        let saved_portrait_thumbnail = requested_artist.as_deref().and_then(|artist| {
-            saved_package
-                .portrait
-                .as_deref()
-                .or(saved_package.banner.as_deref())
-                .and_then(|source| {
-                    let cache = thumbnail_directory(&config, "artist_portraits", "artists");
-                    artist_thumbnail_source(&config, source, &cache, artist).ok()
-                })
+        let saved_portrait_thumbnail = requested_artist.as_ref().and_then(|_| {
+            saved_package.portrait.as_deref().or(saved_package.banner.as_deref())
+                .and_then(|source| artist_thumbnail_source(source).ok())
         });
         if let Some(path) = saved_portrait_thumbnail.as_deref() {
             preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
@@ -2515,7 +2509,7 @@ fn hydrate_navidrome_thumbnails(
                 splined_core::credential_store::credential_path(&config, "Navidrome")?;
             let credential = NavidromeCredential::load(&credential_path)?;
             let server_key = credential.server_url.trim().to_ascii_lowercase();
-            let companion = NavidromeCompanion::new(credential)?;
+            let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
             // Navidrome artwork is loaded lazily and persisted across restarts.
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
@@ -2523,11 +2517,6 @@ fn hydrate_navidrome_thumbnails(
             let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
             let artist_banner_cache = thumbnail_directory(&config, "artist_banners", "artist-banners");
             let similar_artist_cache = cache_root.join("similar-artists");
-            let similar_storage = config.storage();
-            let indexed_artists: HashSet<String> = state.lock().map(|app| {
-                app.library.artist_state_album_index_map().into_keys()
-                    .map(|artist| artist_projection_identity(&artist)).collect()
-            }).unwrap_or_default();
             let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -2653,12 +2642,12 @@ fn hydrate_navidrome_thumbnails(
                         .as_deref()
                         .or(saved_artist_banner.as_deref())
                         .and_then(|source| {
-                            artist_thumbnail_source(&config, source, &artist_cache, local_artist)
+                            artist_thumbnail_source(source)
                                 .ok()
                         })
                         .or_else(|| {
                             current_artist_art.as_deref().and_then(|source| {
-                                artist_thumbnail_source(&config, source, &artist_cache, &artist.id)
+                                artist_thumbnail_source(source)
                                     .ok()
                             })
                         });
@@ -2697,28 +2686,13 @@ fn hydrate_navidrome_thumbnails(
                         )
                         .map(|(index, artist)| {
                             let companion = companion.clone();
-                            let similar_artist_cache = similar_storage.as_ref().map(|storage| {
-                                let member = indexed_artists.contains(&artist_projection_identity(&artist.name));
-                                storage.path(if member { "active_thumbs" } else { "inactive_thumbs" })
-                            }).unwrap_or_else(|| similar_artist_cache.clone());
-                            let shared_storage = similar_storage.is_some();
+                            let similar_artist_cache = similar_artist_cache.clone();
                             async move {
-                                let size = if shared_storage { 192 } else { 160 };
-                                let downloaded = companion
-                                    .cache_artist_art(&artist, &similar_artist_cache, size)
+                                let path = companion
+                                    .cache_artist_art(&artist, &similar_artist_cache, 192)
                                     .await
                                     .ok()
-                                    .flatten();
-                                let path = downloaded
-                                    .as_deref()
-                                    .and_then(|source| {
-                                        cached_circular_artist_thumbnail(
-                                            source,
-                                            &similar_artist_cache,
-                                            &artist.id,
-                                        )
-                                        .ok()
-                                    })
+                                    .flatten()
                                     .map(|path| path.to_string_lossy().into_owned())
                                     .unwrap_or_default();
                                 (index, (artist.name, path))
@@ -3336,14 +3310,13 @@ fn refresh_visible_navidrome_thumbnails(
         let hydration_started = Instant::now();
         let result =
             (|| -> Result<(ThumbnailPaths, ThumbnailPaths, ArtistNavidromeIds, Vec<String>), String> {
-                let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
                 let mut verified_artists = Vec::new();
                 let mut artist_paths = artist_targets
                     .iter()
                     .filter_map(|(artist, target)| {
                         let path = local_artist_thumbnail_source_at_target(target)?;
                         verified_artists.push(artist.clone());
-                        artist_thumbnail_source(&config, &path, &artist_cache, artist)
+                        artist_thumbnail_source(&path)
                             .ok()
                             .map(|thumbnail| (artist.clone(), thumbnail))
                     })
@@ -3423,7 +3396,7 @@ fn refresh_visible_navidrome_thumbnails(
                     splined_core::credential_store::credential_path(&config, "Navidrome")?;
                 let credential = NavidromeCredential::load(&credential_path)?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
-                let companion = NavidromeCompanion::new(credential)?;
+                let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
                 let artist_cache = thumbnail_directory(&config, "artist_portraits", "artists");
                 let album_cache = thumbnail_directory(&config, "album_artwork", "albums");
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -3465,11 +3438,7 @@ fn refresh_visible_navidrome_thumbnails(
                         for (artist, path) in loaded {
                             artist_ids.push((artist.name.clone(), artist.id.clone()));
                             if let Some(path) = path {
-                                if let Ok(thumbnail) = artist_thumbnail_source(
-                                    &config, &path,
-                                    &artist_cache,
-                                    &artist.id,
-                                ) {
+                                if let Ok(thumbnail) = artist_thumbnail_source(&path) {
                                     artist_paths.push((artist.name, thumbnail));
                                 }
                             }
@@ -4212,80 +4181,9 @@ fn mark_local_artist_presentation_ready(app: &mut ApplicationState) {
     app.artist_overview_loading = false;
 }
 
-fn artist_thumbnail_source(
-    config: &Config,
-    source: &Path,
-    cache_directory: &Path,
-    artist: &str,
-) -> Result<PathBuf, String> {
-    if config.storage().is_some() {
-        inspect_image(source)?;
-        return Ok(source.to_path_buf());
-    }
-    cached_circular_artist_thumbnail(source, cache_directory, artist)
-}
-
-fn cached_circular_artist_thumbnail(
-    source: &Path,
-    cache_directory: &Path,
-    artist_id: &str,
-) -> Result<PathBuf, String> {
+fn artist_thumbnail_source(source: &Path) -> Result<PathBuf, String> {
     inspect_image(source)?;
-    fs::create_dir_all(cache_directory).map_err(|error| {
-        format!(
-            "Unable to create Navidrome similar-artist cache {}: {error}",
-            cache_directory.display()
-        )
-    })?;
-    let source_bytes = fs::read(source).map_err(|error| {
-        format!(
-            "Unable to read Artist artwork {}: {error}",
-            source.display()
-        )
-    })?;
-    let source_digest = Sha256::digest(&source_bytes);
-    let source_identity = source_digest[..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let path = cache_directory.join(format!(
-        "circle-v2-{}-{}.png",
-        sanitize_sample_component(artist_id),
-        source_identity
-    ));
-    if path.is_file() && inspect_image(&path).is_ok() {
-        return Ok(path);
-    }
-    let decoded = image::load_from_memory(&source_bytes).map_err(|error| {
-        format!(
-            "Unable to decode Artist artwork {}: {error}",
-            source.display()
-        )
-    })?;
-    let mut thumbnail = decoded
-        .resize_to_fill(160, 160, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let center = 79.5_f32;
-    let radius = 79.25_f32;
-    for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
-        let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-        if distance >= radius {
-            pixel.0[3] = 0;
-        } else if distance > radius - 1.0 {
-            pixel.0[3] = ((radius - distance) * pixel.0[3] as f32).round() as u8;
-        }
-    }
-    let mut encoded = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(thumbnail)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode the similar-artist portrait: {error}"))?;
-    replace_binary_file(
-        &path,
-        encoded.get_ref(),
-        "Navidrome similar-artist portrait cache",
-        |staged| inspect_image(staged).map(|_| ()),
-    )?;
-    Ok(path)
+    Ok(source.to_path_buf())
 }
 
 #[cfg(test)]
@@ -8285,7 +8183,7 @@ fn discover_remote_artist_artwork(
                 let credential_path =
                     splined_core::credential_store::credential_path(config, "Navidrome")?;
                 let credential = NavidromeCredential::load(&credential_path)?;
-                NavidromeCompanion::new(credential)
+                NavidromeCompanion::new(credential).map(|companion| companion.with_shared_storage(config.storage()))
             })();
             match navidrome {
                 Ok(companion) => match companion.search_artists(artist, 20).await {
@@ -14583,7 +14481,7 @@ fn bind_callbacks(
                     let credential_path =
                         splined_core::credential_store::credential_path(&config, "Navidrome")?;
                     let credential = NavidromeCredential::load(&credential_path)?;
-                    let companion = NavidromeCompanion::new(credential)?;
+                    let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -15802,9 +15700,8 @@ fn bind_callbacks(
                         app.operation_busy = false;
                         if let Ok((target, unchanged, warnings, banner)) = &result {
                             app.library.set_artist_art_presence(&artist, true);
-                            let cache = thumbnail_directory(&app.config, "artist_portraits", "artists");
                             if let Ok(thumbnail) =
-                                artist_thumbnail_source(&app.config, target, &cache, &artist)
+                                artist_thumbnail_source(target)
                             {
                                 app.library.set_artist_artwork_path(&artist, &thumbnail);
                             }
@@ -23731,16 +23628,15 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         state
             .artist_overview_similar_artists
             .iter()
-            .map(|(name, artwork_path)| UiSimilarArtistRow {
-                name: SharedString::from(name.clone()),
-                artwork: load_scaled_image(artwork_path, 128),
-                available: state.library.albums.iter().any(|album| {
-                    album
-                        .snapshot
-                        .artist
-                        .trim()
-                        .eq_ignore_ascii_case(name.trim())
-                }),
+            .map(|(name, artwork_path)| {
+                let available = state.library.albums.iter().any(|album| {
+                    album.snapshot.artist.trim().eq_ignore_ascii_case(name.trim())
+                });
+                UiSimilarArtistRow {
+                    name: SharedString::from(name.clone()),
+                    artwork: similar_artist_thumbnail(artwork_path, available),
+                    available,
+                }
             })
             .collect(),
     ));
@@ -30093,6 +29989,13 @@ fn load_scaled_image(path: &str, maximum_dimension: u32) -> slint::Image {
     load_image_with_maximum(path, Some(maximum_dimension.max(1)))
 }
 
+fn similar_artist_thumbnail(path: &str, available: bool) -> slint::Image {
+    if !preload_scaled_image(path, 128) {
+        return slint::Image::default();
+    }
+    cached_album_thumbnail(path, 128, true, !available)
+}
+
 fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32)) -> slint::Image {
     // The Artist render paths already frame and mask their in-memory previews.
     if path.starts_with("memory-preview://") {
@@ -30771,7 +30674,7 @@ mod tests {
         artist_overview_track_is_featured, artist_overview_ui_model,
         artist_separator_profile_from_json, automatic_backup_is_due, backup_file_in_directory,
         backup_schedule_interval, begin_musicbrainz_preview_request,
-        cached_circular_artist_thumbnail, candidate_ui_row, canonical_webp_status,
+        candidate_ui_row, canonical_webp_status,
         choose_musicbrainz_artist_match, circular_artist_art_png,
         clear_rendered_preview_for_adjustment, compilation_artwork_context,
         compilation_report_track_status, compilation_thumb_repair_plan,
@@ -37266,16 +37169,24 @@ mod tests {
         image::RgbaImage::from_pixel(240, 180, image::Rgba([210, 90, 45, 255]))
             .save_with_format(&source, image::ImageFormat::Png)
             .unwrap();
-        let thumbnail =
-            cached_circular_artist_thumbnail(&source, directory.path(), "artist-id").unwrap();
-        let decoded = image::open(thumbnail).unwrap().to_rgba8();
-        assert_eq!(decoded.dimensions(), (160, 160));
-        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
-        assert_eq!(decoded.get_pixel(80, 80).0[3], 255);
+        let source_bytes = fs::read(&source).unwrap();
+        for available in [true, false] {
+            super::raw_image_cache().lock().unwrap().clear();
+            let image = super::similar_artist_thumbnail(source.to_str().unwrap(), available);
+            let pixels = image.to_rgba8().unwrap();
+            let size = pixels.width() as usize;
+            assert_eq!(size, pixels.height() as usize);
+            assert_eq!(pixels.as_slice()[0].a, 0);
+            let center = pixels.as_slice()[(size / 2) * (size + 1)];
+            assert_eq!(center.a, 255);
+            assert_eq!(center.r != center.g, available);
+        }
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
-    fn saved_artist_thumbnail_retains_circular_derivative_for_normalized_identity() {
+    fn saved_artist_thumbnail_retains_selected_source_for_normalized_identity() {
         let raw = PathBuf::from("raw-portrait.png");
         let round = PathBuf::from("round-portrait.png");
         let other = PathBuf::from("other.png");
@@ -37296,34 +37207,6 @@ mod tests {
     }
 
     #[test]
-    fn circular_artist_cache_changes_when_same_source_path_is_replaced() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let source = directory.path().join("artist.png");
-        image::RgbaImage::from_pixel(200, 240, image::Rgba([220, 40, 30, 255]))
-            .save(&source)
-            .unwrap();
-        let first =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-        image::RgbaImage::from_pixel(200, 240, image::Rgba([20, 70, 230, 255]))
-            .save(&source)
-            .unwrap();
-        let second =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-
-        assert_ne!(first, second);
-        assert_eq!(
-            image::open(first).unwrap().to_rgba8().get_pixel(80, 80).0[0],
-            220
-        );
-        assert_eq!(
-            image::open(second).unwrap().to_rgba8().get_pixel(80, 80).0[2],
-            230
-        );
-    }
-
-    #[test]
     fn banner_is_a_round_artist_thumbnail_source_when_portrait_is_absent() {
         let directory = tempfile::TempDir::new().unwrap();
         let banner = directory.path().join("banner.jpg");
@@ -37337,14 +37220,9 @@ mod tests {
             managed: false,
         };
         let source = local_artist_thumbnail_source_at_target(&target).unwrap();
-        let thumbnail =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-        let decoded = image::open(thumbnail).unwrap().to_rgba8();
-
         assert_eq!(source, banner);
-        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
-        assert_eq!(decoded.get_pixel(80, 80).0[3], 255);
+        assert_eq!(super::artist_thumbnail_source(&source).unwrap(), banner);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

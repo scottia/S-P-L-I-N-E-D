@@ -44,6 +44,7 @@
   "default_artist_banners": "_shared/default_thumb_cache/default_artist_banners",
   "default_artist_overview": "_shared/default_thumb_cache/default_artist_overview",
   "default_artist_portraits": "_shared/default_thumb_cache/default_artist_portraits",
+  "navidrome": "_shared/navidrome",
   "navidrome_album_artwork": "_shared/navidrome/navidrome_album_artwork",
   "navidrome_artist_banners": "_shared/navidrome/navidrome_artist_banners",
   "navidrome_artist_overview": "_shared/navidrome/navidrome_artist_overview",

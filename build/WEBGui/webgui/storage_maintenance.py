@@ -1,4 +1,4 @@
-"""Explicit, resumable reconciliation of verified shared Artist Art names."""
+"""Explicit, resumable reconciliation of verified Storage v2 filenames."""
 
 import argparse
 from collections import defaultdict
@@ -25,7 +25,30 @@ MANAGED_ART = re.compile(
 )
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
 ALBUM_FIELDS = "album_key AS key,cover_path AS path,cover_name AS name,cover_names_json AS names"
-VERSION = 1
+VERSION = 2
+NAVIDROME = re.compile(r"navidrome-(?:url-)?(0|[1-9][0-9]{0,9})-([0-9a-f]{64})\.png", re.ASCII | re.I)
+OLD_NAVIDROME = re.compile(r"([0-9a-f]{64})\.(?:png|img)", re.ASCII | re.I)
+EMBEDDED = re.compile(r"(?:front|embedded)-([0-9a-f]{64})\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
+OLD_WEB_PREVIEW = re.compile(r"splined-track-preview-[0-9a-f]{24}\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
+SAMPLE = re.compile(r"(.+)\.sample\.(png|jpg|jpeg|webp)", re.ASCII | re.I)
+NAVIDROME_SOURCES = (
+    "navidrome", "navidrome_album_artwork", "navidrome_artist_banners",
+    "navidrome_artist_overview", "navidrome_artist_portraits", "active_thumbs", "inactive_thumbs",
+    "default_album_artwork", "default_artist_banners", "default_artist_overview", "default_artist_portraits",
+    "artist_search",
+)
+PREVIEW_SOURCES = ("comp_report", "embedded_previews")
+UNKNOWN_ASSETS = {
+    "unknown_portrait": ("Unknown Artist Portrait.png", (1800, 1800)),
+    "unknown_banner": ("Unknown Artist Banner.png", (1920, 1080)),
+}
+SAMPLE_PROVIDERS = {name.casefold(): name for name in (
+    "local", "embedded", "navidrome", "musicbrainz", "coverartarchive",
+    "fanarttv", "itunes", "deezer", "discogs", "lastfm", "amazon",
+)}
+CORRECTABLE = {"artist_art", "samples", *NAVIDROME_SOURCES, *PREVIEW_SOURCES, *UNKNOWN_ASSETS}
+FILE_PURPOSES = {"album_outbox", "comp_outbox", "queue_sqlite"}
+ENGINE_PURPOSES = {"pgdata", "sqlite", "queue_sqlite"}
 
 
 def _object(path):
@@ -52,7 +75,7 @@ def _postgres_inventory(database):
         rows = [
             dict(row) for row in db.execute(
                 f"SELECT {ALBUM_FIELDS} FROM albums WHERE "
-                "strpos(lower(replace(cover_path,chr(92),'/')), '/_shared/art/artist_art/') > 0"
+                "('/' || lower(replace(cover_path,chr(92),'/'))) ~ '/(_shared|_cache)/'"
             )
         ]
         # These payloads can hold pinned assets or opaque application state.
@@ -60,8 +83,7 @@ def _postgres_inventory(database):
         opaque = [
             row["body"] for row in db.execute(
                 "SELECT payload_json AS body FROM cache_entries "
-                "WHERE strpos(lower(payload_json), 'artist_art') > 0 "
-                "UNION ALL SELECT CAST(payload AS text) AS body FROM web_jobs"
+                "UNION ALL SELECT concat_ws(' ', payload, progress, decision, result) AS body FROM web_jobs"
             )
         ]
         return names, rows, opaque
@@ -99,46 +121,148 @@ def _variant(path, extension):
         return (image.width, image.height, orientation, fingerprint)
 
 
-def _artist_directory(storage):
-    directory = storage.path("artist_art")
-    if directory.resolve() != directory:
-        raise ValueError("Managed Artist Art must use the approved directory without an alias")
-    return directory
+def _approved_path(root, purpose, subdirectories, name, path_type=Path):
+    if purpose not in CORRECTABLE or (subdirectories and (purpose != "samples" or len(subdirectories) != 2)):
+        raise ValueError("The filename is outside the supported storage purposes")
+    parts = [*subdirectories, name]
+    if not isinstance(subdirectories, (tuple, list)) or any(
+           not isinstance(part, str) or not part or part in (".", "..")
+           or re.search(r'[\\/:*?"<>|\x00-\x1f]', part) or part.endswith((".", " ")) for part in parts):
+        raise ValueError("The plan contains an unsafe path component")
+    path = path_type(root).joinpath(*PurePosixPath(PATHS[purpose]).parts, *parts)
+    if path_type is Path and path.resolve() != path:
+        raise ValueError("The plan contains a filesystem alias")
+    return path
 
 
-def _changes(rows, corrections, directory, path_type):
-    renames = {
-        file["name"]: item["destination"]
-        for item in corrections for file in item["files"]
-        if file["name"] != item["destination"]
-    }
-    destinations = {item["destination"] for item in corrections}
+def _record_path(root, record, path_type=Path):
+    return _approved_path(root, record["purpose"], record["subdirectories"], record["name"], path_type)
+
+
+def _target_path(root, item, path_type=Path):
+    return _approved_path(root, item["purpose"], item["subdirectories"], item["destination"], path_type)
+
+
+def _changes(rows, corrections, root, path_type):
+    renames = {}
+    destinations = set()
+    for item in corrections:
+        target = _target_path(root, item, path_type)
+        destinations.add(str(target))
+        for file in item["files"]:
+            source = _record_path(root, file, path_type)
+            if str(source) != str(target):
+                renames[str(source)] = (source, target)
+
     changes, blockers = [], []
     for old in rows:
         path = path_type(old["path"])
-        if path.name not in renames:
-            # Case-insensitive lookup with ambiguous spelling needs review.
-            if path.name not in destinations and any(
-                path.name.casefold() == candidate.casefold() for candidate in renames
-            ):
-                blockers.append(path.name)
+        pair = renames.get(str(path))
+        if pair is None:
+            if str(path) in destinations:
+                continue
+            # A reference written with an alias or unreviewed spelling cannot be
+            # used as evidence that this file is unreferenced.
+            for source, _ in renames.values():
+                if (path.name.casefold() == source.name.casefold() and
+                        (not path.is_absolute() or path.parent == source.parent or
+                         path.as_posix().casefold().endswith("/" + source.relative_to(root).as_posix().casefold()))):
+                    blockers.append(source.name)
             continue
-        if not path.is_absolute() or ".." in path.parts or path.parent != directory:
-            blockers.append(path.name)
-            continue
-        survivor = renames[path.name]
+        source, target = pair
         names = json.loads(old["names"])
         if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
-            blockers.append(path.name)
+            blockers.append(source.name)
             continue
-        updated = [survivor if name == path.name else name for name in names]
+        updated = [target.name if name == source.name else name for name in names]
         new = {
-            **old, "path": old["path"][:-len(path.name)] + survivor,
-            "name": survivor if old["name"] == path.name else old["name"],
+            **old, "path": str(target),
+            "name": target.name if old["name"] == source.name else old["name"],
             "names": json.dumps(updated, ensure_ascii=False, separators=(",", ":")) if names != updated else old["names"],
         }
         changes.append({"old": old, "new": new})
     return changes, blockers
+
+
+def _storage_files(storage, purpose):
+    folder = storage.path(purpose)
+    if folder.resolve() != folder:
+        raise ValueError(f"Cannot audit aliased storage directory: {purpose}")
+    if not folder.is_dir():
+        return []
+    if purpose != "samples":
+        approved_children = set(PATHS.values())
+        return sorted(path for path in folder.iterdir()
+                      if path.relative_to(storage.root).as_posix() not in approved_children)
+
+    # Samples have exactly two owner-selected Artist/Album directory levels.
+    def entries(path, depth):
+        for entry in path.iterdir():
+            if depth and entry.is_dir() and not entry.is_symlink() and entry.resolve() == entry:
+                yield from entries(entry, depth - 1)
+            else:
+                yield entry
+    return sorted(entries(folder, 2))
+
+
+def _navidrome_name(name):
+    match = NAVIDROME.fullmatch(name)
+    return match if match and int(match[1]) <= 0xFFFFFFFF else None
+
+
+def _canonical_name(purpose, name, navidrome_labels):
+    if purpose in NAVIDROME_SOURCES:
+        if _navidrome_name(name):
+            return "navidrome", name.lower()
+        if match := OLD_NAVIDROME.fullmatch(name):
+            candidates = navidrome_labels.get(match[1].lower(), set())
+            if len(candidates) == 1:
+                return "navidrome", next(iter(candidates))
+    elif purpose in PREVIEW_SOURCES:
+        if match := EMBEDDED.fullmatch(name):
+            digest, extension = map(str.lower, match.groups())
+            return purpose, f"front-{digest}.{'jpg' if extension == 'jpeg' else extension}"
+    elif purpose == "samples":
+        if (match := SAMPLE.fullmatch(name)) and (provider := SAMPLE_PROVIDERS.get(match[1].casefold())):
+            extension = match[2].lower()
+            return purpose, f"{provider}.sample.{'jpg' if extension == 'jpeg' else extension}"
+    elif purpose in UNKNOWN_ASSETS and name.casefold() == UNKNOWN_ASSETS[purpose][0].casefold():
+        return purpose, UNKNOWN_ASSETS[purpose][0]
+    return None
+
+
+def _storage_audit(storage, inspected, windows):
+    audit = {}
+    for purpose, relative in sorted(PATHS.items()):
+        path = storage.root / relative
+        if purpose in ENGINE_PURPOSES:
+            policy = "database-engine-owned, never traversed"
+        elif purpose in CORRECTABLE:
+            policy = "validated naming candidates reviewed"
+        elif purpose.startswith(("credentials_", "config_")):
+            policy = "client-specific, contents outside filename reconciliation"
+        elif purpose in ("staged_artwork", "queue_postgres", "embedded_originals", "comp_repair"):
+            policy = "protected job payloads or recovery evidence"
+        elif purpose in FILE_PURPOSES:
+            policy = "fixed filename, not a rename candidate"
+        else:
+            policy = "retained or operation-owned naming, no proven legacy alias"
+        audit[purpose] = {
+            "path": relative, "policy": policy,
+            "webgui": "present" if path.exists() else "absent or not mounted",
+            "windows": windows.get("layout", {}).get(purpose, "unverified"),
+            **({"entries_examined": len(inspected[purpose])} if purpose in inspected else {}),
+        }
+    known = set(PATHS.values())
+    for parent in sorted({part.as_posix() for relative in known for part in PurePosixPath(relative).parents}
+                         - known - {"."}):
+        purpose = f"directory:{parent}"
+        audit[purpose] = {
+            "path": parent, "policy": "approved directory parent",
+            "webgui": "present" if (storage.root / parent).is_dir() else "absent or not mounted",
+            "windows": windows.get("layout", {}).get(purpose, "unverified"),
+        }
+    return audit
 
 
 def preview(storage, windows, database):
@@ -146,9 +270,7 @@ def preview(storage, windows, database):
 
     if windows.get("version") != VERSION or not windows.get("windows_root"):
         raise ValueError("Supply a successful native Windows inventory")
-    directory = _artist_directory(storage)
     postgres_names, postgres_rows, opaque = _postgres_inventory(database)
-    windows_directory = PureWindowsPath(windows["windows_root"]) / PurePosixPath(PATHS["artist_art"])
     keys = defaultdict(set)
     mbids_by_key = defaultdict(set)
     for artist in windows["artists"]:
@@ -167,88 +289,120 @@ def preview(storage, windows, database):
         keys[canonical].add(canonical)
 
     unresolved, by_target = [], defaultdict(list)
-    if directory.is_dir():
-        for path in sorted(directory.iterdir(), key=lambda item: item.name):
-            match = MANAGED_ART.fullmatch(path.name)
-            if not match or path.is_symlink() or not path.is_file():
-                unresolved.append({"path": path.name, "reason": "Unrecognized, retained or unsafe Artist Art entry"})
+    inspected = {purpose: _storage_files(storage, purpose) for purpose in sorted(CORRECTABLE)}
+    for purpose in inspected:
+        if (windows.get("layout", {}).get(purpose) in ("present", "unavailable", "aliased")
+                and not storage.path(purpose).is_dir()):
+            unresolved.append({"path": PATHS[purpose],
+                               "reason": "The Windows location could not be verified through the WebGUI mounts"})
+    navidrome_labels = defaultdict(set)
+    for purpose in NAVIDROME_SOURCES:
+        for file in inspected[purpose]:
+            if (match := _navidrome_name(file.name)) and not file.is_symlink() and file.is_file():
+                navidrome_labels[match[2].lower()].add(file.name.lower())
+
+    for purpose, files in inspected.items():
+        for path in files:
+            subdirectories = list(path.parent.relative_to(storage.path(purpose)).parts)
+            relative = path.relative_to(storage.root).as_posix()
+            if purpose == "artist_art" and (match := MANAGED_ART.fullmatch(path.name)):
+                role, identity, extension = [part.lower() for part in match.groups()]
+                if identity.startswith("name-"):
+                    choices = keys[identity]
+                    if len(choices) != 1 or any(len(mbids_by_key[key]) > 1 for key in choices):
+                        unresolved.append({"path": relative, "reason": "No unique catalog-backed Artist name identity"})
+                        continue
+                    identity = next(iter(choices))
+                canonical = purpose, f"{role}-{identity}.{'jpg' if extension == 'jpeg' else extension}"
+            else:
+                canonical = _canonical_name(purpose, path.name, navidrome_labels)
+                if purpose == "samples" and len(subdirectories) != 2:
+                    canonical = None
+                if purpose in PREVIEW_SOURCES and (preview_name := OLD_WEB_PREVIEW.fullmatch(path.name)):
+                    try:
+                        if not path.is_file() or path.is_symlink():
+                            raise ValueError("The legacy embedded preview is unsafe or unavailable")
+                        extension = preview_name[1].lower()
+                        canonical = purpose, f"front-{_evidence(path)['sha256']}.{'jpg' if extension == 'jpeg' else extension}"
+                    except (OSError, ValueError) as error:
+                        unresolved.append({"path": relative, "reason": str(error)})
+                        continue
+            if canonical is None:
+                reason = "No verified canonical filename for this retained entry"
+                if path.name.casefold().startswith(("circle-v2-", "web-v1-", "source-v1-")):
+                    reason = "Legacy thumbnail has no proven equivalent unmasked rendition"
+                elif purpose == "navidrome" and path.name.startswith(".navidrome-") and path.name.endswith(".pending"):
+                    reason = "A publication claim is present. Only clear an abandoned claim with all writers stopped"
+                unresolved.append({"path": relative, "reason": reason})
                 continue
-            role, identity, extension = [item.lower() for item in match.groups()]
-            extension = "jpg" if extension == "jpeg" else extension
-            if identity.startswith("name-"):
-                choices = keys[identity]
-                if len(choices) != 1 or any(len(mbids_by_key[key]) > 1 for key in choices):
-                    unresolved.append({"path": path.name, "reason": "No unique catalog-backed Artist name identity"})
-                    continue
-                identity = next(iter(choices))
-            destination = f"{role}-{identity}.{extension}"
-            by_target[destination].append(path)
+            target_purpose, destination = canonical
+            by_target[(target_purpose, tuple(subdirectories), destination)].append((purpose, path))
 
     corrections = []
-    for destination, files in sorted(by_target.items()):
-        if len(files) == 1 and files[0].name == destination:
-            continue
+    protected = {name.casefold() for name in windows["opaque_references"]}
+    opaque_text = "\n".join(str(body).casefold() for body in opaque)
+    for (purpose, parts, destination), sources in sorted(by_target.items()):
+        unproven = []
         try:
-            ordered = sorted((_evidence(file) for file in files), key=lambda item: (
-                -item["mtime_ns"], item["name"] != destination, item["name"],
+            target = _approved_path(storage.root, purpose, parts, destination)
+            if len(sources) == 1 and str(sources[0][1]) == str(target):
+                continue
+            records, variants = [], set()
+            for source_purpose, path in sources:
+                if _approved_path(storage.root, source_purpose, parts, path.name) != path or not path.is_file():
+                    raise ValueError("The reviewed source is unsafe or unavailable")
+                evidence = _evidence(path)
+                if OLD_NAVIDROME.fullmatch(path.name) and purpose == "navidrome":
+                    # An unlabelled matching SHA may be a legacy Windows
+                    # request digest, but it must still be the same PNG variant.
+                    unproven.append(evidence)
+                with Image.open(path) as image:
+                    if purpose == "navidrome" and (image.mode != "RGBA" or image.get_format_mimetype() == "image/apng"):
+                        raise ValueError("Navidrome source differs from the shared RGBA rendition")
+                    if purpose in UNKNOWN_ASSETS and image.size != UNKNOWN_ASSETS[purpose][1]:
+                        raise ValueError("UNKNOWN Artist asset dimensions differ from the supported variant")
+                if purpose in PREVIEW_SOURCES:
+                    digest = EMBEDDED.fullmatch(destination)[1]
+                    if evidence["sha256"] != digest:
+                        raise ValueError("Embedded preview filename does not match the content digest")
+                variants.add(_variant(path, destination.rsplit(".", 1)[1]))
+                records.append({**evidence, "purpose": source_purpose, "subdirectories": list(parts)})
+            if len(unproven) == len(records):
+                raise ValueError("The provider rendition has no labelled source")
+            ordered = sorted(records, key=lambda item: (
+                -item["mtime_ns"], item["purpose"] != purpose, item["name"] != destination, item["name"],
             ))
             if not all(item["mtime_ns"] > 0 for item in ordered):
                 raise ValueError("A source has no usable original modification timestamp")
             if len({item["sha256"] for item in ordered if item["mtime_ns"] == ordered[0]["mtime_ns"]}) > 1:
                 raise ValueError("Different source bytes have the same newest timestamp")
-            if len({_variant(file, destination.rsplit(".", 1)[1]) for file in files}) != 1:
+            if len(variants) != 1:
                 raise ValueError("The source files have conflicting dimensions, orientation or transparency")
-            if any(item["name"].casefold() in str(body).casefold()
-                   for item in ordered for body in opaque) or any(
-                item["name"] in windows["opaque_references"] for item in ordered
-            ):
+            if any(item["name"].casefold() in opaque_text or item["name"].casefold() in protected
+                   for item in ordered):
                 raise ValueError("An opaque or pinned database reference requires owner review")
         except (OSError, ValueError, Image.DecompressionBombError) as error:
-            unresolved.append({"files": [file.name for file in files], "reason": str(error)})
+            unresolved.append({"files": [file.relative_to(storage.root).as_posix() for _, file in sources],
+                               "reason": str(error)})
             continue
-        corrections.append({"destination": destination, "winner": ordered[0], "files": ordered})
+        corrections.append({"purpose": purpose, "subdirectories": list(parts), "destination": destination,
+                            "winner": ordered[0], "files": ordered})
 
-    sqlite, sqlite_blockers = _changes(windows["sqlite_references"], corrections, windows_directory, PureWindowsPath)
-    postgres, postgres_blockers = _changes(postgres_rows, corrections, directory, Path)
+    windows_root = PureWindowsPath(windows["windows_root"])
+    sqlite, sqlite_blockers = _changes(windows["sqlite_references"], corrections, windows_root, PureWindowsPath)
+    postgres, postgres_blockers = _changes(postgres_rows, corrections, storage.root, Path)
     if blockers := {*sqlite_blockers, *postgres_blockers}:
-        blocked = {item["destination"] for item in corrections
-                   if any(file["name"].casefold() in {name.casefold() for name in blockers} for file in item["files"])}
+        blocked_names = {name.casefold() for name in blockers}
         unresolved.extend({"path": name, "reason": "Database reference cannot be rewritten within its native root"}
                           for name in sorted(blockers))
-        corrections = [item for item in corrections if item["destination"] not in blocked]
-        sqlite, _ = _changes(windows["sqlite_references"], corrections, windows_directory, PureWindowsPath)
-        postgres, _ = _changes(postgres_rows, corrections, directory, Path)
+        corrections = [item for item in corrections
+                       if not any(file["name"].casefold() in blocked_names for file in item["files"])]
+        sqlite, _ = _changes(windows["sqlite_references"], corrections, windows_root, PureWindowsPath)
+        postgres, _ = _changes(postgres_rows, corrections, storage.root, Path)
 
-    # Record the layout without traversing unrelated credentials, archives,
-    # database storage, recovery files or the queue payload directories.
-    layout = sorted(PATHS.values())
-    for purpose in (
-        "active_thumbs", "inactive_thumbs", "default_artist_portraits", "navidrome_artist_portraits",
-        "default_artist_overview", "navidrome_artist_overview",
-    ):
-        folder = storage.path(purpose)
-        if folder.is_dir():
-            for path in sorted(folder.iterdir()):
-                if not path.name.casefold().startswith(("circle-v2-", "web-v1-", "source-v1-")):
-                    continue
-                item = {"path": str(path.relative_to(storage.root)),
-                        "reason": "Legacy thumbnail has no proven equivalent unmasked rendition"}
-                try:
-                    if not path.is_file() or path.is_symlink():
-                        raise ValueError("Unsafe legacy thumbnail")
-                    item.update(_evidence(path))
-                    with Image.open(path) as image:
-                        item.update(format=image.format, width=image.width, height=image.height, mode=image.mode)
-                        if image.width * image.height > 64 * 1024 * 1024:
-                            raise ValueError("Legacy thumbnail exceeds the pixel limit")
-                        alpha = image.convert("RGBA").getchannel("A")
-                        item["alpha_sha256"] = sha256(alpha.tobytes()).hexdigest()
-                except (OSError, ValueError, Image.DecompressionBombError) as error:
-                    item["reason"] = str(error)
-                unresolved.append(item)
     return {
         "version": VERSION, "windows_root": windows["windows_root"], "webgui_root": str(storage.root),
-        "layout": layout, "corrections": corrections,
+        "layout": _storage_audit(storage, inspected, windows), "corrections": corrections,
         "sqlite_references": sqlite, "postgres_references": postgres, "unresolved": unresolved,
     }
 
@@ -260,54 +414,84 @@ def _matches(path, record):
     return all(observed[key] == record[key] for key in ("size", "sha256", "mtime_ns"))
 
 
-def _names(item):
-    for name in (item["destination"], *(record["name"] for record in item["files"])):
-        if not MANAGED_ART.fullmatch(name):
-            raise ValueError("The plan contains an unsupported filename")
-    if item["destination"] != item["destination"].lower() or item["winner"] not in item["files"]:
-        raise ValueError("The plan contains an invalid canonical filename or winner")
+def _validate_correction(item):
+    purpose, destination = item["purpose"], item["destination"]
+    if item["winner"] not in item["files"]:
+        raise ValueError("The reviewed winner is absent from the original files")
+    for record in item["files"]:
+        name, source_purpose = record["name"], record["purpose"]
+        if record["subdirectories"] != item["subdirectories"]:
+            raise ValueError("The plan would change a resource's owner directory")
+        if purpose == "artist_art":
+            before, after = MANAGED_ART.fullmatch(name), MANAGED_ART.fullmatch(destination)
+            valid = (before and after and destination == destination.lower()
+                     and not destination.endswith(".jpeg") and source_purpose == purpose
+                     and before[1].lower() == after[1]
+                     and before[3].lower().replace("jpeg", "jpg") == after[3]
+                     and (not before[2].lower().startswith("mbid-") or before[2].lower() == after[2]))
+        elif purpose == "navidrome":
+            after = _navidrome_name(destination)
+            valid = (after and source_purpose in NAVIDROME_SOURCES and destination == destination.lower()
+                     and (name.lower() == destination or
+                          (OLD_NAVIDROME.fullmatch(name) and OLD_NAVIDROME.fullmatch(name)[1].lower() == after[2])))
+        elif purpose in PREVIEW_SOURCES:
+            after = EMBEDDED.fullmatch(destination)
+            valid = (after and source_purpose == purpose and destination.startswith(f"front-{record['sha256']}.")
+                     and (EMBEDDED.fullmatch(name) or OLD_WEB_PREVIEW.fullmatch(name)))
+        else:
+            valid = source_purpose == purpose and _canonical_name(purpose, name, {}) == (purpose, destination)
+        if not valid:
+            raise ValueError("The plan contains an unsupported filename correction")
 
 
-def _paths(directory, item, digest, index):
+def _paths(root, item, digest, index):
+    target = _target_path(root, item)
     prefix = f".splined-names-{digest[:24]}-{index}"
-    return (directory / item["destination"], directory / f"{prefix}.displaced",
-            directory / f"{prefix}.publishing")
+    return target, target.with_name(f"{prefix}.displaced"), target.with_name(f"{prefix}.publishing")
 
 
-def _stage(directory, item, digest, index):
-    _names(item)
-    target, displaced, publishing = _paths(directory, item, digest, index)
-    entries = {entry.name for entry in directory.iterdir()}
+def _present(path):
+    # Exact enumeration is needed on a case-insensitive SMB or Windows share.
+    return any(entry.name == path.name for entry in path.parent.iterdir()) if path.parent.is_dir() else False
+
+
+def _stage(root, item, digest, index):
+    target, displaced, publishing = _paths(root, item, digest, index)
     winner = item["winner"]
-    originals = {record["name"]: record for record in item["files"]}
-    # Capture exact directory spellings before accessing a filesystem that
-    # aliases names differing only by case.
-    case_alias = next((name for name in originals if name != target.name
-                       and name in entries and name.casefold() == target.name.casefold()
-                       and target.name not in entries and target.exists()
-                       and os.path.samefile(directory / name, target)), None)
-    held_original = originals.get(target.name) or originals.get(case_alias)
-    if held_original is None and displaced.exists():
-        held_original = next((record for record in item["files"] if _matches(displaced, record)), None)
-    if displaced.exists() and (held_original is None or not _matches(displaced, held_original)):
-        raise ValueError("The displaced original differs from the approved plan")
-    already_published = target.name in entries and _matches(target, winner)
-    for name, record in originals.items():
-        if name in entries:
-            if (name != target.name or not already_published) and not _matches(directory / name, record):
-                raise ValueError(f"'{name}' changed after preview")
-        elif not already_published and not _matches(displaced, record):
-            raise ValueError(f"'{name}' disappeared after preview")
-    if already_published:
-        return
-    if target.name in entries and target.name not in originals:
-        raise ValueError("The canonical filename now has an unreviewed occupant")
-
-    source = directory / winner["name"] if winner["name"] in entries else displaced
+    originals = [(record, _record_path(root, record)) for record in item["files"]]
+    source = _record_path(root, winner)
+    target_present = _present(target)
+    case_alias = next((path for _, path in originals
+                       if path.parent == target.parent and path.name != target.name
+                       and path.name.casefold() == target.name.casefold()
+                       and not target_present and _present(path)
+                       and target.exists() and os.path.samefile(path, target)), None)
     if publishing.is_symlink() or displaced.is_symlink():
         raise ValueError("An operation-owned path is a symbolic link")
+    held_original = next((record for record, path in originals
+                          if str(path) in (str(target), str(case_alias))), None)
+    if displaced.exists() and held_original is None:
+        held_original = next((record for record, path in originals if
+                              path.parent == target.parent and path.name.casefold() == target.name.casefold()
+                              and _matches(displaced, record)), None)
+    if displaced.exists() and (held_original is None or not _matches(displaced, held_original)):
+        raise ValueError("The displaced original differs from the approved plan")
+    already_published = target_present and _matches(target, winner)
+    for record, path in originals:
+        if _present(path):
+            if (str(path) != str(target) or not already_published) and not _matches(path, record):
+                raise ValueError(f"'{path.name}' changed after preview")
+        elif not already_published and (record != held_original or not _matches(displaced, record)):
+            raise ValueError(f"'{path.name}' disappeared after preview")
+    if already_published:
+        return
+    if target_present and held_original is None:
+        raise ValueError("The canonical filename now has an unreviewed occupant")
+
+    source = source if _present(source) else displaced
     if not _matches(source, winner):
         raise ValueError("The approved winner is no longer available")
+    target.parent.mkdir(parents=True, exist_ok=True)
     if publishing.exists() and not _matches(publishing, winner):
         # An interrupted copy owns this exact plan-specific intermediate.
         publishing.unlink()
@@ -319,10 +503,10 @@ def _stage(directory, item, digest, index):
         os.utime(publishing, ns=(source.stat().st_atime_ns, winner["mtime_ns"]))
     if not _matches(publishing, winner):
         raise ValueError("Staging did not preserve the file and its original timestamp")
-    if target.name in entries or case_alias is not None:
+    if target_present or case_alias is not None:
         if displaced.exists():
             raise ValueError("The plan's displaced-file location is occupied")
-        os.replace(directory / (case_alias or target.name), displaced)
+        os.replace(case_alias if case_alias is not None else target, displaced)
     if target.exists():
         raise ValueError("The canonical filename now has an unreviewed occupant")
     os.replace(publishing, target)
@@ -340,21 +524,26 @@ def _verify_target_paths(storage, plan, database, digest, receipt=None):
         or receipt.get("references_verified") != len(sqlite)
     ):
         raise ValueError("A successful Windows receipt for this exact reviewed plan is required")
-    directory = _artist_directory(storage)
-    for index, item in enumerate(corrections):
-        _stage(directory, item, digest, index)
-
+    for item in corrections:
+        _validate_correction(item)
+    destinations = [_target_path(storage.root, item) for item in corrections]
+    originals = [_record_path(storage.root, record) for item in corrections for record in item["files"]]
+    if len(set(destinations)) != len(destinations) or len(set(originals)) != len(originals):
+        raise ValueError("The reviewed plan contains overlapping corrections")
     postgres = plan["postgres_references"]
+    derived, blockers = _changes([item["old"] for item in postgres], corrections, storage.root, Path)
+    if derived != postgres or blockers:
+        raise ValueError("The PostgreSQL references do not match the reviewed filenames")
+    for index, item in enumerate(corrections):
+        _stage(storage.root, item, digest, index)
+
+
     if postgres:
         if database is None:
             raise ValueError("PostgreSQL is needed for the reviewed references. Staged files are pending.")
         with closing(database.connect()) as db, db:
             for change in postgres:
                 old, new = change["old"], change["new"]
-                if (new["key"] != old["key"] or Path(old["path"]).parent != directory
-                        or Path(new["path"]).parent != directory
-                        or not any(Path(new["path"]).name == item["destination"] for item in corrections)):
-                    raise ValueError("The plan contains a reference outside the approved artwork directory")
                 live = db.execute(f"SELECT {ALBUM_FIELDS} FROM albums WHERE album_key=? FOR UPDATE",
                                   (old["key"],)).fetchone()
                 if live == new:
@@ -369,7 +558,6 @@ def _verify_target_paths(storage, plan, database, digest, receipt=None):
                 if db.execute(f"SELECT {ALBUM_FIELDS} FROM albums WHERE album_key=?",
                               (new["key"],)).fetchone() != new:
                     raise ValueError("PostgreSQL reference readback failed. Files remain pending.")
-    return directory
 
 
 def apply(storage, plan_bytes, database, *, finish=False, windows_receipt=None):
@@ -377,19 +565,16 @@ def apply(storage, plan_bytes, database, *, finish=False, windows_receipt=None):
     digest = sha256(plan_bytes).hexdigest()
     if finish and plan["sqlite_references"] and windows_receipt is None:
         raise ValueError("Run the native Windows reference update and supply its receipt")
-    directory = _verify_target_paths(storage, plan, database, digest, windows_receipt)
+    _verify_target_paths(storage, plan, database, digest, windows_receipt)
     removed = 0
     if finish:
         for index, item in enumerate(plan["corrections"]):
-            target, displaced, publishing = _paths(directory, item, digest, index)
+            target, displaced, publishing = _paths(storage.root, item, digest, index)
             if not _matches(target, item["winner"]):
                 raise ValueError("Canonical artwork changed before redundant-file cleanup")
-            entries = {entry.name for entry in directory.iterdir()}
             for record in item["files"]:
-                if record["name"] == target.name or record["name"] not in entries:
-                    continue
-                redundant = directory / record["name"]
-                if os.path.samefile(redundant, target):
+                redundant = _record_path(storage.root, record)
+                if str(redundant) == str(target) or not _present(redundant):
                     continue
                 if not _matches(redundant, record):
                     raise ValueError("A redundant file changed before cleanup")

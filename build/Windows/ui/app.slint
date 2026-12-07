@@ -3126,7 +3126,7 @@ export component AppWindow inherits Window {
                                                                     }
                                                                     Text { text: similar.name; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-alignment: center; overflow: elide; }
                                                                 }
-                                                                Rectangle { x: (51px * AppTheme.ui-scale); y: (43px * AppTheme.ui-scale); width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.image-surface; background: AppTheme.green; }
+                                                                if similar.available: Rectangle { x: (51px * AppTheme.ui-scale); y: (43px * AppTheme.ui-scale); width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.image-surface; background: AppTheme.green; }
                                                                 TouchArea { enabled: similar.available; mouse-cursor: similar.available ? pointer : default; clicked => root.artist-overview-similar-selected(similar.name); }
                                                             }
                                                         }

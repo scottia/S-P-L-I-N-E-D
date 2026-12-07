@@ -24,52 +24,59 @@ fn shared_navidrome_png_valid(path: &Path) -> bool {
     if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return false;
     }
-    let Ok(reader) = image::ImageReader::open(path).and_then(|reader| reader.with_guessed_format()) else {
+    use image::ImageDecoder;
+    let Ok(file) = fs::File::open(path) else {
         return false;
     };
-    reader.format() == Some(image::ImageFormat::Png)
-        && reader.decode().is_ok_and(|image| image.color() == image::ColorType::Rgba8)
-}
-
-fn existing_cached_image(cache_directory: &Path, digest: &str) -> Option<PathBuf> {
-    ["jpg", "png", "webp"].into_iter().find_map(|extension| {
-        let path = cache_directory.join(format!("{digest}.{extension}"));
-        let metadata = fs::symlink_metadata(&path).ok()?;
-        if !metadata.is_file() {
-            return None;
-        }
-        let inspected = crate::inspect::inspect_image(&path).ok()?;
-        let file_extension = match inspected.format {
-            crate::candidate::StaticFormat::Jpeg => "jpg",
-            crate::candidate::StaticFormat::Png => "png",
-            crate::candidate::StaticFormat::Webp => "webp",
-        };
-        (extension == file_extension && image::open(&path).is_ok()).then_some(path)
-    })
-}
-
-fn shared_portrait_directories(directory: &Path) -> Vec<PathBuf> {
-    let Some(parent) = directory.parent() else { return vec![directory.to_path_buf()] };
-    let Some(shared) = parent.parent().filter(|path| path.ends_with("_shared")) else {
-        return vec![directory.to_path_buf()];
+    let Ok(decoder) = image::codecs::png::PngDecoder::new(std::io::BufReader::new(file)) else {
+        return false;
     };
-    if !directory.ends_with("navidrome/navidrome_artist_portraits")
-        && !directory.ends_with("similar_artists/active_thumbs")
-        && !directory.ends_with("similar_artists/inactive_thumbs")
-    {
-        return vec![directory.to_path_buf()];
-    }
-    [
-        "navidrome/navidrome_artist_portraits",
-        "similar_artists/active_thumbs",
-        "similar_artists/inactive_thumbs",
-    ].into_iter().map(|relative| shared.join(relative)).collect()
+    let (width, height) = decoder.dimensions();
+    u64::from(width) * u64::from(height) <= 64 * 1024 * 1024
+        && decoder.color_type() == image::ColorType::Rgba8
+        && decoder.is_apng().is_ok_and(|animated| !animated)
+        && image::DynamicImage::from_decoder(decoder).is_ok()
 }
 
-fn existing_navidrome_rendition(directory: &Path, filename: &str, digest: &str) -> Option<PathBuf> {
-    let directories = shared_portrait_directories(directory);
-    directories.iter().map(|dir| dir.join(filename)).find(|path| shared_navidrome_png_valid(path))
-        .or_else(|| directories.iter().find_map(|dir| existing_cached_image(dir, digest)))
+// Both clients claim the same cache entry with an exclusive filesystem create.
+struct NavidromeCacheClaim(PathBuf);
+
+impl NavidromeCacheClaim {
+    async fn acquire(target: &Path) -> Result<Option<Self>, String> {
+        if shared_navidrome_png_valid(target) {
+            return Ok(None);
+        }
+        let directory = target.parent().ok_or("Missing Navidrome cache directory.")?;
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+        let name = target.file_name().ok_or("Missing Navidrome cache filename.")?;
+        let claim = directory.join(format!(".{}.pending", name.to_string_lossy()));
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+        loop {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&claim) {
+                Ok(file) => {
+                    drop(file);
+                    let guard = Self(claim);
+                    return Ok((!shared_navidrome_png_valid(target)).then_some(guard));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if shared_navidrome_png_valid(target) {
+                        return Ok(None);
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err("Navidrome artwork cache publication is still claimed.".into());
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(error) => return Err(format!("Unable to claim Navidrome artwork cache entry: {error}")),
+            }
+        }
+    }
+}
+
+impl Drop for NavidromeCacheClaim {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 fn publish_shared_navidrome_png(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -246,6 +253,7 @@ pub struct NavidromeCompanion {
     client: Client,
     credential: NavidromeCredential,
     artwork_cache_stats: Arc<NavidromeArtworkCacheCounters>,
+    shared_cache: Option<PathBuf>,
 }
 
 #[derive(Default)]
@@ -268,7 +276,13 @@ impl NavidromeCompanion {
             client,
             credential,
             artwork_cache_stats: Arc::new(NavidromeArtworkCacheCounters::default()),
+            shared_cache: None,
         })
+    }
+
+    pub fn with_shared_storage(mut self, storage: Option<crate::storage::Storage>) -> Self {
+        self.shared_cache = storage.map(|storage| storage.path("navidrome"));
+        self
     }
 
     pub fn artwork_cache_stats(&self) -> NavidromeArtworkCacheStats {
@@ -801,16 +815,12 @@ impl NavidromeCompanion {
             return Err("Navidrome returned an unsupported artist-image URL.".to_string());
         }
         let identity = crate::storage::sha256_hex(format!("artist\n{url}\n{size}").as_bytes());
-        let path = cache_directory.join(format!("navidrome-url-{size}-{identity}.png"));
-        let cached = if shared_navidrome_png_valid(&path) {
-            Some(path.clone())
-        } else {
-            existing_cached_image(cache_directory, &identity)
-        };
-        if let Some(cached) = cached {
+        let path = self.shared_cache.as_deref().unwrap_or(cache_directory)
+            .join(format!("navidrome-url-{size}-{identity}.png"));
+        let Some(_claim) = NavidromeCacheClaim::acquire(&path).await? else {
             self.artwork_cache_stats.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Some(cached));
-        }
+            return Ok(Some(path));
+        };
         self.artwork_cache_stats
             .misses
             .fetch_add(1, Ordering::Relaxed);
@@ -849,11 +859,11 @@ impl NavidromeCompanion {
         let filename = crate::storage::navidrome_artwork_filename(
             &self.credential.server_url, cover_art_id, size,
         );
-        let legacy = crate::storage::navidrome_artwork_digest(&self.credential.server_url, cover_art_id, size);
-        if let Some(cached) = existing_navidrome_rendition(cache_directory, &filename, &legacy) {
+        let path = self.shared_cache.as_deref().unwrap_or(cache_directory).join(filename);
+        let Some(_claim) = NavidromeCacheClaim::acquire(&path).await? else {
             self.artwork_cache_stats.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Some(cached));
-        }
+            return Ok(Some(path));
+        };
         self.artwork_cache_stats
             .misses
             .fetch_add(1, Ordering::Relaxed);
@@ -884,10 +894,6 @@ impl NavidromeCompanion {
         if bytes.is_empty() || bytes.len() > MAX_DOWNLOAD_BYTES {
             return Err("Navidrome returned invalid cover-art bytes.".to_string());
         }
-        if let Some(cached) = existing_navidrome_rendition(cache_directory, &filename, &legacy) {
-            return Ok(Some(cached));
-        }
-        let path = cache_directory.join(filename);
         publish_shared_navidrome_png(&path, &bytes)?;
         Ok(Some(path))
     }
@@ -1963,109 +1969,94 @@ mod tests {
     #[tokio::test]
     async fn companion_caches_validated_cover_art_once() {
         let server = MockNavidrome::start();
-        let companion = NavidromeCompanion::new(server.credential()).unwrap();
         let cache = tempfile::tempdir().unwrap();
-        let first = companion
-            .cache_cover_art("cover-1", cache.path(), 512)
-            .await
-            .unwrap()
-            .unwrap();
-        let second = companion
-            .cache_cover_art("cover-1", cache.path(), 512)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(first, second);
-        assert_eq!(
-            first.extension().and_then(|value| value.to_str()),
-            Some("png")
+        let storage = crate::storage::Storage::new(cache.path()).unwrap();
+        let restart = || NavidromeCompanion::new(server.credential()).unwrap()
+            .with_shared_storage(Some(storage.clone()));
+        let companion = restart();
+        let restarted = restart();
+        let portrait = storage.path("navidrome_artist_portraits");
+        let album = storage.path("navidrome_album_artwork");
+        let (first, second) = tokio::join!(
+            companion.cache_cover_art("cover-1", &portrait, 512),
+            restarted.cache_cover_art("cover-1", &album, 512),
         );
-        assert!(!cache.path().read_dir().unwrap().any(|entry| {
-            entry.ok().is_some_and(|item| {
-                item.path().extension().and_then(|value| value.to_str()) == Some("img")
-            })
-        }));
-        assert!(crate::inspect::inspect_image(&first).is_ok());
-        assert_eq!(companion.artwork_cache_stats().misses, 1);
-        assert_eq!(companion.artwork_cache_stats().hits, 1);
-        assert_eq!(companion.clone().artwork_cache_stats().hits, 1);
-        let cover_requests = server
-            .requests()
-            .iter()
-            .filter(|request| request.contains("/rest/getCoverArt.view"))
-            .count();
-        assert_eq!(cover_requests, 1);
+        let first = first.unwrap().unwrap();
+        assert_eq!(Some(&first), second.unwrap().as_ref());
+        assert_eq!(first.parent(), Some(storage.path("navidrome").as_path()));
+        assert!(shared_navidrome_png_valid(&first));
+        let request_count = || server.requests().iter()
+            .filter(|request| request.contains("/rest/getCoverArt.view")).count();
+        assert_eq!(request_count(), 1);
+        assert_eq!(companion.artwork_cache_stats().misses + restarted.artwork_cache_stats().misses, 1);
+        assert!(!portrait.exists());
+        assert!(!album.exists());
 
-        // The local cross-client fixture supplies the WebGUI interpreter.
-        // Ordinary Rust builds still run the native cache assertions above.
         if let Some(python) = std::env::var_os("SPLINED_STORAGE_TEST_PYTHON") {
             let script = r#"
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import sys
+import time
 from webgui.catalog import PreviewApp
-from webgui.storage import navidrome_artwork_filename
+from webgui.storage import Storage, navidrome_artwork_filename
 
-directory, first = map(Path, sys.argv[1:3])
-server, size = sys.argv[3], int(sys.argv[4])
-app = object.__new__(PreviewApp)
-app._navidrome_auth_query = lambda credential: {}
+root, first, ready = map(Path, sys.argv[1:4])
+server, size = sys.argv[4], int(sys.argv[5])
 credential = {"server_url": server}
+def restart():
+    app = object.__new__(PreviewApp)
+    app.storage = Storage(root)
+    app._navidrome_auth_query = lambda credential: {}
+    app._read_thumbnail_credential = lambda: credential
+    return app
+
 assert first.name == navidrome_artwork_filename(server, "cover-1", size)
 original = first.read_bytes()
-with patch("webgui.catalog.requests.get", side_effect=AssertionError("unexpected replacement download")):
-    found = app._cache_shared_navidrome_thumbnail(directory, credential, {"coverArt":"cover-1"}, size)
-assert found.samefile(first) and found.read_bytes() == original
-response = SimpleNamespace(content=original, raise_for_status=lambda: None)
-with patch("webgui.catalog.requests.get", return_value=response):
-    created = app._cache_shared_navidrome_thumbnail(directory, credential, {"coverArt":"python-first"}, size)
-assert created.name == navidrome_artwork_filename(server, "python-first", size)
+for _ in range(2):
+    app = restart()
+    with patch("webgui.catalog.requests.get", side_effect=AssertionError("unexpected download")):
+        remote = {"coverArt":"cover-1"}
+        found = (app._navidrome_similar_thumbnail_path(remote) if size == 192 else
+                 app._cache_shared_navidrome_thumbnail(credential, remote, size))
+    assert found.samefile(first) and found.read_bytes() == original
+
+app = restart()
+def download(*args, **kwargs):
+    ready.touch()
+    time.sleep(0.4)
+    return SimpleNamespace(content=original, raise_for_status=lambda: None)
+
+with patch("webgui.catalog.requests.get", side_effect=download) as request:
+    created = app._cache_shared_navidrome_thumbnail(credential, {"coverArt":"python-first"}, size)
+    assert request.call_count == 1
+    assert created.name == navidrome_artwork_filename(server, "python-first", size)
 "#;
-            let output = std::process::Command::new(python)
+            let ready = cache.path().join("python-ready");
+            let mut child = std::process::Command::new(python)
                 .args(["-c", script])
-                .arg(cache.path())
-                .arg(&first)
-                .arg(&companion.credential.server_url)
-                .arg("512")
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-            let python_file = cache.path().join(crate::storage::navidrome_artwork_filename(
+                .arg(cache.path()).arg(&first).arg(&ready)
+                .arg(&companion.credential.server_url).arg("512")
+                .spawn().unwrap();
+            let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
+            while !ready.exists() {
+                assert!(child.try_wait().unwrap().is_none(), "WebGUI fixture exited before claiming");
+                assert!(tokio::time::Instant::now() < limit, "WebGUI fixture did not claim the entry");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            let reused = restart().cache_cover_art("python-first", &album, 512).await.unwrap().unwrap();
+            assert!(child.wait().unwrap().success());
+            let python_file = storage.path("navidrome").join(crate::storage::navidrome_artwork_filename(
                 &companion.credential.server_url, "python-first", 512,
             ));
-            let python_bytes = fs::read(&python_file).unwrap();
-            let reused = companion.cache_cover_art("python-first", cache.path(), 512)
-                .await.unwrap().unwrap();
             assert_eq!(reused, python_file);
-            assert_eq!(fs::read(reused).unwrap(), python_bytes);
-            assert_eq!(companion.artwork_cache_stats().misses, 1);
-            assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 2);
+            let png = fs::read(reused).unwrap();
+            let read_after_restart = restart().cache_cover_art("python-first", &portrait, 512).await.unwrap().unwrap();
+            assert_eq!(fs::read(read_after_restart).unwrap(), png);
+            assert_eq!(request_count(), 1);
+            assert_eq!(fs::read_dir(storage.path("navidrome")).unwrap().count(), 2);
         }
-    }
-
-    #[test]
-    fn active_portraits_reuse_provider_pixels_from_the_similar_artist_cache() {
-        let cache = tempfile::tempdir().unwrap();
-        let storage = crate::storage::Storage::new(cache.path()).unwrap();
-        let similar = storage.path("inactive_thumbs");
-        let portraits = storage.path("navidrome_artist_portraits");
-        let digest = crate::storage::navidrome_artwork_digest("https://fixture.invalid", "cover-1", 192);
-        let filename = format!("navidrome-192-{digest}.png");
-        let original = similar.join(&filename);
-        publish_shared_navidrome_png(&original, &one_pixel_png()).unwrap();
-        assert_eq!(existing_navidrome_rendition(&portraits, &filename, &digest), Some(original));
-        assert!(!portraits.exists());
-    }
-
-    #[test]
-    fn legacy_generic_image_cache_is_left_for_owner_maintenance() {
-        let cache = tempfile::tempdir().unwrap();
-        let legacy = cache.path().join("fixture.img");
-        std::fs::write(&legacy, one_pixel_png()).unwrap();
-        assert!(existing_cached_image(cache.path(), "fixture").is_none());
-        assert!(legacy.exists());
-        assert!(!cache.path().join("fixture.png").exists());
     }
 
     #[tokio::test]

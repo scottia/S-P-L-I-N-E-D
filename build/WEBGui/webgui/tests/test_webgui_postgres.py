@@ -299,7 +299,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         json.dumps({"prepared_file": staged.name, "sha256": staged_hash})))
         windows_root = PureWindowsPath(r"N:\fixture\v2_common")
         windows = {
-            "version": 1, "windows_root": str(windows_root),
+            "version": maintenance.VERSION, "windows_root": str(windows_root),
             "artists": [{"name": "Straße", "keys": [legacy_key]}],
             "opaque_references": [],
             "sqlite_references": [{
@@ -322,7 +322,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(first["postgres_references_verified"], 1)
         self.assertTrue(legacy.is_file())
         # Exercise receipt validation independently of the native SQLite fixture.
-        receipt = {"version": 1, "plan_sha256": sha256(approved).hexdigest(), "references_verified": 1}
+        receipt = {"version": maintenance.VERSION, "plan_sha256": sha256(approved).hexdigest(), "references_verified": 1}
         result = maintenance.apply(storage, approved, self.db, finish=True, windows_receipt=receipt)
         self.assertEqual(result["redundant_files_removed"], 2)
         with closing(self.db.connect()) as db, db:
