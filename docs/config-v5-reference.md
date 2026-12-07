@@ -59,8 +59,10 @@ container-visible media paths for existing installations.
 - **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
   Select Default or Custom A–D, edit the name and
   sliders, and choose **Apply** to save and activate the preset. The Tint
-  slider includes a color picker. **Reset Default Sliders** loads the original
-  Default values into the editor. **Apply** saves them.
+  slider includes a color picker. **Reset Custom Sliders** zeros the sliders
+  for the selected Custom slot. Use **↺** next to Default in Settings or Artist
+  Art Enhancements to load the original Default values. **Apply** saves the
+  preset after review.
 - **Artwork Embedding** contains Image Directories and File Features, including
   samples, fixed filename stems and formats, preservation, animated WebP
   preview, square artwork, and the embedded thumbnail preference. Resolution

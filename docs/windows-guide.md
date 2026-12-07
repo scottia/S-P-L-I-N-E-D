@@ -579,7 +579,7 @@ Settings uses task-based sections:
 
 | Section | Owns |
 | --- | --- |
-| **Library & Files** | Library, SQLite, cache, ignored folders, and Refresh DB. The SQLite catalog reset appears only with Advanced enabled. |
+| **Library & Files** | Library, SQLite, cache, ignored folders, and Refresh DB. Advanced reveals the SQLite catalog reset, Database Access, and Reset Operational Settings. |
 | **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
 | **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
@@ -591,8 +591,9 @@ Settings uses task-based sections:
 In **Artwork Enhancement**, select Default or Custom A–D. Edit the preset
 name, sliders, and the color swatch beside Tint, then choose **Apply** to
 save that preset and use it for subsequent artwork processing.
-**Reset Default Sliders** loads the original Default values into the editor.
-Choose **Apply** to save them.
+**Reset Custom Sliders** zeros the selected Custom slot. Use **↺** beside
+Default in Settings or Artist Art Enhancements to load the original Default
+values. Choose **Apply** to save the preset.
 
 Use **Browse** or enter an absolute folder for V/A / OST Artist Images and
 Sample Images under **Artwork Embedding**, and for Log Directory under

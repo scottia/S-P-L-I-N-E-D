@@ -173,13 +173,17 @@ function setStatus(message, type = "ready") {
   status.hidden = false;
   $("statusText").textContent = message;
   status.className = "status" + (type === "ready" ? "" : " " + type);
+  updateStatusBarPreview();
   // Busy work and failures remain visible until the operator or a successful
   // result supersedes them. Completed/ready notices are transient so a save,
   // write, refresh, or selection cannot leave a permanent banner in the
   // application header.
   if (type === "ready") statusDismissTimer = setTimeout(() => {
     statusDismissTimer = null;
-    if (state.statusRevision === revision && state.statusType === "ready") status.hidden = true;
+    if (state.statusRevision === revision && state.statusType === "ready") {
+      status.hidden = true;
+      updateStatusBarPreview();
+    }
   }, 4200);
   return revision;
 }
@@ -191,10 +195,22 @@ function normalizeStatusBar(value = {}) {
 }
 function applyStatusBarPreferences(value = state.statusBar) {
   state.statusBar = normalizeStatusBar(value);
-  const status = $("status");
-  status.dataset.intensity = state.statusBar.intensity.toLowerCase();
-  status.dataset.position = state.statusBar.position.toLowerCase();
-  status.dataset.size = state.statusBar.size.toLowerCase();
+  setStatusBarAppearance($("status"));
+  updateStatusBarPreview();
+}
+function setStatusBarAppearance(bar) {
+  const {intensity, position, size} = state.statusBar;
+  bar.dataset.intensity = intensity.toLowerCase();
+  bar.dataset.position = position.toLowerCase();
+  bar.dataset.size = size.toLowerCase();
+}
+function updateStatusBarPreview() {
+  const preview = $("settingsStatusPreview");
+  if (!preview) return;
+  const status = $("status"), demo = status.hidden;
+  preview.className = "status settings-status-preview" + (demo ? " busy" : state.statusType === "ready" || !state.statusType ? "" : " " + state.statusType);
+  preview.firstElementChild.textContent = demo ? "Working · Artwork Search Status Preview" : $("statusText").textContent;
+  setStatusBarAppearance(preview);
 }
 function setErrorStatus(error) {
   const requestRevision = Number(error?.statusRevision);
@@ -3408,14 +3424,29 @@ function applyPreviewEffects() {
     styleImage(frame.querySelector(".portrait-art"), "artist", state.themedPackaging ? "package" : null);
   } else styleImage(frame.querySelector(".selected-image"), state.radioBanner ? "banner" : "artist");
 }
+function defaultResetButton(action) {
+  const button = node("button", "default-reset-glyph", "↺");
+  button.type = "button";
+  button.title = "Reset Default values to default";
+  button.setAttribute("aria-label", button.title);
+  button.addEventListener("click", action);
+  return button;
+}
 function sliderRow(host, label, target, field, minimum = -100, maximum = 100, initial = 0) {
-  const row = node("label", "adjustment-row");
-  const top = node("span", "adjustment-label"); top.append(node("strong", "", label), node("span", "adjustment-value", ""));
-  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : state.fx[target][label] ?? initial);
+  const defaultRow = label === "Default" && field === "fx" && state.editorMode === "artist" && !state.compReportVisible;
+  const row = node(defaultRow ? "div" : "label", "adjustment-row");
+  const top = node("span", "adjustment-label"), name = node("span", "adjustment-name");
+  name.append(node("strong", "", label));
+  if (defaultRow) name.append(defaultResetButton(() => runAction(() => openSettings(true))));
+  top.append(name, node("span", "adjustment-value", ""));
+  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : state.fx[target]?.[label] ?? initial);
+  range.disabled = !target;
+  if (defaultRow) range.setAttribute("aria-label", label);
   const value = top.querySelector(".adjustment-value");
   const updateLabel = () => { value.textContent = field === "fit" ? fitZoom(range.value).toFixed(2) + "×" : (Number(range.value) > 0 ? "+" : "") + range.value; };
   updateLabel();
   range.addEventListener("input", () => {
+    if (!target) return;
     if (target === "comp") invalidateCompThumbnail();
     if (field === "fit") state.fit[target].zoom = fitZoom(range.value);
     else state.fx[target][label] = Number(range.value);
@@ -3430,6 +3461,7 @@ function renderEnhancementMenus() {
   clear(filters); clear(detail); clear(fitment);
   if (!target) {
     for (const host of [filters, detail, fitment]) host.append(node("p", "menu-note", "Select one pane radio, or enable Themed Packaging for both."));
+    if (state.editorMode === "artist" && !state.compReportVisible) sliderRow(filters, "Default", null, "fx");
     return;
   }
   for (const label of FILTER_ROWS) sliderRow(filters, label, target, "fx");

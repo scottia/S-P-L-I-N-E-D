@@ -2378,7 +2378,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   host.append(panel);
 }
 
-function renderArtworkEnhancement(host, draft, applyPreset) {
+function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false) {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
   const presets = graphical.adjustment_presets;
   const activeValues = enhancementValues(draft);
@@ -2392,7 +2392,8 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
   const presetRows = node("div", "preset-rows");
   const rows = presets.map((preset, index) => {
     const label = index ? "Custom " + "ABCD"[index - 1] : "Default";
-    const row = node("div", "preset-row"), choice = node("label", "preset-choice");
+    const row = node("div", "preset-row"), slot = node("div", "preset-slot");
+    const choice = node("label", "preset-choice");
     const radio = node("input");
     radio.type = "radio";
     radio.name = "enhancement-preset";
@@ -2401,10 +2402,12 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
       loadPreset();
     });
     choice.append(radio, node("span", "", label));
+    slot.append(choice);
+    if (index === 0) slot.append(defaultResetButton(() => resetSliders(true)));
     const name = node("input");
     name.maxLength = 18;
     name.setAttribute("aria-label", label + " preset name");
-    row.append(choice, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
+    row.append(slot, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
     presetRows.append(row);
     return {radio, name};
   });
@@ -2429,18 +2432,12 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     await applyPreset(selected, preset, graphical);
   }));
   const customization = node("div", "filter-customization-heading");
-  const resetChoice = node("label", "preset-choice"), resetDefaults = node("input");
-  resetDefaults.type = "radio";
-  resetChoice.append(resetDefaults, node("span", "", "Reset Default Sliders"));
+  const resetChoice = node("label", "preset-choice"), resetCustom = node("input");
+  resetCustom.type = "radio";
+  resetChoice.append(resetCustom, node("span", "", "Reset Custom Sliders"));
   customization.append(node("h4", "settings-group-heading", "Filter Customization"), resetChoice);
   panel.append(customization);
-  resetDefaults.addEventListener("change", () => {
-    selected = 0;
-    const name = rows[selected].name.value;
-    loadPreset(false, true);
-    rows[selected].name.value = name;
-    resetDefaults.checked = true;
-  });
+  resetCustom.addEventListener("change", () => resetSliders(false));
 
   const sample = "/assets/splined-watermark.png";
   const compare = node("div", "enhancement-compare");
@@ -2464,7 +2461,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
   tint.type = "color";
   tint.title = "Choose Tint color";
   tint.setAttribute("aria-label", "Choose Tint color");
-  tint.addEventListener("input", () => { resetDefaults.checked = false; schedulePreview(); });
+  tint.addEventListener("input", () => { resetCustom.checked = false; schedulePreview(); });
   const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
     const row = node("div", "enhancement-default-slider"), top = node("div");
     const title = node("label", "", label), value = node("b"), input = node("input");
@@ -2474,7 +2471,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     input.min = minimum;
     input.max = maximum;
     input.addEventListener("input", () => {
-      resetDefaults.checked = false;
+      resetCustom.checked = false;
       value.textContent = input.value + suffix;
       schedulePreview();
     });
@@ -2515,24 +2512,39 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     }, 120);
   }
 
-  function loadPreset(useActive = false, useFactory = false) {
+  function setSliderValues(values, color) {
+    sliders.forEach(({input, value, suffix}, index) => {
+      input.value = values[index] ?? activeValues[index];
+      value.textContent = input.value + suffix;
+    });
+    tint.value = color;
+    schedulePreview();
+  }
+  function resetSliders(factory) {
+    if (!factory && selected === 0) return;
+    if (factory && selected !== 0) {
+      selected = 0;
+      loadPreset();
+    }
+    setSliderValues(factory ? enhancementValues({}) : ENHANCEMENT_VALUE_FIELDS.map(() => 0),
+      factory ? tintColor() : tint.value);
+    resetCustom.checked = !factory;
+  }
+  function loadPreset(useActive = false) {
     const preset = presets[selected];
     const useSaved = !useActive && preset.saved;
-    const values = useFactory ? enhancementValues({}) : useSaved ? preset.values || [] : activeValues;
-    resetDefaults.checked = false;
+    const values = useSaved ? preset.values || [] : activeValues;
+    resetCustom.checked = false;
+    resetCustom.disabled = selected === 0;
     rows.forEach(({radio, name}, index) => {
       radio.checked = selected === index;
       name.disabled = selected !== index;
       name.value = presets[index].name;
     });
-    sliders.forEach(({input, value, suffix}, index) => {
-      input.value = values[index] ?? activeValues[index];
-      value.textContent = input.value + suffix;
-    });
-    tint.value = useFactory ? tintColor() : useSaved ? tintColor(preset.tint_color) : activeTint;
-    schedulePreview();
+    setSliderValues(values, useSaved ? tintColor(preset.tint_color) : activeTint);
   }
   loadPreset(true);
+  if (resetDefault) resetSliders(true);
 }
 
 function renderArtworkDirectory(host, label, value, showLabel = true) {
@@ -3125,7 +3137,11 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
     select.addEventListener("change", () => { statusBar[key] = select.value; setSettingValue(draft, "webgui_ui.status_bar", {...statusBar}); applyStatusBarPreferences(statusBar); });
     row.append(select); statusControls.append(row);
   }
-  processing.append(statusControls);
+  const preview = node("div", "status settings-status-preview");
+  preview.id = "settingsStatusPreview";
+  preview.setAttribute("aria-label", "Status Bar Preview");
+  preview.append(node("span"), node("span", "status-progress"));
+  processing.append(statusControls, preview);
   const logHeading = node("div", "diagnostic-heading"); logHeading.append(node("strong", "", "WebGUI Events · Audit")); const refresh = node("button", "operation-button", "Refresh"); refresh.type = "button"; logHeading.append(refresh); logging.append(logHeading);
   const auditFilters = node("div", "audit-filters");
   const severity = node("select"), allSeverity = node("option", "", "All severities"); allSeverity.value = ""; severity.append(allSeverity);
@@ -3151,9 +3167,10 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   const updateDownload = () => download.href = "/api/audit/export?" + query();
   for (const input of [severity, action, correlation, since, until]) input.addEventListener("change", updateDownload);
   action.addEventListener("input", () => { updateDownload(); window.clearTimeout(action._auditTimer); action._auditTimer = window.setTimeout(load, 180); });
-    refresh.addEventListener("click", load); updateDownload(); void load(); layout.append(processing, logging); host.append(layout);
+  refresh.addEventListener("click", load); updateDownload(); void load(); layout.append(processing, logging); host.append(layout);
+  applyStatusBarPreferences(statusBar);
 }
-async function openSettings() {
+async function openSettings(resetDefault = false) {
   state.reviewJobId = null;
   let saved, contract;
   [saved, contract] = await Promise.all([api("/api/settings"), api("/api/settings/contract")]);
@@ -3161,7 +3178,8 @@ async function openSettings() {
   const workspace = node("div", "settings-workspace"), nav = node("nav", "settings-nav"), content = node("section", "settings-content");
   workspace.append(nav, content); body.append(workspace);
   const classificationView = {};
-  let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
+  let active = resetDefault && !saved.setup_required ? "artwork-enhancement" : "library";
+  let advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
   const available = contract.sections.filter(section => !section.runtimes || section.runtimes.includes("webgui"));
   workspace.addEventListener("shared-classification-changed", event => {
     const status = event.detail;
@@ -3215,7 +3233,8 @@ async function openSettings() {
           enhancement.adjustment_presets[index] = preset;
           setSettingValue(config, "webgui_ui.enhancement", enhancement);
         },
-      ));
+      ), resetDefault);
+      resetDefault = false;
     }
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
@@ -3311,7 +3330,9 @@ async function openSettings() {
       renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", saved.artwork_directories.artist_art);
       fields.append(node("h4", "settings-group-heading", "Sample Images"));
     }
-    if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
+    if (section.id === "runtime") {
+      renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
+    }
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
@@ -3545,9 +3566,17 @@ $("applyLibraryChanges").addEventListener("click", () => runAction(async () => {
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));
-$("workspaceDialog").addEventListener("cancel", () => { state.reviewJobId = null; });
+$("workspaceDialog").addEventListener("cancel", event => {
+  if (event.currentTarget.classList.contains("settings-fullscreen")) {
+    event.preventDefault();
+    setSettingsFullscreen(false);
+  } else state.reviewJobId = null;
+});
 $("workspaceDialog").addEventListener("close", () => {
-  if (!$("workspaceDialog").open) stagedAlbumReview = null;
+  if (!$("workspaceDialog").open) {
+    stagedAlbumReview = null;
+    setSettingsFullscreen(false);
+  }
 });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
 $("bypassButton").addEventListener("click", () => runAction(async () => {

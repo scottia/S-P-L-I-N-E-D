@@ -18366,11 +18366,11 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_settings_preset_reset(move || {
+        ui.on_settings_preset_reset(move |factory| {
             if let Some(ui) = weak.upgrade()
                 && let Ok(app) = state.lock()
             {
-                reset_settings_preset(&ui, &app);
+                reset_settings_preset(&ui, &app, factory);
             }
             schedule_settings_adjustment_preview(
                 Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
@@ -19488,6 +19488,10 @@ fn bind_service_callbacks(
                 let prior_preferences = state
                     .lock()
                     .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                if prior_preferences.config.scan.postgres_coordination != config.scan.postgres_coordination {
+                    replacement.service_status =
+                        "PostgreSQL coordination setting saved. Restart SPLINED to apply it.".to_string();
+                }
                 replacement.shared_media_classification = prior_preferences.shared_media_classification.clone();
                 replacement.media_classification_dirty = prior_preferences.media_classification_dirty;
                 if let Some((draft, local)) = pending_classification {
@@ -20821,12 +20825,20 @@ fn settings_preset_adjustments(ui: &AppWindow, config: &Config) -> AdjustmentSta
     adjustments
 }
 
-fn reset_settings_preset(ui: &AppWindow, app: &ApplicationState) {
-    let name = (ui.get_settings_preview_preset_index() == 0).then(|| ui.get_settings_preset_name());
-    load_settings_preset(ui, app, 0);
+fn reset_settings_preset(ui: &AppWindow, app: &ApplicationState, factory: bool) {
+    let selected = ui.get_settings_preview_preset_index();
+    if !factory && selected <= 0 {
+        return;
+    }
+    let index = if factory { 0 } else { selected };
+    let name = (selected == index).then(|| ui.get_settings_preset_name());
+    if selected != index {
+        load_settings_preset(ui, app, index);
+    }
     let original = splined_core::settings::default_adjustment_presets().remove(0);
     let rows = ui.get_settings_enhancement_rows();
-    for (index, value) in original.values.into_iter().enumerate() {
+    let values = if factory { original.values } else { [0; 11] };
+    for (index, value) in values.into_iter().enumerate() {
         if let Some(mut row) = rows.row_data(index) {
             row.value = value;
             rows.set_row_data(index, row);
@@ -20835,8 +20847,10 @@ fn reset_settings_preset(ui: &AppWindow, app: &ApplicationState) {
     if let Some(name) = name {
         ui.set_settings_preset_name(name);
     }
-    set_settings_preset_tint(ui, &original.tint_color);
-    ui.set_settings_preset_factory_restored(true);
+    if factory {
+        set_settings_preset_tint(ui, &original.tint_color);
+    }
+    ui.set_settings_preset_factory_restored(!factory);
 }
 
 fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<String, String> {
@@ -21605,6 +21619,11 @@ fn apply_settings_section_ui(
                 ui.get_settings_temporary_cache_dir().trim().to_string();
             config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
+            if ui.get_settings_advanced_visible() {
+                config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
+                config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
+                config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
+            }
         }
         "Embedding" => {
             let artist_art = ui.get_settings_shared_artist_art_dir();
@@ -21662,9 +21681,6 @@ fn apply_settings_section_ui(
             config.scan.library_scan = ui.get_settings_library_scan();
             config.scan.scan_mode_timeout.0 =
                 override_delay_hours(ui.get_settings_scan_timeout().as_str())?;
-            config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
-            config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
-            config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
             config.history.enabled = ui.get_settings_history_enabled();
             config.history.retention_days =
                 parse_setting(&ui.get_settings_history_retention(), "History retention")?;
@@ -32411,9 +32427,17 @@ mod tests {
         assert_ne!(blue, super::render_settings_preview(&enhancement));
         app.adjustment_presets[0].values[0] = 16;
         app.adjustment_presets[0].tint_color = "#DDAABB".into();
-        super::reset_settings_preset(&ui, &app);
-        assert_eq!(ui.get_settings_preview_preset_index(), 0);
+        super::reset_settings_preset(&ui, &app, false);
+        assert_eq!(ui.get_settings_preview_preset_index(), 3);
+        assert_eq!(ui.get_settings_preset_name(), "Blue Proof");
         assert!(ui.get_settings_preset_factory_restored());
+        let neutral = super::settings_preset_adjustments(&ui, &app.config);
+        assert_eq!(neutral.slider_values(), [0; 11]);
+        assert_eq!(neutral.tint_color, "#1133CC");
+        assert_eq!(app.adjustment_presets[3].values[10], 35);
+        super::reset_settings_preset(&ui, &app, true);
+        assert_eq!(ui.get_settings_preview_preset_index(), 0);
+        assert!(!ui.get_settings_preset_factory_restored());
         let original = super::settings_preset_adjustments(&ui, &app.config);
         assert_eq!(original.slider_values(), [2, 4, 0, 10, -5, -1, -6, 0, 0, 0, 0]);
         assert_eq!(original.tint_color, "#FFB36B");
@@ -32424,6 +32448,24 @@ mod tests {
         assert_eq!(enhancement.range.ideal, 1700);
         assert_ne!(enhancement.output.preserve_file, app.config.output.preserve_file);
         assert_eq!(enhancement.output.upscale_tint_percent, 35);
+
+        enhancement.scan.sqlite_shared = true;
+        enhancement.scan.postgres_coordination = false;
+        enhancement.scan.windows_client_lock = true;
+        ui.set_settings_sqlite_shared(false);
+        ui.set_settings_postgres_coordination(true);
+        ui.set_settings_windows_client_lock(false);
+        super::apply_settings_section_ui(&ui, &mut enhancement, "Runtime").unwrap();
+        assert!(enhancement.scan.sqlite_shared);
+        assert!(!enhancement.scan.postgres_coordination);
+        assert!(enhancement.scan.windows_client_lock);
+        super::apply_settings_section_ui(&ui, &mut enhancement, "Library").unwrap();
+        assert!(enhancement.scan.sqlite_shared);
+        ui.set_settings_advanced_visible(true);
+        super::apply_settings_section_ui(&ui, &mut enhancement, "Library").unwrap();
+        assert!(!enhancement.scan.sqlite_shared);
+        assert!(enhancement.scan.postgres_coordination);
+        assert!(!enhancement.scan.windows_client_lock);
     }
 
     #[test]

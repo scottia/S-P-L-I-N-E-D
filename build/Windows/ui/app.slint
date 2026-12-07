@@ -953,7 +953,7 @@ component SourceCard inherits Rectangle {
             enabled: root.drag-reorder-enabled && root.source-row.name != "samples" && root.source-row.name != "local";
             data: root.make-drag-data(root.source-row.name);
             allow-move: true;
-            source-touch := TouchArea { enabled: !root.drag-reorder-enabled; mouse-cursor: pointer; clicked => root.chosen(root.source-row.name); }
+            source-touch := TouchArea { mouse-cursor: pointer; clicked => root.chosen(root.source-row.name); }
             VerticalLayout { padding: (6px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
         HorizontalLayout { height: (25px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
             Rectangle {
@@ -1212,6 +1212,23 @@ component ThemeColorInput inherits VerticalLayout {
     Text { text: root.label; horizontal-alignment: center; color: #eeeeee; font-size: 10px * AppTheme.ui-scale; }
 }
 
+component DefaultResetGlyph inherits Rectangle {
+    callback clicked();
+    width: 28px * AppTheme.ui-scale;
+    height: 24px * AppTheme.ui-scale;
+    background: reset-hover.has-hover ? AppTheme.card-hover : transparent;
+    accessible-role: button;
+    accessible-label: "Reset Default values to default";
+    accessible-action-default => root.clicked();
+    Text {
+        text: "↺"; color: AppTheme.violet; font-weight: 800;
+        font-size: 18px * AppTheme.ui-scale * AppTheme.font-scale;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    reset-hover := TouchArea { mouse-cursor: pointer; clicked => root.clicked(); }
+    Tooltip { text: @markdown("Reset Default values to default"); }
+}
+
 component EnhancementMenuSlider inherits Rectangle {
     in property <UiAdjustmentRow> item;
     in property <bool> active: true;
@@ -1225,10 +1242,9 @@ component EnhancementMenuSlider inherits Rectangle {
     background: AppTheme.card; opacity: root.active ? 1.0 : 0.55;
     VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
         HorizontalLayout { height: (24px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
-            Text { text: root.item.name; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-            if root.item.name == "Default": Rectangle { width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.image-surface;
-                TouchArea { mouse-cursor: pointer; clicked => root.open-default-settings(); }
-            }
+            Text { text: root.item.name; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: root.item.name == "Default" ? 0 : 1; overflow: elide; vertical-alignment: center; }
+            if root.item.name == "Default": DefaultResetGlyph { clicked => root.open-default-settings(); }
+            if root.item.name == "Default": Rectangle { horizontal-stretch: 1; }
             if root.item.name == "Tint": Rectangle { width: (15px * AppTheme.ui-scale); height: (15px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.tint-palette-ready ? AppTheme.green : AppTheme.border; background: root.tint-palette-color;
             }
             Text { text: root.item.value + root.item.unit; color: AppTheme.cyan; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; width: (47px * AppTheme.ui-scale); horizontal-alignment: right; vertical-alignment: center; }
@@ -2288,6 +2304,7 @@ export component AppWindow inherits Window {
     in-out property <string> new-backup-password;
     in-out property <string> replacement-backup-password;
     in-out property <bool> settings-preset-factory-restored: false;
+    property <bool> reset-default-on-entry: false;
     in-out property <bool> backup-settings: true;
     in-out property <bool> backup-credentials: true;
     in-out property <bool> backup-database: false;
@@ -2372,7 +2389,12 @@ export component AppWindow inherits Window {
     callback apply-built-in-filter(int); callback adjustment-preset-pressed(int); callback adjustment-preset-confirmed(int, string);
     callback request-artist-compilation-repair(); callback launch-artist-compilation-report(bool);
     callback settings-preset-select(int, bool);
-    callback settings-preset-reset();
+    callback settings-preset-reset(bool);
+    Timer {
+        interval: 1ms;
+        running: root.reset-default-on-entry;
+        triggered => { root.reset-default-on-entry = false; root.settings-preset-reset(true); }
+    }
     callback settings-preset-apply();
     callback settings-adjustment-changed(int, int);
     callback settings-choose-tint();
@@ -3484,7 +3506,7 @@ export component AppWindow inherits Window {
                                     reset-portrait-fit => root.portrait-framing(1.0, 0.0, 0.0);
                                     reset-banner-fit => root.auto-banner-framing();
                                     activate-detailed => root.activate-detailed-adjustments();
-                                    open-default-settings => { root.settings-section = "Enhancement"; root.page-index = 1; }
+                                    open-default-settings => { root.settings-section = "Enhancement"; root.page-index = 1; root.reset-default-on-entry = true; }
                                 }
                             }
                             if !root.awaiting-musicbrainz && root.workspace-mode == 3: NeonPanel { vertical-stretch: 1; horizontal-stretch: 1;
@@ -3931,6 +3953,17 @@ export component AppWindow inherits Window {
                                     }
                                     SettingsHelpTip { summary: "What does Reset SQLite Database do?"; detail: "This destructive action empties SPLINED's accepted SQLite application tables while preserving the schema, indexes, and user_version. It does not delete splined.db or touch music. Use Refresh DB afterward to build a new index. Shared database locking is honored."; }
                                 }
+                                if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
+                                    SettingsHeading { text: "Database Access"; height: (29px * AppTheme.ui-scale); }
+                                    SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
+                                    SettingToggle { label: "Coordinate with WebGUI PostgreSQL"; value <=> root.settings-postgres-coordination; }
+                                    RadioToggle { label: "Use extra .client-lock for shared SQLite"; checked <=> root.settings-windows-client-lock; enabled: root.settings-sqlite-shared; height: (30px * AppTheme.ui-scale); }
+                                    SettingsHelpTip { summary: "What must I check before sharing SQLite?"; detail: "Advanced: every client must point to the same database on a share with reliable cross-host locking. Shared mode uses SQLite rollback journaling and a 30-second busy timeout. The extra .client-lock is recommended only when every client participates and can acquire it; otherwise coordinate writes yourself. Read the Shared DB Guide before enabling."; }
+                                    NeonAction { label: "Shared DB Guide ↗"; clicked => root.open-about-link("shared-db"); }
+                                    SettingsHeading { text: "Reset Operational Settings"; height: (29px * AppTheme.ui-scale); }
+                                    SettingsHelpTip { summary: "What would Reset / Validate / Save change?"; detail: "This restores output, enhancement, source, scan, logging and history settings to safe defaults. Processing Mode becomes READ. It preserves the database, music, credentials, interface preferences and backup schedules. A timestamped config backup is made first."; }
+                                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Reset / Validate / Save"; danger: true; enabled: !root.running; clicked => { root.reset-settings-preview-visible = true; root.reset-settings-confirm-visible = false; root.reset-settings-confirmation-text = ""; } }
+                                }
                             }
                         }
                     }
@@ -3991,17 +4024,6 @@ export component AppWindow inherits Window {
                                         middle-position: root.settings-status-bar-position == "Middle";
                                         header-aligned: root.settings-status-bar-position == "Top";
                                         active: root.operation-active || !root.operation-visible;
-                                    }
-                                    if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                        SettingsHeading { text: "Database Access"; height: (29px * AppTheme.ui-scale); }
-                                        SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
-                                        SettingToggle { label: "Coordinate with WebGUI PostgreSQL"; value <=> root.settings-postgres-coordination; }
-                                        RadioToggle { label: "Use extra .client-lock for shared SQLite"; checked <=> root.settings-windows-client-lock; enabled: root.settings-sqlite-shared; height: (30px * AppTheme.ui-scale); }
-                                        SettingsHelpTip { summary: "What must I check before sharing SQLite?"; detail: "Advanced: every client must point to the same database on a share with reliable cross-host locking. Shared mode uses SQLite rollback journaling and a 30-second busy timeout. The extra .client-lock is recommended only when every client participates and can acquire it; otherwise coordinate writes yourself. Read the Shared DB Guide before enabling."; }
-                                        NeonAction { label: "Shared DB Guide ↗"; clicked => root.open-about-link("shared-db"); }
-                                        SettingsHeading { text: "Reset Operational Settings"; height: (29px * AppTheme.ui-scale); }
-                                        SettingsHelpTip { summary: "What would Reset / Validate / Save change?"; detail: "This restores output, enhancement, source, scan, logging and history settings to safe defaults. Processing Mode becomes READ. It preserves the database, music, credentials, interface preferences and backup schedules. A timestamped config backup is made first."; }
-                                        NeonAction { width: (220px * AppTheme.ui-scale); label: "Reset / Validate / Save"; danger: true; enabled: !root.running; clicked => { root.reset-settings-preview-visible = true; root.reset-settings-confirm-visible = false; root.reset-settings-confirmation-text = ""; } }
                                     }
                                 }
                             }
@@ -4310,7 +4332,11 @@ export component AppWindow inherits Window {
                                         checked: root.settings-preview-preset-index == preset.index;
                                         toggled(value) => root.settings-preset-select(preset.index, false);
                                     }
-                                    SettingsLabel { text: parent.slot-name; width: 82px * AppTheme.ui-scale; }
+                                    HorizontalLayout { width: 90px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
+                                        property <string> slot-name: parent.slot-name;
+                                        SettingsLabel { text: parent.slot-name; }
+                                        if preset.index == 0: DefaultResetGlyph { clicked => root.settings-preset-reset(true); }
+                                    }
                                     LineEdit {
                                         text: root.settings-preview-preset-index == preset.index ? root.settings-preset-name : preset.name;
                                         enabled: root.settings-preview-preset-index == preset.index;
@@ -4330,10 +4356,10 @@ export component AppWindow inherits Window {
                                     SettingsHeading { text: "Filter Customization"; }
                                     RadioToggle {
                                         width: 218px * AppTheme.ui-scale;
-                                        label: "Reset Default Sliders"; label-color: #ECC05F; accessible-role: radio-button;
+                                        label: "Reset Custom Sliders"; label-color: #ECC05F; accessible-role: radio-button;
                                         checked: root.settings-preset-factory-restored;
-                                        enabled: !root.settings-preset-factory-restored;
-                                        toggled(value) => root.settings-preset-reset();
+                                        enabled: root.settings-preview-preset-index > 0 && !root.settings-preset-factory-restored;
+                                        toggled(value) => root.settings-preset-reset(false);
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
@@ -4391,8 +4417,8 @@ export component AppWindow inherits Window {
                                     for source in root.settings-source-rows: SourceCard {
                                         width: (126px * AppTheme.ui-scale); height: (130px * AppTheme.ui-scale); source-row: source;
                                         drag-reorder-enabled: true;
-                                        selected: root.selected-source-name == source.name;
-                                        chosen(name) => { root.selected-source-name = name; root.candidate-source-filter(name); }
+                                        selected: root.settings-policy-source == source.name;
+                                        chosen(name) => { if name != "samples" && name != "local" { root.load-source-policy(name); } }
                                         reorder(name, direction) => root.settings-source-step(name, direction);
                                         make-drag-data(name) => root.make-source-drag-data(name);
                                         accept-drop(data, target) => root.can-drop-source(data, target);
@@ -4427,7 +4453,7 @@ export component AppWindow inherits Window {
                                 }
                                 if root.settings-section == "Connections": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Does Test enable artwork search?"; detail: "No. Test checks the provider connection (Navidrome uses a live OpenSubsonic ping). Credentials are stored in separate provider JSON files. To include a connected service in candidate search, also enable it and save Artwork Sources."; }
-                                SettingsHeading { text: "Credential Path"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Credentials Path"; height: (27px * AppTheme.ui-scale); }
                                 PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; enabled: false; }
                                 SettingsHeading { text: "Source Provider Credentials"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);

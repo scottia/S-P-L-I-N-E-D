@@ -90,18 +90,18 @@ test("portable Settings uses SPL in Setup and the installed workspace", () => {
   assert.match(portableSettings, /\/api\/settings\/export/);
   assert.match(portableSettings, /\/api\/settings\/import/);
   assert.doesNotMatch(operationsSource, /Download Shared Settings Contract|Safe Settings JSON|Restore Selected Safe JSON/);
-  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
   assert.match(settings, /if \(settingUp && setupFile\) payload\.portable_settings = await portableSettingsText\(setupFile\)/);
 });
 
 test("Catalog Maintenance appears above File Storage in Library & Files", () => {
-  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
   assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root, advanced\);/);
   assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 
 test("the Media Classification section mounts one shared color editor", () => {
-  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
   assert.equal((settings.match(/^\s*addSpecialSection\(section, fields\);/gm) || []).length, 1);
   assert.equal((settings.match(/renderGraphicalEnhancement\(fields,/g) || []).length, 1);
 });
@@ -5179,9 +5179,10 @@ test("Album inspection begins with all local cover files and keeps filters opera
 });
 
 test("completed status notices dismiss while busy and error states remain", () => {
-  const source = between(appSource, "let statusDismissTimer", "function normalizeStatusBar");
-  const elements = {status: {hidden: true, className: ""}, statusText: {textContent: ""}};
-  const state = {statusRevision: 0, statusType: "ready"};
+  const source = between(appSource, "let statusDismissTimer", "function setErrorStatus");
+  const preview = {dataset: {}, firstElementChild: {}};
+  const elements = {status: {hidden: true, className: ""}, statusText: {textContent: ""}, settingsStatusPreview: preview};
+  const state = {statusRevision: 0, statusType: "ready", statusBar: {intensity: "Full", position: "Top", size: "Small"}};
   let timer = null;
   const context = load(source, {
     state,
@@ -5191,10 +5192,12 @@ test("completed status notices dismiss while busy and error states remain", () =
   });
   context.setStatus("Cover written");
   assert.equal(elements.status.hidden, false);
+  assert.equal(preview.firstElementChild.textContent, "Cover written");
   assert.equal(typeof timer, "function");
   timer();
   timer = null;
   assert.equal(elements.status.hidden, true);
+  assert.match(preview.firstElementChild.textContent, /Artwork Search Status Preview/);
   context.setStatus("Writing cover", "busy");
   assert.equal(elements.status.hidden, false);
   assert.equal(timer, null);

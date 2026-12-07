@@ -7224,6 +7224,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
                     page.locator("#enhanceTab").click()
                     self.assertTrue(page.locator("#searchButton").is_enabled())
+                    filters_toggle = page.locator('button[data-group="filters"]')
+                    filters_toggle.click()
+                    filters_group = page.locator("#filtersGroup")
+                    workspace_factory = filters_group.get_by_role("button", name="Reset Default values to default")
+                    expect(workspace_factory).to_have_attribute("title", "Reset Default values to default")
+                    page.locator("#artistRadio").click()
+                    page.locator("#bannerRadio").click()
+                    expect(filters_group.get_by_role("slider", name="Default", exact=True)).to_be_disabled()
+                    workspace_factory.click()
+                    expect(page.locator(".settings-content-header h3")).to_have_text("Artwork Enhancement")
+                    expect(page.locator(".settings-fields-artwork-enhancement").get_by_role("slider", name="Picture")).to_have_value("2")
+                    page.locator("#closeDialog").click()
+                    page.locator("#currentRadio").click()
+                    filters_toggle.click()
                     page.locator("#findTab").click()
                     self.assertTrue(page.locator("#searchButton").is_disabled())
                     artist_row.click()
@@ -7821,12 +7835,48 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         const heading = getComputedStyle(color).color;
                         color.style.color = "var(--cyan)";
                         const help = getComputedStyle(color).color;
+                        color.style.color = "var(--yellow)";
+                        const activity = getComputedStyle(color).color;
                         color.remove();
-                        return {heading, help};
+                        return {heading, help, activity};
                     }""")
                     expect(settings_title).to_have_css("color", palette["heading"])
                     expect(page.locator(".settings-fields .settings-help summary").first).to_have_css("color", palette["help"])
                     expect(page.locator(".settings-fields .setting-label").filter(has_text="Music Library").first).to_have_css("color", "rgb(236, 192, 95)")
+                    page.set_viewport_size({"width": 2880, "height": 1150})
+                    modal = page.locator("#workspaceDialog")
+                    modal.evaluate("element => { element.style.width = '1180px'; element.style.height = '690px'; }")
+                    normal = modal.bounding_box()
+                    fullscreen = page.locator("#settingsFullscreen")
+                    fullscreen.click()
+                    expect(fullscreen).to_have_text("Exit Full Screen")
+                    page.wait_for_function("""() => {
+                        const box = document.getElementById("workspaceDialog").getBoundingClientRect();
+                        return box.x === 0 && box.y === 0 && box.width === innerWidth && box.height === innerHeight;
+                    }""")
+                    library_input = page.locator(".settings-fields-library input").first
+                    expect(library_input).to_be_visible()
+                    library_x = library_input.bounding_box()["x"]
+                    nav.get_by_role("button", name="Connections").click()
+                    provider_input = page.locator(".connection-editor input").first
+                    expect(provider_input).to_be_visible()
+                    self.assertAlmostEqual(provider_input.bounding_box()["x"], library_x, delta=1)
+                    provider_width = provider_input.bounding_box()["width"]
+                    nav.get_by_role("button", name="Artwork Embedding").click()
+                    artwork_input = page.get_by_role("textbox", name="V/A / OST Artist Images Directory")
+                    self.assertAlmostEqual(artwork_input.bounding_box()["x"], library_x, delta=1)
+                    self.assertAlmostEqual(artwork_input.bounding_box()["width"], provider_width, delta=1)
+                    fullscreen.click()
+                    expect(fullscreen).to_have_text("Full Screen")
+                    self.assertEqual(modal.bounding_box(), normal)
+                    fullscreen.click()
+                    page.keyboard.press("Escape")
+                    expect(modal).to_be_visible()
+                    expect(fullscreen).to_have_attribute("aria-pressed", "false")
+                    self.assertEqual(modal.bounding_box(), normal)
+                    modal.evaluate("element => { element.style.removeProperty('width'); element.style.removeProperty('height'); }")
+                    page.set_viewport_size({"width": 1600, "height": 1000})
+                    nav.get_by_role("button", name="Library & Files").click()
                     nav.get_by_role("button", name=re.compile("^Advanced OFF")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_visible()
                     nav.get_by_role("button", name=re.compile("^Advanced ON")).click()
@@ -7845,6 +7895,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.get_by_role("textbox", name="Credentials Path")).to_have_value(str(self.root / "credentials"))
                     nav.get_by_role("button", name="Processing & Logs").click()
                     expect(page.get_by_role("textbox", name="Logging Path")).to_have_value(str(self.root / "logs"))
+                    status_options = page.locator(".status-bar-controls select")
+                    self.assertEqual(status_options.count(), 3)
+                    positions = [item.bounding_box() for item in status_options.all()]
+                    self.assertEqual(len({entry["x"] for entry in positions}), 1)
+                    self.assertEqual(sorted(entry["y"] for entry in positions), [entry["y"] for entry in positions])
+                    page.evaluate("setStatus('Fixture artwork search', 'busy')")
+                    status_preview = page.locator("#settingsStatusPreview")
+                    expect(status_preview).to_have_text("Fixture artwork search")
+                    expect(status_preview).to_have_css("border-color", palette["activity"])
+                    status_options.nth(1).select_option("Bottom")
+                    status_options.nth(2).select_option("Large")
+                    expect(status_preview).to_have_attribute("data-position", "bottom")
+                    expect(status_preview).to_have_attribute("data-size", "large")
+                    expect(status_preview).to_have_css("height", "68px")
                     nav.get_by_role("button", name="Settings Files (.SPL)").click()
                     export_link = page.get_by_role("link", name="EXPORT SETTINGS (.SPL)")
                     expect(export_link).to_have_css("text-align", "center")
@@ -7912,7 +7976,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(enhancement.locator(".enhancement-preview.adjusted img")).to_have_attribute(
                         "src", re.compile(r"^data:image/png;base64,")
                     )
-                    enhancement.get_by_role("radio", name="Reset Default Sliders").check()
+                    enhancement.get_by_role("radio", name="Reset Custom Sliders").check()
+                    expect(enhancement.get_by_role("radio", name="Custom C")).to_be_checked()
+                    expect(enhancement.get_by_role("textbox", name="Custom C preset name")).to_have_value("Blue Proof")
+                    self.assertEqual(enhancement.locator('input[type="range"]').evaluate_all(
+                        "sliders => sliders.map(slider => Number(slider.value))"
+                    ), [0] * 11)
+                    expect(enhancement.get_by_label("Choose Tint color")).to_have_value("#1133cc")
+                    self.assertEqual(tomllib.loads(self.config.read_text(encoding="utf-8"))["output"]["upscale_tint_percent"], 35)
+                    factory = enhancement.get_by_role("button", name="Reset Default values to default")
+                    expect(factory).to_have_attribute("title", "Reset Default values to default")
+                    factory.click()
                     expect(enhancement.get_by_role("radio", name="Default", exact=True)).to_be_checked()
                     expect(enhancement.get_by_role("slider", name="Picture")).to_have_value("2")
                     expect(enhancement.get_by_role("slider", name="Tint")).to_have_value("0")

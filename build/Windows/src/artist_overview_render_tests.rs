@@ -312,6 +312,49 @@ fn in_gui_fixture_process(test: &str) -> bool {
 }
 
 #[test]
+fn windows_settings_source_card_click_loads_provider_policy() {
+    if !in_gui_fixture_process("windows_settings_source_card_click_loads_provider_policy") {
+        return;
+    }
+    use slint::LogicalPosition;
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, _) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    ui.set_setup_required(false);
+    ui.set_settings_section("Sources".into());
+    ui.set_page_index(1);
+    ui.set_settings_policy_source("itunes".into());
+    ui.set_settings_source_rows(model(vec![UiSourceRow {
+        name: "navidrome".into(),
+        label: "Navidrome".into(),
+        enabled: true,
+        ..Default::default()
+    }]));
+    ui.on_make_source_drag_data(|source| slint::DataTransfer::from(source));
+    let mut config = Config::default();
+    config.source_policies.entry("navidrome".into()).or_default().minimum_width = Some(1777);
+    let weak = ui.as_weak();
+    ui.on_load_source_policy(move |source| {
+        set_source_policy_ui(&weak.upgrade().unwrap(), &config, source.as_str());
+    });
+    window.set_size(PhysicalSize::new(1700, 1100));
+    ui.show().unwrap();
+    for y in (310..451).step_by(20) {
+        let position = LogicalPosition::new(300.0, y as f32);
+        ui.window().dispatch_event(WindowEvent::PointerMoved { position });
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position, button: PointerEventButton::Left });
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position, button: PointerEventButton::Left });
+        if ui.get_settings_policy_source() == "navidrome" {
+            break;
+        }
+    }
+    assert_eq!(ui.get_settings_policy_source().as_str(), "navidrome");
+    assert_eq!(ui.get_settings_policy_minimum_width().as_str(), "1777");
+}
+
+#[test]
 fn windows_storage_root_selection_uses_the_selected_workspace_after_close() {
     if !in_gui_fixture_process("windows_storage_root_selection_uses_the_selected_workspace_after_close") {
         return;
