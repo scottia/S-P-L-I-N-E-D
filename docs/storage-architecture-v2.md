@@ -113,7 +113,7 @@ For existing installations, manually place your Config v5, Windows interface TOM
 
 The Windows and WebGUI managed Artist Art paths use `artist-mbid-<uuid>.png` and `banner-mbid-<uuid>.png` for MBID-backed artwork. Name-based packages use `artist-name-<hash>` or `banner-name-<hash>`. The hash is the first 32 lowercase hex characters of SHA-256 over the trimmed, NFKC-normalized, Unicode-casefolded name. For example, Straße and STRASSE have the same filename identity. This calculation leaves catalog keys and Artist credit ownership alone.
 
-Navidrome cache filenames use `navidrome-<requested-size>-<sha256>.png`. The digest binds the server, cover-art identifier, and requested rendition size. Both clients reuse the validated unmasked PNG. Windows and WebGUI display round portraits in the view. The 192-pixel request and the full artwork search rendition remain separate. COMP Report caches the verified embedded bytes as `front-<sha256>.<jpg|png|webp>`. WebGUI generates its response PNG in memory. These names are independent of the clients’ drive letters, mount prefixes, and catalog row keys.
+Navidrome cache filenames use `navidrome-<requested-size>-<sha256>.png`. The digest binds the server, cover-art identifier, and requested rendition size. Both clients reuse the validated unmasked PNG across Artist and Similar Artist views. Windows and WebGUI display round portraits in the view. The 192-pixel request and the full artwork search rendition remain separate. COMP Report caches the verified embedded bytes as `front-<sha256>.<jpg|png|webp>`. WebGUI generates its response PNG in memory. These names are independent of the clients’ drive letters, mount prefixes, and catalog row keys.
 
 | Storage group | Filename and ownership boundary |
 | --- | --- |

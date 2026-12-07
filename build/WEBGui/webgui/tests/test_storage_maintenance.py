@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
+from webgui.catalog import PreviewApp
 from webgui.storage import Storage, artist_art_name_key, navidrome_artwork_filename
 from webgui import storage_maintenance as maintenance
 
@@ -111,3 +112,20 @@ class StorageMaintenanceTests(unittest.TestCase):
         plan = self.plan()
         self.assertEqual(plan["corrections"], [])
         self.assertIn("same newest timestamp", plan["unresolved"][0]["reason"])
+
+    def test_provider_portrait_reuses_an_existing_similar_artist_rendition(self):
+        similar = self.storage.path("inactive_thumbs")
+        portrait = self.storage.path("navidrome_artist_portraits")
+        similar.mkdir(parents=True)
+        server = "https://navidrome.invalid/"
+        filename = navidrome_artwork_filename(server, "fixture-cover", 192)
+        cached = similar / filename
+        original = self.image(cached, "blue", 100)
+        app = object.__new__(PreviewApp)
+        with patch("webgui.catalog.requests.get", side_effect=AssertionError("unexpected download")):
+            result = app._cache_shared_navidrome_thumbnail(
+                portrait, {"server_url": server}, {"coverArt": "fixture-cover"}, 192,
+            )
+        self.assertTrue(result.samefile(cached))
+        self.assertEqual(result.read_bytes(), original)
+        self.assertFalse(portrait.exists())

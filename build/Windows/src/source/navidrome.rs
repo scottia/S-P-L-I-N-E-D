@@ -44,8 +44,32 @@ fn existing_cached_image(cache_directory: &Path, digest: &str) -> Option<PathBuf
             crate::candidate::StaticFormat::Png => "png",
             crate::candidate::StaticFormat::Webp => "webp",
         };
-        (extension == file_extension).then_some(path)
+        (extension == file_extension && image::open(&path).is_ok()).then_some(path)
     })
+}
+
+fn shared_portrait_directories(directory: &Path) -> Vec<PathBuf> {
+    let Some(parent) = directory.parent() else { return vec![directory.to_path_buf()] };
+    let Some(shared) = parent.parent().filter(|path| path.ends_with("_shared")) else {
+        return vec![directory.to_path_buf()];
+    };
+    if !directory.ends_with("navidrome/navidrome_artist_portraits")
+        && !directory.ends_with("similar_artists/active_thumbs")
+        && !directory.ends_with("similar_artists/inactive_thumbs")
+    {
+        return vec![directory.to_path_buf()];
+    }
+    [
+        "navidrome/navidrome_artist_portraits",
+        "similar_artists/active_thumbs",
+        "similar_artists/inactive_thumbs",
+    ].into_iter().map(|relative| shared.join(relative)).collect()
+}
+
+fn existing_navidrome_rendition(directory: &Path, filename: &str, digest: &str) -> Option<PathBuf> {
+    let directories = shared_portrait_directories(directory);
+    directories.iter().map(|dir| dir.join(filename)).find(|path| shared_navidrome_png_valid(path))
+        .or_else(|| directories.iter().find_map(|dir| existing_cached_image(dir, digest)))
 }
 
 fn publish_shared_navidrome_png(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -822,15 +846,11 @@ impl NavidromeCompanion {
             return Ok(None);
         }
         let cover_art_id = cover_art_id.trim();
-        let path = cache_directory.join(crate::storage::navidrome_artwork_filename(
+        let filename = crate::storage::navidrome_artwork_filename(
             &self.credential.server_url, cover_art_id, size,
-        ));
-        if shared_navidrome_png_valid(&path) {
-            self.artwork_cache_stats.hits.fetch_add(1, Ordering::Relaxed);
-            return Ok(Some(path));
-        }
+        );
         let legacy = crate::storage::navidrome_artwork_digest(&self.credential.server_url, cover_art_id, size);
-        if let Some(cached) = existing_cached_image(cache_directory, &legacy) {
+        if let Some(cached) = existing_navidrome_rendition(cache_directory, &filename, &legacy) {
             self.artwork_cache_stats.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(Some(cached));
         }
@@ -864,6 +884,10 @@ impl NavidromeCompanion {
         if bytes.is_empty() || bytes.len() > MAX_DOWNLOAD_BYTES {
             return Err("Navidrome returned invalid cover-art bytes.".to_string());
         }
+        if let Some(cached) = existing_navidrome_rendition(cache_directory, &filename, &legacy) {
+            return Ok(Some(cached));
+        }
+        let path = cache_directory.join(filename);
         publish_shared_navidrome_png(&path, &bytes)?;
         Ok(Some(path))
     }
@@ -2018,6 +2042,20 @@ assert created.name == navidrome_artwork_filename(server, "python-first", size)
             assert_eq!(companion.artwork_cache_stats().misses, 1);
             assert_eq!(fs::read_dir(cache.path()).unwrap().count(), 2);
         }
+    }
+
+    #[test]
+    fn active_portraits_reuse_provider_pixels_from_the_similar_artist_cache() {
+        let cache = tempfile::tempdir().unwrap();
+        let storage = crate::storage::Storage::new(cache.path()).unwrap();
+        let similar = storage.path("inactive_thumbs");
+        let portraits = storage.path("navidrome_artist_portraits");
+        let digest = crate::storage::navidrome_artwork_digest("https://fixture.invalid", "cover-1", 192);
+        let filename = format!("navidrome-192-{digest}.png");
+        let original = similar.join(&filename);
+        publish_shared_navidrome_png(&original, &one_pixel_png()).unwrap();
+        assert_eq!(existing_navidrome_rendition(&portraits, &filename, &digest), Some(original));
+        assert!(!portraits.exists());
     }
 
     #[test]

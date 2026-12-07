@@ -2233,24 +2233,35 @@ class Catalog:
             return False
 
     def _existing_shared_navidrome_path(self, path):
-        if self._valid_shared_navidrome_png(path):
-            return path
         if path is None:
             return None
+        directory = path.parent
+        shared = directory.parent.parent
+        portrait_folders = (
+            shared / "navidrome" / "navidrome_artist_portraits",
+            shared / "similar_artists" / "active_thumbs",
+            shared / "similar_artists" / "inactive_thumbs",
+        )
+        directories = portrait_folders if shared.name == "_shared" and directory in portrait_folders else (directory,)
+        for cache in directories:
+            candidate = cache / path.name
+            if self._valid_shared_navidrome_png(candidate):
+                return candidate
         # The older Windows cache used the same request digest without the
         # rendition prefix. Its original bytes are usable without a rename.
         digest = path.stem.rsplit("-", 1)[-1]
-        for extension, format_name in (("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")):
-            legacy = path.with_name(f"{digest}.{extension}")
-            if legacy.is_symlink() or not legacy.is_file():
-                continue
-            try:
-                with Image.open(legacy) as image:
-                    if image.format == format_name:
-                        image.load()
-                        return legacy
-            except (OSError, ValueError, Image.DecompressionBombError):
-                continue
+        for cache in directories:
+            for extension, format_name in (("jpg", "JPEG"), ("png", "PNG"), ("webp", "WEBP")):
+                legacy = cache / f"{digest}.{extension}"
+                if legacy.is_symlink() or not legacy.is_file():
+                    continue
+                try:
+                    with Image.open(legacy) as image:
+                        if image.format == format_name and image.width * image.height <= 64 * 1024 * 1024:
+                            image.load()
+                            return legacy
+                except (OSError, ValueError, Image.DecompressionBombError):
+                    continue
         return None
 
     def _read_thumbnail_credential(self):
@@ -2290,8 +2301,10 @@ class Catalog:
                 temporary.unlink(missing_ok=True)
                 raise
         try:
-            if not self._valid_shared_navidrome_png(path):
-                os.replace(temporary, path)
+            cached = self._existing_shared_navidrome_path(path)
+            if cached is not None:
+                return cached
+            os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)
         return path
