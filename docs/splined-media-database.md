@@ -14,14 +14,14 @@ the live PostgreSQL store.
 The native Windows implementation stores its persistent Select Media model in:
 
 ```text
-<scan.cache_dir>/splined.db
+<storage root>/_db/sqlite/splined.db
 ```
 
 For a new portable Windows configuration the default separation is:
 
 ```text
 _db/splined.db       persistent SQLite
-_cache/...           disposable previews and candidates
+_cache/tmp/...       disposable previews and candidates
 ```
 
 This database is persistent. Candidate downloads and optional samples belong
@@ -43,7 +43,7 @@ implementation or maintain a separate JSON-derived Select Media authority.
 
 On startup Windows discovers Config v5 from the portable or packaged state
 root, resolves relative paths against that root, and derives the database only
-as `<scan.cache_dir>\splined.db`. It does not probe legacy default folders or
+as `<storage root>\_db\sqlite\splined.db`. It does not probe legacy default folders or
 fall back to a second database. Startup diagnostics report the active state,
 Config, and SQLite paths plus loaded Album, Artist, and Folder counts without
 including credentials. If Config v5 is missing, invalid, or operationally
@@ -73,7 +73,7 @@ can explicitly refresh its Artist, Album, and complete track inventory. Each
 client maps saved canonical paths onto its own `library.music_library` and
 uses the published ignored-folder and cover-name policy instead of silently
 substituting its local settings. The Windows runtime configurations resolve
-`scan.cache_dir` to the same physical `splined.db` and enable `sqlite_shared`.
+`SPLINED_STORAGE_ROOT` to the same shared storage root and enable `sqlite_shared`.
 
 ### Before enabling shared mode
 

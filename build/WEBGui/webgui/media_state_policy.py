@@ -339,18 +339,8 @@ def database_media_state_policy(database, *, seed_if_missing: bool = True) -> di
 
 def save_database_media_state_policy(database, value: object, *, updated_by: str) -> dict:
     """Transactionally replace the PostgreSQL authority and activate it."""
-    policy = validate_media_state_policy(value)
     with closing(database.connect()) as db, db:
-        db.raw.execute("SELECT pg_advisory_xact_lock(741520214)")
-        row = db.raw.execute(
-            "INSERT INTO media_state_classification_policy"
-            "(singleton,policy,revision,updated_by) VALUES(TRUE,%s::jsonb,1,%s) "
-            "ON CONFLICT(singleton) DO UPDATE SET "
-            "policy=excluded.policy,revision=media_state_classification_policy.revision+1,"
-            "updated_at=now(),updated_by=excluded.updated_by "
-            "RETURNING policy,revision,updated_at,updated_by",
-            (json.dumps(policy), updated_by),
-        ).fetchone()
+        row = write_media_state_policy(db, value, updated_by=updated_by)
     active = activate_media_state_policy(row["policy"])
     return {
         "policy": active,
@@ -358,6 +348,21 @@ def save_database_media_state_policy(database, value: object, *, updated_by: str
         "updated_at": str(row["updated_at"]),
         "updated_by": str(row["updated_by"]),
     }
+
+
+def write_media_state_policy(db, value: object, *, updated_by: str) -> dict:
+    """Write a validated revision using the caller's transaction."""
+    policy = validate_media_state_policy(value)
+    db.raw.execute("SELECT pg_advisory_xact_lock(741520214)")
+    return db.raw.execute(
+        "INSERT INTO media_state_classification_policy"
+        "(singleton,policy,revision,updated_by) VALUES(TRUE,%s::jsonb,1,%s) "
+        "ON CONFLICT(singleton) DO UPDATE SET "
+        "policy=excluded.policy,revision=media_state_classification_policy.revision+1,"
+        "updated_at=now(),updated_by=excluded.updated_by "
+        "RETURNING policy,revision,updated_at,updated_by",
+        (json.dumps(policy), updated_by),
+    ).fetchone()
 
 
 def database_monitor_presentation(backend: str, health: str) -> dict[str, object]:

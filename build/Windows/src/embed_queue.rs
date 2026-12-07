@@ -1,4 +1,4 @@
-//! Machine-local, durable work list for album-wide embedded thumbnails.
+//! Durable work list for album-wide embedded thumbnails.
 //! The library SQLite database is deliberately not used for long-running jobs.
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -22,11 +22,51 @@ pub struct EmbedJob {
     pub detail: String,
 }
 
-pub fn local_queue_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("SPLINED").join("embed-queue.sqlite")
+pub fn local_queue_path() -> Result<PathBuf, String> {
+    Ok(crate::portable::installation_storage()?.path("queue_sqlite"))
+}
+
+pub fn lock_worker(path: &Path) -> Result<fs::File, String> {
+    let parent = path.parent().ok_or("The embed queue path has no parent directory.")?;
+    fs::create_dir_all(parent).map_err(|error| format!("Unable to create embed queue directory: {error}"))?;
+    let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_extension("sqlite.worker-lock"))
+        .map_err(|error| format!("Unable to open the Embedding Queue worker lock: {error}"))?;
+    lock.try_lock().map_err(|error| format!("Cannot obtain exclusive Embedding Queue worker access: {error}"))?;
+    Ok(lock)
+}
+
+#[cfg(test)]
+#[test]
+fn verifies_journal_durability_and_worker_exclusion() {
+    let parent = std::env::var_os("SPLINED_QUEUE_TEST_PARENT").map(PathBuf::from);
+    let temp = match parent {
+        Some(parent) => tempfile::Builder::new().prefix("splined-pr448-queue-").tempdir_in(parent),
+        None => tempfile::tempdir(),
+    }.unwrap();
+    let database = crate::storage::Storage::new(temp.path()).unwrap().path("queue_sqlite");
+    let worker = lock_worker(&database).unwrap();
+    assert!(lock_worker(&database).is_err());
+    let origin = open(&database).unwrap();
+    let contender = open(&database).unwrap();
+    let mode: String = contender.pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+    let expected = if crate::safe_write::is_remote_path(&database) { "delete" } else { "wal" };
+    assert_eq!(mode, expected);
+    if expected == "delete" {
+        let synchronous: u8 = contender.pragma_query_value(None, "synchronous", |row| row.get(0)).unwrap();
+        assert_eq!(synchronous, 2);
+    }
+    let album = temp.path().join("Album");
+    let id = enqueue(&database, &album, "Fixture", b"artwork", 1200, (1200, 1200), 2).unwrap();
+    start_staged(&database).unwrap();
+    assert_eq!(claim_next(&database).unwrap().unwrap().id, id);
+    assert!(claim_next(&database).unwrap().is_none());
+    drop((origin, contender, worker));
+    let _worker = lock_worker(&database).unwrap();
+    recover_interrupted(&database).unwrap();
+    let recovered = list(&database).unwrap();
+    assert_eq!((recovered[0].state.as_str(), recovered[0].thumbnail.as_slice()),
+               ("paused", &b"artwork"[..]));
 }
 
 fn open(path: &Path) -> Result<Connection, String> {
@@ -40,10 +80,20 @@ fn open(path: &Path) -> Result<Connection, String> {
     connection
         .busy_timeout(Duration::from_secs(5))
         .map_err(|error| format!("Unable to configure embed queue timeout: {error}"))?;
+    let expected = if crate::safe_write::is_remote_path(path) { "delete" } else { "wal" };
+    let effective: String = connection.query_row(
+        &format!("PRAGMA journal_mode={expected}"), [], |row| row.get(0),
+    ).map_err(|error| format!("Unable to select the Embedding Queue journal mode: {error}"))?;
+    if !effective.eq_ignore_ascii_case(expected) {
+        return Err(format!("Embedding Queue requires {expected} journal mode at this location, but SQLite returned {effective}."));
+    }
+    if expected == "delete" {
+        connection.pragma_update(None, "synchronous", "FULL")
+            .map_err(|error| format!("Unable to configure Embedding Queue write durability: {error}"))?;
+    }
     connection
         .execute_batch(
-            "PRAGMA journal_mode=WAL;
-             CREATE TABLE IF NOT EXISTS embed_jobs (
+            "CREATE TABLE IF NOT EXISTS embed_jobs (
                  id INTEGER PRIMARY KEY,
                  album_path TEXT NOT NULL,
                  label TEXT NOT NULL,

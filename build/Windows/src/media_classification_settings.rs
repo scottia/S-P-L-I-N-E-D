@@ -292,7 +292,7 @@ impl MediaClassificationSettings {
         false
     }
 
-    fn validate_portable(&self) -> Result<(), String> {
+    pub(crate) fn validate_portable(&self) -> Result<(), String> {
         let defaults = Self::default();
         if self.version != SETTINGS_VERSION {
             return Err(format!(

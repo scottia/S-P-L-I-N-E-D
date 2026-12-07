@@ -159,6 +159,7 @@ Keep `schema_version` and `policy_id` unchanged. Invalid thresholds, missing
 completion states, incomplete release-family ordering, disabled batch pinning,
 or unsafe synchronization rules are rejected without activation.
 
-WebGUI **Back Up Safe Settings JSON** and **Download Shared Settings Contract**
-include both `media-state-classification.json` and `comp-report-policy.json`.
-Provider credentials and PostgreSQL data remain excluded.
+WebGUI loads the validated `media-state-classification.json` and
+`comp-report-policy.json` policies through its internal Settings contract.
+The portable `.SPL` carries compatible user preferences. The active policy
+revisions remain in their established policy stores.

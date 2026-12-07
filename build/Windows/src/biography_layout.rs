@@ -93,11 +93,11 @@ pub fn compose(
     text: &str,
     width: f32,
     font_size: f32,
-    generated: bool,
+    _generated: bool,
 ) -> Option<Vec<ParagraphLine>> {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS,
+        DWRITE_FONT_WEIGHT_BOLD, DWRITE_HIT_TEST_METRICS,
         DWRITE_LINE_METRICS, DWRITE_TEXT_ALIGNMENT_JUSTIFIED, DWRITE_WORD_WRAPPING_WRAP,
         DWriteCreateFactory, IDWriteFactory,
     };
@@ -117,11 +117,7 @@ pub fn compose(
             .CreateTextFormat(
                 w!("Segoe UI"),
                 None,
-                if generated {
-                    DWRITE_FONT_WEIGHT_EXTRA_BOLD
-                } else {
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD
-                },
+                DWRITE_FONT_WEIGHT_BOLD,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 font_size.clamp(8.0, 48.0),
@@ -133,7 +129,7 @@ pub fn compose(
             .ok()?;
         format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
         let layout = factory
-            .CreateTextLayout(&utf16, &format, width.max(80.0), 16_384.0)
+            .CreateTextLayout(&utf16, &format, width.max(1.0), 16_384.0)
             .ok()?;
 
         let mut line_count = 0;
@@ -155,14 +151,8 @@ pub fn compose(
             let line_end = line_start
                 .saturating_add(metric.length as usize)
                 .min(utf16.len());
-            // DirectWrite includes the newline in trailing whitespace. The
-            // generated copy has explicit paragraphs and must keep the last
-            // character before each paragraph break.
-            let trailing = if generated {
-                metric.trailingWhitespaceLength.max(metric.newlineLength)
-            } else {
-                metric.trailingWhitespaceLength + metric.newlineLength
-            };
+            // DirectWrite includes the newline in trailing whitespace.
+            let trailing = metric.trailingWhitespaceLength.max(metric.newlineLength);
             let visible_end = line_end.saturating_sub(trailing as usize);
             let paragraph_final = metric.newlineLength > 0 || line_end == utf16.len();
             let mut words = Vec::new();
@@ -302,23 +292,25 @@ pub fn compose(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn generated_biography_keeps_word_gaps_and_paragraph_endings() {
-        let lines = super::compose(
-            "Andres McKenzie appears on Dangerous (1991).\n\nBiographical information is currently limited.",
-            850.0,
-            15.0,
-            true,
-        ).unwrap();
-        let paragraphs: Vec<_> = lines.iter().filter(|line| !line.words.is_empty()).collect();
-        assert_eq!(paragraphs.len(), 2);
-        assert_eq!(paragraphs[0].words.last().unwrap().text, "(1991).");
-        assert_eq!(paragraphs[1].words.last().unwrap().text, "limited.");
-        assert!(paragraphs.iter().all(|line| !line.justified));
-        assert!(paragraphs.iter().all(|line| {
-            line.words
-                .windows(2)
-                .all(|words| words[1].x > words[0].x + words[0].width)
-        }));
+    fn biographies_keep_word_gaps_and_paragraph_endings() {
+        for generated in [false, true] {
+            let lines = super::compose(
+                "Andres McKenzie appears on Dangerous (1991).\n\nBiographical information is currently limited.",
+                850.0,
+                15.0,
+                generated,
+            ).unwrap();
+            let paragraphs: Vec<_> = lines.iter().filter(|line| !line.words.is_empty()).collect();
+            assert_eq!(paragraphs.len(), 2);
+            assert_eq!(paragraphs[0].words.last().unwrap().text, "(1991).");
+            assert_eq!(paragraphs[1].words.last().unwrap().text, "limited.");
+            assert!(paragraphs.iter().all(|line| !line.justified));
+            assert!(paragraphs.iter().all(|line| {
+                line.words
+                    .windows(2)
+                    .all(|words| words[1].x > words[0].x + words[0].width)
+            }));
+        }
     }
     use super::*;
 

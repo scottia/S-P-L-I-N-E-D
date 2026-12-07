@@ -152,7 +152,7 @@ async function initialize() {
     return;
   }
   document.body.className = "authenticated";
-  if (status.setup_required) { await openSettings(); setStatus("Complete library and database setup in Settings"); return; }
+  if (status.setup_required) { await openSettings(); setStatus("Complete WebGUI setup"); return; }
   const settings = await api("/api/settings");
   applyGraphicalEnhancement(settings.config.webgui_ui?.enhancement);
   applyStatusBarPreferences(settings.config.webgui_ui?.status_bar);
@@ -2105,13 +2105,6 @@ function hsvToHex(hue, saturation, value) {
     : hue < 180 ? [0, chroma, x] : hue < 240 ? [0, x, chroma] : hue < 300 ? [x, 0, chroma] : [chroma, 0, x];
   return "#" + [red, green, blue].map(channel => Math.round((channel + match) * 255).toString(16).padStart(2, "0")).join("").toUpperCase();
 }
-function enhancementPreviewFilter(values) {
-  const [picture, sharpen, softness, contrast, exposure, brightness, gamma, color, hue, darkness, tint] = values;
-  const bright = Math.max(.35, 1 + (exposure + brightness + gamma - darkness) / 120);
-  const contrastValue = Math.max(.4, 1 + (contrast + sharpen - softness) / 100);
-  const saturation = Math.max(0, 1 + (picture + Math.abs(color) * .08 + Math.abs(tint) * .05) / 60);
-  return `brightness(${bright}) contrast(${contrastValue}) saturate(${saturation}) hue-rotate(${hue + color * .25}deg)`;
-}
 function normalizeMediaClassification(value, mediaContract) {
   const baseline = structuredClone(mediaContract?.defaults || {}), source = value && typeof value === "object" ? value : {};
   const result = {...baseline, ...source};
@@ -2377,45 +2370,162 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   hueRange.addEventListener("input", () => { graphical.wheel_hue_shift_degrees = Number(hueRange.value); hueLabel.firstChild.textContent = `Hue Range · ${hueRange.value}°`; wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`); });
   brightnessRange.addEventListener("input", () => { graphical.wheel_brightness_percent = Number(brightnessRange.value); brightnessLabel.firstChild.textContent = `Brightness · ${brightnessRange.value}%`; wheel.style.setProperty("--wheel-brightness", String(Math.max(.45, brightnessRange.value / 100))); });
 
-  if (mediaContract) { host.append(panel); return; }
-  const defaultsPanel = node("section", "enhancement-defaults-panel"); defaultsPanel.append(node("h4", "", "Enhancement Defaults"));
-  const presetRows = node("div", "preset-rows");
-  graphical.adjustment_presets.forEach((preset, index) => {
-    const row = node("div", "preset-row"), slot = node("span", "", index ? `Custom ${"ABCD"[index - 1]}` : "Default"), name = node("input"); name.value = preset.name; name.maxLength = 32; name.addEventListener("input", () => preset.name = name.value);
-    const summary = node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet");
-    const save = node("button", "operation-button", "Save Current"); save.type = "button"; save.addEventListener("click", () => { preset.values = enhancementValues(draft); preset.tint_color = settingValue(draft, "output.upscale_tint_color", "#FFB36B"); preset.saved = true; summary.textContent = preset.values.join(" · "); });
-    const apply = node("button", "operation-button", "Apply"); apply.type = "button"; apply.disabled = !preset.saved; apply.addEventListener("click", () => { applyEnhancementValues(draft, preset.values); setSettingValue(draft, "output.upscale_tint_color", preset.tint_color || "#FFB36B"); rerender(); });
-    row.append(slot, name, summary, save, apply); presetRows.append(row);
-  });
-  defaultsPanel.append(presetRows);
-  const suggest = node("button", "operation-button suggested-values", "Use Suggested Slider Values"); suggest.type = "button"; suggest.addEventListener("click", () => { applyEnhancementValues(draft, GRAPHICAL_ENHANCEMENT_DEFAULTS.adjustment_presets[0].values); rerender(); }); defaultsPanel.append(suggest);
-  const compare = node("div", "enhancement-compare"), current = node("div", "enhancement-preview current", "CURRENT"), adjusted = node("div", "enhancement-preview adjusted", "ADJUSTED"); compare.append(current, adjusted); defaultsPanel.append(compare);
-  const sliders = node("div", "enhancement-default-sliders");
-  ENHANCEMENT_VALUE_FIELDS.forEach(([label, path, fallback, minimum, maximum, suffix]) => {
-    const row = node("label", "enhancement-default-slider"), top = node("span"), value = node("b"), input = node("input"); input.type = "range"; input.min = minimum; input.max = maximum; input.value = settingValue(draft, path, fallback);
-    const update = () => { value.textContent = `${input.value}${suffix}`; setSettingValue(draft, path, Number(input.value)); adjusted.style.filter = enhancementPreviewFilter(enhancementValues(draft)); };
-    top.append(node("span", "", label), value); row.append(top, input); input.addEventListener("input", update); update(); sliders.append(row);
-  });
-  defaultsPanel.append(sliders); panel.append(defaultsPanel); host.append(panel);
+  host.append(panel);
 }
-function renderArtworkEnhancementPresets(host, draft, rerender) {
+
+function renderArtworkEnhancement(host, draft, applyPreset) {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
-  setSettingValue(draft, "webgui_ui.enhancement", graphical);
+  const presets = graphical.adjustment_presets;
+  const activeValues = enhancementValues(draft);
+  const tintColor = value => /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#FFB36B";
+  const activeTint = tintColor(settingValue(draft, "output.upscale_tint_color"));
+  const matching = presets.findIndex(preset => preset.saved && tintColor(preset.tint_color) === activeTint
+    && activeValues.every((value, index) => value === preset.values?.[index]));
+  let selected = Math.max(0, matching);
   const panel = node("section", "enhancement-defaults-panel");
-  panel.append(node("h4", "", "Enhancement Defaults"), node("p", "settings-subcopy", "Preset names and values remain portable with Config v5 Settings. Processing sliders below update the default enhancement profile."));
+  panel.append(node("h4", "settings-group-heading", "Enhancement Defaults"));
   const presetRows = node("div", "preset-rows");
-  graphical.adjustment_presets.forEach((preset, index) => {
-    const row = node("div", "preset-row"), slot = node("span", "", index ? `Custom ${"ABCD"[index - 1]}` : "Default"), name = node("input");
-    name.value = preset.name; name.maxLength = 32; name.addEventListener("input", () => preset.name = name.value);
-    const summary = node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet");
-    const save = node("button", "operation-button", "Save Current"); save.type = "button";
-    save.addEventListener("click", () => { preset.values = enhancementValues(draft); preset.tint_color = settingValue(draft, "output.upscale_tint_color", "#FFB36B"); preset.saved = true; rerender(); });
-    const apply = node("button", "operation-button", "Apply"); apply.type = "button"; apply.disabled = !preset.saved;
-    apply.addEventListener("click", () => { applyEnhancementValues(draft, preset.values); setSettingValue(draft, "output.upscale_tint_color", preset.tint_color || "#FFB36B"); rerender(); });
-    row.append(slot, name, summary, save, apply); presetRows.append(row);
+  const rows = presets.map((preset, index) => {
+    const label = index ? "Custom " + "ABCD"[index - 1] : "Default";
+    const row = node("div", "preset-row"), choice = node("label", "preset-choice");
+    const radio = node("input");
+    radio.type = "radio";
+    radio.name = "enhancement-preset";
+    radio.addEventListener("change", () => {
+      selected = index;
+      loadPreset();
+    });
+    choice.append(radio, node("span", "", label));
+    const name = node("input");
+    name.maxLength = 18;
+    name.setAttribute("aria-label", label + " preset name");
+    row.append(choice, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
+    presetRows.append(row);
+    return {radio, name};
   });
-  panel.append(presetRows); host.append(panel);
+  panel.append(presetRows);
+
+  const actions = node("div", "enhancement-preset-actions");
+  const use = node("button", "operation-button", "Use Selected Slider Values");
+  use.type = "button";
+  use.addEventListener("click", () => {
+    const name = rows[selected].name.value;
+    loadPreset();
+    rows[selected].name.value = name;
+  });
+  const apply = node("button", "operation-button", "Apply");
+  apply.type = "button";
+  actions.append(use, apply);
+  panel.append(actions, settingsAction(apply, async () => {
+    const name = rows[selected].name.value.trim();
+    if (!name) throw new Error("Enter a name for this preset.");
+    const values = sliders.map(({input}) => Number(input.value));
+    const preset = {name, values, tint_color: tint.value.toUpperCase(), saved: true};
+    await applyPreset(selected, preset, graphical);
+  }), node("h4", "settings-group-heading", "Filter Customization"));
+
+  const sample = "/assets/splined-watermark.png";
+  const compare = node("div", "enhancement-compare");
+  function previewPane(label, className) {
+    const pane = node("div", "enhancement-preview " + className), image = node("img");
+    image.src = sample;
+    image.alt = "";
+    pane.append(node("span", "", label), image);
+    compare.append(pane);
+    return image;
+  }
+  previewPane("CURRENT", "current");
+  const adjusted = previewPane("ADJUSTED", "adjusted");
+  const previewStatus = node("p", "operation-error");
+  previewStatus.setAttribute("role", "status");
+  previewStatus.hidden = true;
+  panel.append(compare, previewStatus);
+
+  const grid = node("div", "enhancement-default-sliders");
+  const tint = node("input");
+  tint.type = "color";
+  tint.title = "Choose Tint color";
+  tint.setAttribute("aria-label", "Choose Tint color");
+  tint.addEventListener("input", schedulePreview);
+  const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
+    const row = node("div", "enhancement-default-slider"), top = node("div");
+    const title = node("label", "", label), value = node("b"), input = node("input");
+    input.id = "enhancement-slider-" + label.toLowerCase();
+    title.htmlFor = input.id;
+    input.type = "range";
+    input.min = minimum;
+    input.max = maximum;
+    input.addEventListener("input", () => {
+      value.textContent = input.value + suffix;
+      schedulePreview();
+    });
+    top.append(title);
+    if (label === "Tint") top.append(tint);
+    top.append(value);
+    row.append(top, input);
+    grid.append(row);
+    return {input, value, suffix};
+  });
+  panel.append(grid);
+  settingsHelp(panel, "When are these adjustments used?", "Apply saves the selected preset and makes it the enhancement default for later artwork processing.");
+  host.append(panel);
+
+  let timer, request;
+  function schedulePreview() {
+    clearTimeout(timer);
+    request?.abort();
+    timer = setTimeout(async () => {
+      if (!panel.isConnected) return;
+      const controller = new AbortController();
+      request = controller;
+      const payload = {};
+      applyEnhancementValues(payload, sliders.map(({input}) => Number(input.value)));
+      payload.output.upscale_tint_color = tint.value;
+      try {
+        const result = await post("/api/settings/enhancement-preview", payload.output, {signal: controller.signal});
+        if (!controller.signal.aborted && panel.isConnected) {
+          adjusted.src = result.image;
+          previewStatus.hidden = true;
+        }
+      } catch (error) {
+        if (!controller.signal.aborted && panel.isConnected) {
+          previewStatus.textContent = error.message;
+          previewStatus.hidden = false;
+        }
+      }
+    }, 120);
+  }
+
+  function loadPreset(useActive = false) {
+    const preset = presets[selected];
+    const useSaved = !useActive && preset.saved;
+    const values = useSaved ? preset.values || [] : activeValues;
+    rows.forEach(({radio, name}, index) => {
+      radio.checked = selected === index;
+      name.disabled = selected !== index;
+      name.value = presets[index].name;
+    });
+    sliders.forEach(({input, value, suffix}, index) => {
+      input.value = values[index] ?? activeValues[index];
+      value.textContent = input.value + suffix;
+    });
+    tint.value = useSaved ? tintColor(preset.tint_color) : activeTint;
+    schedulePreview();
+  }
+  loadPreset(true);
 }
+
+function renderArtworkDirectory(host, label, value) {
+  const field = node("label", "setting-field");
+  const path = node("input");
+  path.type = "text";
+  path.readOnly = true;
+  path.value = value;
+  field.append(node("span", "", label), path);
+  host.append(field);
+  return field;
+}
+
 function settingsHelp(host, summary, detail) {
   const help = node("details", "settings-help"), heading = node("summary", "", "ⓘ  " + summary);
   help.append(heading, node("p", "", detail)); host.append(help); return help;
@@ -2426,12 +2536,13 @@ function formatStorageBytes(value) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"], index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
-function renderStorageSettings(host) {
+function renderStorageSettings(host, storageRoot) {
   host.append(node("h4", "settings-group-heading", "SPLINED File Storage"));
   const summary = node("div", "storage-summary"); summary.append(node("p", "settings-subcopy", "Loading persistent WebGUI storage…")); host.append(summary);
   void api("/api/storage").then(value => {
     clear(summary);
     for (const [label, detail, size] of [
+      ...(storageRoot ? [["Storage Root", storageRoot, "deployment path"]] : []),
       ["PostgreSQL Catalog", value.database, formatStorageBytes(value.database_bytes)],
       ["Persistent Cache Directory", value.cache, "mounted path"],
       ["V/A / OST Artist Images Directory", value.artist_art, "mounted path"],
@@ -2631,10 +2742,6 @@ async function renderCompReportPolicyEditor(host) {
   }));
   try { await loadPolicy(); } catch (error) { status.className = "operation-error"; status.textContent = error.message; }
 }
-function downloadJsonFile(name, value) {
-  const blob = new Blob([JSON.stringify(value, null, 2) + "\n"], {type: "application/json"});
-  const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = name; link.click(); URL.revokeObjectURL(link.href);
-}
   async function renderSqliteReconciliation(host) {
   const section = node("section", "sqlite-reconciliation");
   section.append(node("h5", "", "SQLite Reconciliation"), node("p", "settings-subcopy", "Compare an authorized read-only SQLite snapshot with this PostgreSQL catalog. Differences remain reviewable in salite_diff; conflicts are never auto-applied."));
@@ -2722,7 +2829,7 @@ function downloadJsonFile(name, value) {
 }
 function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
-  maintenance.append(node("h4", "", "↕ Catalog Maintenance"), node("p", "settings-subcopy", "Refresh the PostgreSQL catalog or import a deliberate read-only SQLite snapshot."));
+  maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
   maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
@@ -2739,52 +2846,118 @@ function renderCatalogMaintenance(host, advanced = false) {
   else maintenance.append(node("p", "settings-subcopy", "Enable Advanced to compare and reconcile a SQLite snapshot against an existing PostgreSQL catalog."));
   host.append(maintenance);
 }
-function renderBackupSettings(host, saved, contract, onRestored, advanced = false) {
-  const layout = node("div", "backup-layout"), backup = node("section", "backup-column"), restore = node("section", "backup-column");
-  backup.append(node("h4", "", "↑ Export Settings"), node("p", "settings-subcopy", "Export compatible Config v5 preferences, including Media Classification, themes, artwork, embedding, enhancements, sources, and portable interface preferences. Credentials, authentication, PostgreSQL data, and client-specific paths are excluded."));
-  const contents = node("div", "archive-contents"); for (const label of ["Portable Config V5", "Media Classification & Banners", "Themes & Enhancements", "Artwork & Embedding", "Source Preferences"]) contents.append(node("span", "", "●  " + label)); backup.append(contents);
-  const safe = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)"); safe.href = "/api/settings/export"; safe.download = "";
-  const shared = node("button", "operation-button full-action", "Download Shared Settings Contract"); shared.type = "button"; shared.addEventListener("click", () => downloadJsonFile("splined-settings-ui.json", contract));
-  const backupActions = node("div", "backup-actions"); backupActions.append(safe, shared); backup.append(backupActions);
-  settingsHelp(backup, "Will this preserve sliders, panes, and banner colors?", "Banner colors, frame colors, enhancement presets, and other WebGUI settings are included. Browser pane sizes remain device-local. Provider credentials remain in the credential volume and are not downloaded.");
-  backup.append(node("p", "settings-warning", "Back up PostgreSQL separately with a consistent pg_dump and retain the config, credentials, cache/staged-artwork, and Artist Art volumes."));
-
-  restore.append(node("h4", "", "↓ Import Settings"), node("p", "settings-subcopy", "Import a compatible Windows or WebGUI .SPL file. Portable Config v5 and interface preferences are applied while this client's local connection, path, authentication, and secret settings remain unchanged."));
-  const restoreActions = node("div", "backup-actions"), file = node("input"); file.type = "file"; file.accept = ".spl,.SPL,text/plain"; file.className = "restore-file"; restoreActions.append(file);
-  const button = node("button", "operation-button full-action", "IMPORT SETTINGS (.SPL)"); button.type = "button"; button.addEventListener("click", () => runAction(async () => {
-    if (!file.files?.length) throw new Error("Choose a compatible .SPL settings file first");
-    const response = await fetch("/api/settings/import", {method: "POST", headers: {"Content-Type": "text/plain; charset=utf-8", "X-SPLINED-CSRF": state.csrf}, body: await file.files[0].text()});
-    const restored = await response.json(); if (!response.ok) throw new Error(restored.error || "Unable to import settings");
-    applyGraphicalEnhancement(restored.config.webgui_ui?.enhancement);
-    setStatus("Portable Config v5 settings imported");
-    await onRestored(restored);
-  })); restoreActions.append(button); restore.append(restoreActions);
-  settingsHelp(restore, "What stays local?", "Database URLs, credentials, administrator authentication, music/cache/log folders, and other client-specific settings are never carried by this portable .SPL format. Existing recovery archives remain separate.");
-  backup.append(node("hr"), node("h4", "", "Existing WebGUI Recovery"), node("p", "settings-subcopy", "The established safe JSON backup remains available separately and retains editable functional policy snapshots."));
-  const recoveryExport = node("button", "operation-button full-action", "Back Up Safe Settings JSON"); recoveryExport.type = "button";
-  recoveryExport.addEventListener("click", () => downloadJsonFile("splined-settings-safe.json", {config: saved.config, media_state_policy: state.mediaStatePolicy || contract.media_state_policy, comp_report_policy: state.compReportPolicy || contract.comp_report_policy}));
-  backup.append(recoveryExport);
-  restore.append(node("hr"), node("h4", "", "Restore Existing Safe JSON"), node("p", "settings-subcopy", "This recovery path remains separate from cross-client portable Settings."));
-  const recoveryFile = node("input"); recoveryFile.type = "file"; recoveryFile.accept = ".json,application/json"; recoveryFile.className = "restore-file";
-  const recoveryRestore = node("button", "operation-button full-action", "Restore Selected Safe JSON"); recoveryRestore.type = "button";
-  recoveryRestore.addEventListener("click", () => runAction(async () => {
-    if (!recoveryFile.files?.length) throw new Error("Choose a safe settings JSON file first");
-    const value = JSON.parse(await recoveryFile.files[0].text());
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("The selected file is not a SPLINED settings object");
-    const config = value.config && typeof value.config === "object" && !Array.isArray(value.config) ? value.config : value;
-    const restored = await post("/api/settings", {config});
-    if (value.media_state_policy) {
-      state.mediaStatePolicy = await post("/api/settings/media-state-policy", {policy: value.media_state_policy});
-      applyMediaStatePolicyPalette();
+function portableSettingsPicker(host, label) {
+  const field = node("label", "settings-provider-picker");
+  const input = node("input", "restore-file");
+  input.type = "file";
+  input.accept = ".spl,.SPL";
+  field.append(node("span", "", label), input);
+  host.append(field);
+  return input;
+}
+function portableSettingsText(file) {
+  if (!file) throw new Error("Choose a .SPL Settings file");
+  if (file.size > 1_000_000) throw new Error("Portable Settings files may not exceed 1 MiB");
+  return file.text();
+}
+function settingsAction(button, action) {
+  const error = node("p", "operation-error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  button.addEventListener("click", () => runAction(async () => {
+    error.hidden = true;
+    button.disabled = true;
+    try {
+      await action();
+    } catch (failure) {
+      error.textContent = failure.message;
+      error.hidden = false;
+      throw failure;
+    } finally {
+      button.disabled = false;
     }
-    if (value.comp_report_policy) state.compReportPolicy = await post("/api/settings/comp-report-policy", {policy: value.comp_report_policy});
-    applyGraphicalEnhancement(restored.config.webgui_ui?.enhancement);
-    setStatus("Safe WebGUI recovery settings restored");
-    await onRestored(restored);
   }));
-  restore.append(recoveryFile, recoveryRestore);
-  renderCatalogMaintenance(restore, advanced);
-  layout.append(backup, restore); host.append(layout);
+  return error;
+}
+function renderPortableSettings(host, onImported) {
+  const settings = node("section", "backup-column");
+  settings.append(node("h4", "", "Portable Settings (.SPL)"));
+  settings.append(node("p", "settings-subcopy", "Share compatible preferences with Windows or another WebGUI. Storage paths, connections, and credentials stay local."));
+  const download = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)");
+  download.href = "/api/settings/export";
+  download.download = "";
+  settings.append(download);
+  const file = portableSettingsPicker(settings, "Settings file (.SPL)");
+  const button = node("button", "operation-button full-action", "IMPORT SETTINGS (.SPL)");
+  button.type = "button";
+  button.disabled = true;
+  file.addEventListener("change", () => { button.disabled = !file.files.length; });
+  const error = settingsAction(button, async () => {
+    const response = await fetch("/api/settings/import", {
+      method: "POST",
+      headers: {"Content-Type": "text/plain; charset=utf-8", "X-SPLINED-CSRF": state.csrf},
+      body: await portableSettingsText(file.files[0]),
+    });
+    const restored = await response.json();
+    if (!response.ok) throw new Error(restored.error || "Unable to import Settings");
+    await onImported(restored);
+    setStatus("Portable Settings imported");
+  });
+  settings.append(button, error);
+  host.append(settings);
+}
+function renderFullSettingsBackup(host, setup = false) {
+  const panel = node("section", "backup-column");
+  panel.append(node("h4", "", "Full Settings Backup"));
+  if (!setup) {
+    panel.append(node("p", "settings-subcopy", "Save WebGUI settings, policy revisions, and credentials in one encrypted .SPL."));
+    const exportPassword = field(panel, "New backup password", "", "password");
+    exportPassword.autocomplete = "new-password";
+    const download = node("button", "operation-button full-action", "Back Up Settings (.SPL)");
+    download.type = "button";
+    panel.append(download, settingsAction(download, async () => {
+      const browser = {theme: state.theme || "default"};
+      try {
+        const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
+        if (layout) browser.layout = layout;
+      } catch { /* Browser storage is optional. */ }
+      const response = await fetch("/api/settings/backup", {
+        method: "POST",
+        headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
+        body: JSON.stringify({password: exportPassword.value, browser}),
+      });
+      if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
+      const objectUrl = URL.createObjectURL(await response.blob());
+      const link = node("a");
+      link.href = objectUrl;
+      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      exportPassword.value = "";
+      setStatus("Encrypted Settings backup created");
+    }));
+  }
+  const recovery = node("details");
+  recovery.append(node("summary", "", "Restore Full Settings (.SPL)"));
+  recovery.append(node("p", "settings-subcopy", "Restore saved settings, credentials, and policy revisions into this WebGUI installation."));
+  const file = portableSettingsPicker(recovery, "Full WebGUI backup (.SPL)");
+  const password = field(recovery, "Backup file password", "", "password");
+  password.autocomplete = "current-password";
+  const restore = node("button", "operation-button full-action", "Restore Settings");
+  restore.type = "button";
+  recovery.append(restore, settingsAction(restore, async () => {
+    const selected = file.files[0];
+    if (!selected || selected.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+    if (!window.confirm("Restore Settings and publish the saved policy revisions to this WebGUI database?")) return;
+    const result = await post("/api/settings/restore", {archive: await selected.text(), password: password.value});
+    try {
+      if (result.browser.theme) localStorage.setItem("splined.browser-preview.theme", result.browser.theme);
+      if (result.browser.layout) localStorage.setItem(layoutStorageKey, JSON.stringify(result.browser.layout));
+    } catch { /* Server Settings are already restored. */ }
+    location.reload();
+  }));
+  panel.append(recovery);
+  host.append(panel);
 }
 function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) {
   const layout = node("div", "runtime-settings-layout"), processing = node("section", "runtime-column"), logging = node("section", "runtime-column");
@@ -2853,12 +3026,12 @@ async function openSettings() {
   state.reviewJobId = null;
   let saved, contract;
   [saved, contract] = await Promise.all([api("/api/settings"), api("/api/settings/contract")]);
-  const body = dialog("Settings · WebGUI / PostgreSQL", "settings");
+  const body = dialog(saved.setup_required ? "Set Up WebGUI" : "Settings · WebGUI / PostgreSQL", "settings");
   const workspace = node("div", "settings-workspace"), nav = node("nav", "settings-nav"), content = node("section", "settings-content");
   workspace.append(nav, content); body.append(workspace);
   const classificationView = {};
-  let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [];
-  const available = contract.sections.filter(section => (!section.runtimes || section.runtimes.includes("webgui")) && section.id !== "catalog");
+  let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
+  const available = contract.sections.filter(section => !section.runtimes || section.runtimes.includes("webgui"));
   workspace.addEventListener("shared-classification-changed", event => {
     const status = event.detail;
     if (!saved.config.media_classification?.sharing_enabled) return;
@@ -2877,6 +3050,7 @@ async function openSettings() {
   function renderNav() {
     clear(nav); nav.append(node("div", "settings-nav-title", "SETTINGS SECTIONS"));
     for (const section of available) {
+      if (saved.setup_required && section.id !== "library") continue;
       const button = node("button", section.id === active ? "active" : "", section.icon + "  " + section.label); button.type = "button";
       button.addEventListener("click", () => renderSection(section.id)); nav.append(button);
     }
@@ -2899,13 +3073,41 @@ async function openSettings() {
         content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
       }, contract.media_classification, fields.dataset.selectedSwatch, classificationView);
     }
-    if (section.id === "artwork") renderArtworkEnhancementPresets(fields, draft, () => renderSection(active, true));
+    if (section.id === "artwork-enhancement") {
+      renderArtworkEnhancement(fields, draft, (index, preset, graphical) => saveCurrentSection(
+        section,
+        "Applied preset " + preset.name,
+        config => {
+          applyEnhancementValues(config, preset.values);
+          setSettingValue(config, "output.upscale_tint_color", preset.tint_color);
+          const enhancement = structuredClone(graphical);
+          enhancement.adjustment_presets[index] = preset;
+          setSettingValue(config, "webgui_ui.enhancement", enhancement);
+        },
+      ));
+    }
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
-      renderBackupSettings(fields, saved, contract, async restored => { saved = restored; await sessionStatus(); renderAll(); renderSection("backup"); }, advanced);
+      renderPortableSettings(fields, async restored => {
+        saved = restored;
+        await sessionStatus();
+        applySavedPreferences();
+        renderAll();
+        renderSection("backup");
+      });
+      renderFullSettingsBackup(fields);
     }
   }
-  async function saveCurrentSection(section, message = section.label + " settings saved") {
+  function applySavedPreferences() {
+    applyGraphicalEnhancement(saved.config.webgui_ui?.enhancement);
+    applyStatusBarPreferences(saved.config.webgui_ui?.status_bar);
+    state.artworkRange = {...state.artworkRange, ...(saved.config.range || {})};
+    state.sourceOrder = [...(saved.config.sources?.cover_sources || [])];
+    state.sourcePolicies = {...(saved.config.source_policies || {})};
+    state.artistSourceEnabled = Array.from(ARTIST_IMAGE_SOURCES).filter(key => artistSourceConfigured(key));
+    state.enabledSources = state.sourceOrder.filter(key => !saved.config.sources?.exclude_cover_sources?.includes(key) && saved.config.source_policies?.[key]?.enabled !== false);
+  }
+  async function saveCurrentSection(section, message = section.label + " settings saved", updateConfig) {
     const ignoredBefore = JSON.stringify(settingValue(saved.config, "library.ignored_subs", []));
     applySettingsInputs(draft, bindings);
     if (section.id === "library") {
@@ -2917,17 +3119,23 @@ async function openSettings() {
         setSettingValue(draft, "scan.artist_separator_profile", separator === DEFAULT_ARTIST_SEPARATOR_REGEX ? "Navidrome default" : (importedProfile && importedProfile !== "Navidrome default" ? importedProfile : "Custom Regex"));
       }
     }
-    saved = await post("/api/settings", {
-      config: draft,
+    const settingUp = saved.setup_required;
+    const config = structuredClone(draft);
+    if (updateConfig) updateConfig(config);
+    const payload = {
+      config,
       save_media_classification: section.id === "media-classification",
       media_classification_revision: saved.media_classification_revision,
-    }); await sessionStatus();
-    applyGraphicalEnhancement(saved.config.webgui_ui?.enhancement);
-    state.artworkRange = {...state.artworkRange, ...(saved.config.range || {})};
-    state.sourceOrder = [...(saved.config.sources?.cover_sources || [])];
-    state.sourcePolicies = {...(saved.config.source_policies || {})};
-    state.artistSourceEnabled = Array.from(ARTIST_IMAGE_SOURCES).filter(key => artistSourceConfigured(key));
-    state.enabledSources = state.sourceOrder.filter(key => !saved.config.sources?.exclude_cover_sources?.includes(key) && saved.config.source_policies?.[key]?.enabled !== false);
+    };
+    if (settingUp && setupFile) payload.portable_settings = await portableSettingsText(setupFile);
+    saved = await post("/api/settings", payload);
+    if (settingUp && !saved.setup_required) {
+      $("workspaceDialog").close();
+      await initialize();
+      return;
+    }
+    await sessionStatus();
+    applySavedPreferences();
     renderAll(); setStatus(message); renderSection(active);
     const ignoredAfter = JSON.stringify(settingValue(saved.config, "library.ignored_subs", []));
     if (section.id === "library" && ignoredBefore !== ignoredAfter) {
@@ -2940,25 +3148,42 @@ async function openSettings() {
     draft.library ||= {};
     for (const key of ["various_artist_path", "soundtracks_path", "curated_compilations_path"])
       draft.library[key] ||= draft.library.music_library || "";
-    draft.scan ||= {}; draft.scan.shared_artist_art_dir ??= ""; draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default"; delete draft.scan.sqlite_shared; delete draft.scan.postgres_coordination; delete draft.scan.windows_client_lock;
+    draft.scan ||= {}; draft.scan.artist_separator_regex ??= DEFAULT_ARTIST_SEPARATOR_REGEX; draft.scan.artist_separator_profile ??= "Navidrome default"; delete draft.scan.sqlite_shared; delete draft.scan.postgres_coordination; delete draft.scan.windows_client_lock;
     draft.samples ||= {}; draft.aisplined ||= {};
     const section = available.find(item => item.id === id); clear(content); renderNav();
     const header = node("header", "settings-content-header"), copy = node("div");
     copy.append(node("h3", "", section.label), node("p", "", section.description)); header.append(copy);
-    if (section.id !== "backup") {
-      const save = node("button", "", "Save " + section.label); save.type = "button";
-      save.addEventListener("click", () => runAction(() => saveCurrentSection(section))); header.append(save);
+    content.append(header);
+    if (!["backup", "artwork-enhancement"].includes(section.id)) {
+      const save = node("button", "", saved.setup_required ? "Save Setup" : "Save " + section.label); save.type = "button";
+      header.append(save);
+      content.append(settingsAction(save, () => saveCurrentSection(section)));
     }
-    content.append(header); const fields = node("div", `settings-fields settings-fields-${section.id}`); content.append(fields);
+    const fields = node("div", `settings-fields settings-fields-${section.id}`); content.append(fields);
     if (selectedSwatch) fields.dataset.selectedSwatch = selectedSwatch;
     addSpecialSection(section, fields);
-    if (section.id === "library") settingsHelp(fields, "Which folders does SPLINED use?", "Music Library is the default scan root. Scan Mode may select a narrower server-visible folder. Persistent Cache, V/A / OST Artist Images, and Provider Credential directories must use persistent server-visible storage.");
-    if (section.id === "artwork") settingsHelp(fields, "What is saved, and what is embedded?", "WRITE saves cover.*, artist.*, or banner.* files. EMBED Batch also stages a preference-sized square thumbnail for supported tracks; it does not shrink the saved full-resolution cover.");
+    if (saved.setup_required) {
+      fields.append(node("p", "settings-subcopy", "Choose the server’s Music Library. Save Setup writes this installation’s config.toml."));
+      const file = portableSettingsPicker(fields, "Optional Settings file (.SPL) from Windows or WebGUI");
+      const selected = node("p", "settings-subcopy", setupFile ? `Selected ${setupFile.name}` : "");
+      file.addEventListener("change", () => {
+        setupFile = file.files[0] || null;
+        selected.textContent = setupFile ? `Selected ${setupFile.name}` : "";
+      });
+      fields.append(selected);
+      if (saved.database_configured) renderFullSettingsBackup(fields, true);
+    } else if (section.id === "library") {
+      settingsHelp(fields, "Which folders does SPLINED use?", "Scan Mode may select a narrower server-visible folder. WebGUI derives its application paths from the Storage Root set in the deployment.");
+    }
+    if (section.id === "artwork-embedding") {
+      fields.append(node("h4", "settings-group-heading", "Image Directories"));
+      renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", saved.artwork_directories.artist_art);
+      fields.append(node("h4", "settings-group-heading", "Sample Images"));
+    }
     if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
-        : section.id === "artwork" ? (path.startsWith("range.") ? "Resolution Range" : path.startsWith("output.upscale_") || path === "output.evaluate_final_image" ? "Enhancement Defaults" : path.startsWith("output.") ? "Artwork & Embedding" : path === "scan.shared_artist_art_dir" ? "V/A / OST Artist Images Directory" : "Sample Images")
         : "";
       if (section.id === "connections") {
         void renderConnectionSettings(fields, credentialProvider);
@@ -2967,16 +3192,21 @@ async function openSettings() {
       }
       for (const descriptor of section.fields || []) {
         if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
+        if (section.id === "artwork-enhancement" &&
+            (descriptor.path === "output.upscale_tint_color" || ENHANCEMENT_VALUE_FIELDS.some(([, path]) => path === descriptor.path))) continue;
+        if (section.id === "artwork-embedding" && descriptor.path === "range.min") {
+          fields.append(node("h4", "settings-group-heading", "Resolution Range"));
+          settingsHelp(fields, "What do these resolution values mean?", "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale Below Ideal permits a larger preview, bounded by Max Upscale Percent.");
+        }
         const group = groupFor(descriptor.path);
         if (group && group !== displayedGroup) { fields.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
-        settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
-      }
-      if (section.id === "artwork") {
-        const sampleToggle = bindings.find(item => item.path === "samples.sample_write")?.input;
-        const sampleDirectory = bindings.find(item => item.path === "samples.sample_dir")?.input;
-        if (sampleToggle && sampleDirectory) {
-          const updateSamplePath = () => { sampleDirectory.disabled = !sampleToggle.checked; sampleDirectory.required = sampleToggle.checked; sampleDirectory.placeholder = sampleToggle.checked ? "Choose a persistent directory" : "Enable Write Sample Cover Images to set a path"; };
-          sampleToggle.addEventListener("change", updateSamplePath); updateSamplePath();
+        const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
+        if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
+          const directory = renderArtworkDirectory(fields, "Sample Images Directory", saved.artwork_directories.samples);
+          const updateSamplePath = () => { directory.hidden = !input.checked; };
+          input.addEventListener("change", updateSamplePath);
+          updateSamplePath();
+          fields.append(node("h4", "settings-group-heading", "File Features"));
         }
       }
       if (section.id === "library") {
@@ -2993,7 +3223,10 @@ async function openSettings() {
           scanToggle.addEventListener("change", updateScanPath); updateScanPath();
         }
         if (advanced) renderArtistSeparatorImport(fields, draft, () => renderSection(active, true));
-        renderStorageSettings(fields);
+        if (!saved.setup_required) {
+          renderCatalogMaintenance(fields, advanced);
+          renderStorageSettings(fields, saved.config.storage_root);
+        }
       }
     }
     if (section.repeater) {

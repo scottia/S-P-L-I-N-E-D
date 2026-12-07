@@ -1,0 +1,422 @@
+use super::*;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{EventLoopProxy, Platform, PlatformError, WindowAdapter};
+use slint::{ComponentHandle, EventLoopError, PhysicalSize, Rgb8Pixel};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::mpsc;
+
+type GuiEvent = Box<dyn FnOnce() + Send>;
+
+struct TestPlatform(Rc<MinimalSoftwareWindow>, mpsc::Sender<GuiEvent>);
+
+struct EventProxy(mpsc::Sender<GuiEvent>);
+
+impl EventLoopProxy for EventProxy {
+    fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, event: GuiEvent) -> Result<(), EventLoopError> {
+        self.0
+            .send(event)
+            .map_err(|_| EventLoopError::EventLoopTerminated)
+    }
+}
+
+impl Platform for TestPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(EventProxy(self.1.clone())))
+    }
+}
+
+const ARTIST: &str = "50 Cent";
+const MBID: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const BIOGRAPHY: &str = "In 2003, the scene was in transition. Carefully written albums, production techniques, and memorable collaborations reached listeners around the world. A second sentence establishes the punctuation.\nThe next paragraph retains accents such as Beyoncé, and is long enough to test justified words, spacing, and the clickable expansion at a narrow window width.";
+const PORTRAIT: [u8; 3] = [214, 26, 29];
+const BANNER: [u8; 3] = [38, 134, 53];
+const PROVIDER_PORTRAIT: [u8; 3] = [39, 51, 230];
+
+struct Provider {
+    address: SocketAddr,
+    online: Arc<AtomicBool>,
+    restored: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Provider {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let online = Arc::new(AtomicBool::new(true));
+        let restored = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let flags = (online.clone(), restored.clone(), stop.clone());
+        let worker = std::thread::spawn(move || {
+            for mut stream in listener.incoming().map_while(Result::ok) {
+                if flags.2.load(Ordering::SeqCst) {
+                    break;
+                }
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") && request.len() < 8192 {
+                    let mut byte = [0];
+                    if stream.read_exact(&mut byte).is_err() {
+                        break;
+                    }
+                    request.push(byte[0]);
+                }
+                let method = std::str::from_utf8(&request)
+                    .unwrap_or_default()
+                    .split("/rest/")
+                    .nth(1)
+                    .unwrap_or("")
+                    .split('.')
+                    .next()
+                    .unwrap_or("");
+                let artist = serde_json::json!({"id":"artist", "name":ARTIST, "musicBrainzId": MBID, "coverArt":"provider-portrait"});
+                let biography = if flags.1.load(Ordering::SeqCst) {
+                    format!("Restored. {BIOGRAPHY}")
+                } else {
+                    BIOGRAPHY.into()
+                };
+                let body = match method {
+                    "getArtists" => serde_json::json!({"artists":{"index":[{"artist":[artist]}]}}),
+                    "getArtistInfo2" => {
+                        serde_json::json!({"artistInfo2":{"biography":biography, "musicBrainzId":MBID}})
+                    }
+                    "getAlbumList2" => serde_json::json!({"albumList2":{"album":[]}}),
+                    "getArtist" => serde_json::json!({"artist":artist}),
+                    "search3" => serde_json::json!({"searchResult3":{"song":[]}}),
+                    "getTopSongs" => serde_json::json!({"topSongs":{"song":[]}}),
+                    _ => serde_json::json!({}),
+                };
+                let mut body = body.as_object().unwrap().clone();
+                body.insert("status".into(), "ok".into());
+                let json =
+                    serde_json::to_vec(&serde_json::json!({"subsonic-response":body})).unwrap();
+                let (status, json) = if flags.0.load(Ordering::SeqCst) {
+                    ("200 OK", json.as_slice())
+                } else {
+                    ("503 Unavailable", &[][..])
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    json.len()
+                );
+                let _ = stream.write_all(json);
+            }
+        });
+        Self {
+            address,
+            online,
+            restored,
+            stop,
+            worker: Some(worker),
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}", self.address)
+    }
+}
+
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(self.address);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+fn open_overview(config: &Config, album: &Path) -> (AppWindow, Arc<Mutex<ApplicationState>>) {
+    let root = config.library.music_library.clone();
+    let album: splined_core::media_database::MediaAlbumSnapshot = serde_json::from_value(serde_json::json!({
+        "album_key":"fixture-release", "artist":ARTIST, "tagged_artist":ARTIST, "title":"Fixture Album",
+        "path":album.to_string_lossy(), "representative_file":"", "status":"incomplete",
+        "compilation":false, "compilation_track_art_eligible":false, "compilation_tracks":[],
+        "track_count":1, "release_year":"2003", "artist_mbid":MBID, "album_mbid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "release_group_mbid":"", "has_local_artwork":false, "local_artwork_files":[], "cover_path":"",
+        "cover_name":"", "cover_format":"", "cover_width":0, "cover_height":0, "root_files":1, "cover_files":0
+    })).unwrap();
+    let snapshot = MediaSnapshot {
+        schema_version: splined_core::media_database::SCHEMA_VERSION,
+        database_path: config.scan.cache_dir.clone(),
+        canonical_root: root.clone(),
+        local_root: root,
+        albums: vec![album],
+        artist_catalog: None,
+    };
+    let state = Arc::new(Mutex::new(
+        ApplicationState::new(config.clone(), snapshot).unwrap(),
+    ));
+    let (controller, _) = ScanController::new(state.clone());
+    let ui = AppWindow::new().unwrap();
+    bind_biography_text_callbacks(&ui);
+    let preferences = UiPreferences::default();
+    let layout = Rc::new(RefCell::new(WorkspaceLayout::from_preferences(
+        &preferences,
+    )));
+    apply_workspace_layout(&ui, &layout.borrow());
+    bind_callbacks(
+        &ui,
+        state.clone(),
+        Arc::new(controller),
+        WindowCallbackContext {
+            workspace_layout: layout,
+            appearance: Rc::new(RefCell::new("Default".into())),
+            custom_window_state: CustomWindowState::from_preferences(&preferences),
+            diagnostics: UiWindowDiagnostics {
+                maximize_guard: MaximizeGuard::new(false),
+                ui_debug_log: None,
+            },
+            interface_restore_pending_restart: Arc::new(AtomicBool::new(false)),
+            last_preferences: Rc::new(RefCell::new(preferences)),
+        },
+    );
+    ui.set_setup_required(false);
+    sync_ui(&ui, &state);
+    ui.show().unwrap();
+    (ui, state)
+}
+
+fn wait_for(events: &mpsc::Receiver<GuiEvent>, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(42);
+    while !ready() {
+        assert!(
+            Instant::now() < deadline,
+            "Artist Overview fixture did not reach the expected state"
+        );
+        slint::platform::update_timers_and_animations();
+        if let Ok(event) = events.recv_timeout(Duration::from_millis(15)) {
+            event();
+        }
+    }
+}
+
+fn assert_artwork(ui: &AppWindow) {
+    let source_rows = ui.get_source_rows();
+    let local = (0..source_rows.row_count())
+        .filter_map(|row| source_rows.row_data(row))
+        .find(|source| source.name == "local")
+        .unwrap();
+    assert_eq!(local.artist_count, 2);
+    assert_eq!(ui.get_candidate_rows().row_count(), 2);
+    let portrait = ui.get_artist_overview_artwork().to_rgba8().unwrap();
+    let banner = ui.get_artist_overview_banner().to_rgba8().unwrap();
+    let center = portrait.width() as usize * (portrait.height() as usize / 2)
+        + portrait.width() as usize / 2;
+    let pixel = portrait.as_slice()[center];
+    assert_eq!(
+        [pixel.r, pixel.g, pixel.b, pixel.a],
+        [PORTRAIT[0], PORTRAIT[1], PORTRAIT[2], 255]
+    );
+    assert_eq!(portrait.as_slice()[0].a, 0);
+    assert_eq!(banner.as_bytes()[..3], BANNER);
+    assert_eq!(ui.get_selected_artwork_source(), "Local");
+    assert_eq!(ui.get_selected_artwork_dimensions(), "128 × 128");
+}
+
+fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
+    let storage = splined_core::storage::Storage::new(root.join("v2_common")).unwrap();
+    let mut config = Config::default();
+    config.apply_storage(&storage);
+    config.library.music_library = root.join("music").to_string_lossy().into_owned();
+    config.scan.sqlite_shared = true;
+    (config, storage)
+}
+
+#[test]
+fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, events) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+    const REOPEN_FIXTURE: &str = "SPLINED_TEST_OVERVIEW_REOPEN_FIXTURE";
+    if let Some(root) = std::env::var_os(REOPEN_FIXTURE) {
+        let root = PathBuf::from(root);
+        let (config, _) = fixture_config(&root);
+        let album = root.join("music").join("The 50 Cent").join("Fixture Album");
+        let (ui, state) = open_overview(&config, &album);
+        window.set_size(PhysicalSize::new(1050, 850));
+        ui.invoke_library_row_activated(ARTIST.into(), false);
+        wait_for(&events, || {
+            ui.get_artist_overview_biography().contains("In 2003,")
+                && ui.get_candidate_rows().row_count() == 2
+                && !state.lock().unwrap().artist_overview_hydrating
+        });
+        assert_artwork(&ui);
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut vec![Rgb8Pixel::default(); 1050 * 850], 1050);
+        }));
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let music = root.path().join("music");
+    // WebGUI accepts this dedicated Artist folder using the existing directory
+    // normalization even though the Album tags omit the leading article.
+    let artist = music.join("The 50 Cent");
+    let album = artist.join("Fixture Album");
+    fs::create_dir_all(&album).unwrap();
+    let (config, storage) = fixture_config(root.path());
+    let provider = Provider::start();
+    fs::create_dir_all(storage.path("credentials_windows")).unwrap();
+    let credential = splined_core::credential_store::credential_path(&config, "Navidrome").unwrap();
+    fs::write(credential, serde_json::json!({
+        "server_url":provider.url(), "auth_method":"password", "username":"fixture", "password":"fixture"
+    }).to_string()).unwrap();
+    fs::create_dir_all(storage.path("navidrome")).unwrap();
+    let provider_portrait =
+        storage
+            .path("navidrome")
+            .join(splined_core::storage::navidrome_artwork_filename(
+                &provider.url(),
+                "provider-portrait",
+                192,
+            ));
+    image::RgbaImage::from_pixel(
+        192,
+        192,
+        image::Rgba([
+            PROVIDER_PORTRAIT[0],
+            PROVIDER_PORTRAIT[1],
+            PROVIDER_PORTRAIT[2],
+            255,
+        ]),
+    )
+    .save(&provider_portrait)
+    .unwrap();
+    let provider_banner =
+        storage
+            .path("navidrome")
+            .join(splined_core::storage::navidrome_artwork_filename(
+                &provider.url(),
+                "provider-banner",
+                1500,
+            ));
+    image::RgbaImage::from_pixel(140, 60, image::Rgba([140, 62, 230, 255]))
+        .save(&provider_banner)
+        .unwrap();
+    image::RgbImage::from_pixel(128, 128, image::Rgb(PORTRAIT))
+        .save(artist.join("artist.png"))
+        .unwrap();
+    image::RgbImage::from_pixel(280, 120, image::Rgb(BANNER))
+        .save(artist.join("banner.png"))
+        .unwrap();
+
+    let profile_path = storage.path("default_thumb_cache").join(format!(
+        "artist-{}-overview.json",
+        splined_core::storage::artist_art_name_key(ARTIST)
+    ));
+    let store = OverviewStore::new(storage, ARTIST);
+    let key = artist_overview::provider_key(&provider.url());
+    let (ui, state) = open_overview(&config, &album);
+    window.set_size(PhysicalSize::new(1050, 850));
+    ui.invoke_library_row_activated(ARTIST.into(), false);
+    wait_for(&events, || {
+        ui.get_artist_overview_biography().contains("In 2003,")
+            && !state.lock().unwrap().artist_overview_hydrating
+    });
+    assert_artwork(&ui);
+    // Keep a distinct provider banner in the exact shared profile consumed by
+    // a freshly opened client. Selecting local files must win over both.
+    let mut cached = store.read().unwrap();
+    assert!(cached.provider_for(&key).biography.contains("In 2003,"));
+    cached.provider.portrait = store.reference(&provider_portrait);
+    cached.provider.banner = store.reference(&provider_banner);
+    fs::write(profile_path, serde_json::to_vec(&cached).unwrap()).unwrap();
+    // A sidebar/provider refresh may publish a separate thumbnail. Only the
+    // native Artist Overview's explicit artwork controls this panel.
+    state
+        .lock()
+        .unwrap()
+        .library
+        .set_artist_artwork_path(ARTIST, &provider_portrait);
+    sync_ui(&ui, &state);
+    assert_artwork(&ui);
+    ui.invoke_library_row_activated(ARTIST.into(), false);
+    wait_for(&events, || !state.lock().unwrap().artist_overview_hydrating);
+    assert_artwork(&ui);
+
+    let mut pixels = vec![Rgb8Pixel::default(); 1050 * 850];
+    window.request_redraw();
+    assert!(window.draw_if_needed(|renderer| {
+        renderer.render(&mut pixels, 1050);
+    }));
+    for color in [PORTRAIT, BANNER] {
+        assert!(
+            pixels.iter().filter(|p| [p.r, p.g, p.b] == color).count() > 100,
+            "approved artwork must be painted on the Slint surface"
+        );
+    }
+    if let Some(path) = std::env::var_os("SPLINED_OVERVIEW_TEST_SCREENSHOT") {
+        let bytes = pixels
+            .iter()
+            .flat_map(|pixel| [pixel.r, pixel.g, pixel.b])
+            .collect::<Vec<_>>();
+        image::save_buffer(path, &bytes, 1050, 850, image::ColorType::Rgb8).unwrap();
+    }
+    ui.hide().unwrap();
+    drop(ui);
+    drop(state);
+
+    provider.online.store(false, Ordering::SeqCst);
+    let restart = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            concat!(
+                module_path!(),
+                "::renders_local_artwork_candidates_and_biography_across_provider_changes"
+            )
+            .trim_start_matches("splined::"),
+            "--test-threads=1",
+        ])
+        .env(REOPEN_FIXTURE, root.path())
+        .output()
+        .unwrap();
+    let restart_results = String::from_utf8_lossy(&restart.stdout);
+    assert!(
+        restart.status.success() && restart_results.contains("1 passed"),
+        "{restart_results}"
+    );
+    let (reopened, state) = open_overview(&config, &album);
+    reopened.invoke_library_row_activated(ARTIST.into(), false);
+    wait_for(&events, || {
+        reopened
+            .get_artist_overview_biography()
+            .contains("In 2003,")
+            && reopened.get_candidate_rows().row_count() == 2
+            && !state.lock().unwrap().artist_overview_hydrating
+    });
+    assert_artwork(&reopened);
+    reopened.invoke_refresh_artist_info();
+    wait_for(&events, || !state.lock().unwrap().artist_overview_hydrating);
+    assert_artwork(&reopened);
+    assert!(
+        reopened
+            .get_artist_overview_biography()
+            .contains("In 2003,")
+    );
+    assert_eq!(
+        store.read().unwrap().provider_revision,
+        cached.provider_revision
+    );
+
+    provider.restored.store(true, Ordering::SeqCst);
+    provider.online.store(true, Ordering::SeqCst);
+    wait_for(&events, || {
+        reopened
+            .get_artist_overview_biography()
+            .contains("Restored.")
+            && !state.lock().unwrap().artist_overview_hydrating
+    });
+    assert_artwork(&reopened);
+    assert!(store.read().unwrap().provider_revision > cached.provider_revision);
+}

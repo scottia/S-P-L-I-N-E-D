@@ -757,7 +757,14 @@ pub fn restore_backup(
     selection: BackupSelection,
     password: &str,
 ) -> Result<RestoredBackup, String> {
-    let payload = read_backup_payload(path, password)?;
+    let body = read_backup_text(path)?;
+    if crate::settings_archive::matches(&body) {
+        if selection.database {
+            return Err("Choose a SQLite database backup for database recovery.".into());
+        }
+        return crate::settings_archive::restore(&body, password);
+    }
+    let payload = parse_backup_payload(&body, password)?;
 
     if selection.interface && payload.interface_settings.is_none() {
         return Err("This archive does not contain Interface Settings. Deselect that restore option or choose a newer archive.".to_string());
@@ -839,16 +846,56 @@ pub fn restore_backup(
 /// Setup uses this so a moved portable installation can correct its paths first.
 pub fn read_backup_settings(path: &Path, password: &str) -> Result<Config, String> {
     let payload = read_backup_payload(path, password)?;
+    config_from_backup(&payload)
+}
+
+pub struct SetupSettings {
+    pub config: Config,
+    pub portable_interface: Option<toml::Table>,
+}
+
+/// Read either kind of .spl without writing configuration, credentials, or databases.
+pub fn read_setup_settings(
+    path: &Path,
+    password: &str,
+    current: &Config,
+) -> Result<SetupSettings, String> {
+    let body = read_backup_text(path)?;
+    if body.trim_start_matches('\u{feff}').starts_with("SPLINED-SETTINGS/") {
+        let imported = crate::media_classification_settings::import_spl(&body)?;
+        return Ok(SetupSettings {
+            config: crate::media_classification_settings::apply_import(current, &imported)?,
+            portable_interface: Some(imported.interface),
+        });
+    }
+    if crate::settings_archive::matches(&body) {
+        return Err("Choose a portable .SPL for Setup. Restore a full Settings backup from Backup / Restore after Setup.".into());
+    }
+    let payload = parse_backup_payload(&body, password)?;
+    Ok(SetupSettings {
+        config: config_from_backup(&payload)?,
+        portable_interface: None,
+    })
+}
+
+fn config_from_backup(payload: &BackupPayload) -> Result<Config, String> {
     let settings = payload.settings.as_deref().ok_or_else(|| {
         "This archive does not contain Config V5 Settings. Choose a Settings Archive.".to_string()
     })?;
     crate::config::parse_config(settings)
 }
 
+fn read_backup_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("Unable to read SPLINED backup {}: {error}", path.display()))
+}
+
 fn read_backup_payload(path: &Path, password: &str) -> Result<BackupPayload, String> {
-    let body = std::fs::read_to_string(path)
-        .map_err(|error| format!("Unable to read SPLINED backup {}: {error}", path.display()))?;
-    let envelope: BackupEnvelope = serde_json::from_str(&body)
+    parse_backup_payload(&read_backup_text(path)?, password)
+}
+
+fn parse_backup_payload(body: &str, password: &str) -> Result<BackupPayload, String> {
+    let envelope: BackupEnvelope = serde_json::from_str(body.trim_start_matches('\u{feff}'))
         .map_err(|error| format!("Invalid SPLINED backup envelope: {error}"))?;
     if envelope.format != FORMAT || envelope.version != FORMAT_VERSION {
         return Err("This is not a supported SPLINED .spl backup.".to_string());
@@ -1027,6 +1074,54 @@ use serde_json::Value;
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn setup_imports_portable_settings_without_adopting_paths() {
+        use crate::media_classification_settings::{export_spl, portable_interface};
+        let fixture = TempDir::new().unwrap();
+        let path = fixture.path().join("settings.SPL");
+        let mut exported = Config::default();
+        exported.output.embedded_thumbnail_size = 900;
+        exported.scan.cache_dir = "source-database".into();
+        let mut interface = crate::settings::UiPreferences::default();
+        interface.display_scale_percent = 115;
+        let body = export_spl(&exported, portable_interface(&interface).unwrap()).unwrap();
+        std::fs::write(&path, format!("\u{feff}{}", body.replace('\n', "\r\n"))).unwrap();
+
+        let mut current = Config::default();
+        current.library.music_library = fixture.path().join("music").display().to_string();
+        current.scan.sqlite_shared = true;
+        let loaded = read_setup_settings(&path, "", &current).unwrap();
+        assert_eq!(loaded.config.output.embedded_thumbnail_size, 900);
+        assert_eq!(loaded.config.library.music_library, current.library.music_library);
+        assert_eq!(loaded.config.scan.cache_dir, current.scan.cache_dir);
+        assert!(loaded.config.scan.sqlite_shared);
+        let mut preferences = crate::settings::UiPreferences::default();
+        crate::media_classification_settings::apply_interface_import(
+            &mut preferences, &loaded.portable_interface.unwrap(),
+        ).unwrap();
+        assert_eq!(preferences.display_scale_percent, 115);
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn setup_still_reads_password_protected_settings_archives() {
+        let fixture = TempDir::new().unwrap();
+        let path = fixture.path().join("protected.spl");
+        let mut config = Config::default();
+        config.output.embedded_thumbnail_size = 1500;
+        let body = serde_json::json!({
+            "version": FORMAT_VERSION, "created_utc": "0", "splined_version": "fixture",
+            "settings": toml::to_string(&config).unwrap(), "credentials": {}
+        });
+        let envelope = protect(&serde_json::to_vec(&body).unwrap(), "fixture password").unwrap();
+        std::fs::write(&path, serde_json::to_vec(&envelope).unwrap()).unwrap();
+        assert!(read_setup_settings(&path, "incorrect", &Config::default()).is_err());
+        let read = read_setup_settings(&path, "fixture password", &Config::default()).unwrap();
+        assert_eq!(read.config.output.embedded_thumbnail_size, 1500);
+        assert!(read.portable_interface.is_none());
+        assert_eq!(std::fs::read_dir(fixture.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn sqlite_artist_images_are_optional_and_never_added_to_live_database() {

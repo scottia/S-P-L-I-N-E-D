@@ -60,8 +60,9 @@ def _process_is_active(pid: int) -> bool:
 class TemporaryWorkspaces:
     """Create, track, and recover only SPLINED-owned temporary directories."""
 
-    def __init__(self, root: Path, *, stale_after_seconds: int = 24 * 60 * 60):
+    def __init__(self, root: Path, *, stale_after_seconds: int = 24 * 60 * 60, paths=None):
         self.root = root.resolve()
+        self.paths = paths if paths is not None else {kind: self.root / kind for kind in _RECOVERY_ROOTS}
         self.session_id = f"{os.getpid()}-{uuid4().hex}"
         self.hostname = socket.gethostname()
         self.stale_after_seconds = stale_after_seconds
@@ -103,13 +104,13 @@ class TemporaryWorkspaces:
 
     def session_workspace(self, kind: str) -> Path:
         """Return one session-owned directory retained until orderly shutdown."""
-        if kind not in _RECOVERY_ROOTS:
+        if kind not in self.paths:
             raise ValueError(f"Unknown SPLINED temporary workspace kind: {kind}")
         with self._lock:
             existing = self._session_workspaces.get(kind)
             if existing is not None and existing.is_dir():
                 return existing
-            path = self.root / kind / self.session_id
+            path = self.paths[kind] / self.session_id
             path.mkdir(parents=True, exist_ok=False)
             self._write_owner(path)
             self._session_workspaces[kind] = path
@@ -118,9 +119,9 @@ class TemporaryWorkspaces:
 
     @contextmanager
     def workspace(self, kind: str):
-        if kind not in _RECOVERY_ROOTS:
+        if kind not in self.paths:
             raise ValueError(f"Unknown SPLINED temporary workspace kind: {kind}")
-        path = self.root / kind / f"{self.session_id}-{uuid4().hex}"
+        path = self.paths[kind] / f"{self.session_id}-{uuid4().hex}"
         path.mkdir(parents=True, exist_ok=False)
         self._write_owner(path)
         with self._lock:
@@ -135,8 +136,7 @@ class TemporaryWorkspaces:
     def recover_abandoned(self) -> int:
         """Remove dead-session and recognized legacy workspaces, never live owners."""
         recovered = 0
-        for kind in _RECOVERY_ROOTS:
-            parent = self.root / kind
+        for kind, parent in self.paths.items():
             if not parent.is_dir():
                 continue
             for path in parent.iterdir():
@@ -271,9 +271,9 @@ def discard_committed_conversion(path: Path) -> bool:
         return False
 
 
-def recover_conversion_intermediates(cache: Path) -> int:
+def recover_conversion_intermediates(cache: Path, *, originals=None) -> int:
     """Remove committed backups and unusable pre-marker conversion leftovers."""
-    root = cache.resolve() / "embedded-backups"
+    root = originals if originals is not None else cache.resolve() / "embedded-backups"
     if not root.is_dir() or root.is_symlink():
         return 0
     recovered = 0

@@ -9,6 +9,12 @@ PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
 in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
 and incremental indexing.
 
+In [Storage Architecture v2](storage-architecture-v2.md), the Windows catalog
+lives at `_db/sqlite/splined.db` and WebGUI sees only approved read-only
+reconciliation snapshots. PostgreSQL owns its physical storage on the server.
+The independent WebGUI JSON retry files are in `_db/postgres` alongside the
+logical data directory.
+
 ## Field ownership
 
 | Owner | Fields |

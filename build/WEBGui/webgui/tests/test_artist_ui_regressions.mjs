@@ -80,15 +80,24 @@ test("a generated biography's here link opens the related Artist inside SPLINED"
   assert.deepEqual(selected, ["owner"]);
 });
 
-test("safe settings and shared contract exports include the media-state policy", () => {
-  const backupSettings = between(
+test("portable Settings uses SPL in Setup and the installed workspace", () => {
+  const portableSettings = between(
     operationsSource,
-    "function renderBackupSettings",
+    "function portableSettingsPicker",
     "function renderRuntimeSettings",
   );
-  assert.match(backupSettings, /media_state_policy: state\.mediaStatePolicy \|\| contract\.media_state_policy/);
-  assert.match(backupSettings, /\/api\/settings\/media-state-policy/);
-  assert.match(backupSettings, /const config = value\.config/);
+  assert.match(portableSettings, /input\.accept = "\.spl,\.SPL"/);
+  assert.match(portableSettings, /\/api\/settings\/export/);
+  assert.match(portableSettings, /\/api\/settings\/import/);
+  assert.doesNotMatch(operationsSource, /Download Shared Settings Contract|Safe Settings JSON|Restore Selected Safe JSON/);
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  assert.match(settings, /if \(settingUp && setupFile\) payload\.portable_settings = await portableSettingsText\(setupFile\)/);
+});
+
+test("Catalog Maintenance appears above File Storage in Library & Files", () => {
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root\);/);
+  assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 
 test("the Media Classification section mounts one shared color editor", () => {
@@ -4690,7 +4699,7 @@ test("fresh Albums view selection establishes Artist context and remains respons
       return {artist: {id: "artist-1", albums: [{id: "album-1"}], local_candidates: []}, comp_albums: []};
     },
     resetFocusAdjustments() {}, renderSources() {}, renderCandidates() {}, renderWorkspace() {},
-    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, loadArtistMetadata() {},
+    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, scheduleArtistMetadata() {},
     setStatus() {}, cancelActiveCompWork: async () => {}, auditEvent() {},
   });
   await context.chooseAlbum("album-1");

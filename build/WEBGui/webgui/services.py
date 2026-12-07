@@ -120,6 +120,11 @@ def _prioritized_album_inventory(albums, large_album_track_threshold: int):
     yield from deferred
 
 
+def _storage_path(runtime, purpose, legacy):
+    storage = getattr(runtime, "storage", None)
+    return storage.path(purpose) if storage else runtime.cache / legacy
+
+
 @contextmanager
 def _temporary_workspace(runtime, kind: str):
     """Use ownership-aware workspaces, retaining fixture compatibility."""
@@ -292,6 +297,7 @@ class Services:
             cache=runtime.cache,
             temporary_cache=runtime.temporary_cache,
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
+            storage=getattr(runtime, "storage", None),
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -305,12 +311,16 @@ class Services:
         self.application_revision = application_revision()
         self._audit_lock = threading.RLock()
         self._audit_fallback_counter = 0
-        log_path = Path(runtime.log_path) if runtime.log_path else runtime.cache / "runtime.log"
+        log_path = Path(runtime.log_path) if runtime.log_path else (
+            _storage_path(runtime, "postgres_run", "") / "runtime.log"
+        )
         self._audit_fallback_path = log_path.with_name("web-audit-fallback.jsonl")
         self._coordination_lock = threading.RLock()
-        self._coordination_outbox_path = runtime.cache / "album-write-coordination-outbox.json"
+        self._coordination_outbox_path = _storage_path(
+            runtime, "album_outbox", "album-write-coordination-outbox.json"
+        )
         self._track_coordination_outbox_path = (
-            runtime.cache / "comp-track-write-coordination-outbox.json"
+            _storage_path(runtime, "comp_outbox", "comp-track-write-coordination-outbox.json")
         )
         # MusicBrainz discovery belongs to the service session, not to one
         # queued COMP job.  Keeping this state here lets a second review of the
@@ -326,7 +336,7 @@ class Services:
             self._coordination_lock = lock
         if not hasattr(self, "_coordination_outbox_path"):
             self._coordination_outbox_path = (
-                self.runtime.cache / "album-write-coordination-outbox.json"
+                _storage_path(self.runtime, "album_outbox", "album-write-coordination-outbox.json")
             )
         return lock
 
@@ -402,7 +412,7 @@ class Services:
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _storage_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         try:
@@ -420,7 +430,7 @@ class Services:
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _storage_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         if not events:
@@ -2863,6 +2873,8 @@ class Services:
             kind=kind,
         )
         policy_source_width, policy_source_height = image.size
+        if upscale_requested and upscale_enabled and kind in {"cover", "artist", "banner"}:
+            image = imaging.apply_enhancement_defaults(image, output)
         upscaled = False
         if upscale_requested and upscale_enabled and kind != "cover":
             image, upscaled, _ = imaging.upscale_to_policy(
@@ -3470,7 +3482,7 @@ class Services:
         outcome = "embedded-existing" if original == body else "embedded-replaced"
         backup = None
         if original != body:
-            backup_root = self.runtime.cache / "embedded-backups"
+            backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
             backup_root.mkdir(parents=True, exist_ok=True)
             if original:
                 backup = backup_root / (
@@ -3571,7 +3583,7 @@ class Services:
                 image = imaging.prepare_embedded_thumbnail(image, side)
                 body = imaging.encode(image, "jpeg")
         self.runtime.cache.mkdir(parents=True, exist_ok=True)
-        backup_root = self.runtime.cache / "embedded-backups"
+        backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
         backups = []
         for index, path in enumerate(files, 1):
@@ -3728,7 +3740,7 @@ class Services:
         with Image.open(BytesIO(cover_body)) as opened:
             thumbnail = imaging.prepare_embedded_thumbnail(opened, side)
             prepared_body = imaging.encode(thumbnail, "jpeg")
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         directory.mkdir(parents=True, exist_ok=True)
         cover_suffix = authoritative_cover.suffix.casefold()
         if cover_suffix not in {".jpg", ".jpeg", ".png"}:
@@ -3767,7 +3779,7 @@ class Services:
 
     def _staged_artwork_path(self, payload, file_field):
         name = str(payload.get(file_field, "")).strip()
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         path = directory / name
         if not name or path.name != name or not inside(path, directory):
             raise ValueError("Staged artwork is unavailable")
@@ -3887,7 +3899,7 @@ class Services:
         return {"preview_error": preview_error, "prepared_error": prepared_error}
 
     def remove_staged_artwork(self, payload):
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         for field in ("prepared_file", "cover_file"):
             name = str(payload.get(field, "")).strip()
             path = directory / name

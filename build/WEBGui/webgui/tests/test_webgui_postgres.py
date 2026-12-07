@@ -55,6 +55,8 @@ from webgui.coordination import (
 from webgui.credentials import Credentials
 from webgui import comp_report_policy, media_state_policy as media_policy
 from webgui.media_classification_settings import shared_snapshot
+from webgui.settings_archive import CONTRACTS, unseal
+from webgui.storage import Storage
 
 
 @unittest.skipUnless(
@@ -210,6 +212,231 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(
                 restored_config["credentials"]["credential_dir"], self.cfg["credentials"]["credential_dir"],
             )
+
+    def test_setup_creates_storage_config_with_optional_portable_settings(self):
+        portable = (
+            'SPLINED-SETTINGS/1\nconfig_version = 5\n'
+            '[config.output]\nfile_formats = ["png"]\nembedded_thumbnail_size = 600\n'
+            '[interface]\nappearance = "Chalk"\n'
+        )
+        for content in (None, portable):
+            with self.subTest(portable=bool(content)):
+                storage = self.root / ("with-spl" if content else "fresh") / "v2_common"
+                config_file = storage / "_config" / "webgui" / "config.toml"
+                app = create_app(config_file, self.url, token="", start_worker=False)
+                with TestClient(app) as client:
+                    status = client.get("/api/status").json()
+                    self.assertTrue(status["setup_required"])
+                    headers = {"X-SPLINED-CSRF": status["csrf"]}
+                    settings = client.get("/api/settings").json()
+                    self.assertTrue(settings["setup_required"])
+                    self.assertFalse(config_file.exists())
+                    directories = {
+                        "artist_art": str(storage / "_shared" / "art" / "artist_art"),
+                        "samples": str(storage / "_cache" / "samples"),
+                    }
+                    self.assertEqual(settings["artwork_directories"], directories)
+                    config = settings["config"]
+                    config["library"]["music_library"] = self.cfg["library"]["music_library"]
+                    config["scan"]["shared_artist_art_dir"] = str(self.root / "legacy-artist-art")
+                    config["samples"]["sample_dir"] = str(self.root / "legacy-samples")
+                    config["samples"]["sample_write"] = True
+                    payload = {"config": config, "save_media_classification": False}
+                    invalid = client.post(
+                        "/api/settings", json={**payload, "portable_settings": '{"config":{}}'},
+                        headers=headers,
+                    )
+                    self.assertEqual(invalid.status_code, 400, invalid.text)
+                    self.assertFalse(config_file.exists())
+                    if content:
+                        payload["portable_settings"] = content
+                    saved = client.post("/api/settings", json=payload, headers=headers)
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    self.assertFalse(saved.json()["setup_required"])
+                    self.assertEqual(saved.json()["artwork_directories"], directories)
+                    self.assertEqual(client.get("/api/settings").json()["artwork_directories"], directories)
+                    self.assertFalse(client.get("/api/status").json()["setup_required"])
+                    on_disk = tomllib.loads(config_file.read_text(encoding="utf-8"))
+                    self.assertEqual(on_disk["storage_root"], str(storage))
+                    self.assertEqual(on_disk["library"]["music_library"], self.cfg["library"]["music_library"])
+                    self.assertNotIn("temporary_cache_dir", on_disk["scan"])
+                    self.assertNotIn("shared_artist_art_dir", on_disk["scan"])
+                    self.assertNotIn("sample_dir", on_disk["samples"])
+                    self.assertTrue(on_disk["samples"]["sample_write"])
+                    if content:
+                        self.assertEqual(on_disk["output"]["embedded_thumbnail_size"], 600)
+                        self.assertEqual(on_disk["webgui_ui"]["appearance"], "Chalk")
+                    exported = client.get("/api/settings/export").text
+                    self.assertTrue(exported.startswith("SPLINED-SETTINGS/1\n"))
+                    self.assertNotIn("storage_root", exported)
+
+    def test_storage_name_reconciliation_resumes_after_postgres_unavailability(self):
+        from hashlib import sha256
+        from pathlib import PureWindowsPath
+        from webgui import storage_maintenance as maintenance
+        from webgui.storage import artist_art_name_key
+
+        storage = Storage(self.root / "v2_common")
+        directory = storage.path("artist_art")
+        directory.mkdir(parents=True)
+        legacy_key = "name-" + sha256("straße".encode()).hexdigest()[:32]
+        legacy_name = f"artist-{legacy_key}.png"
+        canonical_name = f"artist-{artist_art_name_key('Straße')}.png"
+        legacy, canonical = directory / legacy_name, directory / canonical_name
+        for path, color, second in ((legacy, "blue", 200), (canonical, "red", 100)):
+            Image.new("RGBA", (64, 64), color).save(path)
+            os.utime(path, ns=(second * 10**9, second * 10**9))
+        winner = legacy.read_bytes()
+        staged = storage.path("staged_artwork") / "fixture.png"
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(b"pinned payload")
+        staged_hash = sha256(staged.read_bytes()).hexdigest()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET cover_path=?,cover_name=?,cover_names_json=? WHERE album_key=?",
+                       (str(legacy), legacy_name, json.dumps([legacy_name]), self.row["album_key"]))
+            db.execute("INSERT INTO web_jobs(id,kind,payload) VALUES(?,?,CAST(? AS jsonb))",
+                       ("fixture-pinned", "embed-album",
+                        json.dumps({"prepared_file": staged.name, "sha256": staged_hash})))
+        windows_root = PureWindowsPath(r"N:\fixture\v2_common")
+        windows = {
+            "version": maintenance.VERSION, "windows_root": str(windows_root),
+            "artists": [{"name": "Straße", "keys": [legacy_key]}],
+            "opaque_references": [],
+            "sqlite_references": [{
+                "key": "fixture-win", "name": legacy_name, "names": json.dumps([legacy_name]),
+                "path": str(windows_root / "_shared" / "art" / "artist_art" / legacy_name),
+            }],
+        }
+        plan = maintenance.preview(storage, windows, self.db)
+        self.assertEqual(len(plan["postgres_references"]), 1)
+        self.assertEqual(len(plan["sqlite_references"]), 1)
+        approved = json.dumps(plan).encode()
+        with self.assertRaisesRegex(ValueError, "PostgreSQL is needed"):
+            maintenance.apply(storage, approved, None)
+        self.assertEqual(canonical.read_bytes(), winner)
+        self.assertTrue(legacy.is_file())
+        self.assertEqual(len(list(directory.glob("*.displaced"))), 1)
+        with self.assertRaisesRegex(ValueError, "native Windows reference update"):
+            maintenance.apply(storage, approved, self.db, finish=True)
+        first = maintenance.apply(storage, approved, self.db)
+        self.assertEqual(first["postgres_references_verified"], 1)
+        self.assertTrue(legacy.is_file())
+        # Exercise receipt validation independently of the native SQLite fixture.
+        receipt = {"version": maintenance.VERSION, "plan_sha256": sha256(approved).hexdigest(), "references_verified": 1}
+        result = maintenance.apply(storage, approved, self.db, finish=True, windows_receipt=receipt)
+        self.assertEqual(result["redundant_files_removed"], 2)
+        with closing(self.db.connect()) as db, db:
+            row = db.execute("SELECT cover_path,cover_name FROM albums WHERE album_key=?",
+                             (self.row["album_key"],)).fetchone()
+            self.assertEqual((row["cover_path"], row["cover_name"]), (str(canonical), canonical_name))
+            row = db.execute("SELECT payload FROM web_jobs WHERE id='fixture-pinned'").fetchone()
+            self.assertEqual(row["payload"]["sha256"], staged_hash)
+        self.assertEqual(staged.read_bytes(), b"pinned payload")
+
+    def test_full_settings_backup_restores_credentials_and_active_policy_revisions(self):
+        self._isolate_shared_policies()
+        storage = Storage(self.root / "v2_common")
+        config_path = storage.config_file
+        config_path.parent.mkdir(parents=True)
+        config = dict(self.cfg)
+        storage.apply_to(config)
+        config_path.write_text(tomlkit.dumps(config), encoding="utf-8")
+        credential = storage.path("credentials_webgui") / "discogs.json"
+        credential.parent.mkdir(parents=True)
+        credential.write_text('{"token":"fixture-original-credential"}', encoding="utf-8")
+        with TestClient(create_app(config_path, self.url, token="", start_worker=False)) as client:
+            headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
+            settings = client.get("/api/settings").json()
+            settings["config"]["media_classification"]["sharing_enabled"] = True
+            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#123456"]
+            settings["config"]["library"]["ignored_subs"] = ["Fixture ignored folder"]
+            settings["config"]["output"]["embedded_thumbnail_size"] = 600
+            updated = client.post("/api/settings", json=settings, headers=headers)
+            self.assertEqual(updated.status_code, 200, updated.text)
+            settings = updated.json()
+
+            media = client.get("/api/settings/media-state-policy").json()
+            media["colors"]["red"] = "#ab1234"
+            changed = client.post("/api/settings/media-state-policy", json={"policy": media}, headers=headers)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            media = changed.json()
+            comp = client.get("/api/settings/comp-report-policy").json()
+            saved_policies = self._stored_shared_policies()
+
+            password = "disposable fixture passphrase"
+            browser = {"theme": "chalk", "layout": {"library": 300, "review": 420}}
+            backup = client.post("/api/settings/backup", json={"password": password, "browser": browser}, headers=headers)
+            self.assertEqual(backup.status_code, 200, backup.text)
+            self.assertNotIn(b"fixture-original-credential", backup.content)
+            self.assertEqual(list(storage.path("backup_config_webgui").glob("*.spl"))[0].read_bytes(), backup.content)
+            files = unseal(backup.text, password)
+            self.assertTrue({f"contracts/{name}" for name in CONTRACTS} <= files.keys())
+            self.assertIn("contracts/storage-paths.json", files)
+            self.assertEqual(tomllib.loads(files["config.toml"])["library"]["ignored_subs"], ["Fixture ignored folder"])
+            self.assertEqual(json.loads(files["postgres/media-classification-settings.json"])["settings"]["colors"]["artist_default"], ["#123456"])
+            self.assertEqual(json.loads(files["postgres/media-state-classification.json"])["policy"], media)
+            self.assertEqual(json.loads(files["postgres/comp-report-policy.json"])["policy"], comp)
+            self.assertEqual(json.loads(files["credentials/discogs.json"])["token"], "fixture-original-credential")
+
+            settings["config"]["output"]["embedded_thumbnail_size"] = 900
+            settings["config"]["library"]["ignored_subs"] = []
+            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#554433"]
+            modified = client.post("/api/settings", json=settings, headers=headers)
+            self.assertEqual(modified.status_code, 200, modified.text)
+            changed_policy = json.loads(json.dumps(media))
+            changed_policy["colors"]["red"] = "#123456"
+            changed = client.post("/api/settings/media-state-policy", json={"policy": changed_policy}, headers=headers)
+            self.assertEqual(changed.status_code, 200, changed.text)
+            credential.write_text('{"token":"new-credential"}', encoding="utf-8")
+            changed_config = config_path.read_bytes()
+            changed_policies = self._stored_shared_policies()
+            payload = {"archive": backup.text, "password": password}
+            rejected = client.post("/api/settings/restore", json={**payload, "password": "wrong"}, headers=headers)
+            self.assertEqual(rejected.status_code, 400, rejected.text)
+            self.assertEqual(config_path.read_bytes(), changed_config)
+            self.assertEqual(self._stored_shared_policies(), changed_policies)
+
+            atomic_write = core.atomic_write
+            def fail_config_write(path, data):
+                if path == config_path:
+                    raise OSError("fixture publication failure")
+                return atomic_write(path, data)
+
+            with patch.object(core, "atomic_write", side_effect=fail_config_write):
+                failed = client.post("/api/settings/restore", json=payload, headers=headers)
+            self.assertEqual(failed.status_code, 400, failed.text)
+            self.assertEqual(config_path.read_bytes(), changed_config)
+            self.assertEqual(self._stored_shared_policies(), changed_policies)
+            self.assertEqual(json.loads(credential.read_text(encoding="utf-8"))["token"], "new-credential")
+
+            restored = client.post("/api/settings/restore", json=payload, headers=headers)
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(restored.json()["browser"], browser)
+            self.assertEqual(json.loads(credential.read_text(encoding="utf-8"))["token"], "fixture-original-credential")
+            config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(config["storage_root"], str(storage.root))
+            self.assertEqual(config["database"]["url"], self.url)
+            self.assertEqual(config["library"]["ignored_subs"], ["Fixture ignored folder"])
+            self.assertEqual(config["output"]["embedded_thumbnail_size"], 600)
+            policies = self._stored_shared_policies()
+            for before, after in zip(saved_policies, policies):
+                self.assertEqual(after["policy"], before["policy"])
+                self.assertGreater(after["revision"], before["revision"])
+            self.assertEqual(shared_snapshot(self.db)[1]["colors"]["artist_default"], ["#123456"])
+
+        receiving = Storage(self.root / "new" / "v2_common")
+        fresh = create_app(receiving.config_file, self.url, token="", start_worker=False)
+        with TestClient(fresh) as client:
+            status = client.get("/api/status").json()
+            self.assertTrue(status["setup_required"])
+            new_headers = {"X-SPLINED-CSRF": status["csrf"]}
+            recovered = client.post("/api/settings/restore", json=payload, headers=new_headers)
+            self.assertEqual(recovered.status_code, 200, recovered.text)
+            self.assertFalse(client.get("/api/status").json()["setup_required"])
+            config = tomllib.loads(receiving.config_file.read_text(encoding="utf-8"))
+            self.assertEqual(config["storage_root"], str(receiving.root))
+            copied = receiving.path("credentials_webgui") / "discogs.json"
+            self.assertEqual(json.loads(copied.read_text(encoding="utf-8"))["token"], "fixture-original-credential")
 
     def test_media_classification_sync_preserves_local_settings_and_policy_rows(self):
         app = create_app(self.config, self.url, token="", start_worker=False)
@@ -2343,7 +2570,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertIn("Actual source resolution preserved", preserved["reason"])
 
         self.runtime.cfg["output"]["upscale_below_ideal"] = True
-        self.runtime.cfg["output"]["upscale_max_percent"] = 200
+        self.runtime.cfg["output"].update(
+            upscale_max_percent=200, upscale_tint_percent=100, upscale_tint_color="#1133CC"
+        )
         enlarged = self.services.preview(
             {"image": image, "kind": "cover", "upscale": True}
         )
@@ -2352,6 +2581,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertIn("200% ceiling", enlarged["reason"])
         self.assertEqual(enlarged["upscale_percent"], 200.0)
         self.assertTrue(enlarged["upscale_limited"])
+        with Image.open(self.services.catalog.image_source(enlarged["image"])) as enhanced:
+            self.assertEqual(enhanced.convert("RGB").getpixel((50, 50)), (17, 51, 204))
 
         ideal_source = self.runtime.cache / "near-ideal-cover.png"
         Image.new("RGB", (1500, 1500), "navy").save(ideal_source)
@@ -7466,6 +7697,59 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     )
                     expect(page.locator("#fallbackReport")).not_to_contain_text(
                         "Other Song"
+                    )
+                    # Both Settings sections follow the native layout. Only
+                    # Apply commits the selected profile and its tint.
+                    page.locator("#settingsButton").click()
+                    nav = page.locator(".settings-nav")
+                    expect(nav.get_by_role("button", name="Artwork Embedding")).to_be_visible()
+                    labels = nav.locator("button").all_text_contents()
+                    self.assertEqual(
+                        [label.split("  ", 1)[-1] for label in labels[:6]],
+                        ["Library & Files", "Media Classification", "Artwork Sources",
+                         "Artwork Enhancement", "Artwork Embedding", "Connections"],
+                    )
+                    nav.get_by_role("button", name="Artwork Enhancement").click()
+                    enhancement = page.locator(".settings-fields-artwork-enhancement")
+                    expect(enhancement.locator('input[type="range"]')).to_have_count(11)
+                    expect(enhancement.get_by_role("heading", name="Resolution Range")).to_have_count(0)
+                    expect(enhancement.get_by_role("heading", name="Filter Customization")).to_be_visible()
+                    expect(enhancement.get_by_role("radio")).to_have_count(5)
+                    expect(enhancement.get_by_role("radio", name="Default")).to_be_checked()
+                    enhancement.get_by_role("radio", name="Custom C").check()
+                    enhancement.get_by_role("textbox", name="Custom C preset name").fill("Blue Proof")
+                    enhancement.get_by_role("slider", name="Tint").fill("35")
+                    tint = enhancement.get_by_label("Choose Tint color")
+                    with page.expect_response(lambda r: r.url.endswith("/api/settings/enhancement-preview")):
+                        tint.fill("#1133cc")
+                    before = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                    self.assertEqual(before["output"]["upscale_tint_percent"], 0)
+                    with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as applied:
+                        enhancement.get_by_role("button", name="Apply", exact=True).click()
+                    self.assertTrue(applied.value.ok, applied.value.text())
+                    expect(page.locator("#statusText")).to_contain_text("Applied preset Blue Proof")
+                    expect(enhancement.get_by_role("radio", name="Custom C")).to_be_checked()
+                    persisted = tomllib.loads(self.config.read_text(encoding="utf-8"))
+                    self.assertEqual(persisted["output"]["upscale_tint_color"], "#1133CC")
+                    self.assertEqual(persisted["output"]["upscale_tint_percent"], 35)
+                    self.assertEqual(persisted["webgui_ui"]["enhancement"]["adjustment_presets"][3]["name"], "Blue Proof")
+                    nav.get_by_role("button", name="Artwork Embedding").click()
+                    embedding = page.locator(".settings-fields-artwork-embedding")
+                    expect(embedding.get_by_role("heading", name="Image Directories")).to_be_visible()
+                    expect(embedding.get_by_role("heading", name="File Features")).to_be_visible()
+                    artist_directory = embedding.get_by_role("textbox", name="V/A / OST Artist Images Directory")
+                    expect(artist_directory).to_have_attribute("readonly", "")
+                    expect(artist_directory).to_have_value(str(self.root / "artist-art"))
+                    embedding.get_by_role("checkbox", name="Write Sample Cover Images").check()
+                    sample_directory = embedding.get_by_role("textbox", name="Sample Images Directory")
+                    expect(sample_directory).to_have_attribute("readonly", "")
+                    expect(sample_directory).to_have_value(str(self.root / "cache" / "samples"))
+                    expect(embedding.get_by_role("heading", name="Resolution Range")).to_have_count(1)
+                    nav.get_by_role("button", name="Artwork Enhancement").click()
+                    expect(enhancement.get_by_role("textbox", name="Custom C preset name")).to_have_value("Blue Proof")
+                    expect(enhancement.get_by_role("slider", name="Tint")).to_have_value("35")
+                    expect(enhancement.locator(".enhancement-preview.adjusted img")).to_have_attribute(
+                        "src", re.compile(r"^data:image/png;base64,")
                     )
                     browser.close()
             finally:

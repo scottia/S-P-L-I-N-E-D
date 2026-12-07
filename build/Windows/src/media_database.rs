@@ -1785,10 +1785,10 @@ pub fn pending_database_schema_upgrade(
             )
         })?
         .len();
-    let backup_directory = db_path
+    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| db_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups");
+        .join("schema-upgrade-backups"));
     Ok(Some(DatabaseSchemaUpgradePlan {
         database_path: db_path,
         backup_directory,
@@ -1837,10 +1837,10 @@ pub fn upgrade_database_schema(config: &Config) -> Result<DatabaseSchemaUpgradeR
         return Err(incompatible_schema(from_version));
     }
     let preserved = schema_upgrade_counts(&connection)?;
-    let backup_directory = configured_path
+    let backup_directory = config.storage().map(|storage| storage.path("schema_upgrades")).unwrap_or_else(|| configured_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("schema-upgrade-backups");
+        .join("schema-upgrade-backups"));
     fs::create_dir_all(&backup_directory).map_err(|error| {
         format!(
             "Unable to create schema-upgrade backup directory {}: {error}",
@@ -5083,6 +5083,30 @@ fn biography_database_access(config: &Config) -> Result<DatabasePathAccess, Stri
         config.scan.sqlite_shared,
         config.scan.windows_client_lock,
     )
+}
+
+/// Explicit maintenance uses the normal SQLite path, mapping and client lock.
+/// Opening a maintenance connection does not run any catalog migrations.
+pub(crate) fn with_storage_maintenance_database<T>(
+    config: &Config,
+    write: bool,
+    action: impl FnOnce(&mut Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let database = DatabasePathAccess::new(
+        &database_path(&config.scan.cache_dir),
+        config.scan.sqlite_shared,
+        write && config.scan.windows_client_lock,
+    )?;
+    let flags = if write {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let mut connection = Connection::open_with_flags(database.path(), flags)
+        .map_err(db_error("open SQLite storage-maintenance connection"))?;
+    connection.busy_timeout(Duration::from_secs(30))
+        .map_err(db_error("configure SQLite maintenance timeout"))?;
+    action(&mut connection)
 }
 
 pub fn load_unknown_artist_biography(

@@ -18,10 +18,11 @@ use splined_core::application::{
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section,
 };
+use splined_core::artist_overview::{self, Overview as SharedOverview, Similar as SharedSimilar, Store as OverviewStore};
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
-    export_diagnostic_summary, export_reconciliation_snapshot, load_diagnostic_summary,
-    read_backup_settings, restore_backup, restore_database_backup_with_artist_art,
+    export_diagnostic_summary, export_reconciliation_snapshot,
+    read_backup_settings, read_setup_settings, restore_backup, restore_database_backup_with_artist_art,
     validate_reconciliation_snapshot,
 };
 use splined_core::candidate::{Candidate, StaticFormat};
@@ -57,7 +58,7 @@ use splined_core::final_artwork::{
 };
 use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
-    embedded_candidate, embedded_preview_cache_dir, install_prepared_canonical_artwork,
+    embedded_candidate, install_prepared_canonical_artwork,
 };
 use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
@@ -223,8 +224,20 @@ fn navidrome_thumbnail_cache_root(config: &Config) -> PathBuf {
     Path::new(&config.scan.temporary_cache_dir).join("navidrome-thumbnails")
 }
 
+fn thumbnail_directory(config: &Config, legacy: &str) -> PathBuf {
+    config.storage().map(|storage| storage.thumbnail_cache())
+        .unwrap_or_else(|| navidrome_thumbnail_cache_root(config).join(legacy))
+}
+
+fn processing_directory(config: &Config, purpose: &str, legacy: &str) -> PathBuf {
+    config.storage().map(|storage| storage.path(purpose)).unwrap_or_else(|| {
+        let path = PathBuf::from(&config.scan.temporary_cache_dir);
+        if legacy.is_empty() { path } else { path.join(legacy) }
+    })
+}
+
 fn musicbrainz_cover_preview_cache_dir(config: &Config) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("musicbrainz-cover-previews")
+    processing_directory(config, "musicbrainz_cover_previews", "musicbrainz-cover-previews")
 }
 
 fn defer_thumbnail_requests_while_indexing(requests: &[(String, String)]) -> bool {
@@ -502,6 +515,7 @@ static NAVIDROME_ARTIST_CATALOG: OnceLock<Mutex<HashMap<String, NavidromeArtistC
 static NAVIDROME_ALBUM_CATALOG: OnceLock<Mutex<HashMap<String, NavidromeAlbumCatalogCell>>> =
     OnceLock::new();
 const PREVIEW_CACHE_DIMENSION: u32 = 1600;
+const ARTIST_PREVIEW_CACHE_DIMENSION: u32 = 1400;
 // Artist Art can keep a current portrait/banner, two adjusted previews, a
 // selected candidate and the Overview background live at the same time. The
 // former 6/4 split guaranteed eviction/redecode churn during ordinary clicks.
@@ -802,12 +816,6 @@ fn recent_debug_lines(path: &Path, limit: usize) -> Result<Vec<String>, String> 
 }
 
 fn diagnostic_log_view(state: &ApplicationState, level: &str, backup_directory: &Path) -> String {
-    if level == "Verbose" && !state.loaded_diagnostic_summary.trim().is_empty() {
-        return format!(
-            "Loaded .JSON Diagnostic Summary (reference-only)\n\n{}",
-            state.loaded_diagnostic_summary
-        );
-    }
     if level == "Error" {
         let errors = state
             .log
@@ -954,6 +962,15 @@ struct SavedArtistPackage {
     portrait: Option<PathBuf>,
     banner: Option<PathBuf>,
     presence: Option<bool>,
+    candidates: Vec<LocalArtistArtwork>,
+}
+
+#[derive(Clone, Debug)]
+struct LocalArtistArtwork {
+    label: &'static str,
+    path: String,
+    width: u32,
+    height: u32,
 }
 
 /// Compose the native biography paragraph with DirectWrite metrics.  Slint
@@ -967,7 +984,7 @@ fn layout_artist_biography(
 ) -> Vec<UiBiographyLine> {
     biography_layout::compose(
         biography,
-        width_px.max(80.0),
+        width_px,
         15.0 * font_scale.clamp(0.5, 3.0),
         generated,
     )
@@ -1138,6 +1155,7 @@ struct ArtistOverviewMetadata {
     album_years: HashMap<String, String>,
     artwork_candidates: Vec<(String, String)>,
     fallback_tracks: Vec<(String, Vec<MediaTrackSnapshot>)>,
+    top_songs: Vec<String>,
 }
 type ThumbnailRefreshResult = (
     ThumbnailPaths,
@@ -1523,11 +1541,12 @@ fn publish_thumbnail_paths(
                     invalidate_album_embedded_check(Path::new(&album.snapshot.path));
                 }
             }
-            let top_songs = app
-                .artist_top_songs_cache
-                .get(&metadata.artist_key)
-                .and_then(|songs| songs.clone())
-                .unwrap_or_default();
+            let top_songs = if app.config.storage().is_some() {
+                metadata.top_songs
+            } else {
+                app.artist_top_songs_cache.get(&metadata.artist_key)
+                    .and_then(|songs| songs.clone()).unwrap_or_default()
+            };
             let cached = ArtistOverviewCacheEntry {
                 biography: metadata.biography,
                 external_url: metadata.external_url,
@@ -1837,7 +1856,6 @@ fn capture_ui_preferences(
         snapshot_backup_directory: ui.get_snapshot_backup_directory().to_string(),
         settings_restore_path: ui.get_settings_restore_path().to_string(),
         database_restore_path: ui.get_database_restore_path().to_string(),
-        diagnostics_restore_path: ui.get_diagnostics_restore_path().to_string(),
         snapshot_restore_path: ui.get_snapshot_restore_path().to_string(),
         max_settings_backup_files: ui.get_max_settings_backup_files().to_string(),
         max_database_backup_files: ui.get_max_database_backup_files().to_string(),
@@ -1936,7 +1954,6 @@ fn retain_saved_backup_preferences(current: &mut UiPreferences, saved: &UiPrefer
     current.snapshot_backup_directory = saved.snapshot_backup_directory.clone();
     current.settings_restore_path = saved.settings_restore_path.clone();
     current.database_restore_path = saved.database_restore_path.clone();
-    current.diagnostics_restore_path = saved.diagnostics_restore_path.clone();
     current.snapshot_restore_path = saved.snapshot_restore_path.clone();
     current.max_settings_backup_files = saved.max_settings_backup_files.clone();
     current.max_database_backup_files = saved.max_database_backup_files.clone();
@@ -2040,6 +2057,29 @@ fn refresh_navidrome_thumbnails(
     hydrate_navidrome_thumbnails(state, weak, focused_artist, false);
 }
 
+fn retry_shared_artist_overview(
+    state: &Arc<Mutex<ApplicationState>>,
+    weak: &slint::Weak<AppWindow>,
+    artist: Option<&str>,
+    revision: u64,
+    wait: u64,
+) {
+    let Some(artist) = artist.map(str::to_owned) else { return; };
+    let state = Arc::clone(state);
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        slint::Timer::single_shot(std::time::Duration::from_secs(wait.clamp(3, 600)), move || {
+            if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == revision
+                && state.lock().is_ok_and(|app| overview_artist_name(&app).is_some_and(|current| {
+                    artist_projection_identity(current) == artist_projection_identity(&artist)
+                }))
+            {
+                hydrate_navidrome_thumbnails(&state, weak, Some(artist), false);
+            }
+        });
+    });
+}
+
 fn hydrate_navidrome_thumbnails(
     state: &Arc<Mutex<ApplicationState>>,
     weak: slint::Weak<AppWindow>,
@@ -2070,6 +2110,7 @@ fn hydrate_navidrome_thumbnails(
     let Some((
         config,
         albums,
+        owned_artwork_albums,
         local_artists,
         needs_refresh,
         lookup_override,
@@ -2107,6 +2148,18 @@ fn hydrate_navidrome_thumbnails(
                 cover_path: album.snapshot.cover_path.clone(),
             })
             .collect::<Vec<_>>();
+        let owned_artwork_albums = focused_artist.as_deref().map_or_else(Vec::new, |artist| {
+            app.library
+                .owned_artist_art_albums(artist)
+                .map(|(album, owner_ids)| {
+                    (
+                        album.snapshot.path.clone(),
+                        album.snapshot.album_mbid.clone(),
+                        owner_ids.to_string(),
+                    )
+                })
+                .collect()
+        });
         // A completed artist hydration is authoritative for this session even
         // when Navidrome has no image for one of its albums. Missing artwork
         // must not trigger the entire API sequence again on every click.
@@ -2147,6 +2200,7 @@ fn hydrate_navidrome_thumbnails(
         (
             app.config.clone(),
             albums,
+            owned_artwork_albums,
             local_artists,
             needs_refresh,
             lookup_override,
@@ -2176,6 +2230,18 @@ fn hydrate_navidrome_thumbnails(
     let biography_revision = ARTIST_BIOGRAPHY_ACTIONS.revision();
     std::thread::spawn(move || {
         let refresh_started = Instant::now();
+        let observed = artist_overview::observation();
+        let overview_store = config.storage().zip(focused_artist.as_deref())
+            .map(|(storage, artist)| OverviewStore::new(storage, artist));
+        let overview_credential = overview_store.as_ref().and_then(|_| {
+            splined_core::credential_store::credential_path(&config, "Navidrome").ok()
+                .and_then(|path| NavidromeCredential::load(&path).ok())
+        });
+        let overview_provider_key = overview_credential.as_ref()
+            .map(|credential| artist_overview::provider_key(&credential.server_url))
+            .unwrap_or_default();
+        let shared_document = overview_store.as_ref().and_then(OverviewStore::read);
+
         let mut unknown_profile = requested_artist.as_deref().and_then(|artist| {
             match load_unknown_artist_biography(&config, artist) {
                 Ok(profile) => profile,
@@ -2318,27 +2384,26 @@ fn hydrate_navidrome_thumbnails(
         };
         // Saved Artist Art is an independent local package. Show it while the
         // slower Navidrome biography, appearances, and candidates hydrate.
-        let saved_package = requested_artist
+        let saved_package = focused_artist
             .as_deref()
             .map(|artist| {
-                saved_artist_package_for_albums(
-                    &albums,
+                let targets = artist_art_read_targets_for_albums(
+                    owned_artwork_albums.iter().map(|(path, release, owner_ids)| {
+                        (artist, path.as_str(), release.as_str(), owner_ids.as_str())
+                    }),
                     artist,
                     &indexed_artist_mbid,
                     &configured_shared_artist_art_dir(&config),
-                )
+                );
+                read_local_artist_artwork(targets)
             })
             .unwrap_or_default();
-        let saved_portrait_thumbnail = requested_artist.as_deref().and_then(|artist| {
-            saved_package
-                .portrait
-                .as_deref()
-                .or(saved_package.banner.as_deref())
-                .and_then(|source| {
-                    let cache = navidrome_thumbnail_cache_root(&config).join("artists");
-                    cached_circular_artist_thumbnail(source, &cache, artist).ok()
-                })
-        });
+        let local_candidates: ArtistArtworkCandidates = saved_package
+            .candidates
+            .iter()
+            .map(|item| (item.label.to_string(), item.path.clone()))
+            .collect();
+        let saved_portrait_thumbnail = saved_package.portrait.clone().or_else(|| saved_package.banner.clone());
         if let Some(path) = saved_portrait_thumbnail.as_deref() {
             preload_scaled_image(&path.to_string_lossy(), LIBRARY_THUMBNAIL_SIZE);
         }
@@ -2349,21 +2414,51 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
                 .and_then(|source| {
                     let cache =
-                        navidrome_thumbnail_cache_root(&config).join("artist-overview-sources");
+                        thumbnail_directory(&config, "artist-overview-sources");
+                    if config.storage().is_some() {
+                        return Some(source.to_path_buf());
+                    }
                     artist_portrait_for_overview(source, &cache, artist)
                         .ok()
                         .or_else(|| Some(source.to_path_buf()))
                 })
         });
-        let saved_banner = saved_package.banner.as_deref().map(|source| {
-            let cache = navidrome_thumbnail_cache_root(&config).join("artist-banners");
-            artist_banner_for_overview(
-                source,
-                &cache,
-                requested_artist.as_deref().unwrap_or("artist"),
-            )
-            .unwrap_or_else(|_| source.to_path_buf())
-        });
+        let saved_banner = saved_package.banner.clone();
+        let (cached_portrait, cached_banner, cached_similar, cached_genres, cached_top_songs, cached_biography) =
+            if let (Some(store), Some(document)) = (overview_store.as_ref(), shared_document.as_ref()) {
+                let provider = document.provider_for(&overview_provider_key);
+                let portrait = store.artwork(&document.local.portrait).or_else(|| store.artwork(&provider.portrait));
+                let banner = store.artwork(&document.local.banner).or_else(|| store.artwork(&provider.banner));
+                let similar = provider.similar.iter().map(|item| (
+                    item.name.clone(),
+                    store.artwork(&item.artwork).or_else(|| {
+                        let credential = overview_credential.as_ref()?;
+                        if item.cover_id.is_empty() { return None; }
+                        let filename = splined_core::storage::navidrome_artwork_filename(
+                            &credential.server_url, &item.cover_id, 192,
+                        );
+                        store.artwork(&format!("_shared/navidrome/{filename}"))
+                    }).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                )).collect();
+                let genres = document.local.genres.iter().cloned().chain(provider.genres)
+                    .collect::<BTreeSet<_>>().into_iter().collect();
+                let biography = if document.local.biography.is_empty() { provider.biography }
+                    else { document.local.biography.clone() };
+                (portrait, banner, similar, genres, provider.top_songs, biography)
+            } else {
+                (None, None, Vec::new(), Vec::new(), Vec::new(), String::new())
+            };
+        if let Some(store) = overview_store.as_ref() {
+            let mut local = shared_document.as_ref().map(|doc| doc.local.clone()).unwrap_or_default();
+            local.portrait = saved_portrait.as_deref().map(|path| store.reference(path)).unwrap_or_default();
+            local.banner = saved_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default();
+            if let Some(profile) = stored_profile.as_ref().filter(|profile| !profile.biography.is_empty()) {
+                local.biography = profile.biography.clone();
+                local.biography_source = "Indexed Artist profile".into();
+                local.external_url = profile.external_url.clone();
+            }
+            store.save_local(observed, local);
+        }
         if let Some(artist) = requested_artist.as_ref() {
             if let Some(path) = saved_package
                 .portrait
@@ -2371,7 +2466,7 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
             {
                 preload_scaled_image(&path.to_string_lossy(), 320);
-                preload_scaled_image(&path.to_string_lossy(), 1400);
+                preload_scaled_image(&path.to_string_lossy(), ARTIST_PREVIEW_CACHE_DIMENSION);
             }
             if let Some(path) = saved_banner.as_deref() {
                 preload_scaled_image(&path.to_string_lossy(), 1400);
@@ -2388,10 +2483,15 @@ fn hydrate_navidrome_thumbnails(
             let state_local = Arc::clone(&state);
             let weak_local = weak.clone();
             let artist = artist.clone();
-            let thumbnail = saved_portrait_thumbnail.clone();
-            let portrait = saved_portrait.clone();
-            let banner = saved_banner.clone();
+            let thumbnail = saved_portrait_thumbnail.clone().or_else(|| cached_portrait.clone());
+            let portrait = saved_portrait.clone().or(cached_portrait);
+            let banner = saved_banner.clone().or(cached_banner);
+            let stored_biography = stored_profile.as_ref().is_some_and(|profile| !profile.biography.is_empty());
+            let known_biography = unknown_profile.is_some() || stored_biography;
+            let shared_overview = overview_store.is_some();
             let presence = saved_package.presence;
+            let local_candidates_for_ui = local_candidates.clone();
+            let files = saved_package.candidates;
             let album_keys = indexed_appearances.album_keys.clone();
             let featured_album_keys = indexed_appearances.featured_album_keys.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -2411,6 +2511,23 @@ fn hydrate_navidrome_thumbnails(
                     if let Some(present) = presence {
                         app.library.set_artist_art_presence(&artist, present);
                     }
+                    let artist_key = artist_projection_identity(&artist);
+                    let candidates = merge_local_artist_artwork(
+                        &local_candidates_for_ui, &app.artist_overview_artwork_candidates,
+                    );
+                    let range = candidate_resolution_range(&app.config);
+                    let cards = files.iter().enumerate().map(|(offset, file)| {
+                        artist_art_candidate(
+                            range, offset, file.label, &file.path, file.width, file.height,
+                        )
+                    }).collect();
+                    app.artist_overview_local_cards = Some((artist_key, cards));
+                    app.artist_overview_artwork_candidates = candidates;
+                    if let Some(cached) = app.artist_overview_cache.get_mut(&artist) {
+                        cached.artwork_candidates = merge_local_artist_artwork(
+                            &local_candidates_for_ui, &cached.artwork_candidates,
+                        );
+                    }
                     if let Some(path) = portrait {
                         if let Some(thumbnail) = thumbnail.as_deref() {
                             app.library.set_artist_artwork_path(&artist, thumbnail);
@@ -2423,6 +2540,17 @@ fn hydrate_navidrome_thumbnails(
                         if let Some(cached) = app.artist_overview_cache.get_mut(&artist) {
                             cached.banner_path = value;
                             cached.banner_uses_artist_art = false;
+                        }
+                    }
+                    if shared_overview {
+                        app.artist_overview_similar_artists = cached_similar;
+                        app.artist_overview_genres = cached_genres;
+                        app.artist_overview_top_songs = cached_top_songs;
+                        app.artist_overview_top_songs_loading = false;
+                        if !known_biography && !cached_biography.is_empty()
+                            && ARTIST_BIOGRAPHY_ACTIONS.revision() == biography_revision
+                        {
+                            app.artist_overview_biography = cached_biography;
                         }
                     }
                     app.artist_overview_album_keys.extend(album_keys);
@@ -2438,8 +2566,9 @@ fn hydrate_navidrome_thumbnails(
                 }
             });
         }
-        // Shared biography I/O follows publication of the local Artist and
-        // Albums. It never delays the initial workspace or scans the library.
+        // Local artwork, candidates and indexed Albums have been published.
+        // A fresh shared profile can skip provider work, but never this native
+        // Artist presentation or the authoritative biography lookup below.
         let mut biography_store = None;
         let mut shared_biography = None;
         if let Some(artist) = requested_artist.as_deref() {
@@ -2471,7 +2600,9 @@ fn hydrate_navidrome_thumbnails(
                             if app.operation_busy {
                                 return;
                             }
-                            if !profile.active {
+                            if profile.active {
+                                app.artist_overview_biography = profile.generated.clone();
+                            } else {
                                 app.artist_overview_biography = profile.original.clone();
                                 if let Some(cached) = app.artist_overview_cache.get_mut(&artist_cache_key) {
                                     cached.biography = profile.original.clone();
@@ -2492,7 +2623,30 @@ fn hydrate_navidrome_thumbnails(
                 }
             }
         }
-        if !needs_refresh {
+        let refresh_slot = (!overview_provider_key.is_empty()).then(artist_overview::RefreshSlot::acquire).flatten();
+        let overview_revision = refresh_slot.as_ref().and(overview_store.as_ref())
+            .and_then(|store| store.begin(&overview_provider_key, refresh_artist_info));
+        if overview_store.is_some() && overview_revision.is_none() && !refresh_artist_info {
+            if !overview_provider_key.is_empty() {
+                let wait = overview_store.as_ref().and_then(OverviewStore::read)
+                    .map_or(10, |profile| profile.delay(&overview_provider_key));
+                retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision {
+                    if let Ok(mut app) = state.lock() {
+                        app.artist_overview_hydrating = false;
+                        if app.operation_status == COMPILATION_GATHERING_STATUS {
+                            app.operation_status = "Artist overview ready".into();
+                            app.operation_tone = "green".into();
+                        }
+                    }
+                    refresh_weak(&weak, &state);
+                }
+            });
+            return;
+        }
+        if !needs_refresh && overview_revision.is_none() {
             return;
         }
         let local_album_keys = local_album_paths
@@ -2503,20 +2657,26 @@ fn hydrate_navidrome_thumbnails(
         let has_unknown_profile = unknown_profile.is_some();
         let shares_biography = biography_store.is_some();
         let biography_refresh_config = refresh_artist_info.then(|| config.clone());
+        let local_banner = saved_banner.clone();
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
+            if overview_store.is_some() && overview_revision.is_none() {
+                return Err("Artist Overview provider refresh is unavailable or already active.".into());
+            }
             let credential_path =
                 splined_core::credential_store::credential_path(&config, "Navidrome")?;
             let credential = NavidromeCredential::load(&credential_path)?;
             let server_key = credential.server_url.trim().to_ascii_lowercase();
-            let companion = NavidromeCompanion::new(credential)?;
+            let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
+            let publication = overview_store.as_ref().zip(overview_revision);
+            let publication_key = &overview_provider_key;
             // Navidrome artwork is loaded lazily and persisted across restarts.
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
             let cache_root = navidrome_thumbnail_cache_root(&config);
-            let artist_cache = cache_root.join("artists");
-            let artist_banner_cache = cache_root.join("artist-banners");
+            let artist_cache = thumbnail_directory(&config, "artists");
+            let artist_banner_cache = thumbnail_directory(&config, "artist-banners");
             let similar_artist_cache = cache_root.join("similar-artists");
-            let album_cache = cache_root.join("albums");
+            let album_cache = thumbnail_directory(&config, "albums");
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -2524,6 +2684,7 @@ fn hydrate_navidrome_thumbnails(
             let biography_state = Arc::clone(&state);
             let biography_weak = weak.clone();
             runtime.block_on(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(80), async move {
                 let remote_artists = navidrome_artist_catalog(&companion, &server_key).await?;
                 let artists_to_hydrate = if let Some(requested) = requested_artist.as_ref() {
                     let directory_match = navidrome_artist_for_lookup(
@@ -2577,7 +2738,9 @@ fn hydrate_navidrome_thumbnails(
                 let focused_info = if let (Some(local_artist), Some(artist)) =
                     (requested_artist.as_deref(), artists_to_hydrate.first())
                 {
-                    let info = companion.artist_info(&artist.id).await.unwrap_or_default();
+                    let Some(info) = companion.artist_info(&artist.id).await.ok() else {
+                        return Err("Navidrome Artist information is temporarily unavailable.".into());
+                    };
                     let musicbrainz_id = if !indexed_artist_mbid.trim().is_empty() {
                         indexed_artist_mbid.clone()
                     } else if !info.musicbrainz_id.trim().is_empty() {
@@ -2625,28 +2788,30 @@ fn hydrate_navidrome_thumbnails(
                         .await
                         .ok()
                         .flatten();
-                    let saved_artist_art = local_artist_art_for_albums(
-                        &albums,
-                        local_artist,
-                        &indexed_artist_mbid,
-                        &configured_shared_artist_art_dir(&config),
-                    );
-                    let saved_artist_banner = local_artist_banner_for_albums(
-                        &albums,
-                        local_artist,
-                        &indexed_artist_mbid,
-                        &configured_shared_artist_art_dir(&config),
-                    );
+                    let (saved_artist_art, saved_artist_banner) = if requested_artist.is_some() {
+                        (saved_portrait.clone(), local_banner.clone())
+                    } else {
+                        (
+                            local_artist_art_for_albums(
+                                &albums, local_artist, &indexed_artist_mbid,
+                                &configured_shared_artist_art_dir(&config),
+                            ),
+                            local_artist_banner_for_albums(
+                                &albums, local_artist, &indexed_artist_mbid,
+                                &configured_shared_artist_art_dir(&config),
+                            ),
+                        )
+                    };
                     let library_artist_art = saved_artist_art
                         .as_deref()
                         .or(saved_artist_banner.as_deref())
                         .and_then(|source| {
-                            cached_circular_artist_thumbnail(source, &artist_cache, local_artist)
+                            artist_thumbnail_source(source)
                                 .ok()
                         })
                         .or_else(|| {
                             current_artist_art.as_deref().and_then(|source| {
-                                cached_circular_artist_thumbnail(source, &artist_cache, &artist.id)
+                                artist_thumbnail_source(source)
                                     .ok()
                             })
                         });
@@ -2687,45 +2852,51 @@ fn hydrate_navidrome_thumbnails(
                             let companion = companion.clone();
                             let similar_artist_cache = similar_artist_cache.clone();
                             async move {
-                                let downloaded = companion
-                                    .cache_artist_art(&artist, &similar_artist_cache, 160)
+                                let path = companion
+                                    .cache_artist_art(&artist, &similar_artist_cache, 192)
                                     .await
                                     .ok()
-                                    .flatten();
-                                let path = downloaded
-                                    .as_deref()
-                                    .and_then(|source| {
-                                        cached_circular_artist_thumbnail(
-                                            source,
-                                            &similar_artist_cache,
-                                            &artist.id,
-                                        )
-                                        .ok()
-                                    })
+                                    .flatten()
                                     .map(|path| path.to_string_lossy().into_owned())
                                     .unwrap_or_default();
-                                (index, (artist.name, path))
+                                (index, (artist.name, path, artist.id, artist.cover_art_id))
                             }
                         })
                         .buffer_unordered(NAVIDROME_ARTIST_DOWNLOAD_LIMIT)
                         .collect::<Vec<_>>()
                         .await;
                         similar_artists.sort_by_key(|(index, _)| *index);
-                        let similar_artists = similar_artists
-                            .into_iter()
-                            .map(|(_, artist)| artist)
+                        let shared_similar = publication.map_or_else(Vec::new, |(store, _)| {
+                            similar_artists.iter().map(|(_, (name, path, provider_id, cover_id))| {
+                                SharedSimilar {
+                                    name: name.clone(), artwork: store.reference(Path::new(path)),
+                                    provider_id: provider_id.clone(), cover_id: cover_id.clone(),
+                                }
+                            }).collect()
+                        });
+                        let similar_artists = similar_artists.into_iter()
+                            .map(|(_, (name, path, _, _))| (name, path))
                             .collect::<Vec<_>>();
-                        let dedicated_banner = local_artist_banner_for_albums(
-                            &albums,
-                            local_artist,
-                            &indexed_artist_mbid,
-                            &configured_shared_artist_art_dir(&config),
-                        );
+                        let dedicated_banner = saved_artist_banner;
                         let has_saved_banner = dedicated_banner.is_some();
                         let navidrome_banner = if dedicated_banner.is_none() {
                             companion.cache_artist_info_art(&info, &artist_banner_cache, 1500)
                                 .await.ok().flatten()
                         } else { None };
+                        let mut top_songs = Vec::new();
+                        if let Some((store, revision)) = publication && focused_info.is_some() {
+                            let (songs, genres) = tokio::join!(
+                                companion.overview_top_songs(artist), companion.overview_genres(&artist.id),
+                            );
+                            store.finish(publication_key, revision, Some(SharedOverview {
+                                portrait: current_artist_art.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
+                                banner: navidrome_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
+                                biography: info.biography.clone(), biography_source: "Navidrome".into(),
+                                external_url: info.external_url.clone(), similar: shared_similar,
+                                genres: genres.unwrap_or_default(), top_songs: songs.unwrap_or_default(),
+                            }));
+                            top_songs = store.read().map_or_else(Vec::new, |doc| doc.provider_for(publication_key).top_songs);
+                        }
                         let (raw_banner, banner_uses_artist_art) = choose_artist_banner(
                             dedicated_banner, navidrome_banner, saved_artist_art.clone(),
                             current_artist_art.clone(),
@@ -2830,7 +3001,7 @@ fn hydrate_navidrome_thumbnails(
                                 path.to_string_lossy().into_owned(),
                             ));
                         }
-                        if let Some(path) = raw_banner.as_ref()
+                        if !has_saved_banner && let Some(path) = raw_banner.as_ref()
                             && !artwork_candidates.iter().any(|(_, candidate)| {
                                 candidate.eq_ignore_ascii_case(&path.to_string_lossy())
                             })
@@ -2838,29 +3009,12 @@ fn hydrate_navidrome_thumbnails(
                             artwork_candidates.push((
                                 if banner_uses_artist_art {
                                     "Navidrome metadata"
-                                } else if has_saved_banner {
-                                    "Saved artist banner"
                                 } else {
                                     "Navidrome banner"
                                 }.to_string(),
                                 path.to_string_lossy().into_owned(),
                             ));
                         }
-                        artwork_candidates.extend(local_artist_art_candidates(
-                            albums
-                                .iter()
-                                .map(|album| {
-                                    (
-                                        album.artist.as_str(),
-                                        album.path.as_str(),
-                                        album.album_mbid.as_str(),
-                                        album.artist_mbid.as_str(),
-                                    )
-                                }),
-                            local_artist,
-                            &indexed_artist_mbid,
-                            &configured_shared_artist_art_dir(&config),
-                        ));
                         let artist_key = local_artist.trim().to_lowercase();
                         artist_metadata = Some(ArtistOverviewMetadata {
                             artist_key,
@@ -2889,6 +3043,7 @@ fn hydrate_navidrome_thumbnails(
                             album_years,
                             artwork_candidates,
                             fallback_tracks,
+                            top_songs,
                         });
                     }
                 }
@@ -3027,6 +3182,7 @@ fn hydrate_navidrome_thumbnails(
                     ));
                 }
                 Ok((artist_paths, album_paths, artist_ids, artist_metadata))
+                }).await.map_err(|_| "Navidrome Artist Overview refresh timed out".to_string())?
             })
         })()
         .map(|(mut artist_paths, album_paths, artist_ids, mut artist_metadata)| {
@@ -3041,8 +3197,53 @@ fn hydrate_navidrome_thumbnails(
                 metadata.banner_path = path.to_string_lossy().into_owned();
                 metadata.banner_uses_artist_art = false;
             }
+            if let Some(metadata) = artist_metadata.as_mut() {
+                metadata.artwork_candidates =
+                    merge_local_artist_artwork(&local_candidates, &metadata.artwork_candidates);
+            }
             (artist_paths, album_paths, artist_ids, artist_metadata)
         });
+        drop(refresh_slot);
+        if let (Some(store), Some(revision)) = (overview_store.as_ref(), overview_revision) {
+            // An incomplete request releases its attempt without erasing prior data.
+            store.finish(&overview_provider_key, revision, None);
+        }
+        if !overview_provider_key.is_empty() {
+            let wait = overview_store.as_ref().and_then(OverviewStore::read)
+                .map_or(10, |profile| profile.delay(&overview_provider_key));
+            retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+        }
+        if let Some(store) = overview_store.as_ref()
+            && let Some(document) = store.read()
+            && let Ok((artist_paths, _, _, Some(metadata))) = &mut result
+        {
+            let provider = document.provider_for(&overview_provider_key);
+            if metadata.biography.is_empty() {
+                metadata.biography = provider.biography;
+            }
+            if metadata.external_url.is_empty() {
+                metadata.external_url = provider.external_url;
+            }
+            if metadata.banner_path.is_empty() {
+                metadata.banner_path = store.artwork(&provider.banner)
+                    .map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+            if saved_portrait_thumbnail.is_none()
+                && !artist_paths.iter().any(|(artist, _)| artist.eq_ignore_ascii_case(&metadata.artist_key))
+                && let Some(path) = store.artwork(&provider.portrait)
+            {
+                artist_paths.push((metadata.artist_key.clone(), path));
+            }
+            if metadata.similar_artists.is_empty() {
+                metadata.similar_artists = provider.similar.into_iter().map(|item| (
+                    item.name, store.artwork(&item.artwork).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                )).collect();
+            }
+            metadata.genres.extend(provider.genres);
+            metadata.genres.sort_unstable();
+            metadata.genres.dedup();
+            metadata.top_songs = provider.top_songs;
+        }
         let restored = if let Some(config) = biography_refresh_config.as_ref() {
             requested_for_local
                 .as_deref()
@@ -3319,14 +3520,13 @@ fn refresh_visible_navidrome_thumbnails(
         let hydration_started = Instant::now();
         let result =
             (|| -> Result<(ThumbnailPaths, ThumbnailPaths, ArtistNavidromeIds, Vec<String>), String> {
-                let artist_cache = navidrome_thumbnail_cache_root(&config).join("artists");
                 let mut verified_artists = Vec::new();
                 let mut artist_paths = artist_targets
                     .iter()
                     .filter_map(|(artist, target)| {
                         let path = local_artist_thumbnail_source_at_target(target)?;
                         verified_artists.push(artist.clone());
-                        cached_circular_artist_thumbnail(&path, &artist_cache, artist)
+                        artist_thumbnail_source(&path)
                             .ok()
                             .map(|thumbnail| (artist.clone(), thumbnail))
                     })
@@ -3406,10 +3606,9 @@ fn refresh_visible_navidrome_thumbnails(
                     splined_core::credential_store::credential_path(&config, "Navidrome")?;
                 let credential = NavidromeCredential::load(&credential_path)?;
                 let server_key = credential.server_url.trim().to_ascii_lowercase();
-                let companion = NavidromeCompanion::new(credential)?;
-                let cache_root = navidrome_thumbnail_cache_root(&config);
-                let artist_cache = cache_root.join("artists");
-                let album_cache = cache_root.join("albums");
+                let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
+                let artist_cache = thumbnail_directory(&config, "artists");
+                let album_cache = thumbnail_directory(&config, "albums");
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
@@ -3449,11 +3648,7 @@ fn refresh_visible_navidrome_thumbnails(
                         for (artist, path) in loaded {
                             artist_ids.push((artist.name.clone(), artist.id.clone()));
                             if let Some(path) = path {
-                                if let Ok(thumbnail) = cached_circular_artist_thumbnail(
-                                    &path,
-                                    &artist_cache,
-                                    &artist.id,
-                                ) {
+                                if let Ok(thumbnail) = artist_thumbnail_source(&path) {
                                     artist_paths.push((artist.name, thumbnail));
                                 }
                             }
@@ -3786,14 +3981,7 @@ fn artist_art_targets_for_albums_with_projection<'a>(
     // Never use its unqualified artist.* for Artist Art. Callers that have
     // established an appearance-only Artist explicitly opt into the managed
     // target below without writing into another Artist's tree.
-    let name_key = |value: &str| {
-        let digest = Sha256::digest(value.trim().to_lowercase().as_bytes());
-        let hash = digest[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        format!("name-{hash}")
-    };
+    let name_key = splined_core::storage::artist_art_name_key;
     let artist_key = if artist_ids.len() == 1 {
         let id = artist_ids.iter().next().expect("one Artist ID");
         format!("mbid-{id}")
@@ -3803,7 +3991,11 @@ fn artist_art_targets_for_albums_with_projection<'a>(
     let mut managed_keys = vec![artist_key];
     managed_keys.extend(artist_ids.into_iter().map(|id| format!("mbid-{id}")));
     artist_aliases.insert(artist.trim().to_string());
-    managed_keys.extend(artist_aliases.into_iter().map(|alias| name_key(&alias)));
+    managed_keys.extend(artist_aliases.iter().map(|alias| name_key(alias)));
+    managed_keys.extend(artist_aliases.iter().map(|alias| {
+        let legacy = splined_core::storage::sha256_hex(alias.trim().to_lowercase().as_bytes());
+        format!("name-{}", &legacy[..32])
+    }));
     let mut seen_managed = BTreeSet::new();
     for key in managed_keys {
         if seen_managed.insert(key.clone()) {
@@ -3887,6 +4079,11 @@ fn artist_art_read_targets_for_albums<'a>(
     targets.retain(|target| target.managed);
 
     let artist_identity = artist_projection_identity(artist);
+    let folder_identity = |name: &str| {
+        let name = artist_projection_identity(&name.replace('&', "and"));
+        name.strip_prefix("the").unwrap_or(&name).to_string()
+    };
+    let artist_folder_identity = folder_identity(artist);
     let mut physical = HashMap::<String, (PathBuf, usize)>::new();
     for (album_artist, album_path, _, _) in albums {
         if artist_projection_identity(album_artist) != artist_identity {
@@ -3898,7 +4095,7 @@ fn artist_art_read_targets_for_albums<'a>(
         let parent_matches = parent
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| artist_projection_identity(name) == artist_identity);
+            .is_some_and(|name| !artist_folder_identity.is_empty() && folder_identity(name) == artist_folder_identity);
         if !parent_matches {
             continue;
         }
@@ -4005,31 +4202,11 @@ fn local_artist_banner_for_albums(
     })
 }
 
-fn saved_artist_package_for_albums(
-    albums: &[ThumbnailAlbumTarget],
-    artist: &str,
-    indexed_artist_mbid: &str,
-    directory: &Path,
-) -> SavedArtistPackage {
-    let targets = artist_art_read_targets_for_albums(
-        albums.iter().map(|album| {
-            (
-                album.artist.as_str(),
-                album.path.as_str(),
-                album.album_mbid.as_str(),
-                album.artist_mbid.as_str(),
-            )
-        }),
-        artist,
-        indexed_artist_mbid,
-        directory,
-    );
+fn read_local_artist_artwork(targets: Vec<ArtistArtTarget>) -> SavedArtistPackage {
     let mut package = SavedArtistPackage::default();
     let mut readable = !targets.is_empty();
+    let mut seen = HashSet::new();
     for target in targets {
-        if package.portrait.is_some() && package.banner.is_some() {
-            break;
-        }
         let banner_stem = if target.managed {
             format!("banner-{}", target.stem.trim_start_matches("artist-"))
         } else {
@@ -4044,18 +4221,18 @@ fn saved_artist_package_for_albums(
                 continue;
             }
         };
-        let mut portrait = None;
-        let mut banner = None;
+        let mut portraits = Vec::new();
+        let mut banners = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else {
                 readable = false;
                 continue;
             };
             let path = entry.path();
-            let result = if package.portrait.is_none() && is_artwork_stem(&path, &target.stem) {
-                &mut portrait
-            } else if package.banner.is_none() && is_artwork_stem(&path, &banner_stem) {
-                &mut banner
+            let (label, result) = if is_artwork_stem(&path, &target.stem) {
+                ("Local artist file", &mut portraits)
+            } else if is_artwork_stem(&path, &banner_stem) {
+                ("Local artist banner", &mut banners)
             } else {
                 continue;
             };
@@ -4077,23 +4254,30 @@ fn saved_artist_package_for_albums(
             if !kind.is_file() || kind.is_symlink() {
                 continue;
             }
-            if inspect_image(&path).is_err() {
+            let Ok(image) = inspect_image(&path) else {
                 readable = false;
                 continue;
-            }
+            };
             let modified = entry
                 .metadata()
                 .and_then(|metadata| metadata.modified())
                 .unwrap_or(UNIX_EPOCH);
-            if result
-                .as_ref()
-                .is_none_or(|(previous, _)| modified >= *previous)
-            {
-                *result = Some((modified, path));
-            }
+            result.push((modified, LocalArtistArtwork {
+                label, path: path.to_string_lossy().into_owned(), width: image.width, height: image.height,
+            }));
         }
-        package.portrait = package.portrait.or_else(|| portrait.map(|(_, path)| path));
-        package.banner = package.banner.or_else(|| banner.map(|(_, path)| path));
+        for (mut entries, preferred) in [(portraits, &mut package.portrait), (banners, &mut package.banner)] {
+            entries.sort_by(|(left_time, left), (right_time, right)| {
+                right_time.cmp(left_time)
+                    .then_with(|| left.path.to_lowercase().cmp(&right.path.to_lowercase()))
+            });
+            if preferred.is_none() {
+                *preferred = entries.first().map(|(_, file)| PathBuf::from(&file.path));
+            }
+            package.candidates.extend(entries.into_iter().filter_map(|(_, file)| {
+                seen.insert(file.path.to_lowercase()).then_some(file)
+            }));
+        }
     }
     package.presence = if package.portrait.is_some() || package.banner.is_some() {
         Some(true)
@@ -4124,45 +4308,15 @@ fn local_artist_art_candidates<'a>(
     indexed_artist_mbid: &str,
     cache_dir: &Path,
 ) -> Vec<(String, String)> {
-    let mut result = Vec::new();
-    for target in artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir)
-    {
-        let banner_stem = if target.managed {
-            format!("banner-{}", target.stem.trim_start_matches("artist-"))
-        } else {
-            "banner".to_string()
-        };
-        if let Some(path) = newest_local_artwork_file(&target.directory, &[&banner_stem], true) {
-            result.push((
-                "Local artist banner".to_string(),
-                path.to_string_lossy().into_owned(),
-            ));
-        }
-        let Ok(entries) = fs::read_dir(&target.directory) else {
-            continue;
-        };
-        for path in entries.filter_map(Result::ok).map(|entry| entry.path()) {
-            let is_artist_art = is_artwork_stem(&path, &target.stem);
-            let supported = path
-                .extension()
-                .and_then(|value| value.to_str())
-                .is_some_and(|value| {
-                    matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "jpg" | "jpeg" | "png" | "webp"
-                    )
-                });
-            if is_artist_art && supported && inspect_image(&path).is_ok() {
-                result.push((
-                    "Local artist file".to_string(),
-                    path.to_string_lossy().into_owned(),
-                ));
-            }
-        }
-    }
-    result.sort();
-    result.dedup_by(|left, right| left.1.eq_ignore_ascii_case(&right.1));
-    result
+    read_local_artist_artwork(artist_art_read_targets_for_albums(albums, artist, indexed_artist_mbid, cache_dir))
+        .candidates.into_iter().map(|file| (file.label.to_string(), file.path)).collect()
+}
+
+fn merge_local_artist_artwork(local: &[(String, String)], previous: &[(String, String)]) -> ArtistArtworkCandidates {
+    let provider = previous.iter().filter(|(label, _)| {
+        artist_art_candidate_source(label) != "local" && label != "Saved artist banner"
+    }).cloned().collect();
+    merge_artist_art_candidates(local.to_vec(), provider, Vec::new())
 }
 
 fn merge_artist_art_candidates(
@@ -4199,67 +4353,9 @@ fn mark_local_artist_presentation_ready(app: &mut ApplicationState) {
     app.artist_overview_loading = false;
 }
 
-fn cached_circular_artist_thumbnail(
-    source: &Path,
-    cache_directory: &Path,
-    artist_id: &str,
-) -> Result<PathBuf, String> {
+fn artist_thumbnail_source(source: &Path) -> Result<PathBuf, String> {
     inspect_image(source)?;
-    fs::create_dir_all(cache_directory).map_err(|error| {
-        format!(
-            "Unable to create Navidrome similar-artist cache {}: {error}",
-            cache_directory.display()
-        )
-    })?;
-    let source_bytes = fs::read(source).map_err(|error| {
-        format!(
-            "Unable to read Artist artwork {}: {error}",
-            source.display()
-        )
-    })?;
-    let source_digest = Sha256::digest(&source_bytes);
-    let source_identity = source_digest[..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    let path = cache_directory.join(format!(
-        "circle-v2-{}-{}.png",
-        sanitize_sample_component(artist_id),
-        source_identity
-    ));
-    if path.is_file() && inspect_image(&path).is_ok() {
-        return Ok(path);
-    }
-    let decoded = image::load_from_memory(&source_bytes).map_err(|error| {
-        format!(
-            "Unable to decode Artist artwork {}: {error}",
-            source.display()
-        )
-    })?;
-    let mut thumbnail = decoded
-        .resize_to_fill(160, 160, image::imageops::FilterType::Lanczos3)
-        .to_rgba8();
-    let center = 79.5_f32;
-    let radius = 79.25_f32;
-    for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
-        let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
-        if distance >= radius {
-            pixel.0[3] = 0;
-        } else if distance > radius - 1.0 {
-            pixel.0[3] = ((radius - distance) * pixel.0[3] as f32).round() as u8;
-        }
-    }
-    let mut encoded = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(thumbnail)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode the similar-artist portrait: {error}"))?;
-    replace_binary_file(
-        &path,
-        encoded.get_ref(),
-        "Navidrome similar-artist portrait cache",
-        |staged| inspect_image(staged).map(|_| ()),
-    )?;
-    Ok(path)
+    Ok(source.to_path_buf())
 }
 
 #[cfg(test)]
@@ -4282,31 +4378,46 @@ fn prepare_artist_art_png_with_fit(
     horizontal: f32,
     vertical: f32,
 ) -> Result<Vec<u8>, String> {
-    const SIZE: u32 = 1024;
     let decoded = image::load_from_memory(source)
         .map_err(|error| format!("Unable to decode selected Artist Art: {error}"))?;
+    let thumbnail = framed_artist_portrait(&decoded, 1024, output, zoom, horizontal, vertical);
+    let mut encoded = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(thumbnail)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .map_err(|error| format!("Unable to encode round Artist Art thumbnail: {error}"))?;
+    Ok(encoded.into_inner())
+}
+
+fn framed_artist_portrait(
+    decoded: &image::DynamicImage,
+    size: u32,
+    output: Option<&splined_core::config::OutputConfig>,
+    zoom: f32,
+    horizontal: f32,
+    vertical: f32,
+) -> image::RgbaImage {
     let source_side = decoded.width().min(decoded.height());
     let zoom = zoom.clamp(0.5, 8.0);
     let mut thumbnail = if zoom < 1.0 {
         let framed = image::imageops::crop_imm(
-            &decoded,
+            decoded,
             (decoded.width() - source_side) / 2,
             (decoded.height() - source_side) / 2,
             source_side,
             source_side,
         )
         .to_image();
-        let reduced_side = ((SIZE as f32 * zoom).round() as u32).clamp(1, SIZE);
+        let reduced_side = ((size as f32 * zoom).round() as u32).clamp(1, size);
         let reduced = image::imageops::resize(
             &framed,
             reduced_side,
             reduced_side,
             image::imageops::FilterType::Lanczos3,
         );
-        let mut canvas = image::RgbaImage::from_pixel(SIZE, SIZE, image::Rgba([0, 0, 0, 255]));
-        let x = ((SIZE - reduced_side) as f32 / 2.0 + horizontal.clamp(-0.4, 0.4) * SIZE as f32)
+        let mut canvas = image::RgbaImage::from_pixel(size, size, image::Rgba([0, 0, 0, 255]));
+        let x = ((size - reduced_side) as f32 / 2.0 + horizontal.clamp(-0.4, 0.4) * size as f32)
             .round() as i64;
-        let y = ((SIZE - reduced_side) as f32 / 2.0 + vertical.clamp(-0.4, 0.4) * SIZE as f32)
+        let y = ((size - reduced_side) as f32 / 2.0 + vertical.clamp(-0.4, 0.4) * size as f32)
             .round() as i64;
         image::imageops::overlay(&mut canvas, &reduced, x, y);
         canvas
@@ -4321,26 +4432,22 @@ fn prepare_artist_art_png_with_fit(
             .clamp(0.0, (decoded.height() - crop_side) as f32)
             .round() as u32;
         let framed =
-            image::imageops::crop_imm(&decoded, crop_x, crop_y, crop_side, crop_side).to_image();
-        image::imageops::resize(&framed, SIZE, SIZE, image::imageops::FilterType::Lanczos3)
+            image::imageops::crop_imm(decoded, crop_x, crop_y, crop_side, crop_side).to_image();
+        image::imageops::resize(&framed, size, size, image::imageops::FilterType::Lanczos3)
     };
     if let Some(output) = output {
         thumbnail =
             apply_selected_image_adjustments(image::DynamicImage::ImageRgba8(thumbnail), output)
                 .to_rgba8();
     }
-    let center = (SIZE as f32 - 1.0) / 2.0;
+    let center = (size as f32 - 1.0) / 2.0;
     let radius = center - 0.25;
     for (x, y, pixel) in thumbnail.enumerate_pixels_mut() {
         let distance = ((x as f32 - center).powi(2) + (y as f32 - center).powi(2)).sqrt();
         let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
         pixel.0[3] = (pixel.0[3] as f32 * coverage).round() as u8;
     }
-    let mut encoded = Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(thumbnail)
-        .write_to(&mut encoded, image::ImageFormat::Png)
-        .map_err(|error| format!("Unable to encode round Artist Art thumbnail: {error}"))?;
-    Ok(encoded.into_inner())
+    thumbnail
 }
 
 fn artist_art_destination(
@@ -5360,7 +5467,7 @@ fn apply_track_coordination_states(
                         app.clear_compilation_track_preview(path);
                         if let Ok(Some(preview)) = cached_compilation_report_thumb(
                             Path::new(path),
-                            Path::new(&app.config.scan.temporary_cache_dir),
+                            &processing_directory(&app.config, "comp_report", ""),
                         ) {
                             app.set_compilation_track_preview(path, &preview);
                         }
@@ -6012,7 +6119,17 @@ fn load_application_state_with_startup_feedback()
     Ok((state, setup_required, startup_error, window))
 }
 
+#[cfg(all(test, windows))]
+mod artist_overview_render_tests;
+
 fn main() -> Result<(), slint::PlatformError> {
+    if let Some(result) = splined_core::storage_maintenance::command() {
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
     record_startup_timing("startup-process begin".to_string());
     // Local and bounded: fail before any database, provider, or catalog work
     // when the embedded shared lifecycle contract is invalid.
@@ -6078,12 +6195,15 @@ fn main() -> Result<(), slint::PlatformError> {
         .into(),
     );
     startup_window.show()?;
-    if let Some(config) = staged_archive_config {
+    if let Some(mut config) = staged_archive_config {
         let reason = automatic_settings_import
             .as_ref()
             .and_then(|result| result.as_ref().err())
             .cloned()
             .unwrap_or_else(|| "Archive paths need review on this PC.".to_string());
+        if let Ok(storage) = splined_core::portable::installation_storage() {
+            config.apply_storage(&storage);
+        }
         let snapshot = empty_snapshot(&config);
         state = ApplicationState::new(config, snapshot)
             .expect("a parsed Settings Archive must initialize the Setup model");
@@ -6094,16 +6214,18 @@ fn main() -> Result<(), slint::PlatformError> {
         "startup-state-load elapsed_ms={}",
         state_load_started.elapsed().as_millis()
     ));
-    match prune_old_ui_debug_logs(&state.config) {
-        Ok(removed) if removed > 0 => state.push_log(format!(
-            "Log retention removed {removed} older Windows UI log file(s)."
-        )),
-        Err(error) => state.push_log(format!(
-            "WARNING: Log retention could not complete: {error}"
-        )),
-        _ => {}
+    if !setup_required {
+        match prune_old_ui_debug_logs(&state.config) {
+            Ok(removed) if removed > 0 => state.push_log(format!(
+                "Log retention removed {removed} older Windows UI log file(s)."
+            )),
+            Err(error) => state.push_log(format!(
+                "WARNING: Log retention could not complete: {error}"
+            )),
+            _ => {}
+        }
     }
-    let ui_debug_log = initialize_ui_debug_log(&state.config);
+    let ui_debug_log = if setup_required { None } else { initialize_ui_debug_log(&state.config) };
     if let Some(log) = ui_debug_log.as_ref() {
         state.push_log(format!("Windows UI debug log: {}", log.display_path()));
         if let Some(events) = STARTUP_TIMING_EVENTS.get()
@@ -6117,21 +6239,23 @@ fn main() -> Result<(), slint::PlatformError> {
     let mut preferences = splined_core::settings::load_ui_preferences().unwrap_or_default();
     let preferences_migrated =
         preferences.migrate_workspace_layout() | preferences.migrate_backup_preferences();
-    if preferences_migrated
+    if !setup_required && preferences_migrated
         && let Err(error) = splined_core::settings::save_ui_preferences(&preferences)
     {
         state.push_log(format!(
             "WARNING: Migrated interface settings could not be saved: {error}"
         ));
     }
-    match enforce_backup_file_limits(&preferences) {
-        Ok(removed) if removed > 0 => state.push_log(format!(
-            "Backup retention removed {removed} older SPLINED backup file(s)."
-        )),
-        Err(error) => state.push_log(format!(
-            "WARNING: Backup retention could not complete: {error}"
-        )),
-        _ => {}
+    if !setup_required {
+        match enforce_backup_file_limits(&preferences) {
+            Ok(removed) if removed > 0 => state.push_log(format!(
+                "Backup retention removed {removed} older SPLINED backup file(s)."
+            )),
+            Err(error) => state.push_log(format!(
+                "WARNING: Backup retention could not complete: {error}"
+            )),
+            _ => {}
+        }
     }
     if !setup_required && !active_config_has_media_classification_table() {
         migrate_legacy_media_presentation(&mut state.config, &preferences);
@@ -6249,12 +6373,13 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_diagnostics_backup_directory(diagnostics_backup_directory.into());
     ui.set_snapshot_backup_directory(snapshot_backup_directory.into());
     ui.set_backup_selected_type(SharedString::from(preferences.backup_selected_type.clone()));
-    ui.set_restore_selected_type(SharedString::from(
-        preferences.restore_selected_type.clone(),
-    ));
+    ui.set_restore_selected_type(match preferences.restore_selected_type.as_str() {
+        RESTORE_TYPE_DATABASE => RESTORE_TYPE_DATABASE.into(),
+        RESTORE_TYPE_SNAPSHOT => RESTORE_TYPE_SNAPSHOT.into(),
+        _ => RESTORE_TYPE_SETTINGS.into(),
+    });
     ui.set_settings_restore_path(preferences.settings_restore_path.clone().into());
     ui.set_database_restore_path(preferences.database_restore_path.clone().into());
-    ui.set_diagnostics_restore_path(preferences.diagnostics_restore_path.clone().into());
     ui.set_snapshot_restore_path(preferences.snapshot_restore_path.clone().into());
     if let Some(path) = restore_request.as_deref() {
         ui.set_settings_restore_path(path.to_string_lossy().into_owned().into());
@@ -6375,14 +6500,17 @@ fn main() -> Result<(), slint::PlatformError> {
             last_preferences: Rc::clone(&last_preferences),
         },
     );
-    let embed_queue_stop = match bind_embed_queue(&ui, Arc::clone(&state), Arc::clone(&controller))
-    {
-        Ok(stop) => Some(stop),
-        Err(error) => {
-            if let Ok(mut app) = state.lock() {
-                app.push_log(format!("Embed queue unavailable: {error}"));
+    let embed_queue_stop = if setup_required {
+        None
+    } else {
+        match bind_embed_queue(&ui, Arc::clone(&state), Arc::clone(&controller)) {
+            Ok(stop) => Some(stop),
+            Err(error) => {
+                if let Ok(mut app) = state.lock() {
+                    app.push_log(format!("Embed queue unavailable: {error}"));
+                }
+                None
             }
-            None
         }
     };
     let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
@@ -6692,8 +6820,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         && (ui.get_settings_disable_intro_message() != app.disable_intro_message
                             || ui.get_settings_disable_confirmation_messages()
                                 != app.disable_confirmation_messages))
-                    || (["Artwork", "Media Classification"].contains(&section.as_str())
-                        && app.enhancement_settings_dirty)
+                    || (section == "Embedding" && ui.get_settings_animate_webp_preview() != app.animate_webp_preview)
+                    || (section == "Media Classification" && app.enhancement_settings_dirty)
                     || (section == "Media Classification" && app.media_classification_dirty)
             });
         ui.set_settings_section_dirty(dirty);
@@ -7047,7 +7175,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         let selection = BackupSelection {
             settings: preferences.backup_settings,
-            credentials: preferences.backup_credentials,
+            credentials: false,
             database: false,
             interface: preferences.backup_interface,
             diagnostics: false,
@@ -7208,14 +7336,22 @@ fn main() -> Result<(), slint::PlatformError> {
         eprintln!("Unable to save SPLINED interface preferences: {error}");
     }
     if let Ok(app) = state.lock() {
-        let configured = Path::new(&app.config.scan.temporary_cache_dir);
-        splined_core::pipeline::cleanup_run_cache_files(configured);
-        splined_core::pipeline::cleanup_run_cache_files(&embedded_preview_cache_dir(configured));
-        if let Ok(layout) = splined_core::portable::app_layout() {
-            splined_core::pipeline::cleanup_run_cache_files(&layout.root.join("_cache"));
+        for path in runtime_temporary_cache_paths(&app.config) {
+            splined_core::pipeline::cleanup_run_cache_files(&path);
         }
     }
     result
+}
+
+fn runtime_temporary_cache_paths(config: &Config) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(&config.scan.temporary_cache_dir)];
+    if let Some(storage) = config.storage() {
+        paths.extend(
+            ["artist_search", "artist_art_candidates", "album_art_candidates", "musicbrainz_cover_previews", "embedded_previews"]
+                .map(|purpose| storage.path(purpose)),
+        );
+    }
+    paths
 }
 
 fn startup_stage_cleanup_paths(app: &ApplicationState) -> Vec<PathBuf> {
@@ -7586,7 +7722,8 @@ fn activate_compilation_track(
                     app.operation_tone = "cyan".to_string();
                     Some((
                         track_path.to_string(),
-                        app.config.scan.temporary_cache_dir.clone(),
+                        processing_directory(&app.config, "embedded_previews", "")
+                            .to_string_lossy().into_owned(),
                     ))
                 } else {
                     app.edit_preview_path.clear();
@@ -7775,7 +7912,8 @@ fn preview_compilation_report_track(
             app.operation_tone = "cyan".to_string();
             Some((
                 track_path.to_string(),
-                app.config.scan.temporary_cache_dir.clone(),
+                processing_directory(&app.config, "comp_report", "")
+                    .to_string_lossy().into_owned(),
             ))
         }
     } else {
@@ -8042,7 +8180,7 @@ fn discover_remote_artist_artwork(
     let queried = artist_art_query_sources(config, artist_mbid);
     let enabled = |source: &str| queried.iter().any(|value| value == source);
     let cache = DownloadCache::new_persistent(
-        &Path::new(&config.scan.temporary_cache_dir).join("artist-art-candidates"),
+        &processing_directory(&config, "artist_art_candidates", "artist-art-candidates"),
     )?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -8220,14 +8358,14 @@ fn discover_remote_artist_artwork(
                 let credential_path =
                     splined_core::credential_store::credential_path(config, "Navidrome")?;
                 let credential = NavidromeCredential::load(&credential_path)?;
-                NavidromeCompanion::new(credential)
+                NavidromeCompanion::new(credential).map(|companion| companion.with_shared_storage(config.storage()))
             })();
             match navidrome {
                 Ok(companion) => match companion.search_artists(artist, 20).await {
                     Ok(found) => {
                         if let Some(selected) = navidrome_artist_for_lookup(&found, artist, None) {
                             let cache_directory =
-                                navidrome_thumbnail_cache_root(config).join("artist-search");
+                                processing_directory(config, "artist_search", "artist-search");
                             match companion
                                 .cache_artist_art(selected, &cache_directory, 1500)
                                 .await
@@ -8299,6 +8437,73 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
     Ok(())
 }
 
+fn candidate_resolution_range(config: &Config) -> Range {
+    Range {
+        min: config.range.min,
+        ideal: config.range.ideal,
+        max: config.range.max,
+        ladder: config.range.ladder,
+    }
+}
+
+fn artist_art_candidate(
+    range: Range,
+    offset: usize,
+    label: &str,
+    path: &str,
+    width: u32,
+    height: u32,
+) -> CandidateState {
+    let range_class = format!("{:?}", range.classify(width.min(height)));
+    let source = artist_art_candidate_source(label);
+    let role = label.to_ascii_lowercase();
+    CandidateState {
+        index: 800_000 + offset,
+        source: source.to_string(),
+        dimensions: format!("{width} × {height}"),
+        width,
+        height,
+        projected_width: width,
+        projected_height: height,
+        source_range_class: range_class.clone(),
+        range_class,
+        policy_status: "accept".to_string(),
+        policy_reason: label.to_string(),
+        image_type: if role.contains("background") || role.contains("banner") {
+            "ArtistBanner"
+        } else {
+            "ArtistImage"
+        }.to_string(),
+        cache_path: path.to_string(),
+        url: String::new(),
+        local_origin: if source == "local" { path.to_string() } else { String::new() },
+        acceptable: true,
+        strict_override_active: false,
+        upscaled: false,
+        approved: true,
+        recommended: offset == 0,
+        selected: false,
+    }
+}
+
+fn passive_local_artist_cards(app: &ApplicationState) -> &[CandidateState] {
+    if app.library.view != LibraryView::Artists
+        || app.library.focused_album_key.is_some()
+        || app.artist_artwork_mode
+        || !app.candidates.is_empty()
+        || app.operation_busy
+        || app.phase != RunPhase::Idle
+    {
+        return &[];
+    }
+    app.artist_overview_local_cards
+        .as_ref()
+        .filter(|(key, _)| {
+            overview_artist_name(app).is_some_and(|artist| artist_projection_identity(artist) == *key)
+        })
+        .map_or(&[], |(_, cards)| cards.as_slice())
+}
+
 fn load_artist_art_candidates(
     app: &mut ApplicationState,
     artist: &str,
@@ -8309,12 +8514,7 @@ fn load_artist_art_candidates(
     if artist.trim().is_empty() {
         return Err("Select an artist before finding Artist Art.".to_string());
     }
-    let range = Range {
-        min: app.config.range.min,
-        ideal: app.config.range.ideal,
-        max: app.config.range.max,
-        ladder: app.config.range.ladder,
-    };
+    let range = candidate_resolution_range(&app.config);
     app.candidates.clear();
     app.artist_artwork_mode = true;
     app.selected_candidate = None;
@@ -8340,41 +8540,7 @@ fn load_artist_art_candidates(
                 continue;
             }
         };
-        let range_class = format!("{:?}", range.classify(info.width.min(info.height)));
-        let source = artist_art_candidate_source(label);
-        app.candidates.push(CandidateState {
-            index: 800_000 + offset,
-            source: source.to_string(),
-            dimensions: format!("{} × {}", info.width, info.height),
-            width: info.width,
-            height: info.height,
-            projected_width: info.width,
-            projected_height: info.height,
-            source_range_class: range_class.clone(),
-            range_class,
-            policy_status: "accept".to_string(),
-            policy_reason: label.clone(),
-            image_type: if label.to_ascii_lowercase().contains("background")
-                || label.to_ascii_lowercase().contains("banner")
-            {
-                "ArtistBanner".to_string()
-            } else {
-                "ArtistImage".to_string()
-            },
-            cache_path: path.clone(),
-            url: String::new(),
-            local_origin: if source == "local" {
-                path.clone()
-            } else {
-                String::new()
-            },
-            acceptable: true,
-            strict_override_active: false,
-            upscaled: false,
-            approved: true,
-            recommended: offset == 0,
-            selected: false,
-        });
+        app.candidates.push(artist_art_candidate(range, offset, label, path, info.width, info.height));
     }
     let artist_config = app.config.clone();
     for source in &mut app.sources {
@@ -8521,22 +8687,24 @@ const UNKNOWN_ARTIST_BANNER_BYTES: &[u8] =
     include_bytes!("../../WEBGui/webgui/static/assets/Unknown Artist Banner.png");
 
 fn unknown_artist_art_path(config: &Config, name: &str) -> PathBuf {
-    Path::new(&config.scan.temporary_cache_dir).join("unknown-artist").join(name)
+    let purpose = if name == UNKNOWN_ARTIST_PORTRAIT { "unknown_portrait" } else { "unknown_banner" };
+    processing_directory(config, purpose, "unknown-artist").join(name)
 }
 
 fn prepare_unknown_artist_art(config: &Config) -> Result<(PathBuf, PathBuf), String> {
     let portrait = unknown_artist_art_path(config, UNKNOWN_ARTIST_PORTRAIT);
     let banner = unknown_artist_art_path(config, UNKNOWN_ARTIST_BANNER);
-    if let Some(directory) = portrait.parent() {
-        fs::create_dir_all(directory)
-            .map_err(|error| format!("Unable to create Unknown Artist Art cache: {error}"))?;
-    }
     for (path, bytes) in [
         (&portrait, UNKNOWN_ARTIST_PORTRAIT_BYTES),
         (&banner, UNKNOWN_ARTIST_BANNER_BYTES),
     ] {
-        if fs::read(path).is_ok_and(|existing| existing == bytes) {
+        if path.is_file() {
+            inspect_image(path)?;
             continue;
+        }
+        if let Some(directory) = path.parent() {
+            fs::create_dir_all(directory)
+                .map_err(|error| format!("Unable to create Unknown Artist Art directory: {error}"))?;
         }
         replace_binary_file(path, bytes, "bundled Unknown Artist Art", |staged| {
             inspect_image(staged).map(|_| ())
@@ -9535,7 +9703,6 @@ fn is_sqlite_backup_path(path: &Path) -> bool {
 
 const RESTORE_TYPE_SETTINGS: &str = "Restore Saved Settings";
 const RESTORE_TYPE_DATABASE: &str = "Restore SQLite Database";
-const RESTORE_TYPE_DIAGNOSTICS: &str = "Restore .JSON Diagnostic Summary";
 const RESTORE_TYPE_SNAPSHOT: &str = "Restore SQLite Database Snapshot";
 
 #[derive(Debug, Clone)]
@@ -9547,15 +9714,12 @@ struct BackupDefaultDirectories {
 }
 
 fn backup_default_directories() -> BackupDefaultDirectories {
-    let root = splined_core::portable::app_layout()
-        .map(|layout| layout.root)
-        .unwrap_or_else(|_| PathBuf::from("."));
-    let backups = root.join("backups");
+    let storage = splined_core::portable::installation_storage().expect("validated installation storage");
     BackupDefaultDirectories {
-        settings: backups.join("settings"),
-        database: backups.join("sqlite"),
-        diagnostics: backups.join("diagnostics"),
-        snapshots: backups.join("snapshots"),
+        settings: storage.path("backup_config_windows"),
+        database: storage.path("backup_sqlite"),
+        diagnostics: storage.path("diagnostics"),
+        snapshots: storage.path("snapshots"),
     }
 }
 
@@ -9570,7 +9734,6 @@ fn configured_or_default(value: &str, default: &Path) -> String {
 fn selected_restore_path(ui: &AppWindow) -> String {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => ui.get_database_restore_path().to_string(),
-        RESTORE_TYPE_DIAGNOSTICS => ui.get_diagnostics_restore_path().to_string(),
         RESTORE_TYPE_SNAPSHOT => ui.get_snapshot_restore_path().to_string(),
         _ => ui.get_settings_restore_path().to_string(),
     }
@@ -9579,7 +9742,6 @@ fn selected_restore_path(ui: &AppWindow) -> String {
 fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => PathBuf::from(ui.get_database_backup_directory().as_str()),
-        RESTORE_TYPE_DIAGNOSTICS => PathBuf::from(ui.get_diagnostics_backup_directory().as_str()),
         RESTORE_TYPE_SNAPSHOT => PathBuf::from(ui.get_snapshot_backup_directory().as_str()),
         _ => PathBuf::from(ui.get_settings_backup_directory().as_str()),
     }
@@ -9588,7 +9750,6 @@ fn selected_restore_directory(ui: &AppWindow) -> PathBuf {
 fn restore_artifact_spec(restore_type: &str) -> (&'static str, &'static str) {
     match restore_type {
         RESTORE_TYPE_DATABASE => ("splined-database", "sqlite"),
-        RESTORE_TYPE_DIAGNOSTICS => ("splined-diagnostics", "json"),
         RESTORE_TYPE_SNAPSHOT => ("splined-snapshot", "sqlite"),
         _ => ("splined-settings", "spl"),
     }
@@ -10241,6 +10402,41 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     );
 }
 
+fn update_setup_storage_fields(ui: &AppWindow, path: &str) {
+    let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
+        ui.set_setup_storage_has_config(false);
+        ui.set_setup_database_network_path(false);
+        ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
+        return;
+    };
+    use splined_core::portable::display_path;
+    let database = display_path(&storage.path("sqlite"));
+    ui.set_settings_database_dir(database.clone().into());
+    ui.set_settings_shared_artist_art_dir(display_path(&storage.path("artist_art")).into());
+    ui.set_settings_temporary_cache_dir(display_path(&storage.path("tmp")).into());
+    ui.set_settings_log_dir(display_path(&storage.path("sqlite_logs")).into());
+    ui.set_settings_credential_dir(display_path(&storage.path("credentials_windows")).into());
+    ui.set_settings_sample_dir(display_path(&storage.path("samples")).into());
+    ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
+    preview_setup_database_path_ui(ui, &database);
+}
+
+fn open_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
+    splined_core::portable::remember_setup_storage_root(storage)?;
+    let executable = std::env::current_exe().map_err(|error| {
+        format!("Storage Root saved. Reopen SPLINED to continue. Unable to resolve the executable: {error}")
+    })?;
+    let mut command = std::process::Command::new(executable);
+    // Internal launch fixtures explicitly suppress per-install Registry writes.
+    if std::env::var_os("SPLINED_INTERNAL_STATE_ROOT").is_some() {
+        command.env(splined_core::storage::ROOT_ENV, storage.root());
+    }
+    command.spawn().map_err(|error| {
+        format!("Storage Root saved. Reopen SPLINED to continue. Unable to reopen the workspace: {error}")
+    })?;
+    Ok(())
+}
+
 fn inspect_setup_database_path_ui(ui: &AppWindow, value: &str) {
     let value = value.trim();
     if value.is_empty() {
@@ -10583,7 +10779,6 @@ fn archived_backup_files_for_type(directory: &Path, restore_type: &str) -> Vec<P
 fn set_selected_restore_path(ui: &AppWindow, value: SharedString) {
     match ui.get_restore_selected_type().as_str() {
         RESTORE_TYPE_DATABASE => ui.set_database_restore_path(value),
-        RESTORE_TYPE_DIAGNOSTICS => ui.set_diagnostics_restore_path(value),
         RESTORE_TYPE_SNAPSHOT => ui.set_snapshot_restore_path(value),
         _ => ui.set_settings_restore_path(value),
     }
@@ -10844,10 +11039,11 @@ fn load_application_state(
         Err(error) => {
             record_startup_timing(format!("startup-config error={error}"));
             first_error.get_or_insert(error);
-            let root = splined_core::portable::state_root()
-                .expect("the Windows first-run state root must be initialized");
-            let mut setup = splined_core::config::first_run_config_at_root(&root)
+            let mut setup = splined_core::config::parse_config(include_str!("../config.example.toml"))
                 .expect("windows/config.example.toml must remain a valid Config v5 draft");
+            if let Ok(storage) = splined_core::portable::installation_storage() {
+                setup.apply_storage(&storage);
+            }
             setup.library.music_library.clear();
             setup.scan.scan_library_dir.clear();
             let snapshot = empty_snapshot(&setup);
@@ -10887,23 +11083,10 @@ fn load_application_state(
     } else {
         "startup-shared-policy local_media_state_json_authority".to_string()
     });
-    let configured_cache = Path::new(&config.scan.temporary_cache_dir);
-    let portable_cache = splined_core::portable::app_layout()
-        .ok()
-        .map(|layout| layout.root.join("_cache"));
     record_startup_timing("startup-cache-cleanup begin".to_string());
     let _ = progress.send("Cleaning disposable local artwork caches…");
-    let mut cache_cleanups = vec![
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(configured_cache),
-        splined_core::pipeline::cleanup_stale_artwork_on_startup(&embedded_preview_cache_dir(
-            configured_cache,
-        )),
-    ];
-    if let Some(portable_cache) = portable_cache.as_deref() {
-        cache_cleanups.push(splined_core::pipeline::cleanup_stale_artwork_on_startup(
-            portable_cache,
-        ));
-    }
+    let cache_cleanups: Vec<_> = runtime_temporary_cache_paths(&config)
+        .iter().map(|path| splined_core::pipeline::cleanup_stale_artwork_on_startup(path)).collect();
     record_startup_timing("startup-cache-cleanup end".to_string());
     let snapshot_started = Instant::now();
     record_startup_timing("startup-database begin".to_string());
@@ -11955,7 +12138,8 @@ fn bind_embed_queue(
     state: Arc<Mutex<ApplicationState>>,
     controller: Arc<ScanController>,
 ) -> Result<Arc<AtomicBool>, String> {
-    let database = embed_queue::local_queue_path();
+    let database = embed_queue::local_queue_path()?;
+    let worker_lock = embed_queue::lock_worker(&database)?;
     embed_queue::recover_interrupted(&database)?;
     sync_embed_queue_locks(&state, &database)?;
     let window = Rc::new(
@@ -12475,6 +12659,7 @@ fn bind_embed_queue(
         let stopped = Arc::clone(&stopped);
         let pause_all = Arc::clone(&pause_all);
         std::thread::spawn(move || {
+            let _worker_lock = worker_lock;
             while !stopped.load(Ordering::Relaxed) {
                 if paused.load(Ordering::Relaxed) || pause_all.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(500));
@@ -13145,7 +13330,7 @@ fn bind_callbacks(
                 preferences.status_bar_position = position.to_string();
                 preferences.status_bar_size = size.to_string();
                 preferences.display_scale_percent = display_scale;
-                let saving_enhancement = matches!(ui.get_settings_section().as_str(), "Artwork" | "Media Classification");
+                let saving_enhancement = ui.get_settings_section() == "Media Classification";
                 if saving_enhancement && let Ok(app) = state.lock() {
                     preferences.adjustment_presets = app.adjustment_presets.clone();
                     preferences.banner_theme_styles = app.banner_theme_styles.clone();
@@ -14473,6 +14658,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_load_artist_top_songs(move || {
             let prepared = state.lock().ok().and_then(|mut app| {
+                if app.config.storage().is_some() { return None; }
                 let artist = overview_artist_name(&app)?.to_string();
                 let artist_key = artist.trim().to_ascii_lowercase();
                 if let Some(cached) = app.artist_top_songs_cache.get(&artist_key).cloned() {
@@ -14499,7 +14685,7 @@ fn bind_callbacks(
                     let credential_path =
                         splined_core::credential_store::credential_path(&config, "Navidrome")?;
                     let credential = NavidromeCredential::load(&credential_path)?;
-                    let companion = NavidromeCompanion::new(credential)?;
+                    let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_all()
                         .build()
@@ -15348,7 +15534,7 @@ fn bind_callbacks(
                     } else {
                         None
                     };
-                    let cache = navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    let cache = thumbnail_directory(&app.config, "artist-banners");
                     let zoom = app.artist_banner_zoom;
                     let horizontal = app.artist_banner_horizontal;
                     let vertical = app.artist_banner_vertical;
@@ -15566,7 +15752,7 @@ fn bind_callbacks(
                 // replaced after validation so the other client sees it.
                 let preserve_file = false;
                 let banner_cache =
-                    navidrome_thumbnail_cache_root(&app.config).join("artist-banners");
+                    thumbnail_directory(&app.config, "artist-banners");
                 let refresh_fallback_banner = app.artist_overview_cache
                     .get(&artist.trim().to_ascii_lowercase())
                     .is_none_or(|entry| entry.banner_uses_artist_art || entry.banner_path.is_empty());
@@ -15718,9 +15904,8 @@ fn bind_callbacks(
                         app.operation_busy = false;
                         if let Ok((target, unchanged, warnings, banner)) = &result {
                             app.library.set_artist_art_presence(&artist, true);
-                            let cache = navidrome_thumbnail_cache_root(&app.config).join("artists");
                             if let Ok(thumbnail) =
-                                cached_circular_artist_thumbnail(target, &cache, &artist)
+                                artist_thumbnail_source(target)
                             {
                                 app.library.set_artist_artwork_path(&artist, &thumbnail);
                             }
@@ -16233,14 +16418,28 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         ui.on_candidate_selected(move |index| {
-            if let Ok(mut app) = state.lock()
-                && app.select_candidate(index.max(0) as usize)
-                && app.artist_artwork_mode
-            {
-                app.operation_status =
-                    "Candidate selected · use blue/pink preview radios to stage Artist Art"
-                        .to_string();
-                app.operation_tone = "orange".to_string();
+            if let Ok(mut app) = state.lock() {
+                let index = index.max(0) as usize;
+                if let Some(path) = passive_local_artist_cards(&app).iter()
+                    .find(|card| card.index == index).map(|card| card.cache_path.clone())
+                    && let Some(artist) = overview_artist_name(&app).map(str::to_owned)
+                {
+                    let mbid = indexed_artist_search_mbid(&app.library, &artist);
+                    if load_artist_art_candidates(&mut app, &artist, &[], &[], &mbid).is_ok()
+                        && let Some(index) = app.candidates.iter()
+                            .find(|candidate| candidate.cache_path == path).map(|candidate| candidate.index)
+                    {
+                        app.select_candidate(index);
+                    }
+                } else {
+                    app.select_candidate(index);
+                }
+                if app.artist_artwork_mode && app.selected_candidate.is_some() {
+                    app.operation_status =
+                        "Candidate selected · use blue/pink preview radios to stage Artist Art"
+                            .to_string();
+                    app.operation_tone = "orange".to_string();
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -17351,49 +17550,6 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_tint_color_changed(move |color| {
-            let selected = color.trim();
-            if selected.len() != 7
-                || !selected.starts_with('#')
-                || !selected[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                return;
-            }
-            if let Ok(mut app) = state.lock() {
-                app.tint_palette_source.clear();
-                app.adjustments.tint_color = selected.to_ascii_uppercase();
-                app.upscale_preview_only = true;
-                clear_rendered_preview_for_adjustment(&mut app);
-            }
-            revision.fetch_add(1, Ordering::SeqCst);
-            if let Some(ui) = weak.upgrade()
-                && let Ok(app) = state.lock()
-            {
-                set_settings_adjustment_ui(&ui, &app, true);
-            }
-            refresh_weak(&weak, &state);
-            if weak.upgrade().is_some_and(|ui| ui.get_page_index() == 1) {
-                schedule_settings_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            } else {
-                schedule_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            }
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_adjustment_reset(move |name| {
             if let Ok(mut app) = state.lock() {
                 reset_adjustment(&mut app, name.as_str());
@@ -17471,45 +17627,6 @@ fn bind_callbacks(
                 );
             } else {
                 schedule_adjustment_preview(
-                    Arc::clone(&state),
-                    weak.clone(),
-                    Arc::clone(&revision),
-                    Arc::clone(&gate),
-                );
-            }
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_apply_enhancement_defaults(move || {
-            if let Ok(mut app) = state.lock() {
-                app.adjustments.picture_percent = 2;
-                app.adjustments.sharpen_percent = 4;
-                app.adjustments.softness_percent = 0;
-                app.adjustments.contrast_percent = 10;
-                app.adjustments.exposure_percent = -5;
-                app.adjustments.brightness_percent = -1;
-                app.adjustments.gamma_percent = -6;
-                app.adjustments.color_temperature = 0;
-                app.adjustments.hue_degrees = 0;
-                app.adjustments.darkness_percent = 0;
-                app.adjustments.tint_percent = 0;
-                app.adjustments.tint_color = "#FFB36B".to_string();
-                app.upscale_preview_only = true;
-                clear_rendered_preview_for_adjustment(&mut app);
-                app.push_log("Restored the suggested enhancement defaults.".to_string());
-            }
-            if let Some(ui) = weak.upgrade()
-                && let Ok(app) = state.lock()
-            {
-                set_settings_adjustment_ui(&ui, &app, true);
-            }
-            refresh_weak(&weak, &state);
-            if weak.upgrade().is_some_and(|ui| ui.get_page_index() == 1) {
-                schedule_settings_adjustment_preview(
                     Arc::clone(&state),
                     weak.clone(),
                     Arc::clone(&revision),
@@ -17619,35 +17736,21 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_adjustment_preset_name_changed(move |index, name| {
-            let trimmed = name.trim().chars().take(18).collect::<String>();
-            if trimmed.is_empty() {
-                return;
-            }
-            if let Ok(mut app) = state.lock()
-                && let Some(preset) = app.adjustment_presets.get_mut(index as usize)
+        let revision = Arc::clone(&adjustment_preview_revision);
+        let gate = Arc::clone(&adjustment_preview_gate);
+        ui.on_settings_preset_select(move |index, keep_name| {
+            if let Some(ui) = weak.upgrade()
+                && let Ok(app) = state.lock()
             {
-                preset.name = trimmed;
-                app.enhancement_settings_dirty = true;
-            }
-            refresh_weak(&weak, &state);
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
-        ui.on_adjustment_preset_save(move |index| {
-            if let Ok(mut app) = state.lock() {
-                let values = app.adjustments.slider_values();
-                let tint_color = app.adjustments.tint_color.clone();
-                if let Some(preset) = app.adjustment_presets.get_mut(index as usize) {
-                    preset.values = values;
-                    preset.tint_color = tint_color;
-                    preset.saved = true;
-                    app.enhancement_settings_dirty = true;
+                let name = ui.get_settings_preset_name();
+                load_settings_preset(&ui, &app, index);
+                if keep_name {
+                    ui.set_settings_preset_name(name);
                 }
             }
-            refresh_weak(&weak, &state);
+            schedule_settings_adjustment_preview(
+                Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+            );
         });
     }
     {
@@ -17655,15 +17758,17 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_adjustment_preset_apply(move |index| {
-            let values = state.lock().ok().and_then(|app| {
-                app.adjustment_presets
-                    .get(index as usize)
-                    .filter(|preset| preset.saved)
-                    .map(|preset| (preset.values, preset.tint_color.clone()))
-            });
-            if let Some((values, tint_color)) = values {
-                apply_adjustment_values(&state, &weak, &revision, &gate, values, Some(tint_color));
+        ui.on_settings_adjustment_changed(move |index, value| {
+            if let Some(ui) = weak.upgrade() {
+                let rows = ui.get_settings_enhancement_rows();
+                if let Some(mut row) = rows.row_data(index as usize) {
+                    row.value = value.clamp(row.minimum, row.maximum);
+                    rows.set_row_data(index as usize, row);
+                    ui.set_settings_preset_status("".into());
+                    schedule_settings_adjustment_preview(
+                        Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+                    );
+                }
             }
         });
     }
@@ -17672,15 +17777,50 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
         let gate = Arc::clone(&adjustment_preview_gate);
-        ui.on_settings_preset_select(move |index| {
-            let values = state.lock().ok().and_then(|app| {
-                app.adjustment_presets
-                    .get(index as usize)
-                    .filter(|preset| preset.saved)
-                    .map(|preset| (preset.values, preset.tint_color.clone()))
-            });
-            if let Some((values, tint_color)) = values {
-                apply_adjustment_values(&state, &weak, &revision, &gate, values, Some(tint_color));
+        ui.on_settings_choose_tint(move || {
+            if let Some(ui) = weak.upgrade()
+                && let Some(rgb) = choose_settings_tint(rgb_from_hex(ui.get_settings_preset_tint().as_str()))
+            {
+                set_settings_preset_tint(&ui, &hex_from_rgb(rgb));
+                ui.set_settings_preset_status("".into());
+                schedule_settings_adjustment_preview(
+                    Arc::clone(&state), weak.clone(), Arc::clone(&revision), Arc::clone(&gate),
+                );
+            }
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let saved_preferences = Rc::clone(&last_preferences);
+        let restore_pending = Arc::clone(&interface_restore_pending_restart);
+        ui.on_settings_preset_apply(move || {
+            if let Some(ui) = weak.upgrade() {
+                let result = (|| {
+                    if restore_pending.load(Ordering::SeqCst) {
+                        return Err("Restart SPLINED to finish restoring Settings before applying a preset.".to_string());
+                    }
+                    let mut app = state.lock().map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+                    if ui.get_media_refresh_running() || app.phase != RunPhase::Idle || app.media_classification_saving {
+                        return Err("Wait for the current operation to finish before applying a preset.".to_string());
+                    }
+                    let message = save_settings_preset(&ui, &mut app)?;
+                    let index = ui.get_settings_preview_preset_index() as usize;
+                    let mut saved = saved_preferences.borrow_mut();
+                    if saved.adjustment_presets.len() == app.adjustment_presets.len() {
+                        saved.adjustment_presets[index] = app.adjustment_presets[index].clone();
+                    } else {
+                        saved.adjustment_presets = app.adjustment_presets.clone();
+                    }
+                    Ok(message)
+                })();
+                match result {
+                    Ok(message) => {
+                        ui.set_settings_preset_status(message.into());
+                        refresh_weak(&weak, &state);
+                    }
+                    Err(error) => ui.set_settings_preset_status(error.into()),
+                }
             }
         });
     }
@@ -18159,7 +18299,7 @@ fn bind_callbacks(
                 })
                 .unwrap_or_default();
             let description = match target.as_str() {
-                "configuration" => "Choose the SPLINED Configuration Path",
+                "configuration" => "Choose the SPLINED Storage Root",
                 "music" => "Choose the existing SPLINED Media Library",
                 "various-artist" => "Choose the Various Artist folder",
                 "soundtracks" => "Choose the Soundtracks folder",
@@ -18181,7 +18321,12 @@ fn bind_callbacks(
                         return;
                     };
                     match target.as_str() {
-                        "configuration" => ui.set_settings_configuration_dir(path.into()),
+                        "configuration" if ui.get_setup_required()
+                            && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
+                            ui.set_setup_postgres_validated(false);
+                            update_setup_storage_fields(&ui, &path);
+                            ui.set_settings_configuration_dir(path.into());
+                        }
                         "music" => ui.set_settings_music_library(path.into()),
                         "various-artist" => ui.set_settings_various_artist_path(path.into()),
                         "soundtracks" => ui.set_settings_soundtracks_path(path.into()),
@@ -18422,6 +18567,60 @@ fn bind_service_callbacks(
             .unwrap_or_default(),
     ));
     let validated_setup_postgres = Arc::new(Mutex::new(None::<ValidatedSetupPostgres>));
+    let setup_portable_interface = Arc::new(Mutex::new(None::<toml::Table>));
+    {
+        let weak = ui.as_weak();
+        ui.on_setup_storage_edited(move |path| {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_setup_postgres_validated(false);
+                update_setup_storage_fields(&ui, path.as_str());
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_open_setup_storage(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !ui.get_setup_required() || ui.get_setup_saving() {
+                return;
+            }
+            let selected = ui.get_settings_configuration_dir().trim().to_owned();
+            ui.set_setup_saving(true);
+            ui.set_setup_progress_failed(false);
+            ui.set_setup_progress_indeterminate(true);
+            ui.set_setup_progress_phase("Opening existing configuration".into());
+            ui.set_setup_progress_detail("Validating Config v5 in the selected Storage Root.".into());
+            ui.set_setup_message("Opening the selected Windows workspace…".into());
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let result = (|| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected))?;
+                    splined_core::portable::validate_setup_storage_root(&storage)?;
+                    let config = splined_core::config::load_config_at_path(
+                        &storage.path("config_windows").join("config.toml"),
+                        &splined_core::portable::state_root()?,
+                    )?;
+                    splined_core::settings::validate_operational_config(&config)?;
+                    validate_setup_sqlite_storage(&config)?;
+                    open_storage_workspace(&storage)
+                })();
+                let _ = slint::invoke_from_event_loop(move || match result {
+                    Ok(()) => { let _ = slint::quit_event_loop(); }
+                    Err(error) => {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_setup_saving(false);
+                            ui.set_setup_progress_indeterminate(false);
+                            ui.set_setup_progress_failed(true);
+                            ui.set_setup_progress_phase("Could not open this configuration".into());
+                            ui.set_setup_progress_detail(error.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
     {
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
@@ -18687,16 +18886,9 @@ fn bind_service_callbacks(
                     prior_preferences.album_frame_theme_baseline_styles.clone();
                 replacement.appearance_mode = prior_preferences.appearance_mode.clone();
                 preserve_filter_state(&mut replacement, &prior_preferences);
-                replacement.animate_webp_preview = if section == "Artwork" {
-                    ui.get_settings_animate_webp_preview()
-                } else {
-                    prior_preferences.animate_webp_preview
-                };
+                replacement.animate_webp_preview = prior_preferences.animate_webp_preview;
                 replacement.enhancement_settings_dirty =
                     prior_preferences.enhancement_settings_dirty;
-                if section == "Artwork" && ui.get_settings_preview_preset_index() != 0 {
-                    replacement.adjustments = prior_preferences.adjustments.clone();
-                }
                 drop(prior_preferences);
                 if section == "Library" {
                     let mut preferences = splined_core::settings::load_ui_preferences()?;
@@ -18705,28 +18897,6 @@ fn bind_service_callbacks(
                         replacement.disable_intro_message,
                         replacement.disable_confirmation_messages,
                     );
-                    splined_core::settings::save_ui_preferences(&preferences)?;
-                }
-                if section == "Artwork" {
-                    let mut preferences = splined_core::settings::load_ui_preferences()?;
-                    preferences.adjustment_presets = replacement.adjustment_presets.clone();
-                    preferences.banner_theme_styles = replacement.banner_theme_styles.clone();
-                    preferences.album_frame_theme_styles =
-                        replacement.album_frame_theme_styles.clone();
-                    preferences.banner_sync_frame_letters = replacement.banner_sync_frame_letters;
-                    preferences.banner_random_harmony = replacement.banner_random_harmony;
-                    preferences.wheel_hue_shift_degrees = replacement.wheel_hue_shift_degrees;
-                    preferences.wheel_brightness_percent = replacement.wheel_brightness_percent;
-                    preferences.banner_theme_baseline_styles =
-                        replacement.banner_theme_baseline_styles.clone();
-                    preferences.album_frame_theme_baseline_styles =
-                        replacement.album_frame_theme_baseline_styles.clone();
-                    splined_core::settings::save_ui_preferences(&preferences)?;
-                    replacement.enhancement_settings_dirty = false;
-                }
-                if section == "Artwork" {
-                    let mut preferences = splined_core::settings::load_ui_preferences()?;
-                    preferences.animate_webp_preview = replacement.animate_webp_preview;
                     splined_core::settings::save_ui_preferences(&preferences)?;
                 }
                 replacement.intro_dismissed = intro_dismissed || replacement.disable_intro_message;
@@ -18909,6 +19079,7 @@ fn bind_service_callbacks(
         let weak = ui.as_weak();
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
+        let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_load_setup_settings_file(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -18930,11 +19101,19 @@ fn bind_service_callbacks(
                 return;
             }
             let password = ui.get_backup_password().to_string();
+            let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
+            let Ok(mut current) = settings_draft.lock().map(|draft| draft.clone()) else {
+                return;
+            };
+            read_setup_library_fields(&ui, &mut current);
+            current.scan.sqlite_shared = ui.get_settings_sqlite_shared();
+            current.scan.windows_client_lock = ui.get_settings_windows_client_lock();
+            current.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
             ui.set_setup_progress_phase("Reading Settings Archive".into());
             ui.set_setup_progress_detail(
-                "Validating the .spl archive and loading its Config v5 paths for review.".into(),
+                "Validating Settings preferences for review.".into(),
             );
             ui.set_setup_progress_current_path(path.to_string_lossy().into_owned().into());
             ui.set_setup_progress_completed(0);
@@ -18947,14 +19126,24 @@ fn bind_service_callbacks(
             let weak = weak.clone();
             let state = Arc::clone(&state);
             let settings_draft = Arc::clone(&settings_draft);
+            let setup_portable_interface = Arc::clone(&setup_portable_interface);
             std::thread::spawn(move || {
-                let result = read_backup_settings(&path, &password);
+                let result = read_setup_settings(&path, &password, &current).and_then(|mut settings| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected_root))?;
+                    settings.config.apply_storage(&storage);
+                    Ok(settings)
+                });
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_setup_saving(false);
                         match result {
-                            Ok(config) => {
-                                ui.set_setup_progress_phase("Settings Archive loaded".into());
+                            Ok(settings) => {
+                                let portable = settings.portable_interface.is_some();
+                                let config = settings.config;
+                                if let Ok(mut interface) = setup_portable_interface.lock() {
+                                    *interface = settings.portable_interface;
+                                }
+                                ui.set_setup_progress_phase("Settings loaded".into());
                                 ui.set_setup_progress_detail(
                                     "Review every path and shared-database choice before saving."
                                         .into(),
@@ -18967,7 +19156,11 @@ fn bind_service_callbacks(
                                 ui.set_setup_loaded_archive_path(SharedString::from(
                                     path.to_string_lossy().into_owned(),
                                 ));
-                                ui.set_setup_message("Settings loaded from the .spl archive. Review every path and the shared SQLite options, then choose Save & Open Settings. No settings have been saved yet.".into());
+                                ui.set_setup_message(if portable {
+                                    "Portable Settings loaded. Choose or confirm the Storage Root and Music Library, then select Save & Open Settings."
+                                } else {
+                                    "Settings Archive loaded. Review the Storage Root, music folders, and SQLite options, then select Save & Open Settings."
+                                }.into());
                                 if let Ok(mut app) = state.lock() {
                                     app.last_error = None;
                                 }
@@ -19006,10 +19199,16 @@ fn bind_service_callbacks(
                 status: "Testing".to_string(),
                 ..CredentialEditor::default()
             };
+            let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
             let editor = settings_draft
                 .lock()
                 .map_err(|_| "The structured Settings draft is unavailable.".to_string())
-                .and_then(|config| resolve_masked_editor(&config, &editor));
+                .and_then(|config| {
+                    let storage = splined_core::storage::Storage::new(Path::new(&selected_root))?;
+                    let mut config = config.clone();
+                    config.apply_storage(&storage);
+                    resolve_masked_editor(&config, &editor)
+                });
             let editor = match editor {
                 Ok(editor) => editor,
                 Err(error) => {
@@ -19049,6 +19248,9 @@ fn bind_service_callbacks(
                     });
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
+                        if ui.get_settings_configuration_dir().trim() != selected_root {
+                            return;
+                        }
                         match result {
                             Ok(snapshot) => {
                                 let media_revision = snapshot.media_state.revision;
@@ -19087,6 +19289,7 @@ fn bind_service_callbacks(
         let state = Arc::clone(&state);
         let settings_draft = Arc::clone(&settings_draft);
         let validated_setup_postgres = Arc::clone(&validated_setup_postgres);
+        let setup_portable_interface = Arc::clone(&setup_portable_interface);
         ui.on_save_setup(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
@@ -19099,18 +19302,13 @@ fn bind_service_callbacks(
                     .lock()
                     .map_err(|_| "The structured Settings draft is unavailable.".to_string())?
                     .clone();
-                apply_settings_ui(&ui, &mut config)?;
+                let storage = splined_core::storage::Storage::new(Path::new(
+                    ui.get_settings_configuration_dir().trim(),
+                ))?;
+                splined_core::portable::validate_setup_storage_root(&storage)?;
+                apply_settings_ui(&ui, &mut config, &storage)?;
                 if config.scan.scan_library_dir.trim().is_empty() {
                     config.scan.scan_library_dir = config.library.music_library.clone();
-                }
-                let configuration_directory =
-                    PathBuf::from(ui.get_settings_configuration_dir().trim());
-                if configuration_directory.as_os_str().is_empty()
-                    || !configuration_directory.is_absolute()
-                {
-                    return Err(
-                        "Configuration Path must be an absolute directory.".to_string(),
-                    );
                 }
                 config.scan.postgres_coordination = ui.get_setup_postgres_choice() == "yes";
                 let validated_postgres = if config.scan.postgres_coordination {
@@ -19158,11 +19356,11 @@ fn bind_service_callbacks(
                 validate_setup_shared_policy_targets(&config, validated_postgres.as_ref())?;
                 Ok::<_, String>((
                     config,
-                    configuration_directory,
+                    storage,
                     validated_postgres,
                 ))
             })();
-            let (mut config, configuration_directory, validated_postgres) =
+            let (config, storage, validated_postgres) =
                 match prepared {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -19178,8 +19376,6 @@ fn bind_service_callbacks(
                     return;
                 }
             };
-            config.configuration_path =
-                splined_core::portable::display_path(&configuration_directory);
             inspect_setup_database_path_ui(&ui, &config.scan.cache_dir);
             ui.set_setup_saving(true);
             ui.set_setup_progress_failed(false);
@@ -19206,27 +19402,24 @@ fn bind_service_callbacks(
             ui.set_setup_message("Saving settings and preparing the music library… Large libraries and network databases can take time; live progress appears below.".into());
             let weak = weak.clone();
             let state = Arc::clone(&state);
-            let settings_draft = Arc::clone(&settings_draft);
+            let imported_interface = if ui.get_restore_path() != ""
+                && ui.get_restore_path() == ui.get_setup_loaded_archive_path()
+            {
+                setup_portable_interface.lock().ok().and_then(|fields| fields.clone())
+            } else {
+                None
+            };
             std::thread::spawn(move || {
                 let result = (|| {
-                    let setup_root = splined_core::portable::state_root()?;
-                    splined_core::config::save_first_run_draft_at_root(&config, &setup_root)?;
-                    let config = splined_core::settings::save_config_in_directory(
-                        &config,
-                        &configuration_directory,
-                    )?;
-                    splined_core::config::remove_first_run_draft_at_root(&setup_root)?;
-                    let policy_revision = install_setup_shared_policy(
-                        &config,
-                        validated_postgres.as_ref(),
-                    )?;
+                    let config = splined_core::settings::save_setup_config(&config, &storage)?;
+                    install_setup_shared_policy(&config, validated_postgres.as_ref())?;
                     let progress_weak = weak.clone();
                     let progress_batch =
                         i64::try_from(config.scan.index_batch_size.clamp(1, 64)).unwrap_or(16);
                     let mut last_progress_update =
                         Instant::now() - Duration::from_millis(250);
                     let mut last_progress_phase = String::new();
-                    let snapshot = media_snapshot_for_setup_with_progress(
+                    media_snapshot_for_setup_with_progress(
                         &config,
                         &mut |status| {
                             let phase_changed = status.phase != last_progress_phase;
@@ -19294,52 +19487,21 @@ fn bind_service_callbacks(
                             .is_ok()
                         },
                     )?;
-                    let diagnostics = startup_diagnostics(&config, &snapshot);
-                    let mut replacement = ApplicationState::new(config.clone(), snapshot)?;
-                    replacement.push_log("First-run Setup completed.".to_string());
-                    for diagnostic in diagnostics {
-                        replacement.push_log(diagnostic);
-                    }
-                    Ok::<_, String>((config, replacement, policy_revision))
+                    splined_core::settings::save_setup_interface(&storage, imported_interface.as_ref())?;
+                    open_storage_workspace(&storage)
                 })();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_setup_saving(false);
                         ui.set_setup_progress_indeterminate(false);
                         match result {
-                            Ok((config, replacement, policy_revision)) => {
+                            Ok(()) => {
                                 ui.set_setup_progress_percent(100);
                                 ui.set_setup_progress_phase("Setup complete".into());
                                 ui.set_setup_progress_detail(
-                                    "SQLite is ready and the Windows workspace is opening.".into(),
+                                    "Opening the Windows workspace at the saved Storage Root.".into(),
                                 );
-                                if let Ok(mut app) = state.lock() {
-                                    let mut replacement = replacement;
-                                    replacement.embed_locked_album_paths =
-                                        app.embed_locked_album_paths.clone();
-                                    replacement.embed_album_states =
-                                        app.embed_album_states.clone();
-                                    *app = replacement;
-                                }
-                                if let Ok(mut draft) = settings_draft.lock() {
-                                    *draft = config.clone();
-                                }
-                                ui.set_setup_required(false);
-                                ui.set_page_index(1);
-                                set_settings_ui(&ui, &config);
-                                ui.invoke_refresh_database_monitor();
-                                if let Some(revision) = policy_revision {
-                                    ui.set_setup_postgres_status(
-                                        format!(
-                                            "PostgreSQL coordination, media-state policy, and COMP report policy revision {revision} saved."
-                                        )
-                                        .into(),
-                                    );
-                                }
-                                ui.set_backup_first_run_prompt_visible(true);
-                                if let Ok(editor) = load_editor(&config, "Navidrome") {
-                                    set_credential_ui(&ui, &editor);
-                                }
+                                let _ = slint::quit_event_loop();
                             }
                             Err(error) => {
                                 ui.set_setup_progress_failed(true);
@@ -19580,7 +19742,6 @@ fn bind_service_callbacks(
                 let restore_pending = Arc::clone(&restore_pending);
                 let retention_preferences =
                     splined_core::settings::load_ui_preferences().unwrap_or_default();
-                let load_diagnostics_action = action.as_str() == "load-diagnostics";
                 std::thread::spawn(move || {
                     let result: Result<(String, Option<(Config, ApplicationState)>), String> =
                         match (action.as_str(), config) {
@@ -19588,22 +19749,10 @@ fn bind_service_callbacks(
                             Err("The SPLINED application state is unavailable.".to_string())
                         }
                         ("backup-settings", Some(config)) => {
-                            let settings_selection = BackupSelection {
-                                database: false,
-                                diagnostics: false,
-                                ..selection
-                            };
                             backup_file_in_directory(&path, "splined-settings", "spl")
-                                .and_then(|path| {
-                                    export_backup(
-                                        &path,
-                                        &config,
-                                        settings_selection,
-                                        &password,
-                                    )
-                                })
+                                .and_then(|path| splined_core::settings_archive::export(&path, &config, &password))
                                 .map(|saved| {
-                                    (format!("Settings backup created: {}", saved.display()), None)
+                                    (format!("Encrypted Settings backup created: {}", saved.display()), None)
                                 })
                         }
                         ("backup-database", Some(config)) => {
@@ -19638,22 +19787,6 @@ fn bind_service_callbacks(
                                         None,
                                     )
                                 })
-                        }
-                        ("load-diagnostics", Some(_)) => {
-                            load_diagnostic_summary(&path).map(|summary| {
-                                if let Ok(mut app) = state.lock() {
-                                    app.loaded_diagnostic_summary = summary;
-                                    app.push_log(format!(
-                                        "Loaded read-only Diagnostic Summary: {}",
-                                        path.display()
-                                    ));
-                                }
-                                (
-                                    "Diagnostic Summary loaded into Verbose / Run Details without changing application state."
-                                        .to_string(),
-                                    None,
-                                )
-                            })
                         }
                         ("restore", _)
                             if setup_required
@@ -19788,11 +19921,6 @@ fn bind_service_callbacks(
                                     app.service_status = message;
                                 }
                                 if let Some(ui) = weak.upgrade() {
-                                    if load_diagnostics_action {
-                                        ui.set_settings_section("Runtime".into());
-                                        ui.set_settings_verbosity("Verbose".into());
-                                        ui.set_page_index(1);
-                                    }
                                     refresh_archived_backups_ui(&ui, true);
                                     refresh_backup_status_ui(&ui);
                                     ui.set_backup_password(SharedString::default());
@@ -19969,70 +20097,147 @@ fn bind_service_callbacks(
     }
 }
 
+fn set_settings_preset_tint(ui: &AppWindow, tint: &str) {
+    ui.set_settings_preset_tint(tint.into());
+    ui.set_settings_tint_swatch(theme_swatch_color(tint));
+}
+
+#[cfg(windows)]
+fn choose_settings_tint([red, green, blue]: [u8; 3]) -> Option<[u8; 3]> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
+    use windows_sys::Win32::UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW};
+
+    let mut custom_colors = [0; 16];
+    let mut dialog = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: unsafe { GetActiveWindow() }.0,
+        rgbResult: u32::from_le_bytes([red, green, blue, 0]),
+        lpCustColors: custom_colors.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    if unsafe { ChooseColorW(&mut dialog) } == 0 {
+        return None;
+    }
+    let [red, green, blue, _] = dialog.rgbResult.to_le_bytes();
+    Some([red, green, blue])
+}
+
+#[cfg(not(windows))]
+fn choose_settings_tint(_: [u8; 3]) -> Option<[u8; 3]> {
+    None
+}
+
+fn load_settings_preset(ui: &AppWindow, app: &ApplicationState, requested: i32) {
+    let active = AdjustmentState::from_config(&app.config);
+    let index = if requested < 0 {
+        app.adjustment_presets.iter().position(|preset| {
+            preset.saved
+                && preset.values == active.slider_values()
+                && preset.tint_color.eq_ignore_ascii_case(&active.tint_color)
+        }).unwrap_or(0)
+    } else {
+        requested as usize
+    };
+    let Some(preset) = app.adjustment_presets.get(index) else { return };
+    let (values, tint) = if preset.saved && requested >= 0 {
+        (preset.values, preset.tint_color.as_str())
+    } else {
+        (active.slider_values(), active.tint_color.as_str())
+    };
+    let fields = [
+        ("Picture", "%"), ("Sharpen", "%"), ("Softness", "%"), ("Contrast", "%"),
+        ("Exposure", "%"), ("Brightness", "%"), ("Gamma", "%"), ("Color", ""),
+        ("Hue", "\u{b0}"), ("Darkness", "%"), ("Tint", "%"),
+    ];
+    let rows = fields.into_iter().zip(values).map(|((name, unit), value)| {
+        let mut row = adjustment_row(app, name, value, unit);
+        if matches!(name, "Sharpen" | "Softness") {
+            row.minimum = 0;
+        }
+        row.value = value.clamp(row.minimum, row.maximum);
+        row
+    }).collect::<Vec<_>>();
+    ui.set_settings_enhancement_rows(model(rows));
+    ui.set_settings_preview_preset_index(index as i32);
+    ui.set_settings_preset_name(preset.name.as_str().into());
+    set_settings_preset_tint(ui, tint);
+    ui.set_settings_preset_status("".into());
+}
+
+fn settings_preset_adjustments(ui: &AppWindow, config: &Config) -> AdjustmentState {
+    let mut adjustments = AdjustmentState::from_config(config);
+    let mut values = adjustments.slider_values();
+    for (value, row) in values.iter_mut().zip(ui.get_settings_enhancement_rows().iter()) {
+        *value = row.value;
+    }
+    adjustments.apply_slider_values(values);
+    adjustments.tint_color = ui.get_settings_preset_tint().to_string();
+    adjustments
+}
+
+fn save_settings_preset(ui: &AppWindow, app: &mut ApplicationState) -> Result<String, String> {
+    let name = ui
+        .get_settings_preset_name()
+        .trim()
+        .chars()
+        .take(18)
+        .collect::<String>();
+    if name.is_empty() {
+        return Err("Enter a name for this preset.".to_string());
+    }
+    let index = ui.get_settings_preview_preset_index() as usize;
+    let mut preferences = splined_core::settings::load_ui_preferences()?;
+    if preferences.adjustment_presets.len() != app.adjustment_presets.len() {
+        preferences.adjustment_presets = splined_core::settings::default_adjustment_presets();
+    }
+    let preset = preferences
+        .adjustment_presets
+        .get_mut(index)
+        .ok_or_else(|| "Select a preset before applying adjustments.".to_string())?;
+    let mut prior_config = app.config.clone();
+    if app.media_classification_dirty {
+        let persisted = splined_core::config::load_config()?;
+        prior_config.media_classification = persisted.media_classification;
+        prior_config.media_classification_local = persisted.media_classification_local;
+    }
+    let mut config = prior_config.clone();
+    let adjustments = settings_preset_adjustments(ui, &config);
+    project_adjustment_state(&adjustments, &mut config);
+    preset.name = name.clone();
+    preset.values = adjustments.slider_values();
+    preset.tint_color = adjustments.tint_color;
+    preset.saved = true;
+    let mut config = splined_core::settings::save_config(&config)?;
+    if let Err(error) = splined_core::settings::save_ui_preferences(&preferences) {
+        return match splined_core::settings::save_config(&prior_config) {
+            Ok(_) => Err(error),
+            Err(restore) => Err(format!("{error} Unable to restore prior Config v5: {restore}")),
+        };
+    }
+    if app.media_classification_dirty {
+        config.media_classification = app.config.media_classification.clone();
+        config.media_classification_local = app.config.media_classification_local.clone();
+    }
+    app.apply_saved_runtime_config(config)?;
+    app.adjustment_presets[index] = preferences.adjustment_presets[index].clone();
+    app.tint_palette_source.clear();
+    ui.set_settings_preset_name(name.as_str().into());
+    let message = format!("Applied preset {name}.");
+    app.push_log(message.clone());
+    Ok(message)
+}
+
 fn render_settings_preview(config: &Config) -> image::RgbaImage {
     static SAMPLE: OnceLock<image::RgbaImage> = OnceLock::new();
-    let mut adjusted = SAMPLE
-        .get_or_init(|| {
-            image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
-                .expect("the bundled SPLINED preview logo must decode")
-                .thumbnail(560, 560)
-                .to_rgba8()
-        })
-        .clone();
-    let [
-        picture,
-        sharpen,
-        softness,
-        contrast,
-        exposure,
-        brightness,
-        gamma,
-        color,
-        hue,
-        darkness,
-        tint,
-    ] = AdjustmentState::from_config(config)
-        .slider_values()
-        .map(|value| value as f32);
-    // Match the settings-only CSS preview filter in WebGUI.
-    let bright = (1.0 + (exposure + brightness + gamma - darkness) / 120.0).max(0.35);
-    let contrast = (1.0 + (contrast + sharpen - softness) / 100.0).max(0.4);
-    let saturation = (1.0 + (picture + color.abs() * 0.08 + tint.abs() * 0.05) / 60.0).max(0.0);
-    let (sin, cos) = (hue + color * 0.25).to_radians().sin_cos();
-    let hue_matrix = [
-        [
-            0.213 + 0.787 * cos - 0.213 * sin,
-            0.715 - 0.715 * cos - 0.715 * sin,
-            0.072 - 0.072 * cos + 0.928 * sin,
-        ],
-        [
-            0.213 - 0.213 * cos + 0.143 * sin,
-            0.715 + 0.285 * cos + 0.140 * sin,
-            0.072 - 0.072 * cos - 0.283 * sin,
-        ],
-        [
-            0.213 - 0.213 * cos - 0.787 * sin,
-            0.715 - 0.715 * cos + 0.715 * sin,
-            0.072 + 0.928 * cos + 0.072 * sin,
-        ],
-    ];
-    for pixel in adjusted.pixels_mut().filter(|pixel| pixel[3] > 0) {
-        let rgb = [pixel[0], pixel[1], pixel[2]].map(|channel| {
-            let bright = (f32::from(channel) / 255.0 * bright).clamp(0.0, 1.0);
-            ((bright - 0.5) * contrast + 0.5).clamp(0.0, 1.0)
-        });
-        let luma = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
-        let rgb = rgb.map(|channel| (luma + (channel - luma) * saturation).clamp(0.0, 1.0));
-        for (channel, weights) in hue_matrix.iter().enumerate() {
-            let value: f32 = weights
-                .iter()
-                .zip(rgb)
-                .map(|(weight, channel)| weight * channel)
-                .sum();
-            pixel[channel] = (value.clamp(0.0, 1.0) * 255.0).round() as u8;
-        }
-    }
-    adjusted
+    let sample = SAMPLE.get_or_init(|| {
+        image::load_from_memory(include_bytes!("../gui/splined-watermark.png"))
+            .expect("the bundled SPLINED preview logo must decode")
+            .thumbnail(560, 560)
+            .to_rgba8()
+    });
+    apply_selected_image_adjustments(image::DynamicImage::ImageRgba8(sample.clone()), &config.output)
+        .into_rgba8()
 }
 
 fn publish_settings_preview(ui: &AppWindow, adjusted: &image::RgbaImage) {
@@ -20348,32 +20553,12 @@ fn apply_saved_non_library_settings(
 ) -> Result<(), String> {
     let coordination_changed =
         app.config.scan.postgres_coordination != config.scan.postgres_coordination;
-    let preview_adjustments = (section == "Artwork" && ui.get_settings_preview_preset_index() != 0)
-        .then(|| app.adjustments.clone());
     app.apply_saved_runtime_config(config)?;
-    if let Some(adjustments) = preview_adjustments {
-        app.adjustments = adjustments;
-    }
-    if section == "Artwork" {
-        app.animate_webp_preview = ui.get_settings_animate_webp_preview();
+    if section == "Embedding" {
         let mut preferences = splined_core::settings::load_ui_preferences()?;
-        preferences.animate_webp_preview = app.animate_webp_preview;
+        preferences.animate_webp_preview = ui.get_settings_animate_webp_preview();
         splined_core::settings::save_ui_preferences(&preferences)?;
-    }
-    if section == "Artwork" {
-        let mut preferences = splined_core::settings::load_ui_preferences()?;
-        preferences.adjustment_presets = app.adjustment_presets.clone();
-        preferences.banner_theme_styles = app.banner_theme_styles.clone();
-        preferences.album_frame_theme_styles = app.album_frame_theme_styles.clone();
-        preferences.banner_sync_frame_letters = app.banner_sync_frame_letters;
-        preferences.banner_random_harmony = app.banner_random_harmony;
-        preferences.wheel_hue_shift_degrees = app.wheel_hue_shift_degrees;
-        preferences.wheel_brightness_percent = app.wheel_brightness_percent;
-        preferences.banner_theme_baseline_styles = app.banner_theme_baseline_styles.clone();
-        preferences.album_frame_theme_baseline_styles =
-            app.album_frame_theme_baseline_styles.clone();
-        splined_core::settings::save_ui_preferences(&preferences)?;
-        app.enhancement_settings_dirty = false;
+        app.animate_webp_preview = preferences.animate_webp_preview;
     }
     app.push_log(format!("Validated and saved {section} settings."));
     if coordination_changed {
@@ -20385,9 +20570,9 @@ fn apply_saved_non_library_settings(
 
 fn set_settings_ui(ui: &AppWindow, config: &Config) {
     set_media_state_policy_palette(ui);
-    if let Ok(layout) = splined_core::portable::app_layout() {
+    if let Some(storage) = config.storage().or_else(|| splined_core::portable::installation_storage().ok()) {
         ui.set_settings_configuration_dir(
-            splined_core::portable::display_path(&layout.config_dir).into(),
+            splined_core::portable::display_path(storage.root()).into(),
         );
     }
     ui.set_settings_music_library(
@@ -20490,6 +20675,10 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
             .into_owned()
             .into(),
     );
+    if ui.get_setup_required() {
+        ui.set_setup_storage_pinned(std::env::var_os(splined_core::storage::ROOT_ENV).is_some());
+        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str());
+    }
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
     ui.set_settings_preserve_file(config.output.preserve_file);
@@ -20615,7 +20804,7 @@ fn set_source_policy_ui(ui: &AppWindow, config: &Config, source: &str) {
     ui.set_settings_policy_primary_only(policy.primary_image_only);
 }
 
-fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> {
+fn read_setup_library_fields(ui: &AppWindow, config: &mut Config) {
     config.library.music_library = ui.get_settings_music_library().trim().to_string();
     config.library.various_artist_path = ui.get_settings_various_artist_path().trim().to_string();
     config.library.soundtracks_path = ui.get_settings_soundtracks_path().trim().to_string();
@@ -20624,16 +20813,27 @@ fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> 
         .trim()
         .to_string();
     config.scan.scan_library_dir = ui.get_settings_scan_library().trim().to_string();
-    update_artist_separator_setting(ui, config)?;
-    config.scan.cache_dir = ui.get_settings_database_dir().trim().to_string();
-    config.scan.shared_artist_art_dir = ui.get_settings_shared_artist_art_dir().trim().to_string();
-    if config.scan.shared_artist_art_dir.is_empty() {
-        return Err("V/A / OST Artist Images directory is required.".to_string());
-    }
-    config.scan.temporary_cache_dir = ui.get_settings_temporary_cache_dir().trim().to_string();
-    config.scan.log_dir = ui.get_settings_log_dir().trim().to_string();
-    config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
     config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
+}
+
+fn validate_setup_sqlite_storage(config: &Config) -> Result<(), String> {
+    if is_remote_path(Path::new(&config.scan.cache_dir)) && !config.scan.sqlite_shared {
+        return Err(
+            "The SQLite database is on network storage. Enable Shared/network SQLite before opening this Storage Root."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn apply_settings_ui(
+    ui: &AppWindow,
+    config: &mut Config,
+    storage: &splined_core::storage::Storage,
+) -> Result<(), String> {
+    read_setup_library_fields(ui, config);
+    update_artist_separator_setting(ui, config)?;
+    config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
         "Write" => Mode::Write,
         "Read" => Mode::Read,
@@ -20650,16 +20850,8 @@ fn apply_settings_ui(ui: &AppWindow, config: &mut Config) -> Result<(), String> 
     config.scan.sqlite_shared = ui.get_settings_sqlite_shared();
     config.scan.postgres_coordination = ui.get_settings_postgres_coordination();
     config.scan.windows_client_lock = ui.get_settings_windows_client_lock();
-    if is_remote_path(&resolved_setup_directory(&config.scan.cache_dir))
-        && !config.scan.sqlite_shared
-    {
-        return Err(
-            "The SQLite database directory is on network storage. Enable Shared/network SQLite before saving so SPLINED uses the rollback journal instead of WAL."
-                .to_string(),
-        );
-    }
+    validate_setup_sqlite_storage(config)?;
     config.samples.sample_write = ui.get_settings_sample_write();
-    config.samples.sample_dir = ui.get_settings_sample_dir().trim().to_string();
     config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
     config.output.file_name = ui.get_settings_file_name().trim().to_string();
     config.output.preserve_file = ui.get_settings_preserve_file();
@@ -20754,14 +20946,7 @@ fn apply_settings_section_ui(
             config.credentials.credential_dir = ui.get_settings_credential_dir().trim().to_string();
             config.library.ignored_subs = split_values(ui.get_settings_ignored_subs().as_str());
         }
-        "Artwork" => {
-            config.scan.shared_artist_art_dir =
-                ui.get_settings_shared_artist_art_dir().trim().to_string();
-            if config.scan.shared_artist_art_dir.is_empty() {
-                return Err("V/A / OST Artist Images directory is required.".to_string());
-            }
-            config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
-            config.output.file_name = ui.get_settings_file_name().trim().to_string();
+        "Embedding" => {
             config.output.preserve_file = ui.get_settings_preserve_file();
             config.output.square = ui.get_settings_square();
             config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
@@ -20772,41 +20957,12 @@ fn apply_settings_section_ui(
                 "Embedded Thumbnail Preference",
             )?;
             config.samples.sample_write = ui.get_settings_sample_write();
-            config.samples.sample_dir = ui.get_settings_sample_dir().trim().to_string();
             config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
             config.output.upscale_max_percent = parse_setting(
                 &ui.get_settings_upscale_max_percent(),
                 "Maximum upscale percent",
             )?;
             config.output.upscale_adaptive_defaults = ui.get_settings_upscale_adaptive();
-            if ui.get_settings_preview_preset_index() == 0 {
-                config.output.upscale_picture_percent =
-                    parse_setting(&ui.get_settings_upscale_picture(), "Picture adjustment")?;
-                config.output.upscale_sharpen_percent =
-                    parse_setting(&ui.get_settings_upscale_sharpen(), "Sharpen adjustment")?;
-                config.output.upscale_softness_percent =
-                    parse_setting(&ui.get_settings_upscale_softness(), "Softness adjustment")?;
-                config.output.upscale_contrast_percent =
-                    parse_setting(&ui.get_settings_upscale_contrast(), "Contrast adjustment")?;
-                config.output.upscale_exposure_percent =
-                    parse_setting(&ui.get_settings_upscale_exposure(), "Exposure adjustment")?;
-                config.output.upscale_brightness_percent = parse_setting(
-                    &ui.get_settings_upscale_brightness(),
-                    "Brightness adjustment",
-                )?;
-                config.output.upscale_gamma_percent =
-                    parse_setting(&ui.get_settings_upscale_gamma(), "Gamma adjustment")?;
-                config.output.upscale_color_temperature =
-                    parse_setting(&ui.get_settings_upscale_color(), "Color temperature")?;
-                config.output.upscale_hue_degrees =
-                    parse_setting(&ui.get_settings_upscale_hue(), "Hue")?;
-                config.output.upscale_darkness_percent =
-                    parse_setting(&ui.get_settings_upscale_darkness(), "Darkness")?;
-                config.output.upscale_tint_percent =
-                    parse_setting(&ui.get_settings_upscale_tint(), "Tint")?;
-                config.output.upscale_tint_color =
-                    ui.get_settings_upscale_tint_color().trim().to_string();
-            }
             config.output.evaluate_final_image = ui.get_settings_evaluate_final();
             config.range.min = parse_setting(&ui.get_settings_range_min(), "Range minimum")?;
             config.range.ideal = parse_setting(&ui.get_settings_range_ideal(), "Range ideal")?;
@@ -20815,50 +20971,6 @@ fn apply_settings_section_ui(
         }
         "Media Classification" => {
             config.media_classification = config.media_classification.normalized();
-        }
-        "Enhancement" => {
-            config.output.upscale_below_ideal = ui.get_settings_upscale_below_ideal();
-            config.output.upscale_max_percent = parse_setting(
-                &ui.get_settings_upscale_max_percent(),
-                "Maximum upscale percent",
-            )?;
-            config.output.upscale_adaptive_defaults = ui.get_settings_upscale_adaptive();
-            // A Custom A–D radio previews that slot in the existing comparison
-            // area. Saving its name/values must not silently replace the global
-            // enhancement defaults in Config v5.
-            if ui.get_settings_preview_preset_index() == 0 {
-                config.output.upscale_picture_percent =
-                    parse_setting(&ui.get_settings_upscale_picture(), "Picture adjustment")?;
-                config.output.upscale_sharpen_percent =
-                    parse_setting(&ui.get_settings_upscale_sharpen(), "Sharpen adjustment")?;
-                config.output.upscale_softness_percent =
-                    parse_setting(&ui.get_settings_upscale_softness(), "Softness adjustment")?;
-                config.output.upscale_contrast_percent =
-                    parse_setting(&ui.get_settings_upscale_contrast(), "Contrast adjustment")?;
-                config.output.upscale_exposure_percent =
-                    parse_setting(&ui.get_settings_upscale_exposure(), "Exposure adjustment")?;
-                config.output.upscale_brightness_percent = parse_setting(
-                    &ui.get_settings_upscale_brightness(),
-                    "Brightness adjustment",
-                )?;
-                config.output.upscale_gamma_percent =
-                    parse_setting(&ui.get_settings_upscale_gamma(), "Gamma adjustment")?;
-                config.output.upscale_color_temperature =
-                    parse_setting(&ui.get_settings_upscale_color(), "Color temperature")?;
-                config.output.upscale_hue_degrees =
-                    parse_setting(&ui.get_settings_upscale_hue(), "Hue")?;
-                config.output.upscale_darkness_percent =
-                    parse_setting(&ui.get_settings_upscale_darkness(), "Darkness")?;
-                config.output.upscale_tint_percent =
-                    parse_setting(&ui.get_settings_upscale_tint(), "Tint")?;
-                config.output.upscale_tint_color =
-                    ui.get_settings_upscale_tint_color().trim().to_string();
-            }
-            config.output.evaluate_final_image = ui.get_settings_evaluate_final();
-            config.range.min = parse_setting(&ui.get_settings_range_min(), "Range minimum")?;
-            config.range.ideal = parse_setting(&ui.get_settings_range_ideal(), "Range ideal")?;
-            config.range.max = parse_setting(&ui.get_settings_range_max(), "Range maximum")?;
-            config.range.ladder = parse_setting(&ui.get_settings_range_ladder(), "Range ladder")?;
         }
         "Sources" => {
             config.sources.cover_sources = split_values(ui.get_settings_source_order().as_str());
@@ -20934,7 +21046,7 @@ fn safe_reset_config(current: &Config) -> Config {
 
 fn backup_config_before_reset() -> Result<PathBuf, String> {
     let layout = splined_core::portable::app_layout()?;
-    let backup_dir = layout.root.join("backups");
+    let backup_dir = splined_core::portable::installation_storage()?.path("backup_config_windows");
     fs::create_dir_all(&backup_dir).map_err(|error| {
         format!(
             "Unable to create config backup directory {}: {error}",
@@ -21789,6 +21901,16 @@ fn schedule_settings_adjustment_preview(
     revision: Arc<AtomicU64>,
     gate: Arc<Mutex<()>>,
 ) {
+    let draft = weak.upgrade().and_then(|ui| {
+        if ui.get_page_index() != 1 || ui.get_settings_section() != "Enhancement" {
+            return None;
+        }
+        let app = state.lock().ok()?;
+        let mut config = app.config.clone();
+        let adjustments = settings_preset_adjustments(&ui, &config);
+        project_adjustment_state(&adjustments, &mut config);
+        Some(config)
+    });
     let ticket = revision.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(80));
@@ -21801,11 +21923,14 @@ fn schedule_settings_adjustment_preview(
         if revision.load(Ordering::SeqCst) != ticket {
             return;
         }
-        let config = state.lock().map(|app| {
-            let mut config = app.config.clone();
-            project_adjustments(&app, &mut config);
-            config
-        });
+        let config = match draft {
+            Some(config) => Ok(config),
+            None => state.lock().map(|app| {
+                let mut config = app.config.clone();
+                project_adjustments(&app, &mut config);
+                config
+            }),
+        };
         let result = config
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())
             .map(|config| render_settings_preview(&config));
@@ -23516,17 +23641,17 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         artist_list_artwork_path.clone()
     };
-    // The list cache is the same circular Artist presentation used by
-    // WebGUI.  Prefer it for the overview thumbnail even when a raw square
-    // portrait is also available for editing and full-resolution preview.
-    let artist_overview_thumbnail_path = if Path::new(&artist_list_artwork_path).is_file() {
-        artist_list_artwork_path.as_str()
-    } else {
-        artist_artwork_path.as_str()
-    };
     ui.set_artist_overview_has_artwork(!artist_artwork_path.trim().is_empty());
-    ui.set_artist_overview_artwork(load_scaled_image(artist_overview_thumbnail_path, 320));
-    ui.set_selected_artwork_artist_art(load_scaled_image(&artist_artwork_path, 1400));
+    ui.set_artist_overview_artwork(load_round_artist_preview(
+        &artist_artwork_path,
+        320,
+        (1.0, 0.0, 0.0),
+    ));
+    ui.set_selected_artwork_artist_art(load_round_artist_preview(
+        &artist_artwork_path,
+        ARTIST_PREVIEW_CACHE_DIMENSION,
+        (1.0, 0.0, 0.0),
+    ));
     let artist_artwork_draft = state.artist_artwork_draft_path.clone();
     ui.set_artist_overview_draft_selected(!artist_artwork_draft.trim().is_empty());
     ui.set_artist_overview_draft_artwork(load_scaled_image(&artist_artwork_draft, 320));
@@ -23684,9 +23809,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         &state.artist_portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
     ));
-    ui.set_artist_selected_portrait_preview(load_scaled_image(
+    ui.set_artist_selected_portrait_preview(load_round_artist_preview(
         portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
+        (
+            state.artist_portrait_zoom,
+            state.artist_portrait_horizontal,
+            state.artist_portrait_vertical,
+        ),
     ));
     ui.set_artist_package_preview_active(package_active);
     ui.set_artist_theme_art_enabled(state.artist_theme_art_enabled);
@@ -23702,29 +23832,35 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .starts_with("memory-preview://"),
     );
     ui.set_artist_selected_banner_rendered(banner_preview_path.starts_with("memory-preview://"));
-    ui.set_artist_selected_portrait_rendered(
-        portrait_preview_path.starts_with("memory-preview://"),
-    );
     ui.set_artist_banner_zoom(state.artist_banner_zoom);
     ui.set_artist_banner_horizontal(state.artist_banner_horizontal);
     ui.set_artist_banner_vertical(state.artist_banner_vertical);
     ui.set_artist_portrait_zoom(state.artist_portrait_zoom);
     ui.set_artist_portrait_horizontal(state.artist_portrait_horizontal);
     ui.set_artist_portrait_vertical(state.artist_portrait_vertical);
+    let indexed_similar = if state.artist_overview_similar_artists.is_empty() {
+        HashSet::new()
+    } else {
+        state.library.indexed_similar_artist_names(
+            state.artist_overview_similar_artists.iter().map(|(name, _)| name)
+        )
+    };
     ui.set_artist_overview_similar_artists(model(
         state
             .artist_overview_similar_artists
             .iter()
-            .map(|(name, artwork_path)| UiSimilarArtistRow {
-                name: SharedString::from(name.clone()),
-                artwork: load_scaled_image(artwork_path, 128),
-                available: state.library.albums.iter().any(|album| {
-                    album
-                        .snapshot
-                        .artist
-                        .trim()
-                        .eq_ignore_ascii_case(name.trim())
-                }),
+            .map(|(name, artwork_path)| {
+                let available = indexed_similar.contains(name);
+                let local = available
+                    .then(|| state.library.artist_artwork_paths.get(&name.trim().to_lowercase()))
+                    .flatten()
+                    .map(|path| similar_artist_thumbnail(path, true))
+                    .filter(|image| image.size().width > 0);
+                UiSimilarArtistRow {
+                    name: SharedString::from(name.clone()),
+                    artwork: local.unwrap_or_else(|| similar_artist_thumbnail(artwork_path, available)),
+                    available,
+                }
             })
             .collect(),
     ));
@@ -23883,6 +24019,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .count() as i32,
     );
 
+    let local_artist_cards = passive_local_artist_cards(&state);
     let sources = state
         .sources
         .iter()
@@ -23897,12 +24034,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 (false, true) => "Album-Only",
                 (false, false) => "Deactivated",
             };
+            let passive_count = (source.name.eq_ignore_ascii_case("local") && !local_artist_cards.is_empty())
+                .then_some(local_artist_cards.len() as i32);
             UiSourceRow {
                 name: SharedString::from(source.name.clone()),
                 label: SharedString::from(source_display_name(&source.name)),
                 icon: SharedString::from(source_icon(&source.name)),
-                count: source.candidate_count as i32,
-                artist_count: source.artist_candidate_count as i32,
+                count: passive_count.map_or(source.candidate_count as i32, |count| count + source.cover_candidate_count as i32),
+                artist_count: passive_count.unwrap_or(source.artist_candidate_count as i32),
                 cover_count: source.cover_candidate_count as i32,
                 status: SharedString::from(source.status.clone()),
                 mode: SharedString::from(mode),
@@ -23926,9 +24065,13 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .collect(),
     ));
 
-    let candidates = state
-        .visible_candidates()
-        .into_iter()
+    let candidates = if local_artist_cards.is_empty() {
+        state.visible_candidates()
+    } else {
+        local_artist_cards.iter()
+            .filter(|candidate| state.candidate_is_visible(candidate))
+            .collect()
+    }.into_iter()
         .map(|candidate| UiCandidateRow {
             index: candidate.index as i32,
             source: SharedString::from(source_display_name(&candidate.source)),
@@ -23959,6 +24102,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     for source in &state.sources {
         candidate_filters.push(candidate_filter_row(
             &state,
+            local_artist_cards,
             "source",
             &source.name,
             &source.name,
@@ -23977,11 +24121,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ("Other", "Other"),
     ]
     .into_iter()
-    .map(|(key, label)| candidate_filter_row(&state, "type", key, label))
+    .map(|(key, label)| candidate_filter_row(&state, local_artist_cards, "type", key, label))
     .collect::<Vec<_>>();
     let candidate_policy_filters = ["Acceptable", "Strict"]
         .into_iter()
-        .map(|key| candidate_filter_row(&state, "policy", key, key))
+        .map(|key| candidate_filter_row(&state, local_artist_cards, "policy", key, key))
         .collect::<Vec<_>>();
     let candidate_range_filters = [
         ("Ideal", "Ideal"),
@@ -23992,7 +24136,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ("BelowMinimum", "Below minimum"),
     ]
     .into_iter()
-    .map(|(key, label)| candidate_filter_row(&state, "range", key, label))
+    .map(|(key, label)| candidate_filter_row(&state, local_artist_cards, "range", key, label))
     .collect::<Vec<_>>();
     candidate_filters.extend(candidate_type_filters.iter().cloned());
     candidate_filters.extend(candidate_policy_filters.iter().cloned());
@@ -24222,14 +24366,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         adjustment_row(&state, "Darkness", adjustment.darkness_percent, "%"),
         adjustment_row(&state, "Tint", adjustment.tint_percent, "%"),
     ];
-    let mut settings_rows = adjustment_rows.clone();
-    for row in &mut settings_rows[1..3] {
-        row.minimum = 0;
-        row.value = row.value.max(0);
-    }
-    sync_ui_rows(ui.get_settings_enhancement_rows(), settings_rows, |rows| {
-        ui.set_settings_enhancement_rows(rows);
-    });
     ui.set_detail_adjustment_rows(model(adjustment_rows[0..3].to_vec()));
     ui.set_light_adjustment_rows(model(vec![
         adjustment_rows[3].clone(),
@@ -24459,7 +24595,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         };
     ui.set_current_preview(current_preview);
     ui.set_selected_artwork_source(SharedString::from(if selected_artwork_artist_overview {
-        "Navidrome".to_string()
+        let local = state.artist_overview_artwork_candidates.iter().any(|(label, path)| {
+            artist_art_candidate_source(label) == "local" && path.eq_ignore_ascii_case(&artist_artwork_path)
+        });
+        if local { "Local" } else { "Navidrome" }.to_string()
     } else if musicbrainz_cover_preview {
         "MusicBrainz".to_string()
     } else if existing_preview_source.is_some() {
@@ -24501,7 +24640,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         preview_path
     };
-    let cached_preview = cached_preview_metadata(metadata_path);
+    let cached_preview = if selected_artwork_artist_overview && !thumbnail_ready {
+        cached_preview_metadata_at(metadata_path, ARTIST_PREVIEW_CACHE_DIMENSION)
+    } else {
+        cached_preview_metadata(metadata_path)
+    };
     let preview_dimensions =
         if thumbnail_ready || selected_artwork_artist_overview || has_edit_preview {
             cached_preview.map(|(width, height, _)| format!("{width} × {height}"))
@@ -29806,17 +29949,13 @@ switch ($env:SPLINED_RESTORE_TYPE) {
     $dialog.Title = 'Choose a restorable SPLINED SQLite Database Backup'
     $dialog.Filter = 'SQLite database backups (*.sqlite;*.db)|*.sqlite;*.db'
   }
-  'diagnostics' {
-    $dialog.Title = 'Choose a SPLINED Diagnostic Summary'
-    $dialog.Filter = 'Diagnostic summaries (*.json)|*.json'
-  }
   'snapshot' {
     $dialog.Title = 'Choose an authoritative SPLINED SQLite Snapshot'
     $dialog.Filter = 'SQLite snapshots (*.sqlite;*.db)|*.sqlite;*.db'
   }
   default {
     $dialog.Title = 'Choose a SPLINED backup artifact'
-    $dialog.Filter = 'SPLINED backups (*.spl;*.sqlite;*.db;*.json)|*.spl;*.sqlite;*.db;*.json|All files (*.*)|*.*'
+    $dialog.Filter = 'SPLINED backups (*.spl;*.sqlite;*.db)|*.spl;*.sqlite;*.db'
   }
 }
 $dialog.CheckFileExists = $true
@@ -29840,7 +29979,6 @@ if ($dialog.ShowDialog()) {
             "SPLINED_RESTORE_TYPE",
             match restore_type {
                 RESTORE_TYPE_DATABASE => "database",
-                RESTORE_TYPE_DIAGNOSTICS => "diagnostics",
                 RESTORE_TYPE_SNAPSHOT => "snapshot",
                 _ => "settings",
             },
@@ -30025,6 +30163,7 @@ fn model<T: Clone + 'static>(values: Vec<T>) -> ModelRc<T> {
 
 fn candidate_filter_row(
     state: &ApplicationState,
+    local_artist_cards: &[CandidateState],
     dimension: &str,
     key: &str,
     label: &str,
@@ -30033,7 +30172,11 @@ fn candidate_filter_row(
         dimension: SharedString::from(dimension),
         key: SharedString::from(key),
         label: SharedString::from(label),
-        count: state.candidate_filter_count(dimension, key) as i32,
+        count: if local_artist_cards.is_empty() {
+            state.candidate_filter_count(dimension, key)
+        } else {
+            state.candidate_filter_count_for(local_artist_cards, dimension, key)
+        } as i32,
         state: SharedString::from(state.candidate_filter_disposition(dimension, key).label()),
     }
 }
@@ -30088,6 +30231,76 @@ fn load_image(path: &str) -> slint::Image {
 
 fn load_scaled_image(path: &str, maximum_dimension: u32) -> slint::Image {
     load_image_with_maximum(path, Some(maximum_dimension.max(1)))
+}
+
+fn similar_artist_thumbnail(path: &str, available: bool) -> slint::Image {
+    if !preload_scaled_image(path, 128) {
+        return slint::Image::default();
+    }
+    cached_album_thumbnail(path, 128, true, !available)
+}
+
+fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32)) -> slint::Image {
+    // The Artist render paths already frame and mask their in-memory previews.
+    if path.starts_with("memory-preview://") {
+        return load_scaled_image(path, maximum);
+    }
+    if !preload_scaled_image(path, maximum) {
+        return slint::Image::default();
+    }
+    let source_key = format!("{path}\u{1f}{maximum}");
+    let Some(pixels) = raw_image_cache()
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&source_key).cloned())
+    else {
+        return slint::Image::default();
+    };
+    let (zoom, horizontal, vertical) = framing;
+    let cache_key = format!(
+        "{source_key}\u{1f}artist-preview:{}:{}:{}",
+        zoom.to_bits(),
+        horizontal.to_bits(),
+        vertical.to_bits(),
+    );
+    if let Some(image) = IMAGE_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .get(&cache_key)
+            .filter(|cached| cached.identity == pixels.identity)
+            .map(|cached| cached.image.clone())
+    }) {
+        return image;
+    }
+    let image = if framing == (1.0, 0.0, 0.0) {
+        circular_album_thumbnail(&pixels, false)
+    } else {
+        let Some(decoded) = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.pixels.to_vec())
+        else {
+            return slint::Image::default();
+        };
+        let size = pixels.width.min(pixels.height).min(640);
+        let framed = framed_artist_portrait(
+            &image::DynamicImage::ImageRgba8(decoded),
+            size,
+            None,
+            zoom,
+            horizontal,
+            vertical,
+        );
+        slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            framed.as_raw(), size, size,
+        ))
+    };
+    cache_slint_image(
+        cache_key,
+        maximum,
+        CachedImage {
+            identity: pixels.identity,
+            image: image.clone(),
+        },
+    );
+    image
 }
 
 fn grayscale_rgba(pixels: &mut [u8]) {
@@ -30154,7 +30367,7 @@ fn load_album_card_image(path: &str, maximum_dimension: u32, grayscale: bool) ->
 // The Windows software renderer clips child images to a rectangular region
 // even when the Slint container has a border radius. Mask only presentation
 // pixels, after the same centered cover crop the thumbnail frame uses.
-fn circular_album_thumbnail(source: &CachedPixels) -> slint::Image {
+fn circular_album_thumbnail(source: &CachedPixels, grayscale: bool) -> slint::Image {
     let side = source.width.min(source.height);
     let left = (source.width - side) / 2;
     let top = (source.height - side) / 2;
@@ -30169,6 +30382,9 @@ fn circular_album_thumbnail(source: &CachedPixels) -> slint::Image {
             let coverage = (edge - distance).clamp(0.0, 1.0);
             pixels.extend_from_slice(&[r, g, b, (f32::from(alpha) * coverage).round() as u8]);
         }
+    }
+    if grayscale {
+        grayscale_rgba(&mut pixels);
     }
     slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
         &pixels, side, side,
@@ -30196,7 +30412,11 @@ fn load_cached_preview_image(path: &str, fallback_path: &str) -> slint::Image {
 }
 
 fn cached_preview_metadata(path: &str) -> Option<(u32, u32, u64)> {
-    let cache_key = format!("{path}\u{1f}{PREVIEW_CACHE_DIMENSION}");
+    cached_preview_metadata_at(path, PREVIEW_CACHE_DIMENSION)
+}
+
+fn cached_preview_metadata_at(path: &str, dimension: u32) -> Option<(u32, u32, u64)> {
+    let cache_key = format!("{path}\u{1f}{dimension}");
     let cached = raw_image_cache()
         .lock()
         .ok()
@@ -30303,12 +30523,11 @@ fn cached_album_thumbnail(
     }
     let maximum_dimension = maximum_dimension.max(1);
     let source_key = format!("{path}\u{1f}{maximum_dimension}");
-    let cache_key = if grayscale {
-        format!("{source_key}\u{1f}grayscale")
-    } else if round_album {
-        format!("{source_key}\u{1f}round")
-    } else {
-        source_key.clone()
+    let cache_key = match (round_album, grayscale) {
+        (true, true) => format!("{source_key}\u{1f}round-grayscale"),
+        (true, false) => format!("{source_key}\u{1f}round"),
+        (false, true) => format!("{source_key}\u{1f}grayscale"),
+        (false, false) => source_key.clone(),
     };
     if let Some(image) = IMAGE_CACHE.with(|cache| {
         cache
@@ -30332,10 +30551,10 @@ fn cached_album_thumbnail(
     let Some(cached_pixels) = thumbnail_pixels(cached_pixels, maximum_dimension) else {
         return slint::Image::default();
     };
-    let image = if grayscale {
+    let image = if round_album {
+        circular_album_thumbnail(&cached_pixels, grayscale)
+    } else if grayscale {
         grayscale_album_card(&cached_pixels)
-    } else if round_album {
-        circular_album_thumbnail(&cached_pixels)
     } else {
         slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
             cached_pixels.pixels.as_ref(),
@@ -30705,7 +30924,7 @@ mod tests {
         artist_overview_track_is_featured, artist_overview_ui_model,
         artist_separator_profile_from_json, automatic_backup_is_due, backup_file_in_directory,
         backup_schedule_interval, begin_musicbrainz_preview_request,
-        cached_circular_artist_thumbnail, candidate_ui_row, canonical_webp_status,
+        candidate_ui_row, canonical_webp_status,
         choose_musicbrainz_artist_match, circular_artist_art_png,
         clear_rendered_preview_for_adjustment, compilation_artwork_context,
         compilation_report_track_status, compilation_thumb_repair_plan,
@@ -31446,6 +31665,59 @@ mod tests {
         assert_eq!(normalize_status_bar_intensity("Off"), "Off");
         assert_eq!(normalize_status_bar_position("Middle"), "Middle");
         assert_eq!(normalize_status_bar_size("Large"), "Large");
+    }
+
+    #[test]
+    fn enhancement_settings_preview_and_persisted_values_use_the_selected_preset() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window))).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        };
+        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
+        super::set_settings_ui(&ui, &app.config);
+        app.adjustment_presets[3].saved = true;
+        app.adjustment_presets[3].name = "Blue Proof".to_string();
+        app.adjustment_presets[3].values[10] = 35;
+        app.adjustment_presets[3].tint_color = "#1133CC".to_string();
+
+        super::load_settings_preset(&ui, &app, 3);
+        assert_eq!(ui.get_settings_preset_name(), "Blue Proof");
+        assert_eq!(app.config.output.upscale_tint_percent, 0);
+        let adjustments = super::settings_preset_adjustments(&ui, &app.config);
+        assert_eq!(adjustments.tint_percent, 35);
+
+        let mut enhancement = app.config.clone();
+        super::project_adjustment_state(&adjustments, &mut enhancement);
+        assert_eq!(enhancement.output.upscale_tint_color, "#1133CC");
+        assert_eq!(enhancement.output.upscale_tint_percent, 35);
+
+        let blue = super::render_settings_preview(&enhancement);
+        enhancement.output.upscale_tint_color = "#CC3311".to_string();
+        assert_ne!(blue, super::render_settings_preview(&enhancement));
+        ui.set_settings_preserve_file(!enhancement.output.preserve_file);
+        ui.set_settings_range_ideal("1700".into());
+        super::apply_settings_section_ui(&ui, &mut enhancement, "Embedding").unwrap();
+        assert_eq!(enhancement.range.ideal, 1700);
+        assert_ne!(enhancement.output.preserve_file, app.config.output.preserve_file);
+        assert_eq!(enhancement.output.upscale_tint_percent, 35);
     }
 
     #[test]
@@ -34396,6 +34668,33 @@ mod tests {
     }
 
     #[test]
+    fn selected_artist_portrait_masks_saved_and_reframed_previews() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let source = directory.path().join("artist.png");
+        image::RgbaImage::from_fn(160, 96, |x, _| image::Rgba([x as u8, 80, 100, 255]))
+            .save(&source)
+            .unwrap();
+        let original = fs::read(&source).unwrap();
+        let preview = |framing| {
+            super::load_round_artist_preview(source.to_str().unwrap(), 160, framing)
+                .to_rgba8()
+                .unwrap()
+        };
+        let saved = preview((1.0, 0.0, 0.0));
+        let framed = preview((1.6, 0.2, 0.0));
+        for image in [&saved, &framed] {
+            assert_eq!((image.width(), image.height()), (96, 96));
+            assert_eq!(image.as_slice()[0].a, 0);
+            assert_eq!(image.as_slice()[48 * 96 + 48].a, 255);
+        }
+        assert_ne!(
+            saved.as_slice()[48 * 96 + 48].r,
+            framed.as_slice()[48 * 96 + 48].r,
+        );
+        assert_eq!(fs::read(&source).unwrap(), original);
+    }
+
+    #[test]
     fn artist_art_write_obeys_preserve_and_overwrite_policy() {
         let directory = tempfile::TempDir::new().unwrap();
         let artist = directory.path();
@@ -34717,7 +35016,12 @@ mod tests {
             release_year: String::new(),
             cover_path: String::new(),
         }];
-        let package = super::saved_artist_package_for_albums(&albums, "Akon", artist_id, &managed);
+        let package = super::read_local_artist_artwork(super::artist_art_read_targets_for_albums(
+            albums.iter().map(|album| (
+                album.artist.as_str(), album.path.as_str(), album.album_mbid.as_str(), album.artist_mbid.as_str(),
+            )),
+            "Akon", artist_id, &managed,
+        ));
         assert_eq!(package.portrait, Some(portrait));
         assert_eq!(package.banner, Some(banner));
         let candidates = super::local_artist_art_candidates(
@@ -37120,16 +37424,24 @@ mod tests {
         image::RgbaImage::from_pixel(240, 180, image::Rgba([210, 90, 45, 255]))
             .save_with_format(&source, image::ImageFormat::Png)
             .unwrap();
-        let thumbnail =
-            cached_circular_artist_thumbnail(&source, directory.path(), "artist-id").unwrap();
-        let decoded = image::open(thumbnail).unwrap().to_rgba8();
-        assert_eq!(decoded.dimensions(), (160, 160));
-        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
-        assert_eq!(decoded.get_pixel(80, 80).0[3], 255);
+        let source_bytes = fs::read(&source).unwrap();
+        for available in [true, false] {
+            super::raw_image_cache().lock().unwrap().clear();
+            let image = super::similar_artist_thumbnail(source.to_str().unwrap(), available);
+            let pixels = image.to_rgba8().unwrap();
+            let size = pixels.width() as usize;
+            assert_eq!(size, pixels.height() as usize);
+            assert_eq!(pixels.as_slice()[0].a, 0);
+            let center = pixels.as_slice()[(size / 2) * (size + 1)];
+            assert_eq!(center.a, 255);
+            assert_eq!(center.r != center.g, available);
+        }
+        assert_eq!(fs::read(&source).unwrap(), source_bytes);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
-    fn saved_artist_thumbnail_retains_circular_derivative_for_normalized_identity() {
+    fn saved_artist_thumbnail_retains_selected_source_for_normalized_identity() {
         let raw = PathBuf::from("raw-portrait.png");
         let round = PathBuf::from("round-portrait.png");
         let other = PathBuf::from("other.png");
@@ -37150,34 +37462,6 @@ mod tests {
     }
 
     #[test]
-    fn circular_artist_cache_changes_when_same_source_path_is_replaced() {
-        let directory = tempfile::TempDir::new().unwrap();
-        let source = directory.path().join("artist.png");
-        image::RgbaImage::from_pixel(200, 240, image::Rgba([220, 40, 30, 255]))
-            .save(&source)
-            .unwrap();
-        let first =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-        image::RgbaImage::from_pixel(200, 240, image::Rgba([20, 70, 230, 255]))
-            .save(&source)
-            .unwrap();
-        let second =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-
-        assert_ne!(first, second);
-        assert_eq!(
-            image::open(first).unwrap().to_rgba8().get_pixel(80, 80).0[0],
-            220
-        );
-        assert_eq!(
-            image::open(second).unwrap().to_rgba8().get_pixel(80, 80).0[2],
-            230
-        );
-    }
-
-    #[test]
     fn banner_is_a_round_artist_thumbnail_source_when_portrait_is_absent() {
         let directory = tempfile::TempDir::new().unwrap();
         let banner = directory.path().join("banner.jpg");
@@ -37191,14 +37475,9 @@ mod tests {
             managed: false,
         };
         let source = local_artist_thumbnail_source_at_target(&target).unwrap();
-        let thumbnail =
-            cached_circular_artist_thumbnail(&source, &directory.path().join("cache"), "artist-id")
-                .unwrap();
-        let decoded = image::open(thumbnail).unwrap().to_rgba8();
-
         assert_eq!(source, banner);
-        assert_eq!(decoded.get_pixel(0, 0).0[3], 0);
-        assert_eq!(decoded.get_pixel(80, 80).0[3], 255);
+        assert_eq!(super::artist_thumbnail_source(&source).unwrap(), banner);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]

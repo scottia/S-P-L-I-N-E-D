@@ -1,9 +1,8 @@
 //! Windows application and configuration-state root discovery.
 //!
 //! Portable state is rooted beside `splined.exe`; packaged state is rooted
-//! under the package's LocalState directory. Normal discovery is read-only.
-//! The sole exception is one-time retirement of the v3.0.10 configuration
-//! locator after its path has been transferred to the per-install bootstrap.
+//! under the package's LocalState directory. Storage v2 discovery is read-only.
+//! Windows Setup records a selected storage root in the per-install bootstrap.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,6 +19,8 @@ static SESSION_CONFIGURATION_BOOTSTRAP: OnceLock<Mutex<HashMap<PathBuf, PathBuf>
 const CONFIGURATION_BOOTSTRAP_ROOT: &str = r"Software\SPLINED\Installations";
 const CONFIGURATION_DIRECTORY_VALUE: &str = "ConfigurationDirectory";
 const APPLICATION_ROOT_VALUE: &str = "ApplicationRoot";
+#[cfg(all(windows, not(test)))]
+const STORAGE_ROOT_VALUE: &str = "StorageRoot";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppLayout {
@@ -123,8 +124,57 @@ pub(crate) fn portable_root_from_executable(
 
 pub fn app_layout() -> Result<AppLayout, String> {
     let root = state_root()?;
-    let config_dir = configuration_directory_for_root(&root)?;
+    let config_dir = installation_storage()?.path("config_windows");
     Ok(AppLayout::from_root_and_config_dir(root, config_dir))
+}
+
+pub fn installation_storage() -> Result<crate::storage::Storage, String> {
+    let state = state_root()?;
+    let root = std::env::var_os(crate::storage::ROOT_ENV)
+        .map(PathBuf::from)
+        .or_else(|| read_storage_root(&state))
+        .unwrap_or_else(|| state.join("v2_common"));
+    crate::storage::Storage::new(root)
+}
+
+#[cfg(all(windows, not(test)))]
+fn read_storage_root(state: &Path) -> Option<PathBuf> {
+    if std::env::var_os("SPLINED_INTERNAL_STATE_ROOT").is_some() {
+        return None;
+    }
+    let key = windows_registry::CURRENT_USER.open(&installation_bootstrap_key(state)).ok()?;
+    key.get_string(STORAGE_ROOT_VALUE).ok().map(PathBuf::from)
+}
+
+#[cfg(any(not(windows), test))]
+fn read_storage_root(_state: &Path) -> Option<PathBuf> {
+    None
+}
+
+pub fn validate_setup_storage_root(storage: &crate::storage::Storage) -> Result<(), String> {
+    if let Some(value) = std::env::var_os(crate::storage::ROOT_ENV) {
+        let pinned = crate::storage::Storage::new(PathBuf::from(value))?;
+        if pinned != *storage {
+            return Err("This launch fixes the Storage Root with SPLINED_STORAGE_ROOT.".into());
+        }
+    }
+    Ok(())
+}
+
+/// Save only the root selected in Setup. Legacy locators and files are untouched.
+pub fn remember_setup_storage_root(storage: &crate::storage::Storage) -> Result<(), String> {
+    validate_setup_storage_root(storage)?;
+    #[cfg(all(windows, not(test)))]
+    if std::env::var_os(crate::storage::ROOT_ENV).is_none()
+        && std::env::var_os("SPLINED_INTERNAL_STATE_ROOT").is_none()
+    {
+        let key = windows_registry::CURRENT_USER
+            .create(&installation_bootstrap_key(&state_root()?))
+            .map_err(|error| format!("Unable to open the SPLINED Storage Root bootstrap: {error}"))?;
+        key.set_string(STORAGE_ROOT_VALUE, display_path(storage.root()))
+            .map_err(|error| format!("Unable to save the SPLINED Storage Root: {error}"))?;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
