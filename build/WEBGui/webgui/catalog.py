@@ -31,6 +31,7 @@ from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.flac import Picture
 import requests
 
+from splined import atomic_write
 from splined_artist_art import ArtistAlbum, ArtistArtTarget, artist_targets, local_candidates, saved_package
 import splined_artist_unicode as artist_unicode
 from splined_artist_separator import ArtistSeparator, parse as parse_artist_separator
@@ -491,7 +492,7 @@ def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | No
         try:
             if not path.is_file() or path.is_symlink() or path.read_bytes() != artwork:
                 cache.mkdir(parents=True, exist_ok=True)
-                core.atomic_write(path, artwork)
+                atomic_write(path, artwork)
         except OSError:
             pass
     return output.getvalue()

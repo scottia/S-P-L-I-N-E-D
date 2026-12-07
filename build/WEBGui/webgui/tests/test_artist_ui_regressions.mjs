@@ -96,7 +96,7 @@ test("portable Settings uses SPL in Setup and the installed workspace", () => {
 
 test("Catalog Maintenance appears above File Storage in Library & Files", () => {
   const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
-  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root\);/);
+  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root, advanced\);/);
   assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 

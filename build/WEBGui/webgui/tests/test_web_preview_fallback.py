@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from contextlib import closing
+from hashlib import sha256
 from sqlite3 import connect
 from tempfile import TemporaryDirectory
 import unittest
@@ -12,6 +13,7 @@ from mutagen.id3 import APIC, ID3, TIT2, TPE1, TXXX
 
 from webgui.catalog import PreviewApp
 from webgui.services import Services
+from webgui.storage import Storage
 
 
 class BrowserFallbackTests(unittest.TestCase):
@@ -554,12 +556,18 @@ class BrowserFallbackTests(unittest.TestCase):
                 db.execute("INSERT INTO tracks VALUES ('second', 'comp', ?, 'Second', 'B')", (str(second),))
                 db.execute("INSERT INTO compilation_track_artwork VALUES (?, 'embedded-existing')", (str(first),))
                 db.commit()
-            app = PreviewApp(root, database, root, root)
+            storage = Storage(root / "v2_common")
+            app = PreviewApp(root, database, root, root, storage=storage)
             tracks = app.fallback_tracks("comp")
             self.assertEqual([item["key"] for item in tracks], ["first", "second"])
             self.assertEqual([item["completed"] for item in tracks], [True, False])
             self.assertIsNotNone(app.fallback_track_preview("comp", "first")["image"])
             self.assertIsNone(app.fallback_track_preview("comp", "second")["image"])
+            cache = storage.path("comp_report")
+            cached = cache / f"front-{sha256(cover.getvalue()).hexdigest()}.png"
+            self.assertEqual(cached.read_bytes(), cover.getvalue())
+            self.assertIsNotNone(app.fallback_track_preview("comp", "first")["image"])
+            self.assertEqual(list(cache.iterdir()), [cached])
             with self.assertRaises(ValueError):
                 app.fallback_tracks("identified")
 

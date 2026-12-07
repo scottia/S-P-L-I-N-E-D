@@ -26,7 +26,7 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 from webgui.catalog import ASSETS, ArtistProjectionPending
 from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
-from webgui.settings_archive import export_archive, restore_archive
+from webgui.settings_archive import export_archive, reset_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
 from webgui.jobs import JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
@@ -267,6 +267,10 @@ class Context:
             "artwork_directories": {
                 "artist_art": str(core.runtime_artist_art_dir(self.config_file, cfg).resolve()),
                 "samples": str(core.runtime_sample_dir(self.config_file, cfg).resolve()),
+            },
+            "runtime_directories": {
+                "credentials": str(core.runtime_credential_dir(self.config_file, cfg).resolve()),
+                "logging": str(core.runtime_log_dir(self.config_file, cfg).resolve()),
             },
             "setup_required": self.setup_required(),
             "media_classification_revision": shared_revision,
@@ -999,7 +1003,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         with context.lifecycle_lock:
             context.require()
             name, archive = export_archive(
-                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password"),
+                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password", ""),
             )
         return Response(
             content=archive, media_type="application/octet-stream",
@@ -1008,7 +1012,15 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/settings/restore")
     def restore_settings(payload: dict):
-        return context.restore_settings_archive(payload.get("archive"), payload.get("password"))
+        return context.restore_settings_archive(payload.get("archive"), payload.get("password", ""))
+
+    @app.post("/api/settings/backup/reset")
+    def reset_settings_backup(payload: dict):
+        if payload.get("confirm_delete") is not True:
+            raise ValueError("Confirm deleting the selected backup")
+        with context.lifecycle_lock:
+            context.require()
+            return {"deleted": reset_archive(context.runtime, payload.get("filename"), payload.get("archive"))}
 
     @app.get("/api/settings/media-state-policy")
     def get_media_state_policy(editor: bool = False):
@@ -1067,15 +1079,27 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return record["policy"]
 
     @app.get("/api/settings/library-directories")
-    def library_directories(path: str = ""):
-        runtime = context.require().runtime
-        root = runtime.music.resolve()
-        requested = Path(path).resolve() if path.strip() else root
+    def library_directories(path: str = "", library: bool = False):
+        if context.runtime:
+            root = context.runtime.music.resolve()
+        else:
+            config = context.settings()["config"]
+            music = str(config.get("library", {}).get("music_library", "")).strip() or "/music"
+            root = core.resolve_path(context.config_file, music).resolve()
+        selection = Path(path) if path.strip() else root
+        music_mount = Path("/music").resolve()
+        if library and music_mount.is_dir() and root.is_relative_to(music_mount):
+            root = music_mount
+            if not path.strip() and not selection.is_dir():
+                selection = root
+        if selection.is_symlink():
+            raise HTTPException(404, "Library directory is unavailable")
+        requested = selection.resolve()
         try:
             requested.relative_to(root)
         except ValueError as error:
             raise HTTPException(400, "Directory must remain inside Music Library") from error
-        if not requested.is_dir() or requested.is_symlink():
+        if not requested.is_dir():
             raise HTTPException(404, "Library directory is unavailable")
         try:
             directories = sorted(

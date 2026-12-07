@@ -274,6 +274,26 @@ fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {
     (config, storage)
 }
 
+#[test]
+fn windows_startup_window_centers_in_the_launch_monitor_work_area() {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+
+    let work = RECT { left: -1600, top: 48, right: 0, bottom: 948 };
+    let size = PhysicalSize::new(950, 538);
+    let dpi = 120;
+    let position = startup_window_position(work, size, dpi);
+    let mut frame = RECT { left: 0, top: 0, right: size.width as i32, bottom: size.height as i32 };
+    unsafe { AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi) }.unwrap();
+    let right = position.x + frame.right - frame.left;
+    let bottom = position.y + frame.bottom - frame.top;
+    assert!(((position.x - work.left) - (work.right - right)).abs() <= 1);
+    assert!(((position.y - work.top) - (work.bottom - bottom)).abs() <= 1);
+    assert_eq!(startup_window_position(work, PhysicalSize::new(1800, 950), dpi),
+               slint::PhysicalPosition::new(work.left, work.top));
+}
+
 fn in_gui_fixture_process(test: &str) -> bool {
     // Each GUI fixture needs its own Slint platform instance.
     const CHILD: &str = "SPLINED_NATIVE_GUI_FIXTURE";

@@ -44,7 +44,10 @@ container-visible media paths for existing installations.
 - **Library & Files** contains Music Library, the optional Scan Mode target,
   ignored folders, **Catalog Maintenance**, and the storage summary. Catalog
   Maintenance provides full refresh, SQLite snapshot import, and Advanced
-  reconciliation above **SPLINED File Storage**.
+  reconciliation above **SPLINED File Storage**. **Browse** selects a
+  server-visible Music Library folder from the media mount and a Scan Folder
+  from the configured library.
+  The PostgreSQL catalog reset controls appear only with Advanced enabled.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
   banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
@@ -53,11 +56,14 @@ container-visible media paths for existing installations.
 - **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
   Select Default or Custom A–D, edit the name and
   sliders, and choose **Apply** to save and activate the preset. The Tint
-  slider includes a color picker.
+  slider includes a color picker. **Reset Default Sliders** loads the original
+  Default values into the editor. **Apply** saves them.
 - **Artwork Embedding** contains Image Directories and File Features, including
   samples, fixed filename stems and formats, preservation, animated WebP
   preview, square artwork, and the embedded thumbnail preference. Resolution
   Range controls candidate sizes and bounded enlargement below File Features.
+  **Upscale Preview** shows the resulting image and active adjustments in
+  Selected Artwork before any explicit write.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
   [Artist & Album state policy](media-state-classification-policy.md). WebGUI
@@ -70,7 +76,8 @@ container-visible media paths for existing installations.
 - **Settings Files (.SPL)** imports and exports compatible Config v5 and
   interface preferences and offers full WebGUI backup and restore.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
-  diagnostic level, retention, and bounded WebGUI events.
+  diagnostic level, retention, and bounded WebGUI events. Connections and Logs
+  display their resolved deployment paths as read-only fields.
 
 ## General settings
 
@@ -429,8 +436,13 @@ Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
 Full Settings backups package the client TOML files, credentials, active
-settings policy snapshots, and JSON contracts in one password-protected
-`.SPL`. The active TOMLs continue to hold configuration and interface
+settings policy snapshots, and JSON contracts in one `.SPL`. In WebGUI, enter
+a password to encrypt the backup. With a blank password, anyone with the file
+can read its credentials. Resetting a forgotten password permanently deletes
+the selected backup, with an option to create a new one. The server can remove
+its saved copy. Deleting a download directly requires browser support for
+granting access to the file's folder. Cancel keeps the selected file.
+The active TOMLs continue to hold configuration and interface
 preferences. Windows and WebGUI restore to their own settings and credential
 directories. WebGUI publishes its recovered policies as validated PostgreSQL
 revisions. Windows restores local policies and records coordinated policy

@@ -3177,7 +3177,7 @@ function renderPanes() {
       : (state.compPreviewMode ? state.compTrack?.image : "");
     const source = isComp ? activeCompPrepared()?.image || state.renderedPreview.comp?.image || state.upscalePreview?.image
       || musicBrainzArtworkSource(musicBrainzPreviewOption(decision)) || musicBrainzExistingPreview(decision)?.image || decision?.selected?.image || compTrackImage
-      : state.editorMode === "fallback" ? state.fallbackTrack?.image : state.renderedPreview.album?.image || state.upscalePreview?.image || state.selectedCover?.image || state.album?.cover;
+      : state.renderedPreview.album?.image || state.upscalePreview?.image || editableArtworkSource();
     paneImage($("albumPane"), source, isComp || state.editorMode === "fallback" ? "Choose a COMP track to preview its embedded image" : "Choose a cover candidate");
   }
   else {
@@ -3193,6 +3193,7 @@ function renderPanes() {
 function selectedImage() {
   const frame = $("selectedFrame"); clear(frame);
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
+  let upscale = state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
   const queuedComp = decision?.jobKind === "comp";
@@ -3207,12 +3208,13 @@ function selectedImage() {
     const option = musicBrainzPreviewOption(decision);
     candidate = {image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
       width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0), bytes: Number(option.artwork_preview_bytes || 0)};
-    url = state.upscalePreview?.image || candidate.image || "";
+    if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
+    url = upscale?.image || candidate.image || "";
     type = "MusicBrainz Release Cover"; source = "MusicBrainz / Cover Art Archive";
-    quality = state.upscalePreview ? "Upscale Preview" : "Release Preview";
+    quality = upscale ? "Upscale Preview" : "Release Preview";
     if (url) {
       const preview = criticalImage(url, "selected-image", candidate.name);
-      preview.addEventListener("load", () => {
+      if (!upscale) preview.addEventListener("load", () => {
         if (!preview.naturalWidth || !preview.naturalHeight) return;
         const measured = `${preview.naturalWidth} × ${preview.naturalHeight}`;
         if (option.resolution === measured || musicBrainzPreviewOption() !== option) return;
@@ -3226,14 +3228,15 @@ function selectedImage() {
       : option.artwork_preview_error || "MusicBrainz artwork unavailable for this release"));
   } else if (musicBrainzExistingCandidate(decision)) {
     candidate = musicBrainzExistingCandidate(decision);
-    url = state.upscalePreview?.image || candidate.image;
+    if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
+    url = upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
-    source = candidate.source; quality = state.upscalePreview ? "Upscale Preview" : "SELECT EXISTING";
+    source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
   } else if (decision?.selected) {
     candidate = decision.selected;
     const compCandidate = decision.jobKind === "comp";
-    url = compCandidate ? state.renderedPreview.comp?.image || state.upscalePreview?.image || candidate.image : candidate.image;
+    url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
   } else if (state.editorMode === "album" && !state.reviewCleared) {
@@ -3278,18 +3281,19 @@ function selectedImage() {
     : state.editorMode === "fallback" ? (state.fallbackPreviewMode ? state.fallbackTrack : null)
     : state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode && state.compTrack ? state.compTrack
     : state.radioBanner && !state.radioArtist ? state.artist?.banner_meta : state.artist?.portrait_meta;
-  const rendered = decision?.jobKind === "comp" || state.editorMode === "fallback"
+  const rendered = decision?.kind === "musicbrainz-results" ? null
+    : decision?.jobKind === "comp" || state.editorMode === "fallback"
     || state.editorMode === "artist" && state.compReportVisible ? state.renderedPreview.comp
     : state.editorMode === "album" ? state.renderedPreview.album
     : state.radioBanner && !state.radioArtist ? state.renderedPreview.banner : state.renderedPreview.artist;
-  const metadata = preparedComp || rendered || state.upscalePreview || candidate || existing;
+  const metadata = preparedComp || rendered || upscale || candidate || existing;
   renderSelectedArtworkMetadata({
     source, type,
     dimensions: metadata ? metadata.width + " × " + metadata.height : "—",
     fileSize: metadata ? size(metadata.bytes) : "—",
-    prepared: preparedComp, preview: state.upscalePreview, existing,
+    prepared: preparedComp, preview: upscale, existing,
     candidate: preparedComp ? decision?.selected : candidate,
-    originSource: state.upscalePreview ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
+    originSource: upscale ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
     metric: metadata,
   });
   applyDatabaseMonitor(state.databaseMonitor);
@@ -4146,7 +4150,7 @@ function upscalePreviewStatus(preview, prepared = null, compContext = false) {
     return result + " · Embedded Thumb Ready · " + prepared.width + " × " + prepared.height + " · no audio written";
   return result + " · original artwork is unchanged until written";
 }
-$("upscaleButton").addEventListener("click", async () => {
+async function showUpscalePreview() {
   if (state.editorMode === "artist" && !state.compReportVisible) {
     state.workspace = "enhance"; renderWorkspace();
     await runAction(upscaleArtist);
@@ -4155,27 +4159,32 @@ $("upscaleButton").addEventListener("click", async () => {
   const decision = activeArtworkDecision();
   const compContext = decision?.jobKind === "comp" || state.editorMode === "fallback" || state.editorMode === "artist" && state.compReportVisible;
   if (compContext) invalidateCompThumbnail();
+  const kind = compContext ? "comp" : "cover";
   const source = editableArtworkSource();
   if (!source) { setStatus("Choose artwork to preview", "error"); return; }
   const request = state.selectionRequest, albumId = state.album?.id, trackKey = state.fallbackTrack?.key;
   const compTrackKey = state.compTrack?.key;
-  const queuedCandidate = editableArtworkSource();
+  const payload = JSON.stringify(componentPayload(kind, source, {upscale: true}));
+  const isCurrent = () => request === state.selectionRequest && albumId === state.album?.id
+    && trackKey === state.fallbackTrack?.key && compTrackKey === state.compTrack?.key
+    && payload === JSON.stringify(componentPayload(kind, editableArtworkSource(), {upscale: true}));
+  cancelArtworkPreviewRender();
   $("upscaleButton").disabled = true;
   setStatus("Preparing upscale preview…", "busy");
   try {
-    const payload = compContext ? componentPayload("comp", source, {upscale: true}) : {image: source};
-    const preview = await api("/api/preview/upscale", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
-    if (request !== state.selectionRequest || albumId !== state.album?.id
-      || (state.editorMode === "fallback" && trackKey !== state.fallbackTrack?.key)
-      || (state.editorMode === "artist" && state.compReportVisible && compTrackKey !== state.compTrack?.key)
-      || queuedCandidate !== editableArtworkSource()) return;
-    state.upscalePreview = preview;
+    const preview = await post("/api/preview/upscale", JSON.parse(payload));
+    if (!isCurrent()) return;
+    state.renderedPreview[compContext ? "comp" : "album"] = null;
+    state.upscalePreview = {...preview, sourceImage: source};
     const prepared = compContext ? await prepareCompThumbnail({announce: false}) : null;
+    if (!isCurrent()) return;
+    renderPanes();
     renderReview();
     setStatus(upscalePreviewStatus(preview, prepared, compContext), "ready");
-  } catch (error) { if (request === state.selectionRequest) setErrorStatus(error); }
+  } catch (error) { if (isCurrent()) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
-});
+}
+$("upscaleButton").addEventListener("click", showUpscalePreview);
 $("embedBatchButton").addEventListener("click", () => runAction(stageAlbumOnce));
 $("removeAllStaged").addEventListener("click", () => runAction(() => queueAction("clear", null, null, null, "embed-album")));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });

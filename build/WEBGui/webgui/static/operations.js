@@ -1967,16 +1967,19 @@ function setSettingValue(object, path, value) {
   for (const key of keys.slice(0, -1)) owner = owner[key] ||= {};
   if (value === undefined) delete owner[keys.at(-1)]; else owner[keys.at(-1)] = value;
 }
-async function browseLibrarySetting(input) {
+async function browseLibrarySetting(input, label, library) {
   const chooser = document.createElement("dialog"); chooser.className = "server-directory-dialog";
-  const heading = node("h3", "", "Choose category root"), current = node("code", "server-directory-current", "");
+  const heading = node("h3", "", "Choose " + label), current = node("code", "server-directory-current", "");
   const directories = node("div", "server-directory-list"), actions = node("div", "server-directory-actions");
-  const back = node("button", "minor-button", "Up"), cancel = node("button", "minor-button", "Cancel"), choose = node("button", "operation-button", "Select this root");
+  const back = node("button", "minor-button", "Up"), cancel = node("button", "minor-button", "Cancel"), choose = node("button", "operation-button", "Select this folder");
   for (const button of [back, cancel, choose]) button.type = "button";
   actions.append(back, cancel, choose); chooser.append(heading, current, directories, actions); document.body.append(chooser);
   let selected = input.value.trim();
+  choose.disabled = true;
   async function load(path) {
-    const value = await api("/api/settings/library-directories?path=" + encodeURIComponent(path || ""));
+    const query = new URLSearchParams({path: path || "", library: String(library)});
+    const value = await api("/api/settings/library-directories?" + query);
+    choose.disabled = false;
     selected = value.current; current.textContent = value.current; back.disabled = !value.parent; clear(directories);
     back.onclick = () => value.parent && runAction(() => load(value.parent));
     for (const item of value.directories) {
@@ -2020,10 +2023,12 @@ function settingsInput(host, descriptor, path, draft, bindings, saved) {
   if (saved.database_managed && path === "database.url") { input.disabled = true; input.placeholder = "Managed by server environment"; }
   shell.append(input);
   if (descriptor.type === "path" && [
-    "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path"
+    "library.music_library", "library.various_artist_path", "library.soundtracks_path",
+    "library.curated_compilations_path", "scan.scan_library_dir",
   ].includes(path)) {
     const browse = node("button", "minor-button setting-path-browse", "Browse…"); browse.type = "button";
-    browse.addEventListener("click", () => runAction(() => browseLibrarySetting(input))); shell.append(browse);
+    browse.setAttribute("aria-label", "Browse " + descriptor.label);
+    browse.addEventListener("click", () => runAction(() => browseLibrarySetting(input, descriptor.label, path === "library.music_library"))); shell.append(browse);
   }
   if (descriptor.suffix) shell.append(node("span", "setting-suffix", descriptor.suffix));
   if (descriptor.type === "boolean") label.append(shell, title); else label.append(title, shell);
@@ -2422,7 +2427,20 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     const values = sliders.map(({input}) => Number(input.value));
     const preset = {name, values, tint_color: tint.value.toUpperCase(), saved: true};
     await applyPreset(selected, preset, graphical);
-  }), node("h4", "settings-group-heading", "Filter Customization"));
+  }));
+  const customization = node("div", "filter-customization-heading");
+  const resetChoice = node("label", "preset-choice"), resetDefaults = node("input");
+  resetDefaults.type = "radio";
+  resetChoice.append(resetDefaults, node("span", "", "Reset Default Sliders"));
+  customization.append(node("h4", "settings-group-heading", "Filter Customization"), resetChoice);
+  panel.append(customization);
+  resetDefaults.addEventListener("change", () => {
+    selected = 0;
+    const name = rows[selected].name.value;
+    loadPreset(false, true);
+    rows[selected].name.value = name;
+    resetDefaults.checked = true;
+  });
 
   const sample = "/assets/splined-watermark.png";
   const compare = node("div", "enhancement-compare");
@@ -2446,7 +2464,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
   tint.type = "color";
   tint.title = "Choose Tint color";
   tint.setAttribute("aria-label", "Choose Tint color");
-  tint.addEventListener("input", schedulePreview);
+  tint.addEventListener("input", () => { resetDefaults.checked = false; schedulePreview(); });
   const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
     const row = node("div", "enhancement-default-slider"), top = node("div");
     const title = node("label", "", label), value = node("b"), input = node("input");
@@ -2456,6 +2474,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     input.min = minimum;
     input.max = maximum;
     input.addEventListener("input", () => {
+      resetDefaults.checked = false;
       value.textContent = input.value + suffix;
       schedulePreview();
     });
@@ -2496,10 +2515,11 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     }, 120);
   }
 
-  function loadPreset(useActive = false) {
+  function loadPreset(useActive = false, useFactory = false) {
     const preset = presets[selected];
     const useSaved = !useActive && preset.saved;
-    const values = useSaved ? preset.values || [] : activeValues;
+    const values = useFactory ? enhancementValues({}) : useSaved ? preset.values || [] : activeValues;
+    resetDefaults.checked = false;
     rows.forEach(({radio, name}, index) => {
       radio.checked = selected === index;
       name.disabled = selected !== index;
@@ -2509,19 +2529,23 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
       input.value = values[index] ?? activeValues[index];
       value.textContent = input.value + suffix;
     });
-    tint.value = useSaved ? tintColor(preset.tint_color) : activeTint;
+    tint.value = useFactory ? tintColor() : useSaved ? tintColor(preset.tint_color) : activeTint;
     schedulePreview();
   }
   loadPreset(true);
 }
 
-function renderArtworkDirectory(host, label, value) {
-  const field = node("label", "setting-field");
+function renderArtworkDirectory(host, label, value, showLabel = true) {
+  const field = node("label", "setting-field derived-path");
+  field.classList.add("greyed-path");
   const path = node("input");
   path.type = "text";
   path.readOnly = true;
-  path.value = value;
-  field.append(node("span", "", label), path);
+  path.value = value || "";
+  path.setAttribute("aria-label", label);
+  if (showLabel) field.append(node("span", "", label));
+  else field.classList.add("path-only");
+  field.append(path);
   host.append(field);
   return field;
 }
@@ -2536,7 +2560,7 @@ function formatStorageBytes(value) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"], index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
-function renderStorageSettings(host, storageRoot) {
+function renderStorageSettings(host, storageRoot, advanced) {
   host.append(node("h4", "settings-group-heading", "SPLINED File Storage"));
   const summary = node("div", "storage-summary"); summary.append(node("p", "settings-subcopy", "Loading persistent WebGUI storage…")); host.append(summary);
   void api("/api/storage").then(value => {
@@ -2554,6 +2578,7 @@ function renderStorageSettings(host, storageRoot) {
     const runtime = node("div", "storage-runtime"); runtime.append(node("strong", "", "Runtime"), node("span", "", `v${value.version} · PostgreSQL · ${(value.mode || "read").toUpperCase()}`)); summary.append(runtime);
   }).catch(error => { clear(summary); summary.append(node("p", "operation-error", error.message)); });
   settingsHelp(host, "What is included in storage usage?", "The exact catalog size comes from PostgreSQL. Persistent Cache, V/A / OST Artist Images, Provider Credentials, and Configuration are mounted paths; SPLINED does not recursively scan those network folders merely to open Settings.");
+  if (!advanced) return;
   const reset = node("section", "database-reset");
   reset.append(
     node("h4", "settings-group-heading", "Reset PostgreSQL Catalog"),
@@ -2627,8 +2652,10 @@ function renderSourceOrderSettings(host, draft, selectedProvider, selectProvider
   }
   host.append(strip);
 }
-async function renderConnectionSettings(host, initialProvider) {
+async function renderConnectionSettings(host, initialProvider, credentialsPath) {
   settingsHelp(host, "Does Test enable artwork search?", "No. Test validates the saved provider connection. Include the provider separately under Artwork Sources.");
+  host.append(node("h4", "settings-group-heading", "Credentials Path"));
+  renderArtworkDirectory(host, "Credentials Path", credentialsPath, false);
   host.append(node("h4", "settings-group-heading", "Source Provider Credentials"));
   const picker = node("label", "settings-provider-picker"), select = node("select"); picker.append(node("span", "", "Provider"));
   for (const name of ["navidrome", "fanarttv", "lastfm", "discogs", "musicbrainz"]) { const option = node("option", "", name === "fanarttv" ? "Fanart.tv" : name[0].toUpperCase() + name.slice(1)); option.value = name; select.append(option); }
@@ -2882,8 +2909,8 @@ function settingsAction(button, action) {
 function renderPortableSettings(host, onImported) {
   const settings = node("section", "backup-column");
   settings.append(node("h4", "", "Portable Settings (.SPL)"));
-  settings.append(node("p", "settings-subcopy", "Share compatible preferences with Windows or another WebGUI. Storage paths, connections, and credentials stay local."));
-  const download = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)");
+  settings.append(node("p", "settings-subcopy backup-description", "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."));
+  const download = node("a", "operation-button full-action centered-action", "EXPORT SETTINGS (.SPL)");
   download.href = "/api/settings/export";
   download.download = "";
   settings.append(download);
@@ -2906,48 +2933,134 @@ function renderPortableSettings(host, onImported) {
   settings.append(button, error);
   host.append(settings);
 }
+async function downloadFullSettingsBackup(password) {
+  const browser = {theme: state.theme || "default"};
+  try {
+    const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
+    if (layout) browser.layout = layout;
+  } catch { /* Browser storage is optional. */ }
+  const response = await fetch("/api/settings/backup", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
+    body: JSON.stringify({password, browser}),
+  });
+  if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = node("a");
+  link.href = objectUrl;
+  link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  setStatus(password ? "Encrypted Settings backup created" : "Settings backup created without a password");
+}
+function fullSettingsFile(file) {
+  if (!file || file.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+  return file;
+}
+function confirmBackupReset(file, setup, managedCopy, onDeleted) {
+  const dialog = node("dialog", "server-directory-dialog backup-reset-dialog");
+  dialog.append(node("h3", "", "Reset forgotten backup password"),
+    node("p", "settings-warning", "Reset permanently deletes " + file.name + ". Cancel keeps the file and its existing password."));
+  const location = node("select");
+  const server = node("option", "", "WebGUI's saved backup folder"); server.value = "server";
+  location.append(server);
+  if (typeof window.showDirectoryPicker === "function") {
+    const device = node("option", "", "Folder on this device"); device.value = "device"; location.append(device);
+  }
+  const target = node("label", "setting-field");
+  target.append(node("span", "", "Remove from"), location);
+  dialog.append(target);
+  if (typeof window.showDirectoryPicker !== "function")
+    dialog.append(node("p", "settings-subcopy", "This browser connection can remove the WebGUI server copy. Device downloads can be removed in your file manager."));
+  const replace = node("input"); replace.type = "checkbox";
+  const replaceLabel = node("label", "preset-choice");
+  replaceLabel.append(replace, node("span", "", "Create a new backup after reset"));
+  const replacement = node("div");
+  const password = field(replacement, "Add a password (optional)", "", "password");
+  password.autocomplete = "new-password";
+  replacement.append(node("p", "settings-subcopy", "With a blank password, anyone with the file can read its credentials."));
+  replacement.hidden = true;
+  replace.addEventListener("change", () => { replacement.hidden = !replace.checked; });
+  if (!setup) dialog.append(replaceLabel, replacement);
+  const cancel = node("button", "minor-button", "Cancel"); cancel.type = "button";
+  const remove = node("button", "operation-button danger-action", "Reset and delete backup"); remove.type = "button";
+  const actions = node("div", "server-directory-actions"); actions.append(cancel, remove);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (cancel.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  const error = settingsAction(remove, async () => {
+    const createReplacement = replace.checked;
+    const replacementPassword = password.value;
+    cancel.disabled = true;
+    try {
+      let directory;
+      if (location.value === "device") {
+        try { directory = await window.showDirectoryPicker({mode: "readwrite"}); }
+        catch (failure) { if (failure.name === "AbortError") return; throw failure; }
+      }
+      if (directory) {
+        const candidate = await (await directory.getFileHandle(file.name)).getFile();
+        if (candidate.size !== file.size) throw new Error("The backup in that folder differs from the selected file");
+        const selected = new Uint8Array(await file.arrayBuffer());
+        const actual = new Uint8Array(await candidate.arrayBuffer());
+        if (selected.some((value, index) => value !== actual[index]))
+          throw new Error("The backup in that folder differs from the selected file");
+        const envelope = JSON.parse(new TextDecoder().decode(selected));
+        if (envelope?.format !== "SPLINED-SETTINGS-BACKUP/1" || typeof envelope.ciphertext !== "string")
+          throw new Error("Choose a password-protected full Settings backup");
+        await directory.removeEntry(file.name);
+      } else if (!await managedCopy(file)) {
+        throw new Error("The selected backup is unavailable in WebGUI’s saved backup folder");
+      }
+      dialog.close();
+      onDeleted();
+      setStatus("Selected Settings backup deleted");
+      if (createReplacement) {
+        try { await downloadFullSettingsBackup(replacementPassword); }
+        catch (failure) {
+          setStatus("Selected backup deleted · unable to create a new backup: " + failure.message, "error");
+        }
+      }
+    } finally { cancel.disabled = false; }
+  });
+  dialog.append(actions, error);
+  document.body.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+}
 function renderFullSettingsBackup(host, setup = false) {
   const panel = node("section", "backup-column");
   panel.append(node("h4", "", "Full Settings Backup"));
   if (!setup) {
-    panel.append(node("p", "settings-subcopy", "Save WebGUI settings, policy revisions, and credentials in one encrypted .SPL."));
-    const exportPassword = field(panel, "New backup password", "", "password");
+    const description = node("p", "settings-subcopy backup-description");
+    panel.append(description);
+    const exportPassword = field(panel, "Add a password (optional)", "", "password");
     exportPassword.autocomplete = "new-password";
+    const updateDescription = () => {
+      description.textContent = exportPassword.value
+        ? "Save FULL WebGUI settings, classifications, policy revisions, and credentials in one encrypted .SPL."
+        : "Save FULL WebGUI settings, classifications, policy revisions, and credentials in one .SPL. Add a password to encrypt the backup.";
+    };
+    exportPassword.addEventListener("input", updateDescription);
+    updateDescription();
     const download = node("button", "operation-button full-action", "Back Up Settings (.SPL)");
     download.type = "button";
     panel.append(download, settingsAction(download, async () => {
-      const browser = {theme: state.theme || "default"};
-      try {
-        const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
-        if (layout) browser.layout = layout;
-      } catch { /* Browser storage is optional. */ }
-      const response = await fetch("/api/settings/backup", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
-        body: JSON.stringify({password: exportPassword.value, browser}),
-      });
-      if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
-      const objectUrl = URL.createObjectURL(await response.blob());
-      const link = node("a");
-      link.href = objectUrl;
-      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      await downloadFullSettingsBackup(exportPassword.value);
       exportPassword.value = "";
-      setStatus("Encrypted Settings backup created");
+      updateDescription();
     }));
   }
   const recovery = node("details");
   recovery.append(node("summary", "", "Restore Full Settings (.SPL)"));
   recovery.append(node("p", "settings-subcopy", "Restore saved settings, credentials, and policy revisions into this WebGUI installation."));
   const file = portableSettingsPicker(recovery, "Full WebGUI backup (.SPL)");
-  const password = field(recovery, "Backup file password", "", "password");
+  const password = field(recovery, "Enter the (optional) backup password", "", "password");
   password.autocomplete = "current-password";
   const restore = node("button", "operation-button full-action", "Restore Settings");
   restore.type = "button";
   recovery.append(restore, settingsAction(restore, async () => {
-    const selected = file.files[0];
-    if (!selected || selected.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+    const selected = fullSettingsFile(file.files[0]);
     if (!window.confirm("Restore Settings and publish the saved policy revisions to this WebGUI database?")) return;
     const result = await post("/api/settings/restore", {archive: await selected.text(), password: password.value});
     try {
@@ -2955,6 +3068,22 @@ function renderFullSettingsBackup(host, setup = false) {
       if (result.browser.layout) localStorage.setItem(layoutStorageKey, JSON.stringify(result.browser.layout));
     } catch { /* Server Settings are already restored. */ }
     location.reload();
+  }));
+  const reset = node("button", "minor-button", "Reset forgotten backup password");
+  reset.type = "button";
+  reset.disabled = true;
+  file.addEventListener("change", () => { reset.disabled = !file.files.length; });
+  recovery.append(reset, settingsAction(reset, () => {
+    confirmBackupReset(fullSettingsFile(file.files[0]), setup, async selected => {
+      const result = await post("/api/settings/backup/reset", {
+        filename: selected.name, archive: await selected.text(), confirm_delete: true,
+      });
+      return result.deleted;
+    }, () => {
+      file.value = "";
+      password.value = "";
+      reset.disabled = true;
+    });
   }));
   panel.append(recovery);
   host.append(panel);
@@ -2976,6 +3105,8 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   loggingExpand.addEventListener("click", () => setLoggingExpanded(!layout.classList.contains("logging-expanded")));
   setLoggingExpanded(false);
   loggingHeading.append(loggingExpand); logging.append(loggingHeading);
+  logging.append(node("h4", "settings-group-heading runtime-path-heading", "Logging Path"));
+  renderArtworkDirectory(logging, "Logging Path", saved.runtime_directories.logging, false);
   for (const descriptor of section.fields || []) {
     if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
     if (["scan.sqlite_shared", "scan.windows_client_lock"].includes(descriptor.path)) continue;
@@ -3186,7 +3317,7 @@ async function openSettings() {
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
         : "";
       if (section.id === "connections") {
-        void renderConnectionSettings(fields, credentialProvider);
+        void renderConnectionSettings(fields, credentialProvider, saved.runtime_directories.credentials);
         if (advanced) { void renderMediaStatePolicyEditor(fields); void renderCompReportPolicyEditor(fields); }
         fields.append(node("h4", "settings-group-heading future-scope-heading", "Optional / Future Scope"));
       }
@@ -3203,7 +3334,7 @@ async function openSettings() {
         const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
         if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
           const directory = renderArtworkDirectory(fields, "Sample Images Directory", saved.artwork_directories.samples);
-          const updateSamplePath = () => { directory.hidden = !input.checked; };
+          const updateSamplePath = () => { directory.classList.toggle("greyed-path", !input.checked); };
           input.addEventListener("change", updateSamplePath);
           updateSamplePath();
           fields.append(node("h4", "settings-group-heading", "File Features"));
@@ -3225,7 +3356,7 @@ async function openSettings() {
         if (advanced) renderArtistSeparatorImport(fields, draft, () => renderSection(active, true));
         if (!saved.setup_required) {
           renderCatalogMaintenance(fields, advanced);
-          renderStorageSettings(fields, saved.config.storage_root);
+          renderStorageSettings(fields, saved.config.storage_root, advanced);
         }
       }
     }
@@ -3337,23 +3468,29 @@ async function chooseMusicBrainz() {
   setStatus(`MusicBrainz Album results ready · ${familyCount} release ${familyCount === 1 ? "family" : "families"} · ${matches.length} editions`, matches.length ? "busy" : "error");
 }
 async function upscaleArtist() {
-  const components = state.radioCurrent
-    ? [["artist", state.selectedPortrait?.image || state.artist?.portrait], ["banner", state.selectedBanner?.image || state.artist?.banner]].filter(([, source]) => !!source).map(([kind]) => kind)
-    : state.radioArtist && state.radioBanner ? ["artist", "banner"]
-    : state.radioBanner ? ["banner"] : ["artist"];
-  for (const kind of components) {
-    const source = kind === "banner" ? state.selectedBanner?.image || state.artist?.banner : state.selectedPortrait?.image || state.artist?.portrait;
-    if (!source) throw new Error("Choose artist artwork before upscaling");
-    const extra = state.radioCurrent
-      ? {adjustments: state.fx.current || {}, package_adjustments: {}, fit: {zoom: 1, x: 0, y: 0}}
-      : {package_adjustments: {}};
-    const result = await post("/api/preview/upscale", componentPayload(kind, source, extra));
+  const snapshot = artistPreviewSnapshot();
+  const request = state.selectionRequest;
+  const selected = state.radioCurrent || state.radioArtist && state.radioBanner
+    ? snapshot.components : snapshot.components.filter(component => component.kind === (state.radioBanner ? "banner" : "artist"));
+  const components = selected.filter(component => component.source);
+  if (!components.length) throw new Error("Choose artist artwork before upscaling");
+  const signature = JSON.stringify(snapshot);
+  cancelArtworkPreviewRender();
+  setStatus("Preparing upscale preview…", "busy");
+  const previews = await Promise.all(components.map(async ({kind, source, ...edits}) => [
+    kind, await post("/api/preview/upscale", componentPayload(kind, source, edits)),
+  ]));
+  if (request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
+      || state.editorMode !== "artist" || state.compReportVisible) return;
+  for (const [kind, result] of previews) {
     const candidate = {...result, name: "Upscaled " + kind, source: "Prepared", kind};
     if (kind === "banner") state.selectedBanner = candidate; else state.selectedPortrait = candidate;
+    state.renderedPreview[kind] = null;
     state.fx[kind] = {}; state.fit[kind] = {zoom: 1, x: 0, y: 0};
   }
   if (state.radioCurrent) state.fx.current = {};
-  renderPanes(); renderReview(); setStatus("Upscaled artwork ready to write");
+  if (state.themedPackaging) state.fx.package = {};
+  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(previews[0][1]), "ready");
 }
 $("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
@@ -3520,6 +3657,12 @@ async function repairFallback() {
 }
 const quickPreview=applyPreviewEffects;
 let previewTimer,previewGeneration=0,previewController=null,artistPreviewSignature="";
+function cancelArtworkPreviewRender() {
+  clearTimeout(previewTimer);
+  previewGeneration++;
+  previewController?.abort();
+  previewController = null;
+}
 function artistPreviewSnapshot() {
   const portrait=state.selectedPortrait?.image||state.artist?.portrait||"";
   const banner=state.selectedBanner?.image||state.artist?.banner||"";
@@ -3530,7 +3673,8 @@ function artistPreviewSnapshot() {
     package_adjustments:!current&&state.themedPackaging ? state.fx.package||{} : {},
     fit:current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0},
   });
-  return {portrait,banner,current,components:[component("artist",portrait),component("banner",banner)]};
+  return {portrait,banner,current,artist:state.radioArtist,bannerSelected:state.radioBanner,
+    components:[component("artist",portrait),component("banner",banner)]};
 }
 function artistComponentEdited(component) {
   const values=[...Object.values(component.adjustments||{}),...Object.values(component.package_adjustments||{})];
@@ -3610,13 +3754,15 @@ applyPreviewEffects=function () {
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{
     const requests=[];
-    const add=(selector,kind,url,extra={})=>{
-      const element=document.querySelector(selector);if (!element || !url) return;
+    const add=(kind,url,extra={})=>{
+      const elements=[...document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')];if (!elements.length || !url) return;
       requests.push((async()=>{
         const result=await post('/api/preview/render',componentPayload(kind,url,extra));
-        if (generation!==previewGeneration || !element.isConnected) return;
+        if (generation!==previewGeneration || !elements.some(element=>element.isConnected)) return;
         state.renderedPreview[kind==='cover'?'album':kind]=result;
-        element.src=result.image;element.style.filter='none';element.style.transform='none';
+        for (const element of elements.filter(item=>item.isConnected)) {
+          element.src=result.image;element.style.filter='none';element.style.transform='none';
+        }
       })());
     };
     const decision=activeArtworkDecision();
@@ -3631,12 +3777,10 @@ applyPreviewEffects=function () {
       const source=decision?.jobKind==='comp' && decision.selected
         ? decision.selected.image : state.editorMode==='fallback'
           ? (state.fallbackPreviewMode ? state.fallbackTrack?.image : "") : state.compTrack?.image;
-      add('#selectedFrame .selected-image','comp',source,{upscale:!!state.upscalePreview});
-      add('#albumPane img','comp',source,{upscale:!!state.upscalePreview});
+      add('comp',source,{upscale:!!state.upscalePreview});
     } else if (state.editorMode==='album') {
       const source=editableArtworkSource();
-      add('#selectedFrame .selected-image','cover',source,{upscale:!!state.upscalePreview});
-      add('#albumPane img','cover',source,{upscale:!!state.upscalePreview});
+      add('cover',source,{upscale:!!state.upscalePreview});
     }
     await Promise.all(requests);
   }),220);

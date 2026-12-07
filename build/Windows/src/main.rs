@@ -6415,6 +6415,69 @@ fn run_database_upgrade_preparedness() -> Result<bool, slint::PlatformError> {
     Ok(completed.load(Ordering::SeqCst))
 }
 
+#[cfg(windows)]
+fn startup_display() -> Option<(windows::Win32::Foundation::RECT, u32)> {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+        MonitorFromPoint, MonitorFromWindow,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
+
+    // Resolve the launch monitor before the splash can take focus.
+    let foreground = unsafe { GetForegroundWindow() };
+    let mut cursor = windows::Win32::Foundation::POINT::default();
+    let monitor = if !foreground.is_invalid() {
+        unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) }
+    } else if unsafe { GetCursorPos(&mut cursor) }.is_ok() {
+        unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTOPRIMARY) }
+    };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let dpi = unsafe { GetDpiForWindow(foreground) };
+    let dpi = if dpi == 0 { unsafe { GetDpiForSystem() } } else { dpi };
+    Some((info.rcWork, dpi.max(1)))
+}
+
+#[cfg(windows)]
+fn startup_window_position(
+    work: windows::Win32::Foundation::RECT,
+    client: slint::PhysicalSize,
+    dpi: u32,
+) -> slint::PhysicalPosition {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW};
+
+    let client = RECT {
+        left: 0,
+        top: 0,
+        right: client.width as i32,
+        bottom: client.height as i32,
+    };
+    let mut frame = client;
+    if unsafe {
+        AdjustWindowRectExForDpi(&mut frame, WS_OVERLAPPEDWINDOW, false, WINDOW_EX_STYLE(0), dpi)
+    }
+    .is_err()
+    {
+        frame = client;
+    }
+    let width = frame.right - frame.left;
+    let height = frame.bottom - frame.top;
+    slint::PhysicalPosition::new(
+        work.left + (work.right - work.left - width).max(0) / 2,
+        work.top + (work.bottom - work.top - height).max(0) / 2,
+    )
+}
+
 fn load_application_state_with_startup_feedback()
 -> Result<(ApplicationState, bool, Option<String>, StartupWindow), slint::PlatformError> {
     // The shared SQLite snapshot can legitimately take several seconds over a
@@ -6422,6 +6485,26 @@ fn load_application_state_with_startup_feedback()
     // begins so Windows never presents an unresponsive white application
     // frame while the catalog is loading.
     let window = StartupWindow::new()?;
+    #[cfg(windows)]
+    if let Some((work, dpi)) = startup_display() {
+        let logical_size = slint::LogicalSize::new(760.0, 430.0);
+        window.window().set_size(logical_size);
+        let pixels = logical_size.to_physical(dpi as f32 / 96.0);
+        window
+            .window()
+            .set_position(startup_window_position(work, pixels, dpi));
+        let weak = window.as_weak();
+        // The splash's own DPI is available in the first event-loop turn.
+        Timer::single_shot(Duration::ZERO, move || {
+            if let Some(window) = weak.upgrade() {
+                let size = window.window().size();
+                let dpi = (window.window().scale_factor() * 96.0).round() as u32;
+                if size.width > 0 && size.height > 0 && dpi > 0 {
+                    window.window().set_position(startup_window_position(work, size, dpi));
+                }
+            }
+        });
+    }
     let (progress_sender, progress_receiver) = mpsc::channel::<&'static str>();
     let progress_started = Instant::now();
     let progress_step = Rc::new(Cell::new(0u32));
@@ -6687,6 +6770,8 @@ fn main() -> Result<(), slint::PlatformError> {
             ui_create_started.elapsed().as_millis()
         ));
     }
+    #[cfg(windows)]
+    ui.window().set_position(startup_window.window().position());
     ui.window().set_maximized(true);
     ui.set_setup_required(setup_required);
     ui.set_import_client_lock_prompt_visible(prompt_for_import_client_lock);
