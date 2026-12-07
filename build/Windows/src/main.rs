@@ -23822,9 +23822,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .iter()
             .map(|(name, artwork_path)| {
                 let available = indexed_similar.contains(name);
+                let local = available
+                    .then(|| state.library.artist_artwork_paths.get(&name.trim().to_lowercase()))
+                    .flatten()
+                    .map(|path| similar_artist_thumbnail(path, true))
+                    .filter(|image| image.size().width > 0);
                 UiSimilarArtistRow {
                     name: SharedString::from(name.clone()),
-                    artwork: similar_artist_thumbnail(artwork_path, available),
+                    artwork: local.unwrap_or_else(|| similar_artist_thumbnail(artwork_path, available)),
                     available,
                 }
             })

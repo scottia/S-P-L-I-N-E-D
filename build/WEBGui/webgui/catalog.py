@@ -587,6 +587,7 @@ class Catalog:
     overview_provider_slots: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(2), repr=False)
     appearance_cache: dict[str, tuple[str, dict[str, object]]] = field(default_factory=dict)
     artist_projection_cache: dict[str, dict[str, object]] | None = None
+    eligible_artist_ids: dict[str, str] = field(default_factory=dict, repr=False)
     artist_projection_generation: str = ""
     artist_projection_pending: bool = False
     artist_projection_build_lock: Lock = field(default_factory=Lock, repr=False)
@@ -614,6 +615,7 @@ class Catalog:
         """
         with self.lock:
             self.artist_projection_cache = None
+            self.eligible_artist_ids = {}
             self.artist_projection_generation = ""
         if not discard_persisted or not isinstance(self.database, Database):
             return
@@ -2915,6 +2917,7 @@ class Catalog:
             )
             owned_album_keys.setdefault(str(row["artist_key"]), set()).add(album_key)
         result = []
+        membership = {}
         artist_total = 0
         for selection_id, canonical, group in self._artist_selection_groups(rows, projected):
             if synthetic_album_artist(canonical["artist_name"]):
@@ -2949,6 +2952,10 @@ class Catalog:
             for row in group:
                 evidence = projected.get(normalized_artist_identity(row["artist_name"]), {})
                 alias_names.update(evidence.get("credit_labels", ()))
+            identities = {normalized_artist_identity(name) for name in {*alias_names, display_name}}
+            for identity in identities:
+                if identity:
+                    membership.setdefault(identity, str(selection_id))
             if query and not any(artist_search_matches(query, alias) for alias in alias_names):
                 continue
             status_group = [
@@ -3004,7 +3011,7 @@ class Catalog:
                 "id": selection_id,
                 "name": display_name,
                 "identity": normalized_artist_identity(display_name),
-                "identity_aliases": sorted({normalized_artist_identity(row["artist_name"]) for row in group}),
+                "identity_aliases": sorted(identities),
                 "albums": effective_album_count,
                 "status": (
                     self._aggregate_album_status(status_group)
@@ -3022,6 +3029,8 @@ class Catalog:
                 str(item["id"]).casefold(),
             ),
         )
+        with self.lock:
+            self.eligible_artist_ids = membership
         return result, artist_total
 
     def artist_thumbnails(self) -> list[dict[str, object]]:
@@ -4439,6 +4448,8 @@ class Catalog:
         local = profile["local"] if profile else overview()
         original = stored or {}
         similar = []
+        with self.lock:
+            membership = self.eligible_artist_ids
         provider_online = bool(profile and profile["provider_key"] == key and
                                profile["provider_revision"] == profile["attempt_revision"] and not profile["refreshing"])
         for item in provider["similar"]:
@@ -4447,10 +4458,16 @@ class Catalog:
             portrait = store.artwork(item.get("artwork", ""))
             if portrait is None and remote["coverArt"]:
                 portrait = self._navidrome_similar_thumbnail_path(remote)
-            similar.append({"name": item["name"], "identity": normalized_artist_identity(item["name"]),
-                            "image": self.image(portrait) if portrait is not None else (
-                                self._navidrome_similar_thumbnail_url(remote) if provider_online else None
-                            ), "provider_id": remote["id"]})
+            identity = normalized_artist_identity(item["name"])
+            local_id = membership.get(identity, "")
+            provider_image = self.image(portrait) if portrait is not None else (
+                self._navidrome_similar_thumbnail_url(remote) if provider_online else None
+            )
+            similar.append({
+                "name": item["name"], "identity": identity, "local_id": local_id,
+                "image": self.artist_thumbnail_url(local_id) if local_id else provider_image,
+                "image_fallback": provider_image if local_id else None, "provider_id": remote["id"],
+            })
         result = {
             "source": "Navidrome" if provider != overview() else original.get("source") or "Local",
             "biography": original.get("biography") or local["biography"] or provider["biography"],

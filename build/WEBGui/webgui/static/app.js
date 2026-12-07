@@ -1991,9 +1991,16 @@ function renderHeroContents() {
     if (!name) continue;
     const card = node("button", "similar-card"); card.type = "button";
     const avatar = item.image ? image(item.image, "similar-avatar", name + " artist image") : node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
-    if (item.image) avatar.addEventListener("error", () => avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase())), {once: true});
+    if (item.image) avatar.addEventListener("error", function unavailable() {
+      if (item.image_fallback && !avatar.src.endsWith(item.image_fallback)) {
+        avatar.src = item.image_fallback;
+      } else {
+        avatar.removeEventListener("error", unavailable);
+        avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase()));
+      }
+    });
     card.append(avatar, node("span", "similar-name", name));
-    const local = item.local_id ? state.artists.find(artistItem => artistItem.id === item.local_id)
+    const local = item.local_id ? {id: item.local_id}
       : state.artists.find(artistItem =>
         (item.identity && (artistItem.identity === item.identity || artistItem.identity_aliases?.includes(item.identity)))
         || artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());

@@ -94,6 +94,11 @@ class SharedArtistOverviewTests(unittest.TestCase):
         self.assertEqual(offline["top_songs"], ["Evidence", "Second"])
         self.assertTrue(self.app.image_source(offline["artist"]["portrait"]).samefile(photos[0]))
         self.assertTrue(self.app.image_source(offline["similar"][0]["image"]).samefile(peer))
+        self.app.eligible_artist_ids = {"álfa": "indexed-artist"}
+        active = self.app.artist_overview_seed(self.app.artist("current"))["similar"][0]
+        self.assertEqual(active["local_id"], "indexed-artist")
+        self.assertEqual(active["image"], self.app.artist_thumbnail_url("indexed-artist"))
+        self.assertTrue(self.app.image_source(active["image_fallback"]).samefile(peer))
         with patch("webgui.catalog.requests.get", side_effect=requests.ConnectionError), patch(
             "webgui.catalog.discover_artist_profile", return_value=None,
         ):
