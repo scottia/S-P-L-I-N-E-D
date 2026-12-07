@@ -3015,7 +3015,10 @@ export component AppWindow inherits Window {
                                                             biography-area := Rectangle {
                                                                 // Use the rendered lane width and match the WebGUI's bold,
                                                                 // inter-word justified copy and line spacing.
-                                                                property <[UiBiographyLine]> biography-lines: biography-copy.width > 0px ? root.layout-artist-biography(overview-panel.biography-source, biography-copy.width / 1px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated) : [];
+                                                                // Keep a small right gutter for line-ending punctuation
+                                                                // and hyphens in the software renderer.
+                                                                property <length> biography-text-width: biography-copy.width - (4px * AppTheme.ui-scale);
+                                                                property <[UiBiographyLine]> biography-lines: self.biography-text-width > 0px ? root.layout-artist-biography(overview-panel.biography-source, self.biography-text-width / 1px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated) : [];
                                                                 property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
                                                                 // Expansion may add at most five more lines. A transient zero-width
                                                                 // text measurement must never create a giant header that moves the

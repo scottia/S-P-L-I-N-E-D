@@ -212,8 +212,17 @@ fn assert_artwork(ui: &AppWindow) {
     assert_eq!(ui.get_candidate_rows().row_count(), 2);
     let portrait = ui.get_artist_overview_artwork().to_rgba8().unwrap();
     let banner = ui.get_artist_overview_banner().to_rgba8().unwrap();
-    assert_eq!(portrait.as_bytes()[..3], PORTRAIT);
+    let center = portrait.width() as usize * (portrait.height() as usize / 2)
+        + portrait.width() as usize / 2;
+    let pixel = portrait.as_slice()[center];
+    assert_eq!(
+        [pixel.r, pixel.g, pixel.b, pixel.a],
+        [PORTRAIT[0], PORTRAIT[1], PORTRAIT[2], 255]
+    );
+    assert_eq!(portrait.as_slice()[0].a, 0);
     assert_eq!(banner.as_bytes()[..3], BANNER);
+    assert_eq!(ui.get_selected_artwork_source(), "Local");
+    assert_eq!(ui.get_selected_artwork_dimensions(), "128 × 128");
 }
 
 fn fixture_config(root: &Path) -> (Config, splined_core::storage::Storage) {

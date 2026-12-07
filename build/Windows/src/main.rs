@@ -515,6 +515,7 @@ static NAVIDROME_ARTIST_CATALOG: OnceLock<Mutex<HashMap<String, NavidromeArtistC
 static NAVIDROME_ALBUM_CATALOG: OnceLock<Mutex<HashMap<String, NavidromeAlbumCatalogCell>>> =
     OnceLock::new();
 const PREVIEW_CACHE_DIMENSION: u32 = 1600;
+const ARTIST_PREVIEW_CACHE_DIMENSION: u32 = 1400;
 // Artist Art can keep a current portrait/banner, two adjusted previews, a
 // selected candidate and the Overview background live at the same time. The
 // former 6/4 split guaranteed eviction/redecode churn during ordinary clicks.
@@ -2465,7 +2466,7 @@ fn hydrate_navidrome_thumbnails(
                 .or(saved_package.banner.as_deref())
             {
                 preload_scaled_image(&path.to_string_lossy(), 320);
-                preload_scaled_image(&path.to_string_lossy(), 1400);
+                preload_scaled_image(&path.to_string_lossy(), ARTIST_PREVIEW_CACHE_DIMENSION);
             }
             if let Some(path) = saved_banner.as_deref() {
                 preload_scaled_image(&path.to_string_lossy(), 1400);
@@ -23641,10 +23642,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         artist_list_artwork_path.clone()
     };
     ui.set_artist_overview_has_artwork(!artist_artwork_path.trim().is_empty());
-    ui.set_artist_overview_artwork(load_scaled_image(&artist_artwork_path, 320));
+    ui.set_artist_overview_artwork(load_round_artist_preview(
+        &artist_artwork_path,
+        320,
+        (1.0, 0.0, 0.0),
+    ));
     ui.set_selected_artwork_artist_art(load_round_artist_preview(
         &artist_artwork_path,
-        1400,
+        ARTIST_PREVIEW_CACHE_DIMENSION,
         (1.0, 0.0, 0.0),
     ));
     let artist_artwork_draft = state.artist_artwork_draft_path.clone();
@@ -24590,7 +24595,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         };
     ui.set_current_preview(current_preview);
     ui.set_selected_artwork_source(SharedString::from(if selected_artwork_artist_overview {
-        "Navidrome".to_string()
+        let local = state.artist_overview_artwork_candidates.iter().any(|(label, path)| {
+            artist_art_candidate_source(label) == "local" && path.eq_ignore_ascii_case(&artist_artwork_path)
+        });
+        if local { "Local" } else { "Navidrome" }.to_string()
     } else if musicbrainz_cover_preview {
         "MusicBrainz".to_string()
     } else if existing_preview_source.is_some() {
@@ -24632,7 +24640,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         preview_path
     };
-    let cached_preview = cached_preview_metadata(metadata_path);
+    let cached_preview = if selected_artwork_artist_overview && !thumbnail_ready {
+        cached_preview_metadata_at(metadata_path, ARTIST_PREVIEW_CACHE_DIMENSION)
+    } else {
+        cached_preview_metadata(metadata_path)
+    };
     let preview_dimensions =
         if thumbnail_ready || selected_artwork_artist_overview || has_edit_preview {
             cached_preview.map(|(width, height, _)| format!("{width} × {height}"))
@@ -30400,7 +30412,11 @@ fn load_cached_preview_image(path: &str, fallback_path: &str) -> slint::Image {
 }
 
 fn cached_preview_metadata(path: &str) -> Option<(u32, u32, u64)> {
-    let cache_key = format!("{path}\u{1f}{PREVIEW_CACHE_DIMENSION}");
+    cached_preview_metadata_at(path, PREVIEW_CACHE_DIMENSION)
+}
+
+fn cached_preview_metadata_at(path: &str, dimension: u32) -> Option<(u32, u32, u64)> {
+    let cache_key = format!("{path}\u{1f}{dimension}");
     let cached = raw_image_cache()
         .lock()
         .ok()
