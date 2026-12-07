@@ -1306,11 +1306,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     def artist_overview(id: str):
         catalog = context.require().catalog
         seen = time.time_ns() // 1_000_000
-        artist = catalog.artist(id, require_eligible=True)
+        artist = catalog.artist(id, require_eligible=True, materialize=True)
         artist_id = str(artist["id"])
         return {
             "artist": artist,
-            "comp_albums": catalog.artist_comp_albums(artist_id),
+            "comp_albums": catalog.artist_comp_albums(artist_id, overview=catalog.storage is not None),
             "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
 

@@ -74,7 +74,7 @@ impl AlbumLibraryGroup {
         matches!(self, Self::Fallback | Self::MiscCurated)
     }
 
-    fn category_key(self) -> &'static str {
+    pub fn category_key(self) -> &'static str {
         match self {
             Self::Artist => "artist",
             Self::VariousArtists => "various-artists",
@@ -397,6 +397,8 @@ pub struct LibraryState {
     /// repeatedly rebuild thousands of track-credit associations.
     artist_lookup_cache: RefCell<Option<Arc<ArtistPresentationLookups>>>,
     artist_projection_cache: RefCell<Option<BTreeMap<String, Vec<usize>>>>,
+    overview_scope_cache: RefCell<Vec<OverviewScope>>,
+    cache_overview_scope: bool,
     fallback_track_identity_cache: RefCell<HashMap<String, Vec<HashSet<String>>>>,
     fallback_track_progress_cache:
         RefCell<HashMap<String, (Vec<bool>, HashMap<String, (usize, usize)>)>>,
@@ -406,6 +408,14 @@ pub struct LibraryState {
     curated_compilations_path: String,
     category_overrides: HashMap<String, String>,
     expanded_library_category: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct OverviewScope {
+    artist: String,
+    inventory: u64,
+    appearances: BTreeSet<String>,
+    rows: Vec<(usize, bool)>,
 }
 
 pub(crate) struct CatalogProjectionSettings {
@@ -605,6 +615,8 @@ impl LibraryState {
             artist_catalog_categories: BTreeMap::new(),
             artist_lookup_cache: RefCell::new(None),
             artist_projection_cache: RefCell::new(None),
+            overview_scope_cache: RefCell::new(Vec::new()),
+            cache_overview_scope: false,
             fallback_track_identity_cache: RefCell::new(HashMap::new()),
             fallback_track_progress_cache: RefCell::new(HashMap::new()),
             category_paths_configured: false,
@@ -646,6 +658,7 @@ impl LibraryState {
         self.artist_positioned_tracks = projection.positioned_track_credits;
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
+        self.overview_scope_cache.borrow_mut().clear();
     }
 
     fn classify_artist_catalog_albums(&mut self) {
@@ -661,6 +674,7 @@ impl LibraryState {
             .collect();
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
+        self.overview_scope_cache.borrow_mut().clear();
     }
 
     pub fn catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
@@ -725,6 +739,8 @@ impl LibraryState {
             artist_catalog_categories: BTreeMap::new(),
             artist_lookup_cache: RefCell::new(None),
             artist_projection_cache: RefCell::new(None),
+            overview_scope_cache: RefCell::new(Vec::new()),
+            cache_overview_scope: false,
             fallback_track_identity_cache: RefCell::new(HashMap::new()),
             fallback_track_progress_cache: RefCell::new(HashMap::new()),
             category_paths_configured: false,
@@ -737,6 +753,7 @@ impl LibraryState {
     }
 
     pub fn configure_library_categories(&mut self, config: &Config) {
+        self.cache_overview_scope = config.storage().is_some();
         let inherited = |value: &str| {
             if value.trim().is_empty() {
                 config.library.music_library.clone()
@@ -1415,6 +1432,11 @@ impl LibraryState {
     }
 
     fn artist_indices(&self, artist: &str) -> Vec<usize> {
+        if let Some(indices) = self.artist_projection_cache.borrow().as_ref()
+            .and_then(|artists| artists.get(artist))
+        {
+            return indices.clone();
+        }
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let identity = Self::presentation_identity(aliases, artist);
@@ -2534,6 +2556,41 @@ impl LibraryState {
         let Some(artist) = self.focused_artist.as_deref() else {
             return Vec::new();
         };
+        let cached = self.cache_overview_scope.then(|| {
+            self.overview_scope_cache.borrow().iter().find(|scope| {
+                scope.artist == artist && scope.inventory == self.artist_inventory_revision
+                    && scope.appearances == *appearance_keys
+            }).map(|scope| scope.rows.clone())
+        }).flatten();
+        let rows = cached.unwrap_or_else(|| {
+            let rows = self.artist_overview_scope(artist, appearance_keys);
+            if self.cache_overview_scope {
+                let mut cache = self.overview_scope_cache.borrow_mut();
+                cache.retain(|scope| scope.inventory == self.artist_inventory_revision && scope.artist != artist);
+                if cache.len() >= 32 {
+                    cache.remove(0);
+                }
+                cache.push(OverviewScope {
+                    artist: artist.into(),
+                    inventory: self.artist_inventory_revision,
+                    appearances: appearance_keys.clone(),
+                    rows: rows.clone(),
+                });
+            }
+            rows
+        });
+        let mut result = rows.into_iter().filter_map(|(index, fallback_appearance)| {
+            let album = self.albums.get(index)?;
+            (fallback_appearance || show_all || self.album_matches_active_filter(album)).then_some(index)
+        }).collect::<Vec<_>>();
+        result.sort_by_cached_key(|index| {
+            let row = &self.albums[*index].snapshot;
+            (std::cmp::Reverse(release_year_number(&row.release_year)), row.title.to_ascii_lowercase())
+        });
+        result
+    }
+
+    fn artist_overview_scope(&self, artist: &str, appearance_keys: &BTreeSet<String>) -> Vec<(usize, bool)> {
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;
         let artist_identity = Self::presentation_identity(aliases, artist);
@@ -2547,11 +2604,11 @@ impl LibraryState {
             .artist_indices(artist)
             .into_iter()
             .collect::<HashSet<_>>();
-        let mut result = self
+        self
             .albums
             .iter()
             .enumerate()
-            .filter(|(index, album)| {
+            .filter_map(|(index, album)| {
                 let album_key = album.snapshot.album_key.to_ascii_lowercase();
                 let appearance = appearance_keys.contains(&album_key)
                     || projected_appearance_keys.contains(&album_key);
@@ -2564,26 +2621,10 @@ impl LibraryState {
                 let fallback_appearance =
                     self.is_curated_fallback(album) && (appearance || matching_fallback_track);
                 let in_artist_scope =
-                    projected_indices.contains(index) || appearance || matching_fallback_track;
-
-                in_artist_scope
-                    && (fallback_appearance || show_all || self.album_matches_active_filter(album))
+                    projected_indices.contains(&index) || appearance || matching_fallback_track;
+                in_artist_scope.then_some((index, fallback_appearance))
             })
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        result.sort_by(|left, right| {
-            let left_album = &self.albums[*left].snapshot;
-            let right_album = &self.albums[*right].snapshot;
-            release_year_number(&right_album.release_year)
-                .cmp(&release_year_number(&left_album.release_year))
-                .then_with(|| {
-                    left_album
-                        .title
-                        .to_ascii_lowercase()
-                        .cmp(&right_album.title.to_ascii_lowercase())
-                })
-        });
-        result
+            .collect()
     }
 
     pub fn fallback_album_thumbnail_path<'a>(&'a self, album: &'a AlbumEntry) -> Option<&'a str> {
@@ -3208,6 +3249,7 @@ impl LibraryState {
         self.fallback_track_progress_cache
             .borrow_mut()
             .remove(&key.to_ascii_lowercase());
+        self.overview_scope_cache.borrow_mut().clear();
         true
     }
 
@@ -4366,6 +4408,7 @@ pub struct ApplicationState {
     pub artist_overview_track_paths: HashMap<String, Vec<String>>,
     pub artist_overview_album_ratings: HashMap<String, u32>,
     pub artist_overview_artwork_candidates: Vec<(String, String)>,
+    pub artist_overview_card_albums: HashMap<String, crate::artist_overview::CardAlbum>,
     pub artist_overview_local_cards: Option<(String, Vec<CandidateState>)>,
     pub artist_overview_top_songs: Vec<String>,
     pub artist_overview_top_songs_loading: bool,
@@ -4657,6 +4700,7 @@ impl ApplicationState {
             artist_overview_track_paths: HashMap::new(),
             artist_overview_album_ratings: HashMap::new(),
             artist_overview_artwork_candidates: Vec::new(),
+            artist_overview_card_albums: HashMap::new(),
             artist_overview_local_cards: None,
             artist_overview_top_songs: Vec::new(),
             artist_overview_top_songs_loading: false,

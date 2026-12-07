@@ -6,7 +6,13 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc;
 
+#[path = "artist_overview_bench.rs"]
+mod benchmark;
+
 type GuiEvent = Box<dyn FnOnce() + Send>;
+pub(super) static ALBUM_DISCOVERY: AtomicU64 = AtomicU64::new(0);
+pub(super) static ARTIST_DISCOVERY: AtomicU64 = AtomicU64::new(0);
+pub(super) static ROW_MODELS: AtomicU64 = AtomicU64::new(0);
 
 struct TestPlatform(Rc<MinimalSoftwareWindow>, mpsc::Sender<GuiEvent>);
 
@@ -138,21 +144,33 @@ impl Drop for Provider {
 }
 
 fn open_overview(config: &Config, album: &Path) -> (AppWindow, Arc<Mutex<ApplicationState>>) {
-    let root = config.library.music_library.clone();
+    let cover = album.join("cover.png");
+    let covered = cover.is_file();
     let album: splined_core::media_database::MediaAlbumSnapshot = serde_json::from_value(serde_json::json!({
         "album_key":"fixture-release", "artist":ARTIST, "tagged_artist":ARTIST, "title":"Fixture Album",
         "path":album.to_string_lossy(), "representative_file":"", "status":"incomplete",
         "compilation":false, "compilation_track_art_eligible":false, "compilation_tracks":[],
         "track_count":1, "release_year":"2003", "artist_mbid":MBID, "album_mbid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-        "release_group_mbid":"", "has_local_artwork":false, "local_artwork_files":[], "cover_path":"",
-        "cover_name":"", "cover_format":"", "cover_width":0, "cover_height":0, "root_files":1, "cover_files":0
+        "release_group_mbid":"", "has_local_artwork":covered, "local_artwork_files":[],
+        "cover_path":if covered {cover.to_string_lossy().into_owned()} else {String::new()},
+        "cover_name":if covered {"cover.png"} else {""}, "cover_format":if covered {"PNG"} else {""},
+        "cover_width":if covered {128} else {0}, "cover_height":if covered {128} else {0},
+        "root_files":1, "cover_files":if covered {1} else {0}
     })).unwrap();
+    open_overview_with_albums(config, vec![album])
+}
+
+fn open_overview_with_albums(
+    config: &Config,
+    albums: Vec<splined_core::media_database::MediaAlbumSnapshot>,
+) -> (AppWindow, Arc<Mutex<ApplicationState>>) {
+    let root = config.library.music_library.clone();
     let snapshot = MediaSnapshot {
         schema_version: splined_core::media_database::SCHEMA_VERSION,
         database_path: config.scan.cache_dir.clone(),
         canonical_root: root.clone(),
         local_root: root,
-        albums: vec![album],
+        albums,
         artist_catalog: None,
     };
     let state = Arc::new(Mutex::new(
@@ -246,13 +264,19 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
         let album = root.join("music").join("The 50 Cent").join("Fixture Album");
         let (ui, state) = open_overview(&config, &album);
         window.set_size(PhysicalSize::new(1050, 850));
+        let seed = std::env::var_os("SPLINED_MATERIALIZED_SEED").is_some();
+        let reuse = std::env::var_os("SPLINED_MATERIALIZED_REUSE").is_some();
+        let cover_scans = ALBUM_DISCOVERY.load(Ordering::Relaxed);
         ui.invoke_library_row_activated(ARTIST.into(), false);
         wait_for(&events, || {
-            ui.get_artist_overview_biography().contains("In 2003,")
+            (seed || ui.get_artist_overview_biography().contains("In 2003,"))
                 && ui.get_candidate_rows().row_count() == 2
                 && !state.lock().unwrap().artist_overview_hydrating
         });
         assert_artwork(&ui);
+        if reuse {
+            assert_eq!(ALBUM_DISCOVERY.load(Ordering::Relaxed), cover_scans);
+        }
         assert!(window.draw_if_needed(|renderer| {
             renderer.render(&mut vec![Rgb8Pixel::default(); 1050 * 850], 1050);
         }));
@@ -310,6 +334,9 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     image::RgbImage::from_pixel(280, 120, image::Rgb(BANNER))
         .save(artist.join("banner.png"))
         .unwrap();
+    image::RgbImage::from_pixel(128, 128, image::Rgb([101, 40, 211]))
+        .save(album.join("cover.png"))
+        .unwrap();
 
     let profile_path = storage.path("default_thumb_cache").join(format!(
         "artist-{}-overview.json",
@@ -328,6 +355,13 @@ fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     // Keep a distinct provider banner in the exact shared profile consumed by
     // a freshly opened client. Selecting local files must win over both.
     let mut cached = store.read().unwrap();
+    let card = cached.card.as_ref().unwrap();
+    let album_card = &card.albums["music/The 50 Cent/Fixture Album"];
+    assert_eq!(album_card.title, "Fixture Album");
+    assert_eq!(album_card.year, "2003");
+    assert_eq!(album_card.cover.as_ref().unwrap().reference, "music/The 50 Cent/Fixture Album/cover.png");
+    assert_eq!(card.art.as_ref().unwrap().images.len(), 2);
+    assert_eq!(ui.get_artist_overview_albums().row_count(), 1);
     assert!(cached.provider_for(&key).biography.contains("In 2003,"));
     cached.provider.portrait = store.reference(&provider_portrait);
     cached.provider.banner = store.reference(&provider_banner);

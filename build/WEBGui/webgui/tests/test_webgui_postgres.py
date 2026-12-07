@@ -2120,6 +2120,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             with Image.open(BytesIO(embedded_track_artwork_bytes(path))) as image:
                 self.assertEqual(image.size, (300, 300))
 
+    def test_materialized_album_card_keeps_live_catalog_status_and_revalidates_art(self):
+        from webgui.artist_overview import Store
+        from webgui.catalog import PreviewApp
+
+        storage = Storage(self.root / "v2_common")
+        catalog = PreviewApp(self.root / "music", self.db, storage.path("artist_art"),
+                             storage.path("credentials_webgui"), storage=storage, cache=storage.path("cache"))
+        artist_id = str(self.row["artist_key"])
+        first = catalog.artist(artist_id, require_eligible=True, materialize=True)
+        store = Store(storage, first["name"])
+        version = store.read()["card_revision"]
+        album = first["albums"][0]
+        self.assertTrue(catalog.image_source(album["cover"]).samefile(self.cover))
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET status='processed' WHERE album_key=?", (album["id"],))
+        with patch.object(catalog, "album_cover_path", side_effect=AssertionError("unchanged cover resolved")):
+            current = catalog.artist(artist_id, require_eligible=True, materialize=True)
+        self.assertEqual(current["albums"][0]["status"], "processed")
+        self.assertEqual(store.read()["card_revision"], version)
+        Image.new("RGB", (200, 200), "green").save(self.cover)
+        updated = catalog.artist(artist_id, require_eligible=True, materialize=True)
+        self.assertNotEqual(updated["albums"][0]["cover"], album["cover"])
+        self.assertEqual(store.read()["card_revision"], version + 1)
+
     def test_postgres_track_credit_projects_featured_album_for_selected_artist(self):
         folder = self.root / "music" / "Album Owner" / "Guest Release"
         folder.mkdir(parents=True)

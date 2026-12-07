@@ -1,7 +1,7 @@
 """Compare the selection workflow with one disposable catalog/provider fixture."""
 
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, ExitStack
 from io import BytesIO
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import time
+import tracemalloc
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -18,6 +19,7 @@ from PIL import Image
 import requests
 
 from webgui.catalog import PreviewApp
+from webgui.database import Connection
 from webgui.storage import Storage
 from webgui.tests.test_webgui_postgres import PostgreSQLBrowserTests
 
@@ -98,7 +100,12 @@ def measure(scenario):
             return SimpleNamespace(content=data.getvalue(), raise_for_status=lambda: None)
 
         def select(catalog, artist_id):
-            artist = catalog.artist(artist_id)
+            if hasattr(catalog, "_overview_artwork"):
+                artist = catalog.artist(artist_id, require_eligible=True, materialize=True)
+                catalog.artist_comp_albums(artist_id, overview=True)
+            else:
+                artist = catalog.artist(artist_id, require_eligible=True)
+                catalog.artist_comp_albums(artist_id)
             seed = (catalog.artist_overview_seed(artist) if hasattr(catalog, "artist_overview_seed")
                     else catalog.artist_metadata_seed(artist_id, artist["name"]))
             return (catalog.artist_metadata(artist_id)
@@ -128,13 +135,47 @@ def measure(scenario):
                     return originals[name](path, *args, **kwargs)
                 return wrapped
 
-            with patch.object(Path, "stat", count("stat")), patch.object(
+            original_exec = Connection.execute
+            original_cover = PreviewApp.album_cover_path
+            original_owner = PreviewApp._artist_owner_inputs
+            from webgui import catalog as catalog_module
+            original_image_metadata = catalog_module.image_metadata
+
+            def installed(name, original):
+                def observed(*args, **kwargs):
+                    metrics[name] += 1
+                    return original(*args, **kwargs)
+                return observed
+
+            with ExitStack() as counters:
+                for module, field, name, original in (
+                    (Connection, "execute", "database_queries", original_exec),
+                    (PreviewApp, "album_cover_path", "album_cover_resolutions", original_cover),
+                    (PreviewApp, "_artist_owner_inputs", "full_owner_scans", original_owner),
+                    (catalog_module, "image_metadata", "image_header_decodes", original_image_metadata),
+                ):
+                    if name == "full_owner_scans":
+                        def owner_inputs(*args, **kwargs):
+                            if len(args) == 2 and kwargs.get("album_keys") is None:
+                                metrics["full_owner_scans"] += 1
+                            return original_owner(*args, **kwargs)
+                        counters.enter_context(patch.object(module, field, owner_inputs))
+                    else:
+                        counters.enter_context(patch.object(module, field, installed(name, original)))
+                with patch.object(Path, "stat", count("stat")), patch.object(
                 Path, "open", count("open"),
-            ), patch.object(Path, "iterdir", count("iterdir")), patch.object(Path, "lstat", count("lstat")):
-                start = time.perf_counter()
-                select(catalog, second if scenario == "switch" else first)
-                milliseconds = (time.perf_counter() - start) * 1000
-            return {"ms": milliseconds, **metrics}
+                ), patch.object(Path, "iterdir", count("iterdir")), patch.object(Path, "lstat", count("lstat")):
+                    target = second if scenario == "switch" else first
+                    start = time.perf_counter()
+                    select(catalog, target)
+                    milliseconds = (time.perf_counter() - start) * 1000
+            tracemalloc.start()
+            try:
+                select(catalog, target)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            return {"ms": milliseconds, "warm_python_peak_kib": peak / 1024, **metrics}
     finally:
         fixture.tearDown()
 
@@ -147,5 +188,7 @@ if __name__ == "__main__":
         samples = [measure(name) for _ in range(rounds)]
         result = {key: round(median([sample.get(key, 0) for sample in samples]), 3)
                   for key in ("ms", "provider_requests", "metadata_reconstruction",
-                              "catalog_projection", "stat", "lstat", "open", "iterdir")}
+                              "catalog_projection", "stat", "lstat", "open", "iterdir",
+                              "database_queries", "full_owner_scans", "album_cover_resolutions",
+                              "image_header_decodes", "warm_python_peak_kib")}
         print(name, json.dumps(result))

@@ -13,7 +13,8 @@ from unittest.mock import patch
 from PIL import Image
 import requests
 
-from webgui.artist_overview import Store, observation, overview, provider_key
+from splined_artist_art import ArtistArtTarget
+from webgui.artist_overview import Store, observation, overview, provider_key, resolve_reference
 from webgui.catalog import PreviewApp
 from webgui.storage import Storage
 
@@ -144,3 +145,35 @@ class SharedArtistOverviewTests(unittest.TestCase):
         self.assertEqual(self.store.read()["provider"]["top_songs"], ["A"])
         self.assertFalse(self.store.artwork("C:/music/art.png"))
         self.assertFalse(self.store.artwork("_shared/navidrome/../banner.png"))
+
+    def test_reuses_native_art_package_then_updates_only_changed_artist(self):
+        folder = self.app.music / "Straße"
+        folder.mkdir()
+        selected = folder / "artist.png"
+        Image.new("RGB", (64, 64), "red").save(selected)
+        targets = [ArtistArtTarget(folder, "artist")]
+        choices, proof = self.app._overview_artwork(targets, None)
+        self.assertEqual(choices[0][1], selected)
+        with patch("webgui.catalog.local_candidates", side_effect=AssertionError("repeated discovery")), patch(
+            "webgui.catalog.image_metadata", side_effect=AssertionError("reopened an unchanged image"),
+        ):
+            reused, same = self.app._overview_artwork(targets, proof)
+            self.assertEqual((reused, same), (choices, proof))
+        Image.new("RGB", (100, 100), "green").save(selected)
+        changed, newer = self.app._overview_artwork(targets, proof)
+        self.assertEqual(changed[0][2]["width"], 100)
+        self.assertNotEqual(proof, newer)
+        self.assertIsNone(resolve_reference("music/../artist.png", self.app.music, self.storage, artwork=True))
+
+    def test_failed_atomic_publication_leaves_previous_card_readable(self):
+        card = dict(version=1, mbid="", roles=["Primary"], genres=[], indexed_tracks=[], albums={}, art=None)
+        self.assertTrue(self.store.save_card(0, card, seen=10))
+        published = self.store.path.read_bytes()
+        modified = {**card, "genres": ["Soul"]}
+        with patch("webgui.artist_overview.os.replace", side_effect=OSError("interrupted publication")):
+            self.assertFalse(self.store.save_card(1, modified, seen=12))
+        self.assertEqual(self.store.path.read_bytes(), published)
+        self.assertEqual(list(self.store.path.parent.iterdir()), [self.store.path])
+        self.assertTrue(self.store.save_card(1, modified, seen=12))
+        self.assertFalse(self.store.save_card(2, card, seen=11))
+        self.assertEqual(self.store.read()["card"], modified)

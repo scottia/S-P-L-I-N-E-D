@@ -1922,9 +1922,24 @@ function renderCompReportButtonState() {
     ? "COMP Report is available from the Artists library"
     : !state.artist ? "Choose an Artist before opening COMP Report" : "";
 }
+const recentOverviewArtwork = new Map();
 function albumGridArtwork(grid) {
-  return new Map(Array.from(grid.children,
+  const current = new Map(Array.from(grid.children,
     card => [card.dataset.albumId, card.querySelector(".album-card-picture > img")]));
+  for (const [id, image] of current) {
+    if (!id || !image?.naturalWidth || !image.naturalHeight) continue;
+    recentOverviewArtwork.delete(id);
+    recentOverviewArtwork.set(id, image);
+  }
+  let pixels = Array.from(recentOverviewArtwork.values()).reduce(
+    (total, image) => total + image.naturalWidth * image.naturalHeight, 0,
+  );
+  while (recentOverviewArtwork.size > 48 || pixels > 8_000_000) {
+    const [id, image] = recentOverviewArtwork.entries().next().value;
+    recentOverviewArtwork.delete(id);
+    pixels -= image.naturalWidth * image.naturalHeight;
+  }
+  return new Map([...recentOverviewArtwork, ...current]);
 }
 function renderHeroContents() {
   renderCompReportButtonState();
