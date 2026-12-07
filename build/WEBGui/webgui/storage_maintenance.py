@@ -23,6 +23,7 @@ MANAGED_ART = re.compile(
     r"(artist|banner)-(mbid-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|name-[0-9a-f]{32})\.(png|jpg|jpeg|webp)",
     re.ASCII | re.IGNORECASE,
 )
+OVERVIEW_PROFILE = re.compile(r"artist-name-[0-9a-f]{32}-overview\.json")
 FORMATS = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
 ALBUM_FIELDS = "album_key AS key,cover_path AS path,cover_name AS name,cover_names_json AS names"
 VERSION = 2
@@ -315,6 +316,8 @@ def preview(storage, windows, database):
 
     for purpose, files in inspected.items():
         for path in files:
+            if purpose == "default_thumb_cache" and OVERVIEW_PROFILE.fullmatch(path.name):
+                continue
             subdirectories = list(path.parent.relative_to(_source_directory(storage, purpose)).parts)
             relative = path.relative_to(storage.root).as_posix()
             if purpose == "artist_art" and (match := MANAGED_ART.fullmatch(path.name)):

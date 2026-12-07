@@ -1441,6 +1441,19 @@ impl LibraryState {
         self.artists()
     }
 
+    /// Similar Artist status comes from the current eligible catalog projection.
+    pub fn indexed_similar_artist_names<'a>(
+        &self,
+        names: impl Iterator<Item = &'a String>,
+    ) -> HashSet<String> {
+        let lookups = self.artist_presentation_lookups();
+        let aliases = &lookups.aliases;
+        let available: HashSet<_> = self.artists().keys()
+            .map(|name| Self::presentation_identity(aliases, name)).collect();
+        names.filter(|name| available.contains(&Self::presentation_identity(aliases, name)))
+            .cloned().collect()
+    }
+
     pub fn catalog_artist_appearances(&self, artist: &str) -> IndexedArtistAppearances {
         let lookups = self.artist_presentation_lookups();
         let aliases = &lookups.aliases;

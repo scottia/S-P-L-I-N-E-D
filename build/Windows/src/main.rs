@@ -18,6 +18,7 @@ use splined_core::application::{
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section,
 };
+use splined_core::artist_overview::{self, Overview as SharedOverview, Similar as SharedSimilar, Store as OverviewStore};
 use splined_core::backup::{
     BackupSelection, export_backup, export_database_backup_with_artist_art,
     export_diagnostic_summary, export_reconciliation_snapshot,
@@ -1144,6 +1145,7 @@ struct ArtistOverviewMetadata {
     album_years: HashMap<String, String>,
     artwork_candidates: Vec<(String, String)>,
     fallback_tracks: Vec<(String, Vec<MediaTrackSnapshot>)>,
+    top_songs: Vec<String>,
 }
 type ThumbnailRefreshResult = (
     ThumbnailPaths,
@@ -1529,11 +1531,12 @@ fn publish_thumbnail_paths(
                     invalidate_album_embedded_check(Path::new(&album.snapshot.path));
                 }
             }
-            let top_songs = app
-                .artist_top_songs_cache
-                .get(&metadata.artist_key)
-                .and_then(|songs| songs.clone())
-                .unwrap_or_default();
+            let top_songs = if app.config.storage().is_some() {
+                metadata.top_songs
+            } else {
+                app.artist_top_songs_cache.get(&metadata.artist_key)
+                    .and_then(|songs| songs.clone()).unwrap_or_default()
+            };
             let cached = ArtistOverviewCacheEntry {
                 biography: metadata.biography,
                 external_url: metadata.external_url,
@@ -2044,6 +2047,29 @@ fn refresh_navidrome_thumbnails(
     hydrate_navidrome_thumbnails(state, weak, focused_artist, false);
 }
 
+fn retry_shared_artist_overview(
+    state: &Arc<Mutex<ApplicationState>>,
+    weak: &slint::Weak<AppWindow>,
+    artist: Option<&str>,
+    revision: u64,
+    wait: u64,
+) {
+    let Some(artist) = artist.map(str::to_owned) else { return; };
+    let state = Arc::clone(state);
+    let weak = weak.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        slint::Timer::single_shot(std::time::Duration::from_secs(wait.clamp(3, 600)), move || {
+            if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == revision
+                && state.lock().is_ok_and(|app| overview_artist_name(&app).is_some_and(|current| {
+                    artist_projection_identity(current) == artist_projection_identity(&artist)
+                }))
+            {
+                hydrate_navidrome_thumbnails(&state, weak, Some(artist), false);
+            }
+        });
+    });
+}
+
 fn hydrate_navidrome_thumbnails(
     state: &Arc<Mutex<ApplicationState>>,
     weak: slint::Weak<AppWindow>,
@@ -2180,6 +2206,18 @@ fn hydrate_navidrome_thumbnails(
     let biography_revision = ARTIST_BIOGRAPHY_ACTIONS.revision();
     std::thread::spawn(move || {
         let refresh_started = Instant::now();
+        let observed = artist_overview::observation();
+        let overview_store = config.storage().zip(focused_artist.as_deref())
+            .map(|(storage, artist)| OverviewStore::new(storage, artist));
+        let overview_credential = overview_store.as_ref().and_then(|_| {
+            splined_core::credential_store::credential_path(&config, "Navidrome").ok()
+                .and_then(|path| NavidromeCredential::load(&path).ok())
+        });
+        let overview_provider_key = overview_credential.as_ref()
+            .map(|credential| artist_overview::provider_key(&credential.server_url))
+            .unwrap_or_default();
+        let shared_document = overview_store.as_ref().and_then(OverviewStore::read);
+
         let mut unknown_profile = requested_artist.as_deref().and_then(|artist| {
             match load_unknown_artist_biography(&config, artist) {
                 Ok(profile) => profile,
@@ -2365,6 +2403,41 @@ fn hydrate_navidrome_thumbnails(
             )
             .unwrap_or_else(|_| source.to_path_buf())
         });
+        let (cached_portrait, cached_banner, cached_similar, cached_genres, cached_top_songs, cached_biography) =
+            if let (Some(store), Some(document)) = (overview_store.as_ref(), shared_document.as_ref()) {
+                let provider = document.provider_for(&overview_provider_key);
+                let portrait = store.artwork(&document.local.portrait).or_else(|| store.artwork(&provider.portrait));
+                let banner = store.artwork(&document.local.banner).or_else(|| store.artwork(&provider.banner));
+                let similar = provider.similar.iter().map(|item| (
+                    item.name.clone(),
+                    store.artwork(&item.artwork).or_else(|| {
+                        let credential = overview_credential.as_ref()?;
+                        if item.cover_id.is_empty() { return None; }
+                        let filename = splined_core::storage::navidrome_artwork_filename(
+                            &credential.server_url, &item.cover_id, 192,
+                        );
+                        store.artwork(&format!("_shared/navidrome/{filename}"))
+                    }).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                )).collect();
+                let genres = document.local.genres.iter().cloned().chain(provider.genres)
+                    .collect::<BTreeSet<_>>().into_iter().collect();
+                let biography = if document.local.biography.is_empty() { provider.biography }
+                    else { document.local.biography.clone() };
+                (portrait, banner, similar, genres, provider.top_songs, biography)
+            } else {
+                (None, None, Vec::new(), Vec::new(), Vec::new(), String::new())
+            };
+        if let Some(store) = overview_store.as_ref() {
+            let mut local = shared_document.as_ref().map(|doc| doc.local.clone()).unwrap_or_default();
+            local.portrait = saved_portrait.as_deref().map(|path| store.reference(path)).unwrap_or_default();
+            local.banner = saved_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default();
+            if let Some(profile) = stored_profile.as_ref().filter(|profile| !profile.biography.is_empty()) {
+                local.biography = profile.biography.clone();
+                local.biography_source = "Indexed Artist profile".into();
+                local.external_url = profile.external_url.clone();
+            }
+            store.save_local(observed, local);
+        }
         if let Some(artist) = requested_artist.as_ref() {
             if let Some(path) = saved_package
                 .portrait
@@ -2389,9 +2462,12 @@ fn hydrate_navidrome_thumbnails(
             let state_local = Arc::clone(&state);
             let weak_local = weak.clone();
             let artist = artist.clone();
-            let thumbnail = saved_portrait_thumbnail.clone();
-            let portrait = saved_portrait.clone();
-            let banner = saved_banner.clone();
+            let thumbnail = saved_portrait_thumbnail.clone().or_else(|| cached_portrait.clone());
+            let portrait = saved_portrait.clone().or(cached_portrait);
+            let banner = saved_banner.clone().or(cached_banner);
+            let stored_biography = stored_profile.as_ref().is_some_and(|profile| !profile.biography.is_empty());
+            let known_biography = unknown_profile.is_some() || stored_biography;
+            let shared_overview = overview_store.is_some();
             let presence = saved_package.presence;
             let album_keys = indexed_appearances.album_keys.clone();
             let featured_album_keys = indexed_appearances.featured_album_keys.clone();
@@ -2424,6 +2500,17 @@ fn hydrate_navidrome_thumbnails(
                         if let Some(cached) = app.artist_overview_cache.get_mut(&artist) {
                             cached.banner_path = value;
                             cached.banner_uses_artist_art = false;
+                        }
+                    }
+                    if shared_overview {
+                        app.artist_overview_similar_artists = cached_similar;
+                        app.artist_overview_genres = cached_genres;
+                        app.artist_overview_top_songs = cached_top_songs;
+                        app.artist_overview_top_songs_loading = false;
+                        if !known_biography && !cached_biography.is_empty()
+                            && ARTIST_BIOGRAPHY_ACTIONS.revision() == biography_revision
+                        {
+                            app.artist_overview_biography = cached_biography;
                         }
                     }
                     app.artist_overview_album_keys.extend(album_keys);
@@ -2472,7 +2559,9 @@ fn hydrate_navidrome_thumbnails(
                             if app.operation_busy {
                                 return;
                             }
-                            if !profile.active {
+                            if profile.active {
+                                app.artist_overview_biography = profile.generated.clone();
+                            } else {
                                 app.artist_overview_biography = profile.original.clone();
                                 if let Some(cached) = app.artist_overview_cache.get_mut(&artist_cache_key) {
                                     cached.biography = profile.original.clone();
@@ -2493,6 +2582,29 @@ fn hydrate_navidrome_thumbnails(
                 }
             }
         }
+        let refresh_slot = (!overview_provider_key.is_empty()).then(artist_overview::RefreshSlot::acquire).flatten();
+        let overview_revision = refresh_slot.as_ref().and(overview_store.as_ref())
+            .and_then(|store| store.begin(&overview_provider_key, refresh_artist_info));
+        if overview_store.is_some() && overview_revision.is_none() && !refresh_artist_info {
+            if !overview_provider_key.is_empty() {
+                let wait = overview_store.as_ref().and_then(OverviewStore::read)
+                    .map_or(10, |profile| profile.delay(&overview_provider_key));
+                retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision {
+                    if let Ok(mut app) = state.lock() {
+                        app.artist_overview_hydrating = false;
+                        if app.operation_status == COMPILATION_GATHERING_STATUS {
+                            app.operation_status = "Artist overview ready".into();
+                            app.operation_tone = "green".into();
+                        }
+                    }
+                    refresh_weak(&weak, &state);
+                }
+            });
+            return;
+        }
         if !needs_refresh {
             return;
         }
@@ -2505,11 +2617,16 @@ fn hydrate_navidrome_thumbnails(
         let shares_biography = biography_store.is_some();
         let biography_refresh_config = refresh_artist_info.then(|| config.clone());
         let mut result = (|| -> Result<ThumbnailRefreshResult, String> {
+            if overview_store.is_some() && overview_revision.is_none() {
+                return Err("Artist Overview provider refresh is unavailable or already active.".into());
+            }
             let credential_path =
                 splined_core::credential_store::credential_path(&config, "Navidrome")?;
             let credential = NavidromeCredential::load(&credential_path)?;
             let server_key = credential.server_url.trim().to_ascii_lowercase();
             let companion = NavidromeCompanion::new(credential)?.with_shared_storage(config.storage());
+            let publication = overview_store.as_ref().zip(overview_revision);
+            let publication_key = &overview_provider_key;
             // Navidrome artwork is loaded lazily and persisted across restarts.
             // Individual writes invalidate only their affected derivative;
             // catalog indexing never invalidates or downloads this cache.
@@ -2525,6 +2642,7 @@ fn hydrate_navidrome_thumbnails(
             let biography_state = Arc::clone(&state);
             let biography_weak = weak.clone();
             runtime.block_on(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(80), async move {
                 let remote_artists = navidrome_artist_catalog(&companion, &server_key).await?;
                 let artists_to_hydrate = if let Some(requested) = requested_artist.as_ref() {
                     let directory_match = navidrome_artist_for_lookup(
@@ -2578,7 +2696,9 @@ fn hydrate_navidrome_thumbnails(
                 let focused_info = if let (Some(local_artist), Some(artist)) =
                     (requested_artist.as_deref(), artists_to_hydrate.first())
                 {
-                    let info = companion.artist_info(&artist.id).await.unwrap_or_default();
+                    let Some(info) = companion.artist_info(&artist.id).await.ok() else {
+                        return Err("Navidrome Artist information is temporarily unavailable.".into());
+                    };
                     let musicbrainz_id = if !indexed_artist_mbid.trim().is_empty() {
                         indexed_artist_mbid.clone()
                     } else if !info.musicbrainz_id.trim().is_empty() {
@@ -2695,16 +2815,23 @@ fn hydrate_navidrome_thumbnails(
                                     .flatten()
                                     .map(|path| path.to_string_lossy().into_owned())
                                     .unwrap_or_default();
-                                (index, (artist.name, path))
+                                (index, (artist.name, path, artist.id, artist.cover_art_id))
                             }
                         })
                         .buffer_unordered(NAVIDROME_ARTIST_DOWNLOAD_LIMIT)
                         .collect::<Vec<_>>()
                         .await;
                         similar_artists.sort_by_key(|(index, _)| *index);
-                        let similar_artists = similar_artists
-                            .into_iter()
-                            .map(|(_, artist)| artist)
+                        let shared_similar = publication.map_or_else(Vec::new, |(store, _)| {
+                            similar_artists.iter().map(|(_, (name, path, provider_id, cover_id))| {
+                                SharedSimilar {
+                                    name: name.clone(), artwork: store.reference(Path::new(path)),
+                                    provider_id: provider_id.clone(), cover_id: cover_id.clone(),
+                                }
+                            }).collect()
+                        });
+                        let similar_artists = similar_artists.into_iter()
+                            .map(|(_, (name, path, _, _))| (name, path))
                             .collect::<Vec<_>>();
                         let dedicated_banner = local_artist_banner_for_albums(
                             &albums,
@@ -2717,6 +2844,20 @@ fn hydrate_navidrome_thumbnails(
                             companion.cache_artist_info_art(&info, &artist_banner_cache, 1500)
                                 .await.ok().flatten()
                         } else { None };
+                        let mut top_songs = Vec::new();
+                        if let Some((store, revision)) = publication && focused_info.is_some() {
+                            let (songs, genres) = tokio::join!(
+                                companion.overview_top_songs(artist), companion.overview_genres(&artist.id),
+                            );
+                            store.finish(publication_key, revision, Some(SharedOverview {
+                                portrait: current_artist_art.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
+                                banner: navidrome_banner.as_deref().map(|path| store.reference(path)).unwrap_or_default(),
+                                biography: info.biography.clone(), biography_source: "Navidrome".into(),
+                                external_url: info.external_url.clone(), similar: shared_similar,
+                                genres: genres.unwrap_or_default(), top_songs: songs.unwrap_or_default(),
+                            }));
+                            top_songs = store.read().map_or_else(Vec::new, |doc| doc.provider_for(publication_key).top_songs);
+                        }
                         let (raw_banner, banner_uses_artist_art) = choose_artist_banner(
                             dedicated_banner, navidrome_banner, saved_artist_art.clone(),
                             current_artist_art.clone(),
@@ -2880,6 +3021,7 @@ fn hydrate_navidrome_thumbnails(
                             album_years,
                             artwork_candidates,
                             fallback_tracks,
+                            top_songs,
                         });
                     }
                 }
@@ -3018,6 +3160,7 @@ fn hydrate_navidrome_thumbnails(
                     ));
                 }
                 Ok((artist_paths, album_paths, artist_ids, artist_metadata))
+                }).await.map_err(|_| "Navidrome Artist Overview refresh timed out".to_string())?
             })
         })()
         .map(|(mut artist_paths, album_paths, artist_ids, mut artist_metadata)| {
@@ -3034,6 +3177,47 @@ fn hydrate_navidrome_thumbnails(
             }
             (artist_paths, album_paths, artist_ids, artist_metadata)
         });
+        drop(refresh_slot);
+        if let (Some(store), Some(revision)) = (overview_store.as_ref(), overview_revision) {
+            // An incomplete request releases its attempt without erasing prior data.
+            store.finish(&overview_provider_key, revision, None);
+        }
+        if !overview_provider_key.is_empty() {
+            let wait = overview_store.as_ref().and_then(OverviewStore::read)
+                .map_or(10, |profile| profile.delay(&overview_provider_key));
+            retry_shared_artist_overview(&state, &weak, focused_artist.as_deref(), request_revision, wait);
+        }
+        if let Some(store) = overview_store.as_ref()
+            && let Some(document) = store.read()
+            && let Ok((artist_paths, _, _, Some(metadata))) = &mut result
+        {
+            let provider = document.provider_for(&overview_provider_key);
+            if metadata.biography.is_empty() {
+                metadata.biography = provider.biography;
+            }
+            if metadata.external_url.is_empty() {
+                metadata.external_url = provider.external_url;
+            }
+            if metadata.banner_path.is_empty() {
+                metadata.banner_path = store.artwork(&provider.banner)
+                    .map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+            }
+            if saved_portrait_thumbnail.is_none()
+                && !artist_paths.iter().any(|(artist, _)| artist.eq_ignore_ascii_case(&metadata.artist_key))
+                && let Some(path) = store.artwork(&provider.portrait)
+            {
+                artist_paths.push((metadata.artist_key.clone(), path));
+            }
+            if metadata.similar_artists.is_empty() {
+                metadata.similar_artists = provider.similar.into_iter().map(|item| (
+                    item.name, store.artwork(&item.artwork).map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+                )).collect();
+            }
+            metadata.genres.extend(provider.genres);
+            metadata.genres.sort_unstable();
+            metadata.genres.dedup();
+            metadata.top_songs = provider.top_songs;
+        }
         let restored = if let Some(config) = biography_refresh_config.as_ref() {
             requested_for_local
                 .as_deref()
@@ -14455,6 +14639,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_load_artist_top_songs(move || {
             let prepared = state.lock().ok().and_then(|mut app| {
+                if app.config.storage().is_some() { return None; }
                 let artist = overview_artist_name(&app)?.to_string();
                 let artist_key = artist.trim().to_ascii_lowercase();
                 if let Some(cached) = app.artist_top_songs_cache.get(&artist_key).cloned() {
@@ -23624,14 +23809,19 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_portrait_zoom(state.artist_portrait_zoom);
     ui.set_artist_portrait_horizontal(state.artist_portrait_horizontal);
     ui.set_artist_portrait_vertical(state.artist_portrait_vertical);
+    let indexed_similar = if state.artist_overview_similar_artists.is_empty() {
+        HashSet::new()
+    } else {
+        state.library.indexed_similar_artist_names(
+            state.artist_overview_similar_artists.iter().map(|(name, _)| name)
+        )
+    };
     ui.set_artist_overview_similar_artists(model(
         state
             .artist_overview_similar_artists
             .iter()
             .map(|(name, artwork_path)| {
-                let available = state.library.albums.iter().any(|album| {
-                    album.snapshot.artist.trim().eq_ignore_ascii_case(name.trim())
-                });
+                let available = indexed_similar.contains(name);
                 UiSimilarArtistRow {
                     name: SharedString::from(name.clone()),
                     artwork: similar_artist_thumbnail(artwork_path, available),

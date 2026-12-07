@@ -1992,11 +1992,16 @@ function renderHeroContents() {
     const card = node("button", "similar-card"); card.type = "button";
     const avatar = item.image ? image(item.image, "similar-avatar", name + " artist image") : node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
     if (item.image) avatar.addEventListener("error", () => avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase())), {once: true});
-    card.append(avatar, node("span", "similar-name", name), node("span", "similar-status", "●"));
+    card.append(avatar, node("span", "similar-name", name));
     const local = item.local_id ? state.artists.find(artistItem => artistItem.id === item.local_id)
-      : state.artists.find(artistItem => artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+      : state.artists.find(artistItem =>
+        (item.identity && (artistItem.identity === item.identity || artistItem.identity_aliases?.includes(item.identity)))
+        || artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     card.disabled = !local; card.title = local ? "Open " + name : name + " is not in the indexed library";
-    if (local) card.addEventListener("click", () => chooseArtist(local.id));
+    if (local) {
+      card.append(node("span", "similar-status", "●"));
+      card.addEventListener("click", () => chooseArtist(local.id));
+    }
     similar.append(card);
   }
   if (artist && !metadata)
@@ -2016,13 +2021,13 @@ function renderHeroContents() {
     applyStatusPalette(indicator, mediaStatusKey(state.album));
     facts.append(node("strong", "", state.album.name), indicator, node("span", "", state.album.tracks + " tracks · " + state.album.embedded + " embedded"));
   }
-  const songs = metadata?.top_songs?.length ? metadata.top_songs : artist?.top_tracks || [];
+  const songs = metadata?.top_songs || [];
   const topSongs = $("topSongs"); clear(topSongs);
   if (artist) {
     topSongs.append(
       node("strong", "top-songs-heading", "Top Songs"),
       node("span", "top-songs-copy", songs.length ? songs.slice(0, 12).map((song, index) => (index + 1) + ". " + song).join("  ·  ")
-        : "No top songs reported by the indexed library"),
+        : "No top songs reported by Navidrome"),
     );
   }
   const heroArtwork = albumOverview ? state.album?.static_cover : artist?.banner || artist?.portrait;
@@ -3748,7 +3753,7 @@ async function chooseArtist(id, select = true) {
     // competing with the Overview and COMP projection for the first frame.
     setTimeout(() => {
       if (request === state.selectionRequest && state.artist?.id === artist.id)
-        void loadArtistMetadata(artist.id);
+        scheduleArtistMetadata(artist.id);
     }, 0);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
   finally {
@@ -3797,7 +3802,7 @@ async function chooseAlbum(id, toggleFallback = false) {
       state.artist = overview?.artist || null;
       state.artistMetadata = overview?.metadata || null;
       state.compAlbums = overview?.comp_albums || [];
-      if (overview) loadArtistMetadata(overview.artist.id);
+      if (overview) scheduleArtistMetadata(overview.artist.id);
     }
     const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(id)) : [];
     if (request !== state.selectionRequest) return;
@@ -3845,6 +3850,21 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
       await activateCompTrackWork({albumId, trackKey: key});
   } catch (error) { if (request === state.fallbackTrackRequest) setStatus(error.message, "error"); }
 }
+let artistOverviewTimer;
+function scheduleArtistMetadata(id) {
+  clearTimeout(artistOverviewTimer);
+  const metadata = state.artistMetadata;
+  if (!metadata || !Object.hasOwn(metadata, "overview_retry_seconds") || metadata.pending) {
+    void loadArtistMetadata(id);
+    return;
+  }
+  if (!metadata.overview_retry_seconds) return;
+  const selection = state.selectionRequest;
+  artistOverviewTimer = setTimeout(() => {
+    if (selection === state.selectionRequest && state.artist?.id === id)
+      void loadArtistMetadata(id);
+  }, metadata.overview_retry_seconds * 1000);
+}
 async function loadArtistMetadata(id, refresh = false) {
   const request = ++state.artistMetadataRequest;
   try {
@@ -3863,6 +3883,13 @@ async function loadArtistMetadata(id, refresh = false) {
     // keyed only by Album ID.
     if (refresh) clear($("albumGrid"));
     state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources();
+    if (metadata.overview_retry_seconds) {
+      clearTimeout(artistOverviewTimer);
+      const selection = state.selectionRequest;
+      artistOverviewTimer = setTimeout(() => {
+        if (selection === state.selectionRequest && state.artist?.id === id) void loadArtistMetadata(id);
+      }, metadata.overview_retry_seconds * 1000);
+    }
     return true;
   } catch { /* The labeled sample layout remains available when Navidrome is offline. */ }
 }

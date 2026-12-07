@@ -602,11 +602,11 @@ impl NavidromeCompanion {
             small_image_url: json_text(info, "smallImageUrl"),
             medium_image_url: json_text(info, "mediumImageUrl"),
             large_image_url: json_text(info, "largeImageUrl"),
-            similar_artists: info
-                .get("similarArtist")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
+            similar_artists: match info.get("similarArtist") {
+                Some(Value::Array(list)) => list.iter().collect::<Vec<_>>(),
+                Some(item @ Value::Object(_)) => vec![item],
+                _ => Vec::new(),
+            }.into_iter()
                 .map(|artist| NavidromeArtist {
                     id: json_text(artist, "id"),
                     name: json_text(artist, "name"),
@@ -689,6 +689,69 @@ impl NavidromeCompanion {
             genres: genres.into_iter().collect(),
             roles: roles.into_iter().collect(),
         })
+    }
+
+    pub async fn overview_genres(&self, artist_id: &str) -> Result<Vec<String>, String> {
+        let response = self.request_value("getArtist", &[("id", artist_id.to_string())]).await?;
+        let Some(artist) = response.get("artist") else { return Ok(Vec::new()); };
+        let album = artist.get("album");
+        let albums = match album {
+            Some(Value::Array(list)) => list.iter().collect::<Vec<_>>(),
+            Some(item @ Value::Object(_)) => vec![item],
+            _ => Vec::new(),
+        };
+        let mut genres = std::collections::BTreeSet::new();
+        for item in std::iter::once(artist).chain(albums) {
+            let genre = json_text(item, "genre");
+            if !genre.trim().is_empty() { genres.insert(genre.trim().to_string()); }
+            if let Some(values) = item.get("genres") {
+                let values = match values {
+                    Value::Array(list) => list.iter().collect::<Vec<_>>(),
+                    value => vec![value],
+                };
+                for value in values {
+                    let name = value.as_str().map(str::to_owned).unwrap_or_else(|| json_text(value, "name"));
+                    if !name.trim().is_empty() { genres.insert(name.trim().to_string()); }
+                }
+            }
+        }
+        let mut genres: Vec<_> = genres.into_iter().collect();
+        genres.sort_by_key(|genre| crate::artist_unicode::casefold(genre));
+        Ok(genres)
+    }
+
+    pub async fn overview_top_songs(&self, artist: &NavidromeArtist) -> Result<Vec<String>, String> {
+        let response = self.request_value("getTopSongs", &[
+            ("artist", artist.name.clone()), ("count", "12".into()),
+        ]).await?;
+        let songs = response.get("topSongs").and_then(|value| value.get("song"));
+        let songs = match songs {
+            Some(Value::Array(list)) => list.iter().collect::<Vec<_>>(),
+            Some(item @ Value::Object(_)) => vec![item],
+            _ => Vec::new(),
+        };
+        let identity = crate::media_database::artist_projection_identity(&artist.name);
+        let matches = |item: &Value, id: &str, name: &str| {
+            json_text(item, id).eq_ignore_ascii_case(&artist.id)
+                || crate::media_database::artist_projection_identity(&json_text(item, name)) == identity
+        };
+        let mut titles = Vec::new();
+        for song in songs {
+            let explicit = ["artist", "artistId", "artists"].iter().any(|field| song.get(field).is_some());
+            let credits = match song.get("artists") {
+                Some(Value::Array(list)) => list.iter().collect::<Vec<_>>(),
+                Some(item @ Value::Object(_)) => vec![item],
+                _ => Vec::new(),
+            };
+            if explicit && !matches(song, "artistId", "artist")
+                && !credits.into_iter().any(|entry| matches(entry, "id", "name")) {
+                continue;
+            }
+            let title = json_text(song, "title").trim().to_string();
+            if !title.is_empty() && !titles.contains(&title) { titles.push(title); }
+            if titles.len() == 12 { break; }
+        }
+        Ok(titles)
     }
 
     /// Top songs are intentionally a separate request so the Artist Overview

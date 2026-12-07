@@ -88,7 +88,7 @@ splined/v2_common/
 | `_cache/artwork` | Original artwork and repair evidence. Existing recovery and committed-intermediate rules apply. |
 | `_cache/samples` | Owner-enabled sample output. |
 | `_shared/embedding_queue` | Ordinary Album queue and verified staged artwork. Windows stores `embed-queue.sqlite` under `sqlite/`. WebGUI owns its jobs in PostgreSQL and stores artwork under `staged_artwork/`. COMP remains direct. |
-| `_shared/navidrome` and `_shared/default_thumb_cache` | Each client selects the flat Navidrome or default cache by the presence of its own Navidrome credential. The clients read saved local artwork directly when using local sources. |
+| `_shared/navidrome` and `_shared/default_thumb_cache` | The flat default cache is always available. Each client adds provider assets for its configured Navidrome server and reuses verified resources through outages. Saved local artwork keeps priority. |
 | `_db` | Windows catalog at `sqlite/splined.db`. PostgreSQL data is engine-managed. Both retry JSON files sit beside its logical `data/` directory so artwork writes can still record pending coordination during a PostgreSQL outage. |
 | `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. Full encrypted Settings archives use `config/windows` and `config/webgui`. |
 | `_logs` | Runtime and retained file diagnostics. Durable processing history remains with its existing database. |
@@ -122,13 +122,80 @@ The independent owner-tree fixture compares full relative paths, including paren
 | `_logs/{sqlite,postgres}` and each `run` | Windows `initialize_ui_debug_log` and WebGUI `Services`, `backend/splined.py`, and COMP Repair write and apply lifecycle handling to runtime logs. |
 | `_logs/history/{postgres,sqlite}` | Reserved for retained diagnostic history files. Both clients keep authoritative processing history in their existing databases. |
 | `_shared/art/artist_art` | Windows Artist Art save and discovery in `main.rs`, and WebGUI `splined_artist_art.py`, `catalog.py` and `services.py`, resolve and save the same managed packages. |
-| `_shared/default_thumb_cache` | The flat default cache target is selected per client when its Navidrome credential is absent. WebGUI can serve compatible files directly in this directory. Current local artwork reads use the original files, with no active default thumbnail generator. |
+| `_shared/default_thumb_cache` | Both clients read and publish Artist Overview profiles in every credential mode. WebGUI can serve compatible files directly here. Local artwork readers continue to use the original files. |
 | `_shared/navidrome` | Windows `NavidromeCompanion` and WebGUI `PreviewApp` read, validate, claim and publish the same flat provider rendition files. |
 | `_shared/embedding_queue/{sqlite,staged_artwork,postgres}` | Windows `embed_queue.rs` reads and writes its SQLite queue. WebGUI `Services` stages, verifies and reads ordinary Album artwork. The `postgres` directory is reserved for queue-owned files. WebGUI job records stay in PostgreSQL. |
 | `_shared/similar_artists/{active_thumbs,inactive_thumbs}` | These approved buckets retain their active and inactive artwork scopes. WebGUI can serve existing images there, and maintenance can review copies left by earlier builds. The current provider writer publishes the shared original in `_shared/navidrome`. The views apply the indexed active or inactive presentation. |
 | `_shared/unknown_artist/{unknown_banner,unknown_portrait,unknown_biography}` | Windows `prepare_unknown_artist_art` and the WebGUI UNKNOWN Artist action initialize and read the packaged banner and portrait. `unknown_biography` is reserved for a shared template file. Current biography generation and restore use native code and database records. |
 
 The other approved directories are structural parents of the listed locations. Application startup creates directories when a runtime needs them. Maintenance preserves the eight retired locations as explicit source paths and leaves their directories in place after file reconciliation.
+
+## Shared Artist Overview profiles
+
+Both clients read and write version 1 presentation records at
+`_shared/default_thumb_cache/artist-name-<32-hex>-overview.json`. The hash is
+the existing managed Artist SHA-256 identity derived from Unicode NFKC and
+casefolded name evidence. Profiles carry the selected identity, separate
+local and provider resource sections, a local observation revision,
+provider identity hash, provider data and attempt revisions, and a retry
+time. Artwork references are storage-relative. Original media-library
+artwork still resolves through native local discovery.
+
+Selection reads the saved profile and current local evidence before issuing
+provider requests. With Navidrome configured, the default profile and
+matching provider assets combine. An outage retains verified values and
+uses available local resources. The selected Artist retries after about
+30 seconds following a failure and refreshes after about ten minutes
+following a success. Each client allows two active provider overview
+refreshes. Explicit Refresh Artist Info retains the existing biography
+readback and restoration rules. Active UNKNOWN biographies and catalog
+membership come from the native databases.
+
+A short-lived exclusive sibling claim protects atomic publication. Network
+requests run after releasing the claim, using a numbered attempt that
+expires. Late results cannot publish over a newer attempt. Partial
+discovery preserves verified fields. A process terminated during publication
+can leave an `*.json.pending` file. Existing profiles remain readable.
+Clear a confirmed abandoned claim with both clients stopped. Verify the
+locking behavior on the actual SMB server.
+
+| Resource | Production readers and writers | Filename and location | Refresh and failover |
+| --- | --- | --- | --- |
+| Artist Portrait | Windows focused hydration and `NavidromeCompanion`, and WebGUI `artist_thumbnail_path` and `_overview_projection` | Original Artist Art or flat `navidrome-192-<sha256>.png` in `_shared/navidrome`. | Native local artwork takes priority. The verified provider file can serve during outages. |
+| Artist Banner | Windows focused hydration, and WebGUI saved package and `_navidrome_overview_resources` | Original banner or flat `navidrome-url-1500-<sha256>.png` in the provider cache. | Current local artwork takes priority. Failed provider calls preserve a verified banner. |
+| Artist Overview | Windows `artist_overview::Store` and WebGUI `artist_overview.Store` | Version 1 `artist-name-<32-hex>-overview.json` in the default cache. | Both readers reuse the assembly after restarting. Indexed Album and Track evidence stays native. |
+| Artist Biography | Windows focused hydration and native biography store, and WebGUI `artist_metadata_seed` and its biography transaction | Local and provider biography fields with provenance in the profile. | Native biography edits and UNKNOWN decisions win. Provider failure preserves the prior verified biography. |
+| Similar Artists | Windows focused hydration and eligible Artist projection, and WebGUI `_overview_projection` and its Similar Artist thumbnail endpoint | Names and portable artwork references in the profile. Provider images follow the portrait filename pattern. | Membership comes from the current index. Inactive portraits are grayscale and the dot appears only for an eligible Artist. |
+| Genres | Windows `overview_genres` and WebGUI provider Artist detail and indexed genre projection | Genre values in the profile. | Current native genres participate in rendering. Missing provider results preserve verified genres. |
+| Top Songs | Windows `overview_top_songs` and WebGUI `_navidrome_overview_resources` | Ranked provider titles in the profile. | Both request up to 12 through `getTopSongs`, filter explicit mismatched credits, and retain the verified order offline. |
+
+### Disposable performance comparison
+
+Run `python build/WEBGui/webgui/tests/benchmark_artist_overview.py 3` with
+each checkout's WebGUI and backend directories in `PYTHONPATH` and a
+disposable PostgreSQL target in `SPLINED_TEST_DATABASE_URL`. The harness uses
+the production catalog projection and metadata routines, disposable tagged
+media on Windows NTFS, and 8 ms simulated provider responses. The times
+include the initial projection and any requested metadata refresh.
+Filesystem counts cover the instrumented Python path operations under the
+fixture directory, rather than every kernel or provider operation.
+
+| Selection | Median ms before → after | Provider requests | Metadata reconstructions | Catalog projections | stat / lstat / open / iterdir before → after |
+| --- | ---: | ---: | ---: | ---: | --- |
+| First | 114.0 → 153.2 | 3 → 6 | 1 → 1 | 3 → 2 | 133 / 15 / 1 / 12 → 132 / 25 / 10 / 8 |
+| Repeat | 53.4 → 32.0 | 0 → 0 | 0 → 0 | 2 → 1 | 88 / 10 / 0 / 8 → 57 / 7 / 2 / 4 |
+| Switch between cached Artists | 34.9 → 37.2 | 0 → 0 | 0 → 0 | 2 → 1 | 82 / 2 / 0 / 18 → 64 / 6 / 3 / 7 |
+| First after restart | 101.6 → 32.1 | 3 → 0 | 1 → 0 | 3 → 1 | 133 / 15 / 1 / 12 → 57 / 7 / 2 / 4 |
+| Existing profile with a fresh database-side metadata cache | 107.4 → 32.9 | 3 → 0 | 1 → 0 | 3 → 1 | 133 / 15 / 1 / 12 → 57 / 7 / 2 / 4 |
+| Fresh client during outage | 81.1 → 32.9 | 1 → 0 | 1 → 0 | 3 → 1 | 133 / 15 / 1 / 12 → 57 / 7 / 2 / 4 |
+
+The baseline is `78c7b9b`. The expanded first load verifies additional
+resources, including Top Songs and artwork. Switching cached Artists
+reduced repeated work and was slightly slower in this fixture. A separate
+Windows/Python fixture reads and updates the same physical profile and images
+in both directions and verifies image checksums. These timings measure
+WebGUI's selection path. Native installed-client timings and performance on
+the owner's storage remain separate validation.
 
 ## Shared artwork filenames and owner maintenance
 

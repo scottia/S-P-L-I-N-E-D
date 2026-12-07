@@ -37,6 +37,7 @@ from splined_artist_separator import ArtistSeparator, parse as parse_artist_sepa
 from splined_compilation_authority_policy import replace_embedded_artwork
 from splined_media_tags import first_artist_value
 from interaction.artist_search import discover_artist_images, discover_artist_profile
+from webgui.artist_overview import Store as OverviewStore, observation, overview, provider_key
 from webgui.storage import artist_art_name_key, navidrome_artwork_filename
 from webgui.database import Database
 from webgui import imaging
@@ -332,7 +333,7 @@ def provider_artist_genres(detail: object) -> list[str]:
             value = str(value or "").strip()
             if value:
                 genres.add(value)
-    return sorted(genres, key=str.casefold)
+    return sorted(genres, key=lambda name: (name.casefold(), name))
 
 
 def artist_search_literal(value: object) -> str:
@@ -583,6 +584,7 @@ class Catalog:
     images: dict[str, Path | bytes] = field(default_factory=dict)
     metadata_cache: dict[str, dict[str, object]] = field(default_factory=dict)
     metadata_locks: dict[str, Lock] = field(default_factory=dict, repr=False)
+    overview_provider_slots: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(2), repr=False)
     appearance_cache: dict[str, tuple[str, dict[str, object]]] = field(default_factory=dict)
     artist_projection_cache: dict[str, dict[str, object]] | None = None
     artist_projection_generation: str = ""
@@ -1121,7 +1123,7 @@ class Catalog:
             or self.temporary_cache is not None and inside(source, self.temporary_cache)
             or self.storage is not None and (
                 any(source.parent == root and inside(source, root) for root in (
-                    self.storage.path("navidrome"), self.storage.thumbnail_cache(),
+                    self.storage.path("navidrome"), self.storage.path("default_thumb_cache"),
                 ))
                 or any(inside(source, self.storage.path(purpose))
                        for purpose in ("active_thumbs", "inactive_thumbs"))
@@ -2244,7 +2246,30 @@ class Catalog:
 
     def _cache_shared_navidrome_thumbnail(self, credential, remote_artist, size):
         path = self._shared_navidrome_path(credential, remote_artist, size)
-        if path is None or self._valid_shared_navidrome_png(path):
+        if path is None:
+            return None
+        def download():
+            base = str(credential["server_url"]).strip().rstrip("/")
+            return requests.get(
+                base + "/rest/getCoverArt.view",
+                params={**self._navidrome_auth_query(credential),
+                        "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
+                timeout=10, allow_redirects=False,
+            )
+        return self._publish_navidrome_thumbnail(path, download)
+
+    def _cache_navidrome_image_url(self, url, size):
+        url = str(url or "").strip()
+        if urlsplit(url).scheme not in {"http", "https"}:
+            return None
+        digest = sha256(f"artist\n{url}\n{size}".encode()).hexdigest()
+        path = self.storage.path("navidrome") / f"navidrome-url-{size}-{digest}.png"
+        return self._publish_navidrome_thumbnail(
+            path, lambda: requests.get(url, timeout=10, allow_redirects=False),
+        )
+
+    def _publish_navidrome_thumbnail(self, path, download):
+        if self._valid_shared_navidrome_png(path):
             return path
         path.parent.mkdir(parents=True, exist_ok=True)
         claim = path.with_name(f".{path.name}.pending")
@@ -2265,13 +2290,7 @@ class Catalog:
         try:
             if self._valid_shared_navidrome_png(path):
                 return path
-            base = str(credential["server_url"]).strip().rstrip("/")
-            response = requests.get(
-                base + "/rest/getCoverArt.view",
-                params={**self._navidrome_auth_query(credential),
-                        "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
-                timeout=20, allow_redirects=False,
-            )
+            response = download()
             response.raise_for_status()
             if len(response.content) > 8 * 1024 * 1024:
                 raise ValueError("Navidrome thumbnail exceeds 8 MB")
@@ -2299,11 +2318,19 @@ class Catalog:
         if directory is None:
             return None
         if self.storage is not None:
+            credential = self._read_thumbnail_credential()
+            if variant == "web-v1":
+                store = OverviewStore(self.storage, str(artist["artist_name"]))
+                if document := store.read():
+                    provider = store.provider_for(document, provider_key(str(credential.get("server_url") or "")))
+                    cached = store.artwork(document["local"]["portrait"]) or store.artwork(provider["portrait"])
+                    if cached is not None:
+                        return cached
             remote = self.navidrome_artist_directory.get(normalized_artist_identity(artist["artist_name"]))
             if remote is None:
                 return None
             size = 1500 if variant == "web-artist-search-v1" else 192
-            path = self._shared_navidrome_path(self._read_thumbnail_credential(), remote, size)
+            path = self._shared_navidrome_path(credential, remote, size)
             return self._existing_shared_navidrome_path(path)
         # Bind persistent provider pixels to both the durable row and visible
         # Artist identity. A catalog refresh may legitimately reuse a
@@ -2976,6 +3003,8 @@ class Catalog:
             result.append({
                 "id": selection_id,
                 "name": display_name,
+                "identity": normalized_artist_identity(display_name),
+                "identity_aliases": sorted({normalized_artist_identity(row["artist_name"]) for row in group}),
                 "albums": effective_album_count,
                 "status": (
                     self._aggregate_album_status(status_group)
@@ -4405,8 +4434,59 @@ class Catalog:
                 return {"review_required": True}
         return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id, artist_name)}
 
-    def artist_metadata_seed(self, artist_id: str, artist_name: str = "") -> dict[str, object] | None:
+    def _overview_projection(self, store, profile, key, artist_id, artist=None, *, stored=None):
+        provider = store.provider_for(profile, key)
+        local = profile["local"] if profile else overview()
+        original = stored or {}
+        similar = []
+        provider_online = bool(profile and profile["provider_key"] == key and
+                               profile["provider_revision"] == profile["attempt_revision"] and not profile["refreshing"])
+        for item in provider["similar"]:
+            remote = {"coverArt": item.get("cover_id", ""), "name": item["name"],
+                      "id": item.get("provider_id", "")}
+            portrait = store.artwork(item.get("artwork", ""))
+            if portrait is None and remote["coverArt"]:
+                portrait = self._navidrome_similar_thumbnail_path(remote)
+            similar.append({"name": item["name"], "identity": normalized_artist_identity(item["name"]),
+                            "image": self.image(portrait) if portrait is not None else (
+                                self._navidrome_similar_thumbnail_url(remote) if provider_online else None
+                            ), "provider_id": remote["id"]})
+        result = {
+            "source": "Navidrome" if provider != overview() else original.get("source") or "Local",
+            "biography": original.get("biography") or local["biography"] or provider["biography"],
+            "external_url": original.get("external_url") or local["external_url"] or provider["external_url"],
+            "similar": similar, "genres": provider["genres"],
+            "top_songs": provider["top_songs"],
+            "top_songs_source": "Navidrome" if provider["top_songs"] else "",
+            "pending": not store.delay(profile, key) if key else not (profile or original),
+            "overview_retry_seconds": max(3, store.delay(profile, key)) if key else 0,
+        }
+        if artist is not None:
+            for role in ("portrait", "banner"):
+                if not artist.get(role):
+                    path = store.artwork(local[role]) or store.artwork(provider[role])
+                    if path is not None:
+                        artist[role] = self.image(path)
+                        artist[role + "_meta"] = image_metadata(path)
+            artist["genres"] = sorted(set(artist.get("genres", [])) | set(provider["genres"]))
+            result["artist"] = artist
+        return result
+
+    def artist_overview_seed(self, artist, *, seen=None):
+        name, artist_id = str(artist["name"]), str(artist["id"])
+        return self.artist_metadata_seed(artist_id, name, artist=artist, seen=seen)
+
+    def artist_metadata_seed(self, artist_id: str, artist_name: str = "", *, artist=None, seen=None) -> dict[str, object] | None:
         """Return immediately displayable cached biography data for Artist Overview."""
+        if self.storage is not None and artist_name:
+            store = OverviewStore(self.storage, artist_name)
+            document = store.read()
+            key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
+            stored = self._stored_artist_profile(artist_id)
+            if stored or artist is not None:
+                self._remember_local_overview(store, artist, stored, seen or observation(), document)
+            result = self._overview_projection(store, document, key, artist_id, artist, stored=stored)
+            return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
         with self.lock:
             cached = self.metadata_cache.get(artist_id)
         if cached is not None:
@@ -4422,6 +4502,29 @@ class Catalog:
             "similar_reason": "Loading genuine Similar Artists from the configured provider",
             "pending": True,
         }, profile)
+
+    def _remember_local_overview(self, store, artist, stored, seen, prior):
+        stored = stored or {}
+        fields = {}
+        for role in ("portrait", "banner"):
+            if artist and artist.get(role):
+                try:
+                    reference = store.reference(self.image_source(artist[role]))
+                    # The apparent Artist portrait can already be a provider image.
+                    if reference and not reference.startswith("_shared/navidrome/"):
+                        fields[role] = reference
+                except (KeyError, OSError, ValueError):
+                    pass
+        saved = prior["local"] if prior else overview()
+        candidate = overview(**{
+            **saved, **fields, **({"biography": stored["biography"],
+                                  "biography_source": stored.get("source") or "",
+                                  "external_url": stored.get("external_url") or ""}
+                                 if stored.get("biography") else {}),
+            **({"genres": list(artist.get("genres", []))} if artist and artist.get("genres") else {}),
+        })
+        if candidate != saved:
+            store.save_local(seen, candidate)
 
     def _artist_metadata_lock(self, artist_id: str) -> Lock:
         """Return the selected Artist's single-flight metadata lock.
@@ -4443,6 +4546,7 @@ class Catalog:
         # Recheck the cache after acquiring the per-Artist lock. A concurrent
         # request may have completed the same expensive provider refresh while
         # this caller was waiting.
+        seen = observation()
         artist = self.artist(artist_id, require_eligible=True)
         artist_name = str(artist["name"])
         before = self._unknown_artist_biography(artist_id, artist_name)
@@ -4451,14 +4555,43 @@ class Catalog:
                 if refresh:
                     self.appearance_cache.pop(artist_id, None)
                 cached = self.metadata_cache.get(artist_id)
-            if not refresh and cached is not None:
+            store = OverviewStore(self.storage, artist_name) if self.storage is not None else None
+            key = provider_key(str(self._read_thumbnail_credential().get("server_url") or "")) if store else ""
+            slot = bool(key and self.overview_provider_slots.acquire(blocking=False))
+            revision = store.begin(key, force=refresh) if slot else None
+            if slot and revision is None:
+                self.overview_provider_slots.release()
+            if store and key and revision is None and not refresh:
+                stored = self._stored_artist_profile(artist_id)
+                result = self._overview_projection(store, store.read(), key, artist_id, artist, stored=stored)
+                return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
+            if not refresh and cached is not None and store is None:
                 current = self._unknown_artist_biography(artist_id, artist_name)
                 return self._with_unknown_biography({**cached, "artist": artist}, current)
 
             needs_provider_biography = refresh and before and (
                 not before["active"] or not before["original"].strip()
             )
-            if needs_provider_biography:
+            if store:
+                try:
+                    result = self._load_artist_metadata(
+                        artist_id, prefer_provider=bool(needs_provider_biography),
+                        selected_artist=artist, allow_navidrome=revision is not None,
+                    )
+                except Exception:
+                    if revision is not None:
+                        store.finish(key, revision, None)
+                    raise
+                finally:
+                    if revision is not None:
+                        self.overview_provider_slots.release()
+                evidence = result.pop("_overview_provider", None)
+                if revision is not None:
+                    store.finish(key, revision, evidence)
+                if evidence is None and not result.get("biography"):
+                    old_provider = store.provider_for(store.read(), key)
+                    result["biography"] = old_provider["biography"]
+            elif needs_provider_biography:
                 result = self._load_artist_metadata(artist_id, prefer_provider=True)
             else:
                 result = self._load_artist_metadata(artist_id)
@@ -4468,6 +4601,8 @@ class Catalog:
                 if self._biography_revision(current) != self._biography_revision(before):
                     # Keep non-biography metadata in the response while using
                     # the newer decision for biography and leaving caches alone.
+                    if store:
+                        result = self._overview_projection(store, store.read(), key, artist_id, artist)
                     return self._with_unknown_biography({**result, "biography": ""}, current)
                 if refresh and current:
                     original = current["original"] if current["active"] else ""
@@ -4489,18 +4624,31 @@ class Catalog:
                         "musicbrainz_id": str(result.get("musicbrainz_id") or artist.get("mbid") or ""),
                         "lookup_name": str(result.get("lookup_name") or artist_name),
                     }, connection=db)
+            if store:
+                current_profile = self._stored_artist_profile(artist_id)
+                document = store.read()
+                self._remember_local_overview(store, artist, current_profile, seen, document)
+                projected = self._overview_projection(store, document, key, artist_id, artist, stored=current_profile)
+                if not projected["biography"]:
+                    projected["biography"] = result.get("biography", "")
+                if not projected["similar"]:
+                    projected["similar_reason"] = result.get("similar_reason", "")
+                return self._with_unknown_biography(projected, current)
             with self.lock:
                 self.metadata_cache[artist_id] = result
             return self._with_unknown_biography(result, current)
 
-    def _load_artist_metadata(self, artist_id: str, *, prefer_provider: bool = False) -> dict[str, object]:
-        artist = self.artist(artist_id, require_eligible=True)
+    def _load_artist_metadata(
+        self, artist_id: str, *, prefer_provider: bool = False, selected_artist=None, allow_navidrome=True,
+    ) -> dict[str, object]:
+        artist = dict(selected_artist) if selected_artist is not None else self.artist(artist_id, require_eligible=True)
+        store = OverviewStore(self.storage, str(artist["name"])) if self.storage is not None else None
         stored_profile = self._stored_artist_profile(artist_id)
         result: dict[str, object] = {"source": "unavailable", "biography": "", "similar": [], "top_songs": []}
         credential_path = self.credentials / "navidrome.json"
         if not credential_path.is_file():
-            result["reason"] = "Navidrome credentials are not present in this test bed"
-        else:
+            result["reason"] = "Navidrome credentials are unavailable"
+        elif allow_navidrome:
             try:
                 credential = json.loads(credential_path.read_text(encoding="utf-8"))
                 base = str(credential.get("server_url") or "").rstrip("/")
@@ -4516,7 +4664,7 @@ class Catalog:
                         query.update({"u": credential["username"], "s": salt,
                                       "t": hashlib.md5((credential["password"] + salt).encode(), usedforsecurity=False).hexdigest()})
                     response = requests.get(base + "/rest/" + method + ".view", params=query,
-                                            timeout=10, allow_redirects=False)
+                                            timeout=5, allow_redirects=False)
                     if response.status_code != 200:
                         raise ValueError("Navidrome did not return artist metadata")
                     envelope = response.json().get("subsonic-response", {})
@@ -4556,36 +4704,43 @@ class Catalog:
                     similar = info.get("similarArtist", [])
                     if isinstance(similar, dict):
                         similar = [similar]
-                    local_rows = {}
-                    with closing(self.connect()) as db:
-                        for row in db.execute(
-                            "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path FROM artists"
-                        ):
-                            local_rows.setdefault(normalized_artist_identity(row["artist_name"]), row)
-                    projected = []
-                    for item in similar:
-                        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
-                            continue
-                        name = str(item["name"]).strip()
-                        local = local_rows.get(normalized_artist_identity(name))
-                        portrait = self.artist_thumbnail_path(local) if local is not None else None
-                        if portrait is None:
-                            # Similar names must not wait behind as many as ten
-                            # sequential 20-second artwork downloads.  Reuse an
-                            # authorized cached provider image when one exists;
-                            # the browser supplies an initial-letter fallback.
-                            portrait = self._navidrome_similar_thumbnail_path(item)
-                        portrait_url = self.image(portrait) if portrait is not None else self._navidrome_similar_thumbnail_url(item)
-                        projected.append(
-                            {
-                                "name": name,
-                                "local_id": str(local["artist_key"]) if local is not None else "",
-                                "image": portrait_url,
-                                "provider_id": str(item.get("id") or ""),
-                            }
+                    if store is not None:
+                        result["_overview_provider"] = self._navidrome_overview_resources(
+                            store, credential, call, match, info, similar, result,
                         )
-                        if len(projected) >= 10:
-                            break
+                        projected = result["_overview_provider"]["similar"]
+                    else:
+                        local_rows = {}
+                        with closing(self.connect()) as db:
+                            for row in db.execute(
+                                "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path FROM artists"
+                            ):
+                                local_rows.setdefault(normalized_artist_identity(row["artist_name"]), row)
+                        projected = []
+                        for item in similar:
+                            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                                continue
+                            name = str(item["name"]).strip()
+                            local = local_rows.get(normalized_artist_identity(name))
+                            portrait = self.artist_thumbnail_path(local) if local is not None else None
+                            if portrait is None:
+                                # Similar names must not wait behind as many as ten
+                                # sequential 20-second artwork downloads.  Reuse an
+                                # authorized cached provider image when one exists;
+                                # the browser supplies an initial-letter fallback.
+                                portrait = self._navidrome_similar_thumbnail_path(item)
+                            portrait_url = self.image(portrait) if portrait is not None else self._navidrome_similar_thumbnail_url(item)
+                            projected.append(
+                                {
+                                    "name": name,
+                                    "local_id": str(local["artist_key"]) if local is not None else "",
+                                    "image": portrait_url,
+                                    "provider_id": str(item.get("id") or ""),
+                                }
+                            )
+                            if len(projected) >= 10:
+                                break
+                        result["similar"] = projected
                     result["similar"] = projected
                     if not projected:
                         result["similar_reason"] = "Navidrome returned no Similar Artists for this Artist"
@@ -4601,7 +4756,7 @@ class Catalog:
         if not prefer_provider and not str(result.get("biography") or "").strip() and stored_profile:
             result.update(stored_profile)
             result.pop("reason", None)
-        if not str(result.get("biography") or "").strip():
+        if (allow_navidrome or not credential_path.is_file()) and not str(result.get("biography") or "").strip():
             try:
                 profile = discover_artist_profile(
                     str(artist["name"]),
@@ -4628,6 +4783,44 @@ class Catalog:
             **result,
             "artist": projected_artist,
         }
+
+    def _navidrome_overview_resources(self, store, credential, call, match, info, similar, result):
+        def optional_artwork(fetch):
+            try:
+                return store.reference(fetch())
+            except (OSError, ValueError, KeyError, requests.RequestException):
+                return ""
+        title = str(match["name"])
+        try:
+            songs = call("getTopSongs", {"artist": title, "count": "12"}).get("topSongs", {}).get("song") or []
+            if isinstance(songs, dict):
+                songs = [songs]
+            top_songs = list(dict.fromkeys(
+                str(song["title"]).strip() for song in songs if isinstance(song, dict) and song.get("title")
+                and (not any(field in song for field in ("artistId", "artist", "artists"))
+                     or self._navidrome_song_has_artist(song, str(match["id"]), title))
+            ))[:12]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
+            top_songs = []
+        portrait = optional_artwork(lambda: self._cache_shared_navidrome_thumbnail(credential, match, 192)
+                                   if match.get("coverArt") else self._cache_navidrome_image_url(
+                                       match.get("artistImageUrl"), 192,
+                                   ))
+        banner = optional_artwork(lambda: self._cache_navidrome_image_url(
+            info.get("largeImageUrl") or info.get("mediumImageUrl") or info.get("smallImageUrl"), 1500,
+        ))
+        entries = [
+            {"name": str(item["name"]).strip(), "provider_id": str(item.get("id") or ""),
+             "cover_id": str(item.get("coverArt") or ""),
+             "artwork": store.reference(self._navidrome_similar_thumbnail_path(item))}
+            for item in similar if isinstance(item, dict) and str(item.get("name") or "").strip()
+            and normalized_artist_identity(item["name"]) != normalized_artist_identity(title)
+        ][:10]
+        return overview(
+            portrait=portrait, banner=banner, biography=result.get("biography", ""),
+            biography_source="Navidrome", external_url=str(info.get("lastFmUrl") or info.get("externalUrl") or ""),
+            similar=entries, genres=result.get("genres", []), top_songs=top_songs,
+        )
 
     def search_artist(self, artist_id: str) -> dict[str, object]:
         artist = self.artist(artist_id, require_eligible=True)

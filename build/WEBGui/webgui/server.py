@@ -1305,12 +1305,13 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     @app.get("/api/artist/overview")
     def artist_overview(id: str):
         catalog = context.require().catalog
+        seen = time.time_ns() // 1_000_000
         artist = catalog.artist(id, require_eligible=True)
         artist_id = str(artist["id"])
         return {
             "artist": artist,
             "comp_albums": catalog.artist_comp_albums(artist_id),
-            "metadata": catalog.artist_metadata_seed(artist_id, str(artist["name"])),
+            "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
 
     @app.get("/api/artist/thumbnail")

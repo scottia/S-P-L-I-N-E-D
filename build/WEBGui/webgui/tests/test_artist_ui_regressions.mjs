@@ -4699,7 +4699,7 @@ test("fresh Albums view selection establishes Artist context and remains respons
       return {artist: {id: "artist-1", albums: [{id: "album-1"}], local_candidates: []}, comp_albums: []};
     },
     resetFocusAdjustments() {}, renderSources() {}, renderCandidates() {}, renderWorkspace() {},
-    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, loadArtistMetadata() {},
+    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, scheduleArtistMetadata() {},
     setStatus() {}, cancelActiveCompWork: async () => {}, auditEvent() {},
   });
   await context.chooseAlbum("album-1");

@@ -40,6 +40,7 @@ pub mod scan_runtime;
 pub mod scan_tags;
 pub mod settings;
 pub mod settings_archive;
+pub mod artist_overview;
 pub mod storage;
 pub mod storage_maintenance;
 pub mod source;
