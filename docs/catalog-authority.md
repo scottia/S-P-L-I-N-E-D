@@ -9,6 +9,13 @@ PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
 in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
 and incremental indexing.
 
+In [Storage Architecture v2](storage-architecture-v2.md), the Windows catalog
+lives at `_db/sqlite/splined.db`. WebGUI can query this catalog through a
+read-only bind of `_db/sqlite` when both clients use the same storage.
+PostgreSQL owns its physical storage on the server.
+The independent WebGUI JSON retry files are in `_db/postgres` alongside the
+logical data directory.
+
 ## Field ownership
 
 | Owner | Fields |
@@ -34,9 +41,14 @@ their Artist aggregate.
 - Full Refresh anchors a managed Album at its authoritative Artist and Album
   keys, preserves synchronized fields, and never deletes a managed Album or
   Track merely because physical inventory changed.
-- Once Windows ownership is configured, an entirely new physical Album is
-  deferred until a Windows SNAP introduces its synchronized identity. Existing
-  unmanaged WebGUI rows continue to use normal indexing behavior.
+- **Apply Library Changes** indexes new, unowned Albums that WebGUI verifies on
+  the mounted library. WebGUI owns those entries until normal reconciliation
+  establishes a Windows association. Other refreshes retain the established
+  synchronized-catalog behavior.
+- The shared SQLite catalog can supply protected move, change and retirement
+  evidence with Windows closed. Existing verified SQLite publications are
+  available when the live catalog is outside WebGUI's mounts. The artwork-coordination outboxes
+  continue to carry verified artwork-writer events.
 
 ## Intentional exceptions
 

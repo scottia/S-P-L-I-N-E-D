@@ -94,7 +94,10 @@ pub async fn run_scan_library_read_report(
     }
 
     let root = Path::new(&config.scan.scan_library_dir);
-    let cache_dir = Path::new(&config.scan.temporary_cache_dir);
+    let storage = config.storage();
+    let album_cache = storage.as_ref().map(|storage| storage.path("album_art_candidates"));
+    let comp_cache = storage.as_ref().map(|storage| storage.path("comp_work"));
+    let cache_dir = album_cache.as_deref().unwrap_or_else(|| Path::new(&config.scan.temporary_cache_dir));
     let sample_dir = configured_samples_dir(config);
 
     prepare_persistent_cache_dir(cache_dir)?;
@@ -333,6 +336,9 @@ pub async fn run_scan_library_read_report(
         );
 
         if manual_album_eligible(&tracks) {
+            let cache_dir = comp_cache.as_deref().unwrap_or(cache_dir);
+            prepare_persistent_cache_dir(cache_dir)?;
+            let _comp_cleanup = RunCacheCleanup::new(cache_dir);
             let compilation_context = CompilationRunContext {
                 config,
                 resolved_sources,
@@ -2789,7 +2795,8 @@ async fn run_compilation_album(
     // Track previews are GUI state, not provider/run-cache state. The Windows
     // GUI supplies a portable, writable preview cache so a read-only shared
     // temporary cache cannot suppress the current track's embedded artwork.
-    let embedded_preview_cache = embedded_preview_cache_dir(cache_dir);
+    let embedded_preview_cache = config.storage().map(|storage| storage.path("embedded_previews"))
+        .unwrap_or_else(|| embedded_preview_cache_dir(cache_dir));
     let resume_track = if targeted_edit {
         None
     } else {

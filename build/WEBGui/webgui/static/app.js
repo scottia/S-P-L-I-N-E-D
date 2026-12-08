@@ -3,8 +3,8 @@
 const $ = id => document.getElementById(id);
 const ENHANCEMENT_VALUE_FIELDS = [
   ["Picture", "output.upscale_picture_percent", 2, -20, 20, "%"],
-  ["Sharpen", "output.upscale_sharpen_percent", 4, 0, 20, "%"],
-  ["Softness", "output.upscale_softness_percent", 0, 0, 20, "%"],
+  ["Sharpen", "output.upscale_sharpen_percent", 4, -20, 20, "%"],
+  ["Softness", "output.upscale_softness_percent", 0, -20, 20, "%"],
   ["Contrast", "output.upscale_contrast_percent", 10, -20, 20, "%"],
   ["Exposure", "output.upscale_exposure_percent", -5, -20, 20, "%"],
   ["Brightness", "output.upscale_brightness_percent", -1, -20, 20, "%"],
@@ -164,22 +164,30 @@ const SOURCES = [
 
 let statusDismissTimer = null;
 function setStatus(message, type = "ready") {
+  const status = $("status");
+  const statusText = $("statusText");
+  if (type === "busy" && !status.hidden && state.statusType === type && statusText.textContent === message) {
+    return state.statusRevision;
+  }
   state.statusRevision = Number(state.statusRevision || 0) + 1;
   state.statusType = type;
   const revision = state.statusRevision;
-  const status = $("status");
   if (statusDismissTimer !== null) clearTimeout(statusDismissTimer);
   statusDismissTimer = null;
   status.hidden = false;
-  $("statusText").textContent = message;
+  statusText.textContent = message;
   status.className = "status" + (type === "ready" ? "" : " " + type);
+  updateStatusBarPreview();
   // Busy work and failures remain visible until the operator or a successful
   // result supersedes them. Completed/ready notices are transient so a save,
   // write, refresh, or selection cannot leave a permanent banner in the
   // application header.
   if (type === "ready") statusDismissTimer = setTimeout(() => {
     statusDismissTimer = null;
-    if (state.statusRevision === revision && state.statusType === "ready") status.hidden = true;
+    if (state.statusRevision === revision && state.statusType === "ready") {
+      status.hidden = true;
+      updateStatusBarPreview();
+    }
   }, 4200);
   return revision;
 }
@@ -191,10 +199,22 @@ function normalizeStatusBar(value = {}) {
 }
 function applyStatusBarPreferences(value = state.statusBar) {
   state.statusBar = normalizeStatusBar(value);
-  const status = $("status");
-  status.dataset.intensity = state.statusBar.intensity.toLowerCase();
-  status.dataset.position = state.statusBar.position.toLowerCase();
-  status.dataset.size = state.statusBar.size.toLowerCase();
+  setStatusBarAppearance($("status"));
+  updateStatusBarPreview();
+}
+function setStatusBarAppearance(bar) {
+  const {intensity, position, size} = state.statusBar;
+  bar.dataset.intensity = intensity.toLowerCase();
+  bar.dataset.position = position.toLowerCase();
+  bar.dataset.size = size.toLowerCase();
+}
+function updateStatusBarPreview() {
+  const preview = $("settingsStatusPreview");
+  if (!preview) return;
+  const status = $("status"), demo = status.hidden;
+  preview.className = "status settings-status-preview" + (demo ? " busy" : state.statusType === "ready" || !state.statusType ? "" : " " + state.statusType);
+  preview.firstElementChild.textContent = demo ? "Working · Artwork Search Status Preview" : $("statusText").textContent;
+  setStatusBarAppearance(preview);
 }
 function setErrorStatus(error) {
   const requestRevision = Number(error?.statusRevision);
@@ -1922,9 +1942,24 @@ function renderCompReportButtonState() {
     ? "COMP Report is available from the Artists library"
     : !state.artist ? "Choose an Artist before opening COMP Report" : "";
 }
+const recentOverviewArtwork = new Map();
 function albumGridArtwork(grid) {
-  return new Map(Array.from(grid.children,
+  const current = new Map(Array.from(grid.children,
     card => [card.dataset.albumId, card.querySelector(".album-card-picture > img")]));
+  for (const [id, image] of current) {
+    if (!id || !image?.naturalWidth || !image.naturalHeight) continue;
+    recentOverviewArtwork.delete(id);
+    recentOverviewArtwork.set(id, image);
+  }
+  let pixels = Array.from(recentOverviewArtwork.values()).reduce(
+    (total, image) => total + image.naturalWidth * image.naturalHeight, 0,
+  );
+  while (recentOverviewArtwork.size > 48 || pixels > 8_000_000) {
+    const [id, image] = recentOverviewArtwork.entries().next().value;
+    recentOverviewArtwork.delete(id);
+    pixels -= image.naturalWidth * image.naturalHeight;
+  }
+  return new Map([...recentOverviewArtwork, ...current]);
 }
 function renderHeroContents() {
   renderCompReportButtonState();
@@ -1991,12 +2026,24 @@ function renderHeroContents() {
     if (!name) continue;
     const card = node("button", "similar-card"); card.type = "button";
     const avatar = item.image ? image(item.image, "similar-avatar", name + " artist image") : node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
-    if (item.image) avatar.addEventListener("error", () => avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase())), {once: true});
-    card.append(avatar, node("span", "similar-name", name), node("span", "similar-status", "●"));
-    const local = item.local_id ? state.artists.find(artistItem => artistItem.id === item.local_id)
-      : state.artists.find(artistItem => artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    if (item.image) avatar.addEventListener("error", function unavailable() {
+      if (item.image_fallback && !avatar.src.endsWith(item.image_fallback)) {
+        avatar.src = item.image_fallback;
+      } else {
+        avatar.removeEventListener("error", unavailable);
+        avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase()));
+      }
+    });
+    card.append(avatar, node("span", "similar-name", name));
+    const local = item.local_id ? {id: item.local_id}
+      : state.artists.find(artistItem =>
+        (item.identity && (artistItem.identity === item.identity || artistItem.identity_aliases?.includes(item.identity)))
+        || artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     card.disabled = !local; card.title = local ? "Open " + name : name + " is not in the indexed library";
-    if (local) card.addEventListener("click", () => chooseArtist(local.id));
+    if (local) {
+      card.append(node("span", "similar-status", "●"));
+      card.addEventListener("click", () => chooseArtist(local.id));
+    }
     similar.append(card);
   }
   if (artist && !metadata)
@@ -2016,13 +2063,13 @@ function renderHeroContents() {
     applyStatusPalette(indicator, mediaStatusKey(state.album));
     facts.append(node("strong", "", state.album.name), indicator, node("span", "", state.album.tracks + " tracks · " + state.album.embedded + " embedded"));
   }
-  const songs = metadata?.top_songs?.length ? metadata.top_songs : artist?.top_tracks || [];
+  const songs = metadata?.top_songs || [];
   const topSongs = $("topSongs"); clear(topSongs);
   if (artist) {
     topSongs.append(
       node("strong", "top-songs-heading", "Top Songs"),
       node("span", "top-songs-copy", songs.length ? songs.slice(0, 12).map((song, index) => (index + 1) + ". " + song).join("  ·  ")
-        : "No top songs reported by the indexed library"),
+        : "No top songs reported by Navidrome"),
     );
   }
   const heroArtwork = albumOverview ? state.album?.static_cover : artist?.banner || artist?.portrait;
@@ -3150,7 +3197,7 @@ function renderPanes() {
       : (state.compPreviewMode ? state.compTrack?.image : "");
     const source = isComp ? activeCompPrepared()?.image || state.renderedPreview.comp?.image || state.upscalePreview?.image
       || musicBrainzArtworkSource(musicBrainzPreviewOption(decision)) || musicBrainzExistingPreview(decision)?.image || decision?.selected?.image || compTrackImage
-      : state.editorMode === "fallback" ? state.fallbackTrack?.image : state.renderedPreview.album?.image || state.upscalePreview?.image || state.selectedCover?.image || state.album?.cover;
+      : state.renderedPreview.album?.image || state.upscalePreview?.image || editableArtworkSource();
     paneImage($("albumPane"), source, isComp || state.editorMode === "fallback" ? "Choose a COMP track to preview its embedded image" : "Choose a cover candidate");
   }
   else {
@@ -3166,6 +3213,7 @@ function renderPanes() {
 function selectedImage() {
   const frame = $("selectedFrame"); clear(frame);
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
+  let upscale = state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
   const queuedComp = decision?.jobKind === "comp";
@@ -3180,12 +3228,13 @@ function selectedImage() {
     const option = musicBrainzPreviewOption(decision);
     candidate = {image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
       width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0), bytes: Number(option.artwork_preview_bytes || 0)};
-    url = state.upscalePreview?.image || candidate.image || "";
+    if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
+    url = upscale?.image || candidate.image || "";
     type = "MusicBrainz Release Cover"; source = "MusicBrainz / Cover Art Archive";
-    quality = state.upscalePreview ? "Upscale Preview" : "Release Preview";
+    quality = upscale ? "Upscale Preview" : "Release Preview";
     if (url) {
       const preview = criticalImage(url, "selected-image", candidate.name);
-      preview.addEventListener("load", () => {
+      if (!upscale) preview.addEventListener("load", () => {
         if (!preview.naturalWidth || !preview.naturalHeight) return;
         const measured = `${preview.naturalWidth} × ${preview.naturalHeight}`;
         if (option.resolution === measured || musicBrainzPreviewOption() !== option) return;
@@ -3199,14 +3248,15 @@ function selectedImage() {
       : option.artwork_preview_error || "MusicBrainz artwork unavailable for this release"));
   } else if (musicBrainzExistingCandidate(decision)) {
     candidate = musicBrainzExistingCandidate(decision);
-    url = state.upscalePreview?.image || candidate.image;
+    if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
+    url = upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
-    source = candidate.source; quality = state.upscalePreview ? "Upscale Preview" : "SELECT EXISTING";
+    source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
   } else if (decision?.selected) {
     candidate = decision.selected;
     const compCandidate = decision.jobKind === "comp";
-    url = compCandidate ? state.renderedPreview.comp?.image || state.upscalePreview?.image || candidate.image : candidate.image;
+    url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
   } else if (state.editorMode === "album" && !state.reviewCleared) {
@@ -3251,18 +3301,19 @@ function selectedImage() {
     : state.editorMode === "fallback" ? (state.fallbackPreviewMode ? state.fallbackTrack : null)
     : state.editorMode === "artist" && state.compReportVisible && state.compPreviewMode && state.compTrack ? state.compTrack
     : state.radioBanner && !state.radioArtist ? state.artist?.banner_meta : state.artist?.portrait_meta;
-  const rendered = decision?.jobKind === "comp" || state.editorMode === "fallback"
+  const rendered = decision?.kind === "musicbrainz-results" ? null
+    : decision?.jobKind === "comp" || state.editorMode === "fallback"
     || state.editorMode === "artist" && state.compReportVisible ? state.renderedPreview.comp
     : state.editorMode === "album" ? state.renderedPreview.album
     : state.radioBanner && !state.radioArtist ? state.renderedPreview.banner : state.renderedPreview.artist;
-  const metadata = preparedComp || rendered || state.upscalePreview || candidate || existing;
+  const metadata = preparedComp || rendered || upscale || candidate || existing;
   renderSelectedArtworkMetadata({
     source, type,
     dimensions: metadata ? metadata.width + " × " + metadata.height : "—",
     fileSize: metadata ? size(metadata.bytes) : "—",
-    prepared: preparedComp, preview: state.upscalePreview, existing,
+    prepared: preparedComp, preview: upscale, existing,
     candidate: preparedComp ? decision?.selected : candidate,
-    originSource: state.upscalePreview ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
+    originSource: upscale ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
     metric: metadata,
   });
   applyDatabaseMonitor(state.databaseMonitor);
@@ -3377,14 +3428,29 @@ function applyPreviewEffects() {
     styleImage(frame.querySelector(".portrait-art"), "artist", state.themedPackaging ? "package" : null);
   } else styleImage(frame.querySelector(".selected-image"), state.radioBanner ? "banner" : "artist");
 }
+function defaultResetButton(action) {
+  const button = node("button", "default-reset-glyph", "↺");
+  button.type = "button";
+  button.title = "Reset Default values to default";
+  button.setAttribute("aria-label", button.title);
+  button.addEventListener("click", action);
+  return button;
+}
 function sliderRow(host, label, target, field, minimum = -100, maximum = 100, initial = 0) {
-  const row = node("label", "adjustment-row");
-  const top = node("span", "adjustment-label"); top.append(node("strong", "", label), node("span", "adjustment-value", ""));
-  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : state.fx[target][label] ?? initial);
+  const defaultRow = label === "Default" && field === "fx" && state.editorMode === "artist" && !state.compReportVisible;
+  const row = node(defaultRow ? "div" : "label", "adjustment-row");
+  const top = node("span", "adjustment-label"), name = node("span", "adjustment-name");
+  name.append(node("strong", "", label));
+  if (defaultRow) name.append(defaultResetButton(() => runAction(() => openSettings(true))));
+  top.append(name, node("span", "adjustment-value", ""));
+  const range = node("input"); range.type = "range"; range.min = String(minimum); range.max = String(maximum); range.value = String(field === "fit" ? fitSlider(state.fit[target]?.zoom || 1) : state.fx[target]?.[label] ?? initial);
+  range.disabled = !target;
+  if (defaultRow) range.setAttribute("aria-label", label);
   const value = top.querySelector(".adjustment-value");
   const updateLabel = () => { value.textContent = field === "fit" ? fitZoom(range.value).toFixed(2) + "×" : (Number(range.value) > 0 ? "+" : "") + range.value; };
   updateLabel();
   range.addEventListener("input", () => {
+    if (!target) return;
     if (target === "comp") invalidateCompThumbnail();
     if (field === "fit") state.fit[target].zoom = fitZoom(range.value);
     else state.fx[target][label] = Number(range.value);
@@ -3399,6 +3465,7 @@ function renderEnhancementMenus() {
   clear(filters); clear(detail); clear(fitment);
   if (!target) {
     for (const host of [filters, detail, fitment]) host.append(node("p", "menu-note", "Select one pane radio, or enable Themed Packaging for both."));
+    if (state.editorMode === "artist" && !state.compReportVisible) sliderRow(filters, "Default", null, "fx");
     return;
   }
   for (const label of FILTER_ROWS) sliderRow(filters, label, target, "fx");
@@ -3718,7 +3785,10 @@ async function chooseArtist(id, select = true) {
     ++state.searchRequest; ++state.artistMetadataRequest;
     clearFocusCandidates(); resetFocusAdjustments();
     state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = [];
-    state.editorMode = "artist"; state.workspace = "find";
+    state.editorMode = "artist";
+    // A library bootstrap can populate the Overview without choosing a tab.
+    // Once loading starts, later tab choices also survive the async response.
+    if (select) state.workspace = "find";
     // Preserve the file-list DOM and its decoded thumbnails during loading.
     renderHero(); renderSources(); renderCandidates(); renderWorkspace();
     setStatus("Loading artist and existing artwork…", "busy");
@@ -3728,7 +3798,7 @@ async function chooseArtist(id, select = true) {
     state.artist = artist; state.artistMetadata = overview.metadata || null; state.compAlbums = compAlbums; state.compGroups = [];
     const listedArtist = state.artists.find(item => item.id === artist.id);
     if (listedArtist && artist.portrait) listedArtist.portrait = artist.portrait;
-    state.album = null; state.editorMode = "artist"; state.workspace = "find";
+    state.album = null; state.editorMode = "artist";
     if (pending?.selectAlbums) markSelectedArtist(artist);
     if (pending && state.pendingArtistSelection === pending) state.pendingArtistSelection = null;
     state.candidates = state.artist.local_candidates || []; resetCandidateFilters();
@@ -3748,7 +3818,7 @@ async function chooseArtist(id, select = true) {
     // competing with the Overview and COMP projection for the first frame.
     setTimeout(() => {
       if (request === state.selectionRequest && state.artist?.id === artist.id)
-        void loadArtistMetadata(artist.id);
+        scheduleArtistMetadata(artist.id);
     }, 0);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
   finally {
@@ -3797,7 +3867,7 @@ async function chooseAlbum(id, toggleFallback = false) {
       state.artist = overview?.artist || null;
       state.artistMetadata = overview?.metadata || null;
       state.compAlbums = overview?.comp_albums || [];
-      if (overview) loadArtistMetadata(overview.artist.id);
+      if (overview) scheduleArtistMetadata(overview.artist.id);
     }
     const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(id)) : [];
     if (request !== state.selectionRequest) return;
@@ -3845,6 +3915,21 @@ async function selectFallbackTrack(key, previewOnly, autoLaunch = true) {
       await activateCompTrackWork({albumId, trackKey: key});
   } catch (error) { if (request === state.fallbackTrackRequest) setStatus(error.message, "error"); }
 }
+let artistOverviewTimer;
+function scheduleArtistMetadata(id) {
+  clearTimeout(artistOverviewTimer);
+  const metadata = state.artistMetadata;
+  if (!metadata || !Object.hasOwn(metadata, "overview_retry_seconds") || metadata.pending) {
+    void loadArtistMetadata(id);
+    return;
+  }
+  if (!metadata.overview_retry_seconds) return;
+  const selection = state.selectionRequest;
+  artistOverviewTimer = setTimeout(() => {
+    if (selection === state.selectionRequest && state.artist?.id === id)
+      void loadArtistMetadata(id);
+  }, metadata.overview_retry_seconds * 1000);
+}
 async function loadArtistMetadata(id, refresh = false) {
   const request = ++state.artistMetadataRequest;
   try {
@@ -3863,6 +3948,13 @@ async function loadArtistMetadata(id, refresh = false) {
     // keyed only by Album ID.
     if (refresh) clear($("albumGrid"));
     state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources();
+    if (metadata.overview_retry_seconds) {
+      clearTimeout(artistOverviewTimer);
+      const selection = state.selectionRequest;
+      artistOverviewTimer = setTimeout(() => {
+        if (selection === state.selectionRequest && state.artist?.id === id) void loadArtistMetadata(id);
+      }, metadata.overview_retry_seconds * 1000);
+    }
     return true;
   } catch { /* The labeled sample layout remains available when Navidrome is offline. */ }
 }
@@ -4097,7 +4189,7 @@ function upscalePreviewStatus(preview, prepared = null, compContext = false) {
     return result + " · Embedded Thumb Ready · " + prepared.width + " × " + prepared.height + " · no audio written";
   return result + " · original artwork is unchanged until written";
 }
-$("upscaleButton").addEventListener("click", async () => {
+async function showUpscalePreview() {
   if (state.editorMode === "artist" && !state.compReportVisible) {
     state.workspace = "enhance"; renderWorkspace();
     await runAction(upscaleArtist);
@@ -4106,27 +4198,32 @@ $("upscaleButton").addEventListener("click", async () => {
   const decision = activeArtworkDecision();
   const compContext = decision?.jobKind === "comp" || state.editorMode === "fallback" || state.editorMode === "artist" && state.compReportVisible;
   if (compContext) invalidateCompThumbnail();
+  const kind = compContext ? "comp" : "cover";
   const source = editableArtworkSource();
   if (!source) { setStatus("Choose artwork to preview", "error"); return; }
   const request = state.selectionRequest, albumId = state.album?.id, trackKey = state.fallbackTrack?.key;
   const compTrackKey = state.compTrack?.key;
-  const queuedCandidate = editableArtworkSource();
+  const payload = JSON.stringify(componentPayload(kind, source, {upscale: true}));
+  const isCurrent = () => request === state.selectionRequest && albumId === state.album?.id
+    && trackKey === state.fallbackTrack?.key && compTrackKey === state.compTrack?.key
+    && payload === JSON.stringify(componentPayload(kind, editableArtworkSource(), {upscale: true}));
+  cancelArtworkPreviewRender();
   $("upscaleButton").disabled = true;
   setStatus("Preparing upscale preview…", "busy");
   try {
-    const payload = compContext ? componentPayload("comp", source, {upscale: true}) : {image: source};
-    const preview = await api("/api/preview/upscale", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(payload)});
-    if (request !== state.selectionRequest || albumId !== state.album?.id
-      || (state.editorMode === "fallback" && trackKey !== state.fallbackTrack?.key)
-      || (state.editorMode === "artist" && state.compReportVisible && compTrackKey !== state.compTrack?.key)
-      || queuedCandidate !== editableArtworkSource()) return;
-    state.upscalePreview = preview;
+    const preview = await post("/api/preview/upscale", JSON.parse(payload));
+    if (!isCurrent()) return;
+    state.renderedPreview[compContext ? "comp" : "album"] = null;
+    state.upscalePreview = {...preview, sourceImage: source};
     const prepared = compContext ? await prepareCompThumbnail({announce: false}) : null;
+    if (!isCurrent()) return;
+    renderPanes();
     renderReview();
     setStatus(upscalePreviewStatus(preview, prepared, compContext), "ready");
-  } catch (error) { if (request === state.selectionRequest) setErrorStatus(error); }
+  } catch (error) { if (isCurrent()) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
-});
+}
+$("upscaleButton").addEventListener("click", showUpscalePreview);
 $("embedBatchButton").addEventListener("click", () => runAction(stageAlbumOnce));
 $("removeAllStaged").addEventListener("click", () => runAction(() => queueAction("clear", null, null, null, "embed-album")));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });

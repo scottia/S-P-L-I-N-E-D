@@ -39,8 +39,8 @@ Windows has two supported distribution channels:
 
 | Channel | Install/update behavior | Writable application state |
 | --- | --- | --- |
-| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED` |
-| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | Folder containing `splined.exe`, or the Configuration Path selected in Setup |
+| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED\v2_common` by default |
+| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | `v2_common` beside `splined.exe` by default |
 
 The Store and Portable channels use the same x64 Rust/Slint application. The
 Store installation directory is read-only; Portable keeps its state with the
@@ -55,37 +55,28 @@ separate PostgreSQL database. See
 
 ### First setup
 
-1. Start `splined.exe`. Missing or invalid Config v5 opens **Welcome to
-   S.P.L.I.N.E.D.** instead of an initialized workspace.
-2. Keep the default Configuration Path beside `splined.exe`, or deliberately
-   choose another persistent directory. No TOML exists yet; the local
-   `splined-setup.tmp` file is only a disposable Setup draft.
-3. Optionally load an existing Settings Archive and enter its password.
-4. Choose the Music Library. This unlocks the remaining Setup paths.
-5. Choose a persistent database directory for `splined.db`. New local
-   configurations use `_db` by default.
-6. Choose a separate Temporary Run Cache. New configurations use `_cache`.
-7. Choose log, credential, sample, and V/A / OST Artist Images directories.
-8. Leave **Shared/Network SQLite** off unless multiple native clients will open
-   the same physical database and you have reviewed the
+1. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
+2. Use **Storage Root → Browse** to select the `v2_common` folder. If you
+   have already placed `_config/windows/config.toml` there, choose
+   **Open Existing Configuration** to open that installation.
+3. For a fresh configuration, optionally use **Load into Setup** with a
+   portable `.SPL` preferences file or a Settings Archive. Choose the Music
+   Library and the applicable scan and category paths separately.
+4. Review the derived catalog and storage paths. Enable **Shared/Network
+   SQLite** for an intentional shared Windows catalog after reviewing the
    [shared-file requirements](splined-media-database.md#before-enabling-shared-mode).
-9. Select **Save & Open Settings**. SPLINED validates the paths, creates
-   `config.toml` and `ui.toml` in the selected Configuration Path, loads the
-   library, and leaves any error visible for correction.
-10. Create the offered first Settings Archive, then review Settings, configure
-   credentials, refresh the library when needed,
-   and begin with a small READ run.
+5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
+   in `_config/windows`, validates the library, and reopens the workspace.
 
 ### Setup path reference
 
-Setup loads the repository's Windows example configuration through a disposable
-`splined-setup.tmp` beside the portable executable until **Save & Open
-Settings**. The draft is deleted after the saved TOMLs and Configuration Path
-are verified. Each path has a separate responsibility:
+The installation root determines application directories. Setup displays the
+derived paths alongside the separately configurable music locations. See
+[Storage Architecture v2](storage-architecture-v2.md) for the full hierarchy.
 
 | Setup path | Purpose |
 | --- | --- |
-| Configuration Path | Owns `config.toml` and `ui.toml`. Portable installs default to the folder containing `splined.exe`; Advanced Settings unlocks later relocation. |
+| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select it in Setup. To switch to an existing workspace, enter or browse to its root in **Settings → Library & Files** and select **Use on Next Launch**. Close and reopen SPLINED to apply it. `SPLINED_STORAGE_ROOT` overrides the saved selection for that launch. |
 | Music Library | Collection root and catalog authority. SPLINED reads Album folders below this root. |
 | Various Artist | Optional classification root for Various Artists Albums. It does not create Artist identities. |
 | Soundtracks | Optional, independent classification root for soundtrack Albums. |
@@ -102,9 +93,9 @@ Each **Guide ↗** control in Setup opens the matching explanation below.
 
 #### Configuration Path
 
-This folder owns `config.toml` and `ui.toml`. Portable starts with the folder
-containing `splined.exe`; Setup remains in memory and writes neither TOML until
-**Save & Open Settings** succeeds. Saved Config v5 records this absolute path.
+The Storage Root owns `_config/windows/config.toml` and
+`_config/windows/ui.toml`. Setup holds preferences in memory until **Save &
+Open Settings** succeeds.
 
 #### Music Library
 
@@ -147,8 +138,7 @@ credited on V/A and soundtrack Albums. It is not another music root.
 
 #### Temporary cache
 
-This disposable workspace holds downloads, previews, and candidate work. Local
-storage is recommended even when the library and database are on a network.
+The `_cache/tmp` workspace holds disposable downloads, previews, and candidates.
 
 #### Log directory
 
@@ -168,45 +158,25 @@ This directory holds provider JSON files. Provider secrets remain outside
 This optional directory supplies Artist and Album examples to the Samples
 source. It is never indexed as part of the Music Library.
 
-After Setup succeeds, SPLINED offers to create the first `.spl` Settings
-Archive before opening Settings. The selected archive directory is recorded in
-`ui.toml` and becomes the default Backup / Restore location.
-
-A clean launch does not precreate Config, database, cache, log, credential, or
-backup directories. They are created only by the corresponding saved setup or
-operation.
+After Setup, an optional Settings Archive uses `_backups/config/windows`.
+The manual archive and database restore workflows still let you select a
+source file.
 
 ### Where Windows keeps state
 
-Portable mode discovers current state at the executable folder by default:
-
-```text
-<portable folder>\config.toml              Config v5
-<portable folder>\ui.toml                  interface preferences
-<credential directory>\*.json             provider credentials
-<database directory>\splined.db            media and workflow database
-<temporary cache directory>\...            disposable candidates and previews
-```
-
-Store mode keeps `config.toml` and `ui.toml` below:
-
-```text
-%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED
-```
-
-Configured absolute, mapped-drive, and UNC paths remain unchanged. Relative
-paths resolve from the active Portable or Store state root. A per-install
-Windows bootstrap stores only the selected Configuration Path needed to locate
-relocated TOMLs; it is not configuration authority and stores no credentials.
-Config v5 also records that path. Existing portable `data\config.toml` and
-`data\ui.toml` remain discoverable for compatibility. An older
-`configuration-location.toml` is migrated once and removed.
+The Windows catalog uses `_db/sqlite/splined.db`. The Embedding Center
+queue is under `_shared/embedding_queue/sqlite`. The credentials directory
+is `_credentials/windows`, and disposable artwork uses `_cache/tmp`.
+Relative media paths still use the portable or packaged state directory.
+Existing application data is placed in the new directories by the owner.
 
 ### Move or restore existing settings
 
-Setup can load an unprotected or password-protected `.spl` Settings Archive
-into its fields for review before anything is saved. Correct paths after moving
-a Portable folder, then select **Save & Open Settings**.
+In Setup, **Load into Setup** reads an optional portable `.SPL` exported from
+Windows or WebGUI. Select the Music Library and Storage Root on this PC.
+**Save & Open Settings** creates the local `config.toml` and `ui.toml`.
+Setup can also read existing Windows Settings backups with their original
+passwords if required.
 
 Double-clicking an unprotected associated `.spl` archive imports its Config
 v5 settings before startup. A protected archive, or one that cannot be imported
@@ -266,6 +236,10 @@ Text and status filters change visibility only. They do not alter database
 identity, history, bypass, timeout, provider policy, or queued work. Locked
 Media and Candidate Filter choices persist in interface state; unlocked choices
 retain their normal fresh-run behavior.
+
+In the **Artists** file-list, the status chips filter Artist rows by their
+displayed classification. Expanding a visible Artist shows its Albums.
+**Album Search** filters matching Album rows.
 
 ### Refresh the catalog
 
@@ -605,13 +579,29 @@ Settings uses task-based sections:
 
 | Section | Owns |
 | --- | --- |
-| **Library & Files** | Library, SQLite, cache, log, credential, shared Artist Art, ignored folders, and Refresh DB |
+| **Library & Files** | Library, SQLite, cache, ignored folders, and Refresh DB. Advanced reveals the SQLite catalog reset, Database Access, and Reset Operational Settings. |
 | **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
-| **Artwork & Embedding** | Output preservation, file formats, square policy, embedded size, WebP preview, samples, Enhancement Defaults/presets, and Resolution Range |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
-| **Connections** | Provider credential files and connection tests |
-| **Backup / Restore** | Independent Settings archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
+| **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
+| **Artwork Embedding** | Image directories, optional samples, file formats, preservation, square artwork, WebP preview, embedded thumbnail size, and Resolution Range |
+| **Connections** | Read-only Credential Path, provider credential files, and connection tests |
+| **Settings Files (.SPL)** | Portable Settings, full Windows archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
 | **Processing & Logs** | Read/Write default, history, timeouts, logging, retention, and status bar |
+
+In **Artwork Enhancement**, select Default or Custom A–D. Edit the preset
+name, sliders, and the color swatch beside Tint, then choose **Apply** to
+save that preset and use it for subsequent artwork processing.
+**Reset Custom Sliders** zeros the selected Custom slot. Use **↺** beside
+Default in Settings or Artist Art Enhancements to load the original Default
+values. Choose **Apply** to save the preset.
+
+Use **Browse** or enter an absolute folder for V/A / OST Artist Images and
+Sample Images under **Artwork Embedding**, and for Log Directory under
+**Processing & Logs**. Save the corresponding section. Clearing these fields
+restores their Storage Root defaults. File logging uses the selected folder
+on the next launch. For shared Artist artwork and reconciliation snapshots,
+choose a Windows-visible folder that maps to the corresponding WebGUI mount
+when both clients need the same files.
 
 With **Advanced** enabled, Connections also contains the editable
 [`media-state-classification.json`](media-state-classification-policy.md)
@@ -673,24 +663,25 @@ connection details, endpoints, configuration locations, and client-specific
 paths. Validation completes before activation.
 
 The suggested filename is `SPLINED-Settings-v<running application version>.SPL`.
-The portable file header identifies its separate format and Config v5
-compatibility. Choose the Windows archive, database backup or snapshot below
-according to the recovery purpose.
-Windows keeps four backup types separate. Select **SAVE Backup Preferences**
-to persist only the selected paths, schedules, retention limits, and backup
-options; SAVE does not create an artifact.
+The portable file header identifies its format and Config v5 compatibility.
+Windows keeps four backup types. **Save Backup Preferences** records each
+directory, schedule and retention setting. The Storage Root supplies each
+default directory. Use **Browse** in each backup type to select a folder.
 
 | Type | File | Contents |
 | --- | --- | --- |
-| Settings Archive | `.spl` | Selected Config v5, credentials, and interface categories; optional password |
+| Full Settings Backup | `.spl` | Config v5, interface settings, Windows credentials, local policy JSON, available coordinated PostgreSQL policy snapshots, and applicable JSON contracts. Enter a password to encrypt the file. |
 | SQLite Database Backup | `.sqlite` | Consistent, restorable online backup of `splined.db`; Advanced can optionally include managed V/A / OST Artist images for compatibility |
 | Diagnostic Summary | `.json` | Secret-free support information; not restorable |
 | SQLite Database Snapshot | `.sqlite` | Validated authoritative Windows snapshot for read-only WebGUI reconciliation; never includes backup-only image tables |
 
 Each type has its own directory, Off/Daily/Weekly/Monthly schedule, and maximum
 file count. The default maximum is five; zero keeps all matching files.
-Scheduled work uses the last explicitly saved Backup preferences, runs only
-while SPLINED is open and idle, and does not install a Windows background task.
+Scheduled work uses the last explicitly saved Backup preferences and runs while
+SPLINED is open and idle. Scheduled Settings archives save the selected
+configuration and interface preferences. Use **Back Up Settings (.SPL)** for
+a full backup that includes credentials and policies. Anyone with a
+passwordless full backup can read its credentials.
 Retention removes only older timestamped SPLINED files of that type and current
 Windows producer, never unrelated files or artifacts belonging to another type.
 The four yellow status rows report the configured directory, full schedule,
@@ -699,8 +690,11 @@ matching file count/limit, and total matching artifact size.
 For complete protection:
 
 1. Save pending Settings changes.
-2. Back up both **Config V5 Settings** and **Interface Settings** when you want
-   presets, theme, pane sizes, filter locks, banner/frame styles, and baselines.
+2. Select **Back Up Settings (.SPL)**. To encrypt the file, fill in **Add a
+   password (optional)** before creating it. The file
+   includes both TOMLs, so it preserves presets, theme, pane sizes, filter
+   locks, banner/frame styles, and baselines. If PostgreSQL coordination is
+   enabled, the connected server must be available to capture its policies.
 3. Create a normal **SQLite Database Backup** for Windows recovery.
 4. When WebGUI reconciliation is required, separately choose **Create SQLite
    Snapshot**. Windows uses SQLite's online backup API, validates schema,
@@ -714,22 +708,28 @@ For complete protection:
 
 ### Restore
 
-Restore Type filters the available files to Settings Archive, normal SQLite
-Database Backup, Diagnostic Summary, or authoritative SQLite Database
+Restore Type filters the available files to a Windows Settings Archive, a normal
+SQLite Database Backup, or an authoritative SQLite Database
 Snapshot. Every restore remains explicit and manual. Settings and credentials
-use atomic replacement; SQLite restore validates the selected database, uses
+use atomic replacement. SQLite restore validates the selected database, uses
 the established safe replacement path, and reloads the Media Library.
 
-**Load .JSON Diagnostic Summary** is read-only: it validates the summary and
-shows it in **Processing & Logs → Verbose / Run Details**. It does not restore
-Config v5, SQLite, credentials, media, UI preferences, or processing state.
-Malformed or unsupported JSON remains a visible error.
+For a full Settings archive, finish basic Windows Setup, choose the file
+under **Restore Full Settings (.SPL)**, and enter its password if one was set.
+**Reset forgotten password** confirms permanent deletion of the selected
+backup and offers to create a fresh backup with an optional password.
+**Cancel** preserves the original. The current Storage Root supplies the
+default destination paths. Windows restores local
+policy files and retains the archived PostgreSQL policy snapshots as
+references. Use the WebGUI backup to recover active PostgreSQL policies.
+
+Diagnostic summaries remain available as support exports.
 
 Older `ui.toml` files retain their shared backup directory as the initial
 Settings, normal SQLite, and Diagnostic directories. Existing schedules and
 retention values are preserved. Snapshot directory/schedule/retention fields
-start with safe independent defaults until saved. Existing `.spl`, `.sqlite`,
-and `.json` artifacts remain supported.
+start with safe independent defaults until saved. Existing Windows `.spl`
+backup archives and `.sqlite` backups remain restorable.
 
 After restoring Interface Settings, close and reopen SPLINED before making
 more interface changes so the restored window state wins over the running

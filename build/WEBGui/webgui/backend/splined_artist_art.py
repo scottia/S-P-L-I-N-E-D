@@ -19,6 +19,7 @@ import unicodedata
 from uuid import UUID
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps, ImageStat
+from webgui.storage import artist_art_name_key
 
 
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -192,7 +193,7 @@ def artist_targets(
     identity = (
         f"mbid-{next(iter(artist_ids))}"
         if len(artist_ids) == 1
-        else f"name-{sha256(artist.strip().casefold().encode('utf-8')).digest()[:16].hex()}"
+        else artist_art_name_key(artist)
     )
     targets.append(ArtistArtTarget(managed_directory, f"artist-{identity}", True))
     return targets

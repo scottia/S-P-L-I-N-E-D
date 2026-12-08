@@ -20,52 +20,55 @@ All runtimes:        Config v5
 
 ## Location and path rules
 
-Config v5 is the common runtime contract, but its storage is runtime-specific.
-WebGUI reads the file selected by `SPLINED_CONFIG`, normally
-`/config/config.toml` in a container. All WebGUI paths are server-visible paths;
-they are not paths on the browser computer. Relative values resolve from the
-directory containing the active Config v5 file. Windows stores the same
-validated document at `<portable root>/config.toml` and interface state at
-`<portable root>/ui.toml` by default. Saved Config v5 records its own absolute
-`configuration_path`. When that directory is relocated, an installation-scoped
-Windows bootstrap remembers where to find Config v5; it contains no settings or
-credentials and is not a second configuration authority. Legacy
-`<portable root>/data/config.toml` remains discoverable. A v3.0.10 or earlier
-`configuration-location.toml` is imported once and then removed.
+In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
+To switch to another existing Windows workspace, edit the Storage Root in
+**Settings → Library & Files**, select **Use on Next Launch**, then close and
+reopen SPLINED. Windows uses `_credentials/windows` under the selected root.
+`SPLINED_STORAGE_ROOT` may override it before launch. Under that root,
+Windows **Save & Open Settings** creates `_config/windows/config.toml` and
+`_config/windows/ui.toml`. WebGUI **Save Setup** creates
+`_config/webgui/config.toml`, which also stores WebGUI interface preferences.
+Both Setup screens accept the same portable `.SPL` file optionally.
+The WebGUI root is visible to the server. See
+[Storage Architecture v2](storage-architecture-v2.md) for the defaults and
+the derived directory layout.
 
-Packaged Windows stores the same files beneath
-`%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED`. No Registry
-value or migration marker is a configuration authority. If Config v5
-is missing or cannot be loaded, structured Setup opens; SPLINED does not
-substitute `Config::default()` and present an initialized workspace.
-
-On first Windows launch a disposable `splined-setup.tmp` beside the portable
-executable holds only the unsaved Setup draft. It is deleted after both TOMLs
-and the Configuration Path bootstrap are verified. The library, SQL database, temporary run cache, log,
-and credential directories are mandatory choices. SPLINED creates only the
-selected database, run-cache, log, and credential directories after explicit,
-validated **Save & Open Settings**. The ZIP and an ordinary pre-save launch do not
-precreate `data`, `_cache`, `_logs`, `credentials`, or `docker_builds`. Existing
-saved absolute, mapped-drive, and UNC paths are preserved unchanged.
-
-Relative Windows runtime paths are resolved from the active portable or
-packaged state root. External, NAS, mapped-drive, and UNC paths remain absolute.
-WebGUI container paths are normally absolute paths supplied by persistent bind
-mounts.
+The selected root supplies storage defaults. Windows stores explicitly selected
+Artist Images, Sample Images, and Log Directory overrides in the
+`[windows_directories]` table and saves the four backup paths in `ui.toml`.
+Portable Settings leaves these paths local. Preserve music-library, category,
+and scan settings independently. Relative Windows media paths resolve from the
+portable or packaged state directory. Relative WebGUI media paths resolve from
+the active Config v5 directory. Retain absolute mapped-drive, UNC, and
+container-visible media paths for existing installations.
 
 ## WebGUI Settings sections
 
-- **Library & Files**: Music Library, optional Scan Mode target, persistent and
-  temporary caches, V/A / OST Artist Images, provider credentials, ignored
-  folders, and the PostgreSQL/runtime storage summary.
+- **Library & Files** contains Music Library, the optional Scan Mode target,
+  ignored folders, **Catalog Maintenance**, and the storage summary. Catalog
+  Maintenance provides full refresh, SQLite snapshot import, and Advanced
+  reconciliation above **SPLINED File Storage**. **Browse** selects a
+  server-visible Music Library folder from the media mount and a Scan Folder
+  from the configured library.
+  The PostgreSQL catalog reset controls appear only with Advanced enabled.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
   banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
-  Key. This section appears above Artwork.
-- **Artwork & Embedding**: fixed filename stems and formats, preservation,
-  square artwork, embedded thumbnail preference, optional sample images,
-  Enhancement Defaults/presets, and Resolution Range.
+  Key. This section appears above Artwork Sources.
 - **Artwork Sources**: provider order, exclusions, and selected-provider policy.
+- **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
+  Select Default or Custom A–D, edit the name and
+  sliders, and choose **Apply** to save and activate the preset. The Tint
+  slider includes a color picker. **Reset Custom Sliders** zeros the sliders
+  for the selected Custom slot. Use **↺** next to Default in Settings or Artist
+  Art Enhancements to load the original Default values. **Apply** saves the
+  preset after review.
+- **Artwork Embedding** contains Image Directories and File Features, including
+  samples, fixed filename stems and formats, preservation, animated WebP
+  preview, square artwork, and the embedded thumbnail preference. Resolution
+  Range controls candidate sizes and bounded enlargement below File Features.
+  **Upscale Preview** shows the resulting image and active adjustments in
+  Selected Artwork before any explicit write.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
   [Artist & Album state policy](media-state-classification-policy.md). WebGUI
@@ -75,13 +78,11 @@ mounts.
   [Artist COMP report policy](comp-report-policy.md), whose coordination path
   can maintain a separate Windows local mirror. Config v5 stores settings
   and policy-routing choices; these two policies have their own delivery.
-- **Backup & Recovery**: versioned portable `.SPL` IMPORT/EXPORT for compatible
-  Config v5 preferences, the separate existing backup/restore workflow, and
-  catalog maintenance controls.
+- **Settings Files (.SPL)** imports and exports compatible Config v5 and
+  interface preferences and offers full WebGUI backup and restore.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
-  diagnostic level, retention, and bounded WebGUI events.
-- **Catalog Maintenance**: explicit PostgreSQL catalog refresh or deliberate
-  read-only SQLite snapshot import; not a separate artwork policy.
+  diagnostic level, retention, and bounded WebGUI events. Connections and Logs
+  display their resolved deployment paths as read-only fields.
 
 ## General settings
 
@@ -141,17 +142,9 @@ under their credited Artists (the Rob rule), without manufacturing synthetic
 | `index_batch_adaptive` | `true` | Adjust checkpoint size from observed payload, track count, processing time, and commit latency |
 | `index_metadata_readers` | `16` | Bounded concurrent local tag readers, configurable from 1 through 32; catalog publication retains one database writer |
 | `index_large_album_track_threshold` | `100` | Process Albums at or above this track count after ordinary Albums and report live track progress; `0` disables deferral |
-| `cache_dir` | WebGUI `"/_cache"`; Windows `"_db"` | **Persistent Cache Directory**. WebGUI stores staged work and original-artwork backups here; native Windows also retains its historical SQLite-directory compatibility |
-| `temporary_cache_dir` | WebGUI `"/_cache/_tmp"`; Windows `"_cache"` | **Temporary Cache Directory** for disposable previews, downloaded candidates, uploads, and COMP work; an older Config v5 file that omits it falls back to `cache_dir` |
-| `shared_artist_art_dir` | empty | **V/A / OST Artist Images Directory** for shared Soundtrack or Various Artists portrait/banner files; blank uses Persistent Cache Directory itself, while any other persistent server-visible directory or preferred folder name may be selected |
 | `sqlite_shared` | `false` | Opt in when one physical `splined.db` is opened through multiple OS/filesystem views; native-client shared-file behavior; WebGUI uses PostgreSQL instead |
 | `postgres_coordination` | `false` | Windows-only explicit opt in to the tested `album-coordination.json` PostgreSQL connection; independent of `sqlite_shared` and available in either SQLite mode |
 | `windows_client_lock` | `false` | Windows-only optional `.client-lock` coordination for shared SQLite. Has no effect unless `sqlite_shared` is true; older Config v5 files default to off |
-| `log_dir` | `"/_logs"` in WebGUI | **Log Directory**, edited under **Processing & Logs → Logging** |
-
-Windows first-run Setup leaves required path choices unset and creates nothing
-until the user explicitly saves valid choices. WebGUI deployments normally map
-`/_cache`, `/_logs`, `/credentials`, and `/config` to persistent host storage.
 
 ### Database and temporary run cache
 
@@ -161,18 +154,17 @@ supply the connection; browser Settings can save a database URL for a local
 server. Deployment environment values take precedence. Do not place database
 passwords in public example configuration.
 
-The WebGUI cache holds downloaded candidates, prepared images, original embedded
-image backups, and persistent `staged-artwork`. Keep that cache volume when
-upgrading: queued work verifies its staged file before writing. WebGUI does not
-open a live SQLite catalog or share Windows' active database. An explicit import
-can copy recognized rows from a named read-only SQLite snapshot before
-destination Album rows exist. It does not rewrite stored paths or replace a
-PostgreSQL backup.
+The Windows SQLite catalog is under `_db/sqlite/splined.db`. The catalog's
+existing `sqlite_shared` and optional client lock continue to control native
+shared-file operation. `postgres_coordination` independently enables Windows
+artwork coordination. WebGUI keeps its authority in PostgreSQL and can read
+authorized reconciliation snapshots from
+`_backups/db_backups/sqlite/snapshots`.
 
-Windows uses `<scan.cache_dir>/splined.db` and a separate Temporary Run Cache.
-Its optional `sqlite_shared` and `.client-lock` settings apply to intentional
-native shared-file deployments. They do not configure WebGUI's PostgreSQL store.
-Optional `postgres_coordination` independently enables artwork coordination in either SQLite mode; it does not transfer catalog ownership. The Windows `navidrome-thumbnails` cache follows `scan.temporary_cache_dir`, independent of SQLite mode and PostgreSQL coordination.
+The WebGUI job payloads use `_shared/embedding_queue/staged_artwork`. The
+coordination retry JSON files are in `_db/postgres`. WebGUI accesses those
+files while PostgreSQL owns its physical data separately. See the
+[storage layout](storage-architecture-v2.md) for cache and artwork lifetimes.
 See [media database](splined-media-database.md) and the
 [WebGUI guide](browser-workspace-guide.md).
 
@@ -203,6 +195,11 @@ See [media database](splined-media-database.md) and the
 | `upscale_tint_percent` | `0` | Signed tint strength, `-100`–`100` percent |
 | `upscale_tint_color` | `"#FFB36B"` | Tint color in `#RRGGBB` form |
 | `evaluate_final_image` | `true` | Rank the image SPLINED would actually write |
+
+The Artwork Enhancement preset editors center **Sharpen** and **Softness** at
+0%, with a range of −20% to +20%. Negative Sharpen softens the image, and
+negative Softness sharpens it. The preset retains the signed selections. The
+Config v5 fields above retain the effective filter strengths from 0% to 20%.
 
 Upscaling preserves aspect ratio. By default it does not sharpen. Before enlargement,
 SPLINED measures luminance, shadow/highlight clipping, and contrast. It applies
@@ -448,11 +445,23 @@ native Windows `splined.db` materializes those facts for
 Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
-WebGUI backups use consistent PostgreSQL dumps plus its config, credential,
-cache/staged-artwork, external Artist Art, and music volumes. Retired terminal
-backup commands are not part of the WebGUI. A SQLite snapshot is not a
-PostgreSQL backup. See the [server deployment guide](webgui-docker-deployment.md).
-On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
+Full Settings backups package the client TOML files, credentials, active
+settings policy snapshots, and JSON contracts in one `.SPL`. In either client, enter
+a password to encrypt the backup. With a blank password, anyone with the file
+can read its credentials. Resetting a forgotten password permanently deletes
+the selected backup, with an option to create a new one. WebGUI can remove its
+server copy. Deleting a download from WebGUI requires browser support for
+granting access to the file's folder. Cancel keeps the selected file.
+The active TOMLs continue to hold configuration and interface
+preferences. Windows and WebGUI restore to their own settings and credential
+directories. WebGUI publishes its recovered policies as validated PostgreSQL
+revisions. Windows restores local policies and records coordinated policy
+snapshots in the archive for reference.
+
+Full PostgreSQL recovery uses a consistent database dump plus its config,
+credential, staged-artwork, external Artist Art, and music volumes.
+See the [server deployment guide](webgui-docker-deployment.md).
+On Windows use **Settings → Settings Files (.SPL)**. Rust-owned UI preferences keep
 independent directories, schedules, and retention limits for Settings archives,
 restorable SQLite Database Backups, secret-free Diagnostic `.json`, and
 authoritative SQLite Database Snapshots used by read-only WebGUI

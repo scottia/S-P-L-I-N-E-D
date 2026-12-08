@@ -40,14 +40,42 @@ server-visible image directory.
 
 ### Index maintenance
 
-On later launches WebGUI compares indexed Album folders and filenames without
-opening every normal track. The header reports separate added, changed, and
-removed counts before applying that delta. Changed COMP/Fallback Albums rebuild
-their complete track identity inventory during the explicit update. Use
-**Settings → Full Refresh Library Index** only for a deliberate full rebuild.
-When Windows SNAP reconciliation is in use, Full Refresh preserves reconciled
-fields and updates only the WebGUI/derived portions described in the
-[catalog authority contract](catalog-authority.md).
+Ten seconds after the workspace loads, WebGUI starts a background library check.
+It checks again hourly. **Apply Library Changes** shows the outstanding count
+and starts one incremental operation for additions, moves, changes and
+removals. WebGUI indexes new Albums from the mounted music library and
+queries the shared SQLite catalog in a read-only transaction for protected
+Windows records. It can apply those changes while Windows is closed.
+Existing verified SQLite publications supply evidence when the live catalog
+is outside WebGUI's mounts. Previously synchronized
+fields retain Windows authority. The completion dialog distinguishes local
+PostgreSQL updates from reconciliation based on published Windows evidence.
+Subsequent checks retry authorized pending handoffs quietly as evidence
+becomes available.
+Reserve **Full Refresh Library Index** for full catalog revalidation.
+
+The standard Compose mappings expose the snapshot directory. If the live
+catalog is outside the container's mounts, add the following read-only bind
+to the existing WebGUI service. Mount the directory so SQLite can see its
+rollback journal. The shared catalog must use SQLite DELETE journaling on
+storage with reliable cross-client file locking.
+
+```yaml
+- ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/sqlite:/splined/v2_common/_db/sqlite:ro
+```
+
+Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
+to check on demand. Automatic retirement requires the same authoritative Album
+key and mapped path. A replacement Album at a reused folder goes to review
+when the evidence is ambiguous. The operation protects manual categorization
+and retains retirement and processing history. After an unresolved removal,
+**Review Unresolved Removals** in the result or Catalog Maintenance offers **Remove**, **Cancel** and **Save for
+Later**. Remove revalidates the record and archives it in the WebGUI catalog.
+SQLite and music files stay in place. Cancel preserves the notice. Save for
+Later quiets that removal and keeps it in **Saved Library Reviews** across
+restarts. Later checks retry saved items and clear resolved reviews. A
+storage or connection failure alone supplies no removal authority.
+[Catalog authority](catalog-authority.md)
 
 ### Settings map
 
@@ -57,16 +85,21 @@ Sections** is one workspace-wide state.
 
 - **Library & Files** owns library, cache, log, credential, Artist Art, and
   optional Scan Folder paths. A blank Scan Folder uses Music Library.
-- **Media Classification** appears above Artwork and owns configurable status
+- **Media Classification** appears above Artwork Sources and owns configurable status
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
   live Album Status Key. The fixed Status DOT list puts the single Dark Grey
   OVERRIDE DOT at position 2 when sharing is on. Dark Grey is its single-swatch baseline. With sharing off, the nine
   visible rows are numbered consecutively.
-- **Artwork & Embedding** shows fixed filename stems and formats, preservation,
-  embedded size, optional sample output, Enhancement Defaults/presets,
-  fitment, Resolution Range, and bounded enlargement.
 - **Artwork Sources** owns provider order and source-policy controls.
+- **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
+  Select Default or Custom A–D, edit the name and
+  sliders, and choose **Apply** to save and activate the preset. The Tint
+  slider includes a color picker.
+- **Artwork Embedding** contains Image Directories and File Features, including
+  samples, fixed filename stems and formats, preservation, animated WebP
+  preview, square artwork, and the embedded thumbnail preference. Resolution
+  Range controls candidate sizes and bounded enlargement below File Features.
 - **Connections** edits and tests the supported credential files. Saved secrets
   are masked, separate from Config v5, and blank secret fields retain their
   existing values. With Advanced enabled, the same section exposes
@@ -74,9 +107,10 @@ Sections** is one workspace-wide state.
   and [Artist COMP report policy](comp-report-policy.md) above Optional
   AISPLINED Provider; validation and save update their revisioned PostgreSQL
   authorities without rebuilding WebGUI.
-- **Backup & Recovery** exposes portable `.SPL` IMPORT/EXPORT for compatible
-  Config v5 user preferences and retains the existing recovery export/restore
-  controls separately.
+- **Settings Files (.SPL)** imports and exports portable Config v5 preferences
+  and creates encrypted WebGUI Settings backups.
+- Under **Library & Files**, **Catalog Maintenance** contains refresh, snapshot
+  import, and Advanced reconciliation and appears above **SPLINED File Storage**.
 - **Processing & Logs** owns mode, history, diagnostic level, and retention.
 
 Container deployments normally supply PostgreSQL credentials through the
@@ -278,7 +312,7 @@ cross-client override state never change a card's sort group.
 PostgreSQL is the live WebGUI catalog, job, Audit, and runtime store. Windows
 keeps its catalog in SQLite and can use the same PostgreSQL service for
 artwork coordination. An explicitly selected, read-only Windows SQLite
-snapshot is authoritative for the catalog, identity,
+snapshot from SQLite schema v2 or v3 is authoritative for the catalog, identity,
 metadata, and processing fields shared by both schemas only after deterministic
 identity/path comparison and explicit **Apply Safe Differences**. PostgreSQL-
 only job, Audit, validation, and browser fields are preserved. Ambiguous or
@@ -289,7 +323,7 @@ it is not a lock, approval gate, catalog status or media synchronization.
 
 **Settings → Processing & Logs → Reconciliation Conflicts** provides a read-only, filterable view of the latest or selected reconciliation run. Entries are grouped by root Artist and can be filtered by entity, root cause, Album class, path, MBID, or text. Each entry compares the Windows SNAP value with PostgreSQL. The same report can be downloaded as standalone HTML or JSON; viewing or exporting it never applies a difference.
 
-**Catalog Maintenance → Import an existing SQLite catalog** is an explicit
+**Library & Files → Catalog Maintenance → Import an existing SQLite catalog** is an explicit
 one-time initialization operation. The path names a snapshot readable by the
 server; it is not a client-side file picker or upload. The current importer
 opens the source read-only and refuses a destination whose Album table is
@@ -301,16 +335,26 @@ is unchanged.
 
 Back up PostgreSQL using a consistent database dump, plus the config, credential, cache/staged-artwork, and any external artist-art volumes. Track changes require a music-library backup for full recovery. Do not treat a SQLite snapshot or the image cache as a PostgreSQL backup.
 
-**Settings → Backup & Recovery** provides versioned non-JSON `.SPL` IMPORT
-SETTINGS and EXPORT SETTINGS for compatible Config v5 preferences. The
-existing secret-free Safe JSON recovery path remains separate. Both exclude
-provider secrets and PostgreSQL contents; portable `.SPL` additionally
-excludes all client-specific connection and path settings. Catalog Maintenance
-remains grouped below recovery so full refresh and one-time SQLite import are
-deliberate recovery-adjacent actions. None of these files replaces PostgreSQL,
-credential, cache, Artist Art, or music-library backups. **Processing & Logs**
-shows a bounded view of PostgreSQL WebGUI audit events; it never returns
-credential values.
+**Settings → Settings Files (.SPL) → Portable Settings (.SPL)** transfers compatible Config v5 and
+interface preferences. Provider secrets, PostgreSQL contents, connection
+details, and storage paths stay local. On a fresh installation, **Set Up
+WebGUI** accepts this file optionally and **Save Setup** writes the local
+`_config/webgui/config.toml`. Use **Settings → Library & Files → Catalog Maintenance** for a
+full refresh or a deliberate SQLite snapshot import. **Processing & Logs**
+shows a bounded view of PostgreSQL WebGUI audit events.
+
+**Back Up Settings (.SPL)** creates one password-protected archive with
+`config.toml`, saved WebGUI credentials, current browser appearance and pane
+sizes, the active PostgreSQL Media State and COMP policies, any active shared
+Media Classification preferences, and the applicable JSON contracts. WebGUI
+saves an encrypted copy in `_backups/config/webgui` and downloads the same file.
+
+Use **Restore Full Settings (.SPL)** in **Settings Files** or, when the
+deployment PostgreSQL connection is ready, in **Set Up WebGUI**. Restore
+uses the receiving deployment's storage root, PostgreSQL connection, and
+administrator account. Saved policy values publish as new validated revisions
+in that database. Contract copies are reference material. PostgreSQL catalog,
+jobs, administrator accounts, and music have their own recovery procedures.
 
 Run one WebGUI application process per catalog. Loopback operation may omit an access token; network binding requires one. Use HTTPS through a reverse proxy for remote access. The service rejects cross-origin writes and requires a session request token for mutations.
 

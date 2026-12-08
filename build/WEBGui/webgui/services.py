@@ -120,6 +120,11 @@ def _prioritized_album_inventory(albums, large_album_track_threshold: int):
     yield from deferred
 
 
+def _storage_path(runtime, purpose, legacy):
+    storage = getattr(runtime, "storage", None)
+    return storage.path(purpose) if storage else runtime.cache / legacy
+
+
 @contextmanager
 def _temporary_workspace(runtime, kind: str):
     """Use ownership-aware workspaces, retaining fixture compatibility."""
@@ -292,6 +297,7 @@ class Services:
             cache=runtime.cache,
             temporary_cache=runtime.temporary_cache,
             preview_cache=runtime.temporary_files.session_workspace("web-images"),
+            storage=getattr(runtime, "storage", None),
             artist_separator_regex=active_artist_separator,
             artist_separator_blocked=bool(separator_warning(configured_artist_separator)),
             **({"image_key": image_key} if image_key is not None else {}),
@@ -305,12 +311,16 @@ class Services:
         self.application_revision = application_revision()
         self._audit_lock = threading.RLock()
         self._audit_fallback_counter = 0
-        log_path = Path(runtime.log_path) if runtime.log_path else runtime.cache / "runtime.log"
+        log_path = Path(runtime.log_path) if runtime.log_path else (
+            _storage_path(runtime, "postgres_run", "") / "runtime.log"
+        )
         self._audit_fallback_path = log_path.with_name("web-audit-fallback.jsonl")
         self._coordination_lock = threading.RLock()
-        self._coordination_outbox_path = runtime.cache / "album-write-coordination-outbox.json"
+        self._coordination_outbox_path = _storage_path(
+            runtime, "album_outbox", "album-write-coordination-outbox.json"
+        )
         self._track_coordination_outbox_path = (
-            runtime.cache / "comp-track-write-coordination-outbox.json"
+            _storage_path(runtime, "comp_outbox", "comp-track-write-coordination-outbox.json")
         )
         # MusicBrainz discovery belongs to the service session, not to one
         # queued COMP job.  Keeping this state here lets a second review of the
@@ -326,7 +336,7 @@ class Services:
             self._coordination_lock = lock
         if not hasattr(self, "_coordination_outbox_path"):
             self._coordination_outbox_path = (
-                self.runtime.cache / "album-write-coordination-outbox.json"
+                _storage_path(self.runtime, "album_outbox", "album-write-coordination-outbox.json")
             )
         return lock
 
@@ -402,7 +412,7 @@ class Services:
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _storage_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         try:
@@ -420,7 +430,7 @@ class Services:
         path = getattr(
             self,
             "_track_coordination_outbox_path",
-            self.runtime.cache / "comp-track-write-coordination-outbox.json",
+            _storage_path(self.runtime, "comp_outbox", "comp-track-write-coordination-outbox.json"),
         )
         self._track_coordination_outbox_path = path
         if not events:
@@ -1289,7 +1299,8 @@ class Services:
                 " SELECT probe.* FROM catalog_inventory_probe probe "
                 " LEFT JOIN catalog_change_manifest saved "
                 " ON saved.album_path=probe.album_path "
-                " WHERE saved.album_path IS NULL),"
+                " WHERE saved.album_path IS NULL AND NOT EXISTS "
+                " (SELECT 1 FROM albums WHERE path=probe.album_path)),"
                 "removed AS ("
                 " SELECT saved.*,authoritative.path IS NOT NULL AS protected "
                 " FROM catalog_change_manifest saved "
@@ -1320,14 +1331,16 @@ class Services:
                 "(SELECT count(*) FROM removed WHERE NOT protected) AS raw_removed,"
                 "(SELECT n FROM moved) AS moved,"
                 "(SELECT count(*) FROM changed WHERE NOT protected) AS changed,"
-                "((SELECT count(*) FROM changed WHERE protected)+"
-                "(SELECT count(*) FROM removed WHERE protected)) AS protected"
+                "(SELECT count(*) FROM changed WHERE protected) AS protected"
             ).fetchone()
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_inventory_probe", root)
             moved = int(counts["moved"] or 0)
-            added = max(0, int(counts["raw_added"] or 0) - moved)
+            # New paths deferred to Windows can still participate in the
+            # existing move detector for WebGUI-owned Albums.
+            added = max(0, int(counts["raw_added"] or 0) - moved - pending["windows_added"])
             removed = max(0, int(counts["raw_removed"] or 0) - moved)
             changed = int(counts["changed"] or 0)
-            protected = int(counts["protected"] or 0)
+            protected = int(counts["protected"] or 0) + pending["windows_removed"]
             examples = [
                 str(row["album_path"])
                 for row in db.raw.execute(
@@ -1350,6 +1363,8 @@ class Services:
 
         summary = {
             "count": added + changed + removed + moved,
+            "outstanding": added + changed + removed + moved + indexer.windows_outstanding(pending)
+            - min(moved, pending["windows_added"]),
             "added": added,
             "changed": changed,
             "removed": removed,
@@ -1358,12 +1373,13 @@ class Services:
             "examples": examples,
             "scanned_albums": discovered,
             "scan_seconds": round(time.perf_counter() - started, 3),
+            **pending,
         }
         indexer.update_change_summary(r.database, summary)
         return summary
 
     @serialized
-    def refresh_index(self, progress=None, cancelled=None, mode="full"):
+    def refresh_index(self, progress=None, cancelled=None, mode="full", *, allow_new_unowned=False):
         r = self.runtime
         root = r.music
         if not root.is_dir():
@@ -1821,6 +1837,7 @@ class Services:
                         protected_albums += 1
                     elif (
                         windows_authority_configured
+                        and not allow_new_unowned
                         and prior_at_path is None
                         and str(row["album_key"]) not in old_keys
                     ):
@@ -2096,6 +2113,10 @@ class Services:
                         and str(previous_by_key["path"]) != str(staged["album_path"])
                         else ""
                     )
+                    if (previous_at_path is not None
+                            and str(previous_at_path["album_key"]) in managed_albums
+                            and str(previous_at_path["album_key"]) != album_key):
+                        raise ValueError("A Windows-owned Album already has this folder")
                     if (
                         previous_at_path is not None
                         and str(previous_at_path["album_key"]) != album_key
@@ -2210,8 +2231,9 @@ class Services:
                     "SELECT 1 FROM catalog_sync_authority authority "
                     "WHERE authority.entity_table='albums' "
                     "AND authority.entity_key=albums.album_key "
-                    "AND authority.authority='windows')",
-                    (lease.generation_id, lease.owner_token),
+                    "AND authority.authority='windows') "
+                    "AND (%s > 0 OR NOT %s)",
+                    (lease.generation_id, lease.owner_token, discovered, bool(managed_albums)),
                 )
             )
             for stale in removed:
@@ -2255,7 +2277,10 @@ class Services:
                 "DELETE FROM catalog_change_manifest WHERE NOT EXISTS("
                 "SELECT 1 FROM catalog_generation_albums staged "
                 "WHERE staged.generation_id=%s AND staged.scan_token=%s "
-                "AND staged.album_path=catalog_change_manifest.album_path)",
+                "AND staged.album_path=catalog_change_manifest.album_path) AND NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=catalog_change_manifest.album_path)",
                 (lease.generation_id, lease.owner_token),
             )
             db.raw.execute(
@@ -2274,7 +2299,10 @@ class Services:
                 "track_count=excluded.track_count,total_size=excluded.total_size,"
                 "newest_mtime_ns=excluded.newest_mtime_ns,"
                 "last_seen_generation=excluded.last_seen_generation,"
-                "updated_at=now()",
+                "updated_at=now() WHERE NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=excluded.album_path)",
                 (lease.generation_id, lease.generation_id, lease.owner_token),
             )
             db.execute(
@@ -2336,6 +2364,7 @@ class Services:
                 raise indexer.GenerationLeaseLost(
                     "Catalog publication rejected a stale generation owner"
                 )
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music, generation=lease.generation_id)
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"
@@ -2351,6 +2380,7 @@ class Services:
                             "moved": 0,
                             "removed": 0,
                             "examples": [],
+                            **pending,
                         }
                     ),
                     lease.generation_id,
@@ -2863,6 +2893,8 @@ class Services:
             kind=kind,
         )
         policy_source_width, policy_source_height = image.size
+        if upscale_requested and upscale_enabled and kind in {"cover", "artist", "banner"}:
+            image = imaging.apply_enhancement_defaults(image, output)
         upscaled = False
         if upscale_requested and upscale_enabled and kind != "cover":
             image, upscaled, _ = imaging.upscale_to_policy(
@@ -3470,7 +3502,7 @@ class Services:
         outcome = "embedded-existing" if original == body else "embedded-replaced"
         backup = None
         if original != body:
-            backup_root = self.runtime.cache / "embedded-backups"
+            backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
             backup_root.mkdir(parents=True, exist_ok=True)
             if original:
                 backup = backup_root / (
@@ -3571,7 +3603,7 @@ class Services:
                 image = imaging.prepare_embedded_thumbnail(image, side)
                 body = imaging.encode(image, "jpeg")
         self.runtime.cache.mkdir(parents=True, exist_ok=True)
-        backup_root = self.runtime.cache / "embedded-backups"
+        backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
         backups = []
         for index, path in enumerate(files, 1):
@@ -3728,7 +3760,7 @@ class Services:
         with Image.open(BytesIO(cover_body)) as opened:
             thumbnail = imaging.prepare_embedded_thumbnail(opened, side)
             prepared_body = imaging.encode(thumbnail, "jpeg")
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         directory.mkdir(parents=True, exist_ok=True)
         cover_suffix = authoritative_cover.suffix.casefold()
         if cover_suffix not in {".jpg", ".jpeg", ".png"}:
@@ -3767,7 +3799,7 @@ class Services:
 
     def _staged_artwork_path(self, payload, file_field):
         name = str(payload.get(file_field, "")).strip()
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         path = directory / name
         if not name or path.name != name or not inside(path, directory):
             raise ValueError("Staged artwork is unavailable")
@@ -3887,7 +3919,7 @@ class Services:
         return {"preview_error": preview_error, "prepared_error": prepared_error}
 
     def remove_staged_artwork(self, payload):
-        directory = self.runtime.cache / "staged-artwork"
+        directory = _storage_path(self.runtime, "staged_artwork", "staged-artwork")
         for field in ("prepared_file", "cover_file"):
             name = str(payload.get(field, "")).strip()
             path = directory / name

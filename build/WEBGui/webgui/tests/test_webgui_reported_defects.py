@@ -503,8 +503,13 @@ class ReportedDefectTests(unittest.TestCase):
         initialize = operations.split("async function initialize", 1)[1].split(
             "function showAuthentication", 1
         )[0]
-        self.assertIn("scheduleHourlyLibraryChangeProbe", initialize)
-        self.assertNotIn("void requestLibraryChangeProbe().catch", initialize)
+        self.assertRegex(
+            initialize,
+            r"(?s)await loadLibrary\(\);.*scheduleLibraryChangeProbe\(LIBRARY_CHANGE_STARTUP_MS\);",
+        )
+        self.assertNotRegex(initialize, r"\brequestLibraryChangeProbe\s*\(")
+        self.assertEqual(document.count('id="applyLibraryChanges"'), 1)
+        self.assertNotIn('id="reviewWindowsLibraryChanges"', document)
         self.assertIn("async function checkLibraryChanges", operations)
         self.assertIn(
             ".library-row.album-row .library-thumb,.library-row.album-child "

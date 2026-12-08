@@ -21,6 +21,7 @@ import splined_compilation_authority_policy as compilation
 import splined_ranking_policy as ranking
 
 from webgui.database import Database
+from webgui.storage import configured_storage
 from webgui.tempfiles import TemporaryWorkspaces, recover_conversion_intermediates
 
 
@@ -48,10 +49,17 @@ class Runtime:
         # separately so a waiting scan cannot block unrelated explicit writes.
         self.job_scope = threading.RLock()
         self.cfg = deepcopy(cfg) if cfg is not None else self.load()
+        self.storage = configured_storage(self.config_file, self.cfg)
+        if self.storage is not None:
+            self.storage.apply_to(self.cfg)
         self.validate(self.cfg)
         self._ensure_cache_directories(self.cfg)
-        self.temporary_files = TemporaryWorkspaces(self.temporary_cache)
-        recover_conversion_intermediates(self.cache)
+        self.temporary_files = TemporaryWorkspaces(
+            self.temporary_cache, paths=self.storage.workspaces() if self.storage else None
+        )
+        recover_conversion_intermediates(
+            self.cache, originals=self.storage.path("embedded_originals") if self.storage else None
+        )
         self.log_path = core.init_debug_log(self.config_file, self.cfg)
         core.runtime_log("info", "webgui.runtime started database=postgresql")
         compilation.install(core)
@@ -74,7 +82,6 @@ class Runtime:
             example = source_root() / "build/WEBGui/docker/config.example.toml"
             return tomllib.loads(example.read_text(encoding="utf-8"))
         cfg = tomllib.loads(self.config_file.read_text(encoding="utf-8"))
-        self.validate(cfg)
         return cfg
 
     @staticmethod
@@ -105,6 +112,8 @@ class Runtime:
         return self._temporary_cache_dir(self.cfg)
 
     def _temporary_cache_dir(self, cfg):
+        if self.storage:
+            return self.storage.path("tmp")
         configured = str(cfg.get("scan", {}).get("temporary_cache_dir", "")).strip()
         if configured:
             return core.resolve_path(self.config_file, configured).resolve()
@@ -145,10 +154,15 @@ class Runtime:
                         result[table][key] = ""
         return result
 
-    def save_settings(self, cfg, *, publish_classification=None):
+    def save_settings(self, cfg, *, publish_classification=None, persist=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
         cfg = deepcopy(cfg)
+        if self.storage:
+            supplied = cfg.get("storage_root")
+            if supplied and Path(supplied).resolve() != self.storage.root:
+                raise ValueError("Change SPLINED_STORAGE_ROOT in deployment configuration and restart")
+            self.storage.apply_to(cfg)
         previous_temporary_cache = self.temporary_cache
         previous_persistent_cache = self.cache
         self.validate(cfg)
@@ -178,22 +192,7 @@ class Runtime:
                 try:
                     if publish_classification is not None:
                         cfg["media_classification"] = publish_classification()
-                    self.config_file.parent.mkdir(parents=True, exist_ok=True)
-                    descriptor, temporary = tempfile.mkstemp(
-                        prefix=".splined-config-",
-                        suffix=".toml",
-                        dir=self.config_file.parent,
-                    )
-                    try:
-                        with os.fdopen(
-                            descriptor, "w", encoding="utf-8", newline="\n"
-                        ) as handle:
-                            handle.write(tomlkit.dumps(cfg))
-                            handle.flush()
-                            os.fsync(handle.fileno())
-                        os.replace(temporary, self.config_file)
-                    finally:
-                        Path(temporary).unlink(missing_ok=True)
+                    (persist or self._write_config)(cfg)
                     self.cfg = cfg
                     if self.temporary_cache != previous_temporary_cache:
                         self.temporary_files.close()
@@ -205,6 +204,20 @@ class Runtime:
             finally:
                 self.job_scope.release()
         return self.settings()
+
+    def _write_config(self, cfg):
+        self.config_file.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".splined-config-", suffix=".toml", dir=self.config_file.parent,
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(tomlkit.dumps(cfg))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, self.config_file)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
 
     def load_cache(self, _path, cache_key):
         with closing(self.database.connect()) as db:

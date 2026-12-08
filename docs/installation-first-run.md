@@ -25,37 +25,20 @@ The Cargo-built executable contains the Rust application and Slint GUI. Normal
 startup and scans do not extract executable code, load an application bridge,
 or launch a SPLINED processing child; the application runs as one process.
 
-Before first save, launching the executable creates only a disposable
-`splined-setup.tmp` draft beside `splined.exe`; it creates none of the
-configuration, database, cache, log, credential, or obsolete bootstrap
-directories. The ordinary workspace stays unavailable and structured Setup
-opens. After valid choices are explicitly saved, the application deletes that
-draft and creates, in the selected Configuration Path:
-
-```text
-SPLINED\
-  splined.exe
-  config.toml
-  ui.toml
-```
-
-The two TOMLs are the only Config v5 and interface-state authority. Config v5
-records the absolute `configuration_path`; a per-install Windows bootstrap
-contains only the path required to find a relocated Config v5. Process CWD does
-not affect resolution. Relative paths resolve from the directory containing
-`splined.exe`; absolute, mapped-drive, and UNC paths remain unchanged.
-
-The per-install bootstrap is not a settings authority and contains no secrets.
-An existing v3.0.10 locator is migrated once and removed. An existing legacy
-`data\config.toml` is discovered automatically; the user is never asked to
-browse to it. If that file is missing, invalid, or operationally incomplete,
-Setup displays the real error instead of silently continuing with defaults.
+The default is `v2_common` beneath the portable application directory. Use
+**Storage Root → Browse** in Setup to choose an external or shared root.
+When you already placed your Windows Config v5 under `_config/windows`,
+use **Open Existing Configuration**. For a fresh root, choose the Music
+Library, optionally load a portable `.SPL` from Windows or WebGUI, and
+select **Save & Open Settings**. Setup writes `_config/windows/config.toml`
+and `_config/windows/ui.toml`. SPLINED remembers the selected root.
+A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
+[Storage Architecture v2](storage-architecture-v2.md).
 
 ### Windows first-run checklist
 
 1. In Setup, choose the Music Library.
-2. Choose the SQLite/database directory; it owns `splined.db` and should be a
-   persistent `_db` location separate from the disposable `_cache` directory.
+2. Check the SQLite location shown in Setup. The catalog lives under the storage root at `_db/sqlite/splined.db`.
    Setup reports the resolved database path, whether the file is new or
    existing, its size, and whether Windows identifies the storage as local or
    network-backed.
@@ -69,7 +52,7 @@ Setup displays the real error instead of silently continuing with defaults.
    this prevents an accidental network build in local WAL mode. A prominent
    warning remains when Shared mode is on but the optional extra lock is off.
    Optional WebGUI PostgreSQL artwork coordination is independent of this SQLite choice; validate the connection before saving if enabled. See [credentials and policy routing](credentials-providers.md).
-4. Choose separate temporary cache, log, and credential directories.
+4. Confirm the displayed storage paths and configure any required providers.
 5. Review ignored subdirectories, then select **Save & Open Settings**. The
    conversion-style status panel shows the current indexing/publication phase,
    estimated Album progress, current path, and error count while the initial
@@ -151,8 +134,10 @@ Linux/Ubuntu users deploy the supported **WebGUI Docker** application, backed by
 
 Deploy the required [WebGUI and PostgreSQL stack](webgui-docker-deployment.md), open
 its browser address, and create the administrator with the deployment token.
-Complete Settings with server-visible paths, configure provider credentials,
-and run the first full library refresh. Start in Read mode.
+In **Set Up WebGUI**, choose the server-visible Music Library and optionally
+select a portable `.SPL` from either client. **Save Setup** writes
+`_config/webgui/config.toml`. Configure provider credentials and use
+**Library & Files → Catalog Maintenance** for the first full library refresh. Start in Read mode.
 
 PostgreSQL owns the WebGUI catalog and persistent queue; Windows continues to
 use its independent SQLite store. The optional import bootstraps an empty PostgreSQL catalog from a server-visible

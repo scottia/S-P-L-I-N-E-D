@@ -80,19 +80,28 @@ test("a generated biography's here link opens the related Artist inside SPLINED"
   assert.deepEqual(selected, ["owner"]);
 });
 
-test("safe settings and shared contract exports include the media-state policy", () => {
-  const backupSettings = between(
+test("portable Settings uses SPL in Setup and the installed workspace", () => {
+  const portableSettings = between(
     operationsSource,
-    "function renderBackupSettings",
+    "function portableSettingsPicker",
     "function renderRuntimeSettings",
   );
-  assert.match(backupSettings, /media_state_policy: state\.mediaStatePolicy \|\| contract\.media_state_policy/);
-  assert.match(backupSettings, /\/api\/settings\/media-state-policy/);
-  assert.match(backupSettings, /const config = value\.config/);
+  assert.match(portableSettings, /input\.accept = "\.spl,\.SPL"/);
+  assert.match(portableSettings, /\/api\/settings\/export/);
+  assert.match(portableSettings, /\/api\/settings\/import/);
+  assert.doesNotMatch(operationsSource, /Download Shared Settings Contract|Safe Settings JSON|Restore Selected Safe JSON/);
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
+  assert.match(settings, /if \(settingUp && setupFile\) payload\.portable_settings = await portableSettingsText\(setupFile\)/);
+});
+
+test("Catalog Maintenance appears above File Storage in Library & Files", () => {
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
+  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root, advanced\);/);
+  assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 
 test("the Media Classification section mounts one shared color editor", () => {
-  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings()"));
+  const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
   assert.equal((settings.match(/^\s*addSpecialSection\(section, fields\);/gm) || []).length, 1);
   assert.equal((settings.match(/renderGraphicalEnhancement\(fields,/g) || []).length, 1);
 });
@@ -465,22 +474,20 @@ const libraryChangeFunctions = between(
   "function componentPayload",
 );
 
-test("library change completion clears a busy status after backgrounding", async () => {
+test("library change polling is quiet and updates the single Apply button", async () => {
   const responses = [
     {count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: true},
     {count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: false},
   ];
   const statuses = [];
-  const button = {};
+  const buttons = {applyLibraryChanges: {}};
   let scheduled = null;
   const context = load(libraryChangeFunctions, {
     state: {},
+    activeIndexJob: () => null,
     api: async () => responses.shift(),
     post: async () => ({state: "queued"}),
-    $: id => {
-      assert.equal(id, "applyLibraryChanges");
-      return button;
-    },
+    $: id => buttons[id],
     setStatus: (message, type = "ready") => statuses.push({message, type}),
     auditEvent: () => {},
     setTimeout: callback => {
@@ -492,12 +499,13 @@ test("library change completion clears a busy status after backgrounding", async
   });
 
   await context.checkLibraryChanges();
-  assert.equal(statuses.at(-1).message, "Checking the music library for changes…");
+  assert.deepEqual(statuses, []);
   assert.equal(typeof scheduled, "function");
   await scheduled();
-  assert.equal(statuses.at(-1).message, "Music library is up to date");
+  assert.deepEqual(statuses, []);
   assert.equal(context.state.libraryChanges.checking, false);
-  assert.equal(button.hidden, true);
+  assert.equal(buttons.applyLibraryChanges.hidden, true);
+
 });
 
 test("library change probes are single-flight and exponentially bounded", async () => {
@@ -512,6 +520,7 @@ test("library change probes are single-flight and exponentially bounded", async 
   const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
   const context = load(libraryChangeFunctions, {
     state: {jobs: []},
+    activeIndexJob: () => null,
     api: async () => {
       calls += 1;
       return calls === 1 ? firstResponse : responses.shift();
@@ -540,6 +549,7 @@ test("a low-priority library probe cannot overwrite interactive status", async (
   const statuses = [];
   const context = load(libraryChangeFunctions, {
     state: {launchActive: true, jobs: []},
+    activeIndexJob: () => null,
     api: async () => ({count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: true}),
     post: async () => ({state: "queued"}),
     $: () => ({}), setStatus: (...values) => statuses.push(values), auditEvent() {},
@@ -550,17 +560,14 @@ test("a low-priority library probe cannot overwrite interactive status", async (
   assert.deepEqual(statuses, []);
 });
 
-test("open WebGUI schedules an hourly read-only library change probe", async () => {
+test("WebGUI defers the startup library check until idle and then checks hourly", async () => {
   const timers = [];
   let probes = 0;
   const context = load(libraryChangeFunctions, {
-    state: {jobs: []},
+    state: {jobs: [], libraryLoading: true},
     api: async () => ({count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: false}),
     post: async () => { probes += 1; return {state: "queued"}; },
-    $: id => {
-      assert.equal(id, "applyLibraryChanges");
-      return {};
-    },
+    $: () => ({}),
     setStatus: () => {},
     auditEvent: () => {},
     setTimeout: (callback, delay) => {
@@ -571,13 +578,18 @@ test("open WebGUI schedules an hourly read-only library change probe", async () 
     document: {hidden: false, addEventListener: () => {}},
   });
 
-  context.scheduleHourlyLibraryChangeProbe();
+  assert.match(operationsSource, /scheduleLibraryChangeProbe\(LIBRARY_CHANGE_STARTUP_MS\)/);
+  vm.runInContext("scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS)", context);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 60 * 60 * 1000);
+  assert.equal(timers[0].delay, 10000);
   await timers[0].callback();
-  assert.equal(probes, 1);
+  assert.equal(probes, 0);
   assert.equal(timers.length, 2);
-  assert.equal(timers[1].delay, 60 * 60 * 1000);
+  assert.equal(timers[1].delay, 10000);
+  context.state.libraryLoading = false;
+  await timers[1].callback();
+  assert.equal(probes, 1);
+  assert.equal(timers[2].delay, 60 * 60 * 1000);
 });
 
 test("saving changed ignored folders immediately requests a change probe", () => {
@@ -634,6 +646,7 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   };
   const context = load(indexProgressFunctions, {
     state,
+    renderApplyLibraryChanges() {},
     $: id => id === "indexStopProcess" ? button : status,
     setStatus: (message, type) => statuses.push({message, type}),
     post: async (path, body) => requests.push({path, body}),
@@ -651,6 +664,12 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   context.renderIndexProgress();
   assert.match(statuses.at(-1).message, /validating · 99% · 64\/~64 Albums/);
   assert.equal(progressStyle.get("--index-progress"), "99%");
+
+  state.jobs[0].progress = {...state.jobs[0].progress,
+    phase: "windows-reconciliation", message: "Applying published catalog evidence"};
+  context.renderIndexProgress();
+  assert.equal(statuses.at(-1).message, "Applying published catalog evidence");
+  assert.equal(progressStyle.has("--index-progress"), false);
 
   state.jobs[0].state = "paused";
   context.renderIndexProgress();
@@ -988,6 +1007,10 @@ const refreshCompletedAlbumFunction = publishAlbumStatusFunction + between(
   "async function refreshOpposingAlbumThumbnails",
 );
 const pollJobsFunction = between(
+  operationsSource,
+  "function renderApplyLibraryChanges",
+  "async function checkLibraryChanges",
+) + between(
   operationsSource,
   "let jobsPolling",
   "async function reviewJob",
@@ -2512,7 +2535,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     embedQueue: [],
     jobs: [job], reviewJobId: job.id, reviewJobState: "waiting", libraryMode: "artists",
   };
-  const loaded = [], statuses = [];
+  const loaded = [], statuses = [], noticeRefreshes = [];
   const context = load(pollJobsFunction, {
     state,
     api: async path => path === "/api/jobs" ? [{...job, state: "done", progress: {}, result: {
@@ -2522,6 +2545,8 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
     renderHero() {}, renderReview() {}, renderJob: async () => {},
     loadLibrary: async query => { loaded.push(query); },
+    checkLibraryChanges: async () => { noticeRefreshes.push(true); },
+    libraryChangeProbeFailed(error) { throw error; },
     setStatus: (...values) => { statuses.push(values); },
     applyAlbumCoordination() { return []; }, applyCompTrackCoordination() { return []; },
     $: id => ({open: false, value: id === "artistSearch" ? "adam" : ""}),
@@ -2530,6 +2555,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
   await context.pollJobs();
 
   assert.deepEqual(loaded, ["adam"]);
+  assert.deepEqual(noticeRefreshes, [true]);
   assert.deepEqual(statuses.at(-1), [
     "PostgreSQL full refresh complete · 51 Artists · 210 Albums · 6 Fallback · elapsed 4m 47s · 4 changed · 1 removed",
     "ready",
@@ -2567,8 +2593,9 @@ test("PostgreSQL refresh cancellation reports preserved published catalog", asyn
 test("PostgreSQL full refresh announces work before closing Settings", () => {
   assert.match(operationsSource, /PostgreSQL full refresh started · scanning the music library/);
   assert.match(operationsSource, /setStatus\("PostgreSQL full refresh started[^\n]+"busy"\);\s*\$\("workspaceDialog"\)\.close\(\)/);
-  assert.match(operationsSource, /PostgreSQL \$\{job\.payload\?\.mode === "incremental" \? "incremental" : "full"\} refresh · \$\{completed\}\/\$\{total \|\| "\?"\} Albums/);
-  assert.match(operationsSource, /PostgreSQL refresh complete · updating the library view/);
+  assert.match(operationsSource, /phase === "windows-reconciliation"/);
+  assert.match(operationsSource, /Library reconciliation partially completed/);
+  assert.doesNotMatch(operationsSource, /PostgreSQL refresh complete · updating the library view/);
 });
 
 test("queued COMP candidates submit adjustment and upscale intent with the exact candidate number", async () => {
@@ -4690,7 +4717,7 @@ test("fresh Albums view selection establishes Artist context and remains respons
       return {artist: {id: "artist-1", albums: [{id: "album-1"}], local_candidates: []}, comp_albums: []};
     },
     resetFocusAdjustments() {}, renderSources() {}, renderCandidates() {}, renderWorkspace() {},
-    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, loadArtistMetadata() {},
+    resetCandidateFilters() {}, markSelectedAlbum() {}, renderAll() {}, scheduleArtistMetadata() {},
     setStatus() {}, cancelActiveCompWork: async () => {}, auditEvent() {},
   });
   await context.chooseAlbum("album-1");
@@ -5170,9 +5197,10 @@ test("Album inspection begins with all local cover files and keeps filters opera
 });
 
 test("completed status notices dismiss while busy and error states remain", () => {
-  const source = between(appSource, "let statusDismissTimer", "function normalizeStatusBar");
-  const elements = {status: {hidden: true, className: ""}, statusText: {textContent: ""}};
-  const state = {statusRevision: 0, statusType: "ready"};
+  const source = between(appSource, "let statusDismissTimer", "function setErrorStatus");
+  const preview = {dataset: {}, firstElementChild: {}};
+  const elements = {status: {hidden: true, className: ""}, statusText: {textContent: ""}, settingsStatusPreview: preview};
+  const state = {statusRevision: 0, statusType: "ready", statusBar: {intensity: "Full", position: "Top", size: "Small"}};
   let timer = null;
   const context = load(source, {
     state,
@@ -5182,10 +5210,12 @@ test("completed status notices dismiss while busy and error states remain", () =
   });
   context.setStatus("Cover written");
   assert.equal(elements.status.hidden, false);
+  assert.equal(preview.firstElementChild.textContent, "Cover written");
   assert.equal(typeof timer, "function");
   timer();
   timer = null;
   assert.equal(elements.status.hidden, true);
+  assert.match(preview.firstElementChild.textContent, /Artwork Search Status Preview/);
   context.setStatus("Writing cover", "busy");
   assert.equal(elements.status.hidden, false);
   assert.equal(timer, null);
