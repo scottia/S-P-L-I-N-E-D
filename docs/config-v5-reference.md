@@ -84,6 +84,27 @@ container-visible media paths for existing installations.
   diagnostic level, retention, and bounded WebGUI events. Connections and Logs
   display their resolved deployment paths as read-only fields.
 
+### Local directories and Settings recovery
+
+Windows **Browse** controls cover Music Library, category and scan folders in
+**Library & Files**, Artist and Sample Images in **Artwork Embedding**,
+Log Directory in **Processing & Logs**, and the four separately configurable
+backup directories in **Settings Files (.SPL)**. Use **Use on Next Launch**
+when switching the Windows Storage Root. WebGUI **Browse** selects permitted
+server-visible library and scan folders. Derived image, sample, credential and
+logging paths are read-only in the browser.
+
+**Portable Settings (.SPL)** shares compatible preferences, including Media
+Classification, while storage paths, connections and credentials remain local.
+**Full Settings Backup** includes the client's settings, policy material and
+credentials. **Add a password (optional)** encrypts the archive when filled.
+**Restore Full Settings (.SPL)** uses **Enter the (optional) backup password**
+when the archive was encrypted. Forgotten-password Reset opens a confirmation
+before deleting the selected backup. **Cancel** keeps the file. In an existing
+workspace **Create a new backup after reset** can export current settings with
+a new optional password. See the [Windows restore guide](windows-guide.md#restore)
+and [WebGUI recovery guide](browser-workspace-guide.md#data-recovery-and-deployment).
+
 ## General settings
 
 | Key | Default | Meaning |
@@ -154,12 +175,16 @@ supply the connection; browser Settings can save a database URL for a local
 server. Deployment environment values take precedence. Do not place database
 passwords in public example configuration.
 
-The Windows SQLite catalog is under `_db/sqlite/splined.db`. The catalog's
-existing `sqlite_shared` and optional client lock continue to control native
-shared-file operation. `postgres_coordination` independently enables Windows
-artwork coordination. WebGUI keeps its authority in PostgreSQL and can read
-authorized reconciliation snapshots from
-`_backups/db_backups/sqlite/snapshots`.
+A Storage v2 Windows catalog is under `_db/sqlite/splined.db`. Supported
+legacy configurations continue to resolve it under the configured cache
+directory. Windows **Settings → Library & Files → Database Access** appears
+with Advanced enabled. Its existing `sqlite_shared` and optional client lock
+control native shared-file operation. `postgres_coordination` independently
+enables Windows artwork coordination. Media Classification sharing is also
+a separate preference. WebGUI uses PostgreSQL for its catalog and may read
+verified snapshots from `_backups/db_backups/sqlite/snapshots` or the live
+Windows catalog through the optional read-only `_db/sqlite` bind. See
+[authority and reconciliation](catalog-authority.md).
 
 The WebGUI job payloads use `_shared/embedding_queue/staged_artwork`. The
 coordination retry JSON files are in `_db/postgres`. WebGUI accesses those
@@ -334,10 +359,12 @@ sample_write = false
 sample_dir = ""
 ```
 
-Sample writing defaults off. When enabled, review samples are retained in
-`sample_dir`, grouped by Artist and Album. An empty `sample_dir` keeps the
-portable default beneath the configured temporary cache. Samples remain
-available for later review without launching another provider search.
+Sample writing defaults off. With Storage v2, **Sample Images Directory**
+defaults to `_cache/samples`, with samples grouped by Artist and Album.
+Windows **Artwork Embedding → Browse** saves an explicit override as
+`[windows_directories].samples`. WebGUI displays the server's resolved
+directory as read-only. Legacy configurations without an active v2 root
+use `sample_dir` or derive samples beneath the configured temporary cache.
 
 ## `[credentials]`
 
@@ -353,14 +380,13 @@ policies in this directory. A standalone Windows SQLite installation uses the
 built-in policies and creates no external policy JSON. API keys, OAuth tokens, shared secrets, and provider
 filenames do not belong in `config.toml`.
 
-WebGUI Settings labels this path **Provider Credential Directory**. It must be
-persistent and server-visible; blank secret fields preserve existing values
-and saved secrets are never returned to the browser.
-
-`credentials` is the file-backed schema default. Windows first-run Setup leaves
-the required credential location unset; the user may select a local or UNC
-directory before saving. Relative values resolve from the portable or packaged
-state root.
+**Connections → Credentials Path** displays the resolved path in both clients.
+Storage v2 defaults to `_credentials/windows` or `_credentials/webgui` under
+the selected root. The literal `credentials` is the schema value for supported
+legacy file-backed configurations. Use the [Setup and path reference](windows-guide.md#setup-path-reference)
+for a local or UNC Windows workspace. In WebGUI the resolved path must be
+persistent and server-visible. Blank provider secret fields retain saved
+values, and saved secrets are never sent to the browser.
 
 ### MusicBrainz runtime options
 

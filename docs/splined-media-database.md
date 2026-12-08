@@ -600,18 +600,23 @@ Processed, so operator-added or third-party `cover.*` remains Unprocessed.
 
 ## Backup and deletion
 
-Use Windows Backup / Restore for native SQLite snapshots. Database exports use
-SQLite's online backup API so committed WAL transactions are included, and
-restores validate the snapshot before replacement. WebGUI backups instead
-require a consistent PostgreSQL dump and its persistent volumes; terminal
-Python `.spl` commands are retired.
+Use **Settings → Settings Files (.SPL) → SQLite Database Backup** for Windows
+catalog recovery and **Create SQLite Snapshot** when explicit reconciliation
+needs a stable publication. Both use SQLite's online backup API. Restore
+validates the chosen database before replacement. Routine WebGUI library
+changes can use shared SQLite through a read-only directory bind or verified
+publication. They keep Windows SQLite unchanged. Use a separate consistent
+PostgreSQL dump and its persistent volumes to back up the WebGUI catalog.
+[Backup and restore](windows-guide.md#backup-restore-and-updates) ·
+[Live SQLite evidence](webgui-docker-deployment.md#optional-live-sqlite-evidence)
 
 The WAL/SHM sidecars may exist while SPLINED is running. Stop SPLINED before
 copying the database if a consistent filesystem-level backup is required.
 
-On Windows, **File > Backup > Export Backup...** can include portable settings,
-interface state, credentials, `splined.db`, and diagnostics independently. Stop
-other writers before exporting an actively shared database.
+Windows Backup Preferences controls four independent locations for Full
+Settings, SQLite Database Backup, Diagnostic Summary and SQLite Database
+Snapshot. The portable Settings export is a separate `.SPL` that omits
+credentials and database contents.
 
 Candidate files, review samples, temporary run-cache images, and diagnostic
 logs are disposable and do not need to be included in a state backup.

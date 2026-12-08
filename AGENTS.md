@@ -202,9 +202,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   (`scan.sqlite_shared`) and optional PostgreSQL artwork coordination
   (`scan.postgres_coordination`) are independent. Do not require shared SQLite
   to coordinate with WebGUI, or let coordination change SQLite storage,
-  journaling, synchronized field authority or the configured temporary cache.
-  Preserve the owner-directed Windows Navidrome thumbnail cache routing to
-  `scan.temporary_cache_dir` in every supported topology.
+  catalog journaling or synchronized field authority. Media Classification
+  sharing is a separate presentation choice.
 - Windows uses its validated local media-state JSON (or embedded canonical
   default when no local policy exists) until PostgreSQL is authorized and its
   policy snapshots validate. An authorized PostgreSQL media-state revision
@@ -236,6 +235,36 @@ folder-artwork tests that reject an attempted WebP replacement.
   database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
   normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
 
+## 3e. Storage Architecture v2 and materialized Artist presentation
+
+- Keep the 62 approved Storage v2 directories and the 14 supplied Compose
+  mappings in [the storage reference](docs/storage-architecture-v2.md).
+  Derive v2 paths from the chosen Storage Root and honor supported explicit
+  client directory preferences. Preserve documented non-v2 path resolution
+  for legacy configurations. Use the approved owner-directed filename and
+  database-reference reconciliation procedure for existing files.
+- Keep the flat persistent v2 default thumbnail and Navidrome caches separate
+  from disposable run assets. Prefer verified local artwork and the saved
+  Artist Overview Card before provider retrieval, and retain verified
+  fallback resources through provider failure. Under `ART-001..004` and
+  `LIFE-001..003/007/008`, each resolved Artist presentation grouping can
+  have one shared card. Current catalog evidence owns membership, category,
+  override, completion and status projection.
+- The [catalog authority guide](docs/catalog-authority.md) defines the
+  read-only SQLite evidence boundary for WebGUI’s **Apply Library Changes**.
+  New unowned media can be indexed from the WebGUI media mount while Windows
+  is closed. Windows retains authority over synchronized fields. Verify live
+  shared-catalog locking and matching retirement evidence before applying
+  protected changes in PostgreSQL.
+- Use [Config v5 Settings](docs/config-v5-reference.md) for client-specific
+  Browse controls, portable Settings and Full Settings Backup. A password
+  encrypts a full backup. Forgotten-password Reset is a confirmed deletion
+  of the selected backup. Cancel keeps it.
+- Merged [PR #448](https://github.com/scottia/S-P-L-I-N-E-D/pull/448) and
+  [PR #449](https://github.com/scottia/S-P-L-I-N-E-D/pull/449) supply the
+  approved implementation context. The [validation ledger](docs/SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview)
+  records exact revisions and separates fixture, CI and installed evidence.
+
 ## 4. Protected contracts and source ownership
 
 - The media-state, COMP and lifecycle JSONs are protected behavioral contracts.
@@ -258,8 +287,9 @@ folder-artwork tests that reject an attempted WebP replacement.
   The Windows COMP mirror and media-state in-memory PostgreSQL activation are
   distinct; report drift without silent rewrite.
 - Supported application roots are `build/Windows/` (Rust/Slint,
-  authoritative `<scan.cache_dir>/splined.db` for synchronized
-  Artist/Album/Track fields) and `build/WEBGui/` (Python/browser,
+  authoritative `_db/sqlite/splined.db` under the chosen v2 Storage Root for
+  synchronized Artist/Album/Track fields, with the configured database
+  directory for supported non-v2 installations) and `build/WEBGui/` (Python/browser,
   PostgreSQL browser catalog/jobs/audit). Respect
   `build/WEBGui/webgui/catalog_authority.py` and documented write
   coordination. Never mutate real music, MBIDs, SQLite, PostgreSQL or

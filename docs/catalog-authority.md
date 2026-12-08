@@ -47,8 +47,18 @@ their Artist aggregate.
   synchronized-catalog behavior.
 - The shared SQLite catalog can supply protected move, change and retirement
   evidence with Windows closed. Existing verified SQLite publications are
-  available when the live catalog is outside WebGUI's mounts. The artwork-coordination outboxes
-  continue to carry verified artwork-writer events.
+  available when the live catalog is outside WebGUI's mounts. Compare and Apply
+  require the same authoritative Album key and mapped path for automatic
+  retirement. Apply rechecks identity, revision and authority before changing
+  PostgreSQL. An unavailable source or reused path with a different Album key
+  leaves the record pending. The artwork-coordination outboxes carry verified
+  artwork-writer events through a separate path.
+- After automatic reconciliation cannot resolve an obsolete record,
+  **Remove** revalidates and retires the selected PostgreSQL record,
+  **Cancel** preserves its notice, and **Save for Later** keeps it in the
+  persistent review list for automatic retry and clearance. These operations
+  preserve SQLite, physical media and historical processing evidence.
+  [Apply Library Changes](browser-workspace-guide.md#index-maintenance)
 
 ## Intentional exceptions
 

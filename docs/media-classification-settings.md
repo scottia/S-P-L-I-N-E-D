@@ -148,8 +148,10 @@ card or report; a preview swatch by itself is presentation.
 
 Save through **Save Media Classification**. Coordinated sharing requires
 authorized access to the same PostgreSQL service. Standalone Windows serves
-its local preferences. Sharing and palette edits do not grant catalog or
-artwork ownership or create opposing-writer events.
+its local preferences. This sharing preference is independent of Windows
+Shared/Network SQLite, artwork coordination and each client's directory choices.
+Sharing and palette edits leave catalog ownership and verified artwork-write
+evidence with their existing authorities.
 
 ## Persistence and portable `.SPL`
 
@@ -158,8 +160,8 @@ Media Classification is stored in Config v5 under
 existing customizations through normal Config v5 load/save and migration.
 
 **IMPORT SETTINGS** and **EXPORT SETTINGS** use a versioned, non-JSON `.SPL`
-text document containing TOML. This portable Config v5 transfer is separate
-from the existing Windows backup/restore archive workflow.
+text document containing TOML. Either client can import this portable Config
+v5 transfer. The Full Settings backup is a separate recovery archive.
 
 The filename is `SPLINED-Settings-v<running application version>.SPL`. The
 filename stamp identifies the exporting build. The file header independently
@@ -181,10 +183,10 @@ Unknown or disallowed sections, oversized files, invalid versions, malformed
 TOML, invalid values, and path/secret injection attempts fail before imported
 Settings are activated.
 
-The original backup/restore system remains separately available for selected
-Config v5, credentials, interface state, databases, diagnostics, and snapshots.
-Its protected archives and restore semantics are not replaced by portable
-Settings transfer.
+Full Settings backups include the client's Config v5, credentials and
+applicable interface and policy data. Encryption is optional. SQLite and
+PostgreSQL databases, diagnostic exports and reconciliation snapshots have
+their own controls. [Settings recovery](config-v5-reference.md#local-directories-and-settings-recovery)
 
 ## Functional separation
 
@@ -196,6 +198,10 @@ presentation conditions, colors, and ranks.
 Renderers evaluate functional evidence first. They apply sharing, enabled
 conditions and user ranks, then project the winner or applicable fixed dots
 through the configured color or the neutral treatment for that surface.
+The materialized Artist Overview Card supplies reusable artwork references
+and display metadata. Its cached fields remain subordinate to current native
+catalog membership, classifications, overrides and processing evidence.
+[Shared Overview profiles](storage-architecture-v2.md#shared-artist-overview-profiles)
 
 No source may reverse that sequence or infer semantic state from the resulting
 display color.
