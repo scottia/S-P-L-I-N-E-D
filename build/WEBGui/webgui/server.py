@@ -1305,7 +1305,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         result = services.index_changes(refresh=False)
         probe = context.jobs.index_probe_state() if context.jobs else None
-        result["checking"] = probe is not None
+        result["checking"] = bool(probe and probe["state"] in {"queued", "running", "waiting"})
+        result["probe_incomplete"] = bool(probe and probe["state"] in {"failed", "paused", "cancelled"})
         result["probe_job_id"] = probe.get("id", "") if probe else ""
         return result
 

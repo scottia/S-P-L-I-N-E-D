@@ -40,14 +40,18 @@ server-visible image directory.
 
 ### Index maintenance
 
-On later launches WebGUI compares indexed Album folders and filenames without
-opening every normal track. The header reports separate added, changed, and
-removed counts before applying that delta. Changed COMP/Fallback Albums rebuild
-their complete track identity inventory during the explicit update. Use
-**Settings → Full Refresh Library Index** only for a deliberate full rebuild.
-When Windows SNAP reconciliation is in use, Full Refresh preserves reconciled
-fields and updates only the WebGUI/derived portions described in the
-[catalog authority contract](catalog-authority.md).
+After the workspace loads, WebGUI checks Album folders and filenames in the
+background without opening every normal track. **Apply Library Changes**
+publishes the WebGUI-owned changes shown in the header. Changed COMP/Fallback
+Albums rebuild their complete Track identity inventory during that explicit
+update. Reserve **Full Refresh Library Index** for a full catalog revalidation.
+
+Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
+to check on demand. **Windows Library Changes** shows counts and example paths
+for new Albums awaiting Windows SQLite reconciliation and Windows-owned Albums
+missing from the current inventory, including newly ignored folders. The notice
+remains visible while those differences exist. Full Refresh follows the existing
+ownership rules for reconciled fields. [Catalog authority](catalog-authority.md)
 
 ### Settings map
 

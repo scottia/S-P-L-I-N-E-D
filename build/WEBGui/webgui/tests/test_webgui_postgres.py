@@ -3595,6 +3595,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(refresh.status_code, 200, refresh.text)
             self.assertNotEqual(refresh.json()["id"], requested.json()["id"])
             self.assertFalse(refresh.json().get("already_queued", False))
+            with closing(self.db.connect()) as db, db:
+                db.execute("UPDATE web_jobs SET state='failed' WHERE id=?", (requested.json()["id"],))
+            failed = client.get("/api/library/changes").json()
+            self.assertFalse(failed["checking"])
+            self.assertTrue(failed["probe_incomplete"])
         self.runtime = Runtime(self.config, self.db)
 
     def test_audit_recovers_sanitized_local_fallback_in_order(self):
@@ -5384,7 +5389,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         audio.save()
 
         changes = self.services.index_changes()
-        self.assertEqual(changes["added"], 1)
+        self.assertEqual((changes["added"], changes["windows_added"]), (0, 1))
         result = self.services.refresh_index(mode="incremental")
         self.assertEqual(result["changed_albums"], 0)
         self.assertEqual(result["deferred_albums"], 1)
@@ -5394,6 +5399,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 (str(added),),
             ).fetchone()
         self.assertIsNone(indexed)
+        self.assertEqual(self.services.index_changes(refresh=False)["windows_added"], 1)
 
         # A deliberate Full Refresh may revalidate existing managed rows, but
         # it must honor the same Windows-owned identity boundary for new
@@ -5407,6 +5413,85 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 (str(added),),
             ).fetchone()
         self.assertIsNone(indexed)
+        self.assertEqual(self.services.index_changes()["windows_added"], 1)
+
+    def test_library_change_notice_reports_managed_removals_without_manifest(self):
+        with closing(self.db.connect()) as db, db:
+            mark_windows_authority(db.raw, "albums", self.row["album_key"], "fixture", "windows")
+            db.execute("DELETE FROM catalog_change_manifest WHERE album_path=?", (self.row["path"],))
+
+        # A newly reconciled and still present Album can have no local manifest.
+        observed = self.services.index_changes()
+        self.assertEqual((observed["count"], observed["windows_removed"]), (0, 0))
+
+        # Ignoring the folder makes the same existing path unavailable to SPLINED.
+        self.runtime.cfg["library"]["ignored_subs"].append("Test Artist")
+        missing = self.services.index_changes()
+        self.assertEqual((missing["count"], missing["windows_removed"]), (0, 1))
+        self.assertEqual(missing["windows_examples"], [{"kind": "removed", "path": self.row["path"]}])
+
+        self.services.refresh_index(mode="incremental")
+        self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 1)
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 2)
+        self.runtime.cfg["library"]["ignored_subs"].remove("Test Artist")
+        shutil.rmtree(self.files[0].parent)
+        self.assertEqual(self.services.index_changes()["windows_removed"], 1)
+
+    def test_browser_reports_windows_library_changes_after_startup(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        with closing(self.db.connect()) as db, db:
+            mark_windows_authority(db.raw, "albums", self.row["album_key"], "fixture", "windows")
+            db.execute("DELETE FROM catalog_change_manifest WHERE album_path=?", (self.row["path"],))
+        missing = self.files[0].parent
+        added = missing.with_name("New Album Waiting for SNAP")
+        missing.rename(added)
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            config = uvicorn.Config(
+                create_app(self.config, self.url, token="library-notice-test", start_worker=True),
+                host="127.0.0.1", port=port, log_level="warning",
+            )
+            server = uvicorn.Server(config)
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    browser_options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome")
+                    }
+                    browser = playwright.chromium.launch(args=["--no-sandbox"], **browser_options)
+                    page = browser.new_page(viewport={"width": 1600, "height": 1000})
+                    page.goto(f"http://127.0.0.1:{port}")
+                    page.locator("#setupUsername").fill("library-admin")
+                    page.locator("#setupPassword").fill("LibraryBrowser123")
+                    page.locator("#setupConfirmation").fill("LibraryBrowser123")
+                    page.locator("#setupToken").fill("library-notice-test")
+                    page.locator("#adminSetupForm button[type=submit]").click()
+                    notice = page.get_by_role("button", name="Windows Library Changes (2)")
+                    expect(notice).to_be_visible(timeout=30000)
+                    expect(page.locator("#applyLibraryChanges")).to_be_hidden()
+                    notice.click()
+                    expect(page.get_by_role("dialog").get_by_text("1 added · 1 missing or excluded")).to_be_visible()
+                    expect(page.get_by_role("dialog").get_by_text(str(added), exact=False)).to_be_visible()
+                    expect(page.get_by_role("dialog").get_by_text(str(missing), exact=False)).to_be_visible()
+                    browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
 
     def test_library_change_notice_excludes_windows_authoritative_album_deltas(self):
         with closing(self.db.connect()) as db, db:

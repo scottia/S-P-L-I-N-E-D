@@ -11,10 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 import json
+import os
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 
@@ -399,6 +402,38 @@ def stage_batch(
                     row.get("error", ""),
                 ),
             )
+
+
+def windows_inventory_changes(raw, inventory: str, root: Path) -> dict[str, Any]:
+    """Compare observed paths with published membership, including imports without a manifest."""
+    configured = raw.execute(
+        "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
+        "AND entity_table IN ('artists','albums') LIMIT 1"
+    ).fetchone() is not None
+    summary = {"windows_added": 0, "windows_removed": 0, "windows_examples": []}
+    if not configured:
+        return summary
+    rows = raw.execute(
+        sql.SQL(
+            "WITH differences(kind,path) AS ("
+            " SELECT 'added', observed.album_path FROM {inventory} observed "
+            " WHERE NOT EXISTS (SELECT 1 FROM albums WHERE path=observed.album_path) "
+            " UNION ALL SELECT 'removed', albums.path FROM albums "
+            " JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+            "  AND authority.entity_key=albums.album_key AND authority.authority='windows' "
+            " WHERE starts_with(albums.path,%s) AND NOT EXISTS "
+            " (SELECT 1 FROM {inventory} observed WHERE observed.album_path=albums.path)"
+            "), ranked AS ("
+            " SELECT kind,path,count(*) OVER (PARTITION BY kind) AS total,"
+            " row_number() OVER (PARTITION BY kind ORDER BY path) AS position FROM differences"
+            ") SELECT kind,path,total FROM ranked WHERE position<=5 ORDER BY kind,path"
+        ).format(inventory=sql.Identifier(inventory)),
+        (str(root).rstrip("/\\") + os.sep,),
+    )
+    for row in rows:
+        summary["windows_" + row["kind"]] = int(row["total"])
+        summary["windows_examples"].append({"kind": row["kind"], "path": row["path"]})
+    return summary
 
 
 def update_change_summary(database, summary: Mapping[str, Any]):

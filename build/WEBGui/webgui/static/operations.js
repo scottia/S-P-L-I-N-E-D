@@ -176,12 +176,10 @@ async function initialize() {
     setStatus(`PostgreSQL ${migration.application_version || ""} · schema automatically upgraded to v${migration.current} · applied ${migration.applied.join(", ")}${pruned ? ` · removed ${pruned} pre-v3 diagnostic records` : ""}`);
   }
   if (settings.artist_separator_warning) setStatus(settings.artist_separator_warning, "error");
-  // Discover physical library changes after the workspace is usable. This
-  // remains a read-only check; the operator explicitly chooses whether to run
-  // the incremental PostgreSQL refresh from the header notice. Do not start a
-  // complete NAS inventory walk during the first interactive Artist load.
-  // The hourly timer performs the same check once the workspace is settled.
-  scheduleHourlyLibraryChangeProbe();
+  // Show the last completed check immediately and defer the fresh inventory
+  // probe until the first interactive Artist load has settled.
+  void checkLibraryChanges().catch(libraryChangeProbeFailed);
+  scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
 }
 function showAuthentication(status) {
   document.body.className = "auth-required";
@@ -224,10 +222,11 @@ async function submitPasswordRecovery(payload) {
   }
 }
 let libraryChangePollTimer = null;
-let libraryChangeHourlyTimer = null;
+let libraryChangeProbeTimer = null;
 let libraryChangePolling = null;
 let libraryChangePollAttempt = 0;
 const LIBRARY_CHANGE_HOURLY_MS = 60 * 60 * 1000;
+const LIBRARY_CHANGE_STARTUP_MS = 10000;
 const LIBRARY_CHANGE_POLL_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 function interactiveLifecycleWorkActive() {
   return !!state.launchActive || !!state.writePending || !!state.libraryLoading
@@ -255,7 +254,7 @@ function scheduleLibraryChangePoll() {
     try { await checkLibraryChanges(); } catch (error) { libraryChangeProbeFailed(error); }
   }, delay);
 }
-async function checkLibraryChanges() {
+async function checkLibraryChanges({announce = true} = {}) {
   if (libraryChangePolling) return libraryChangePolling;
   const task = (async () => {
     const changes = await api("/api/library/changes");
@@ -266,11 +265,21 @@ async function checkLibraryChanges() {
     button.textContent = changes.count
       ? `Apply Library Changes (${changes.count})`
       : "Apply Library Changes";
-    const ownsStatus = !interactiveLifecycleWorkActive();
-    if (changes.count && ownsStatus) {
-      setStatus(`Music library changes · ${changes.added} added · ${changes.changed} changed · ${changes.moved || 0} moved · ${changes.removed} removed`);
-    } else if (changes.checking && ownsStatus) {
+    const windowsAdded = changes.windows_added || 0;
+    const windowsRemoved = changes.windows_removed || 0;
+    const windowsTotal = windowsAdded + windowsRemoved;
+    const review = $("reviewWindowsLibraryChanges");
+    review.hidden = !windowsTotal;
+    review.textContent = `Windows Library Changes (${windowsTotal})`;
+    const ownsStatus = announce && !interactiveLifecycleWorkActive();
+    if (changes.checking && ownsStatus) {
       setStatus("Checking the music library for changes…", "busy");
+    } else if (changes.probe_incomplete && ownsStatus) {
+      setStatus("Music library check did not finish · showing the last completed check", "error");
+    } else if (changes.count && ownsStatus) {
+      setStatus(`Music library changes · ${changes.added} added · ${changes.changed} changed · ${changes.moved || 0} moved · ${changes.removed} removed`);
+    } else if (windowsTotal && ownsStatus) {
+      setStatus(`Windows library changes · ${windowsAdded} added · ${windowsRemoved} missing or excluded`);
     } else if (wasChecking && ownsStatus) {
       setStatus("Music library is up to date");
     }
@@ -299,21 +308,35 @@ async function requestLibraryChangeProbe() {
   }
   await checkLibraryChanges();
 }
-function scheduleHourlyLibraryChangeProbe() {
-  if (libraryChangeHourlyTimer !== null) return;
-  libraryChangeHourlyTimer = setTimeout(async () => {
-    libraryChangeHourlyTimer = null;
-    const catalogBusy = (state.jobs || []).some(job =>
-      ["index", "index-probe"].includes(job.kind)
-      && ["queued", "running", "waiting"].includes(job.state));
+function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
+  if (libraryChangeProbeTimer !== null) return;
+  libraryChangeProbeTimer = setTimeout(async () => {
+    libraryChangeProbeTimer = null;
+    if (interactiveLifecycleWorkActive() || state.libraryChanges?.checking) {
+      scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
+      return;
+    }
     try {
-      if (!catalogBusy) await requestLibraryChangeProbe();
+      await requestLibraryChangeProbe();
     } catch (error) {
       libraryChangeProbeFailed(error);
     } finally {
-      scheduleHourlyLibraryChangeProbe();
+      scheduleLibraryChangeProbe();
     }
-  }, LIBRARY_CHANGE_HOURLY_MS);
+  }, delay);
+}
+
+function showWindowsLibraryChanges() {
+  const changes = state.libraryChanges || {};
+  const body = dialog("Windows Library Changes");
+  body.append(node("p", "", `${changes.windows_added || 0} added · ${changes.windows_removed || 0} missing or excluded`));
+  if (changes.windows_added) body.append(node("p", "", "For added Albums, update the Windows library and compare a fresh SQLite snapshot."));
+  if (changes.windows_removed) body.append(node("p", "", "Missing or excluded Windows Albums remain in PostgreSQL for review."));
+  const examples = node("ul");
+  for (const {kind, path} of changes.windows_examples || []) {
+    examples.append(node("li", "", `${kind === "added" ? "Added" : "Missing or excluded"} · ${path}`));
+  }
+  body.append(examples);
 }
 function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
@@ -1862,6 +1885,7 @@ async function performJobsPoll() {
             if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
             if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
             setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+            void checkLibraryChanges({announce: false}).catch(libraryChangeProbeFailed);
           }
           else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
@@ -2897,7 +2921,17 @@ async function renderCompReportPolicyEditor(host) {
     setStatus("Saved SQLite snapshot and library path mapping"); await load();
   }));
   compare.addEventListener("click", () => runAction(async () => { if (!source.value) throw new Error("Choose the new Windows snapshot before comparing"); const result = await post("/api/reconciliation/compare", {source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); latestRun = result.run_id; setStatus(`SQLite comparison recorded ${result.differences} difference(s) · ${result.safe} safe · ${result.conflicts} conflict(s)`); await load(); }));
-  apply.addEventListener("click", () => runAction(async () => { if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return; const result = await post("/api/reconciliation/apply", {run_id: latestRun}); setStatus(result.failures ? `SQLite apply incomplete · ${result.applied}/${result.attempted} applied · ${result.failures} failed; review Failed / skipped` : `Applied all ${result.applied} safe SQLite difference(s) and recalculated statuses`, result.failures ? "error" : "ready"); await load(); }));
+  apply.addEventListener("click", () => runAction(async () => {
+    if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return;
+    const result = await post("/api/reconciliation/apply", {run_id: latestRun});
+    setStatus(result.failures ? `SQLite apply incomplete · ${result.applied}/${result.attempted} applied · ${result.failures} failed; review Failed / skipped` : `Applied all ${result.applied} safe SQLite difference(s) and recalculated statuses`, result.failures ? "error" : "ready");
+    await load();
+    if (result.applied && state.libraryChanges?.windows_added) {
+      clearTimeout(libraryChangeProbeTimer);
+      libraryChangeProbeTimer = null;
+      scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
+    }
+  }));
   source.addEventListener("change", describeSource); refresh.addEventListener("click", () => void load()); resolution.addEventListener("change", () => void load());
   const startupMode = () => [...startupRadios.entries()].find(([, input]) => input.checked)?.[0] || "off";
   saveStartup.addEventListener("click", () => runAction(async () => { const mode = startupMode(); await post("/api/reconciliation/settings", {enabled: enabled.checked, auto_apply_safe: autoApply.checked, startup_mode: mode, interval_minutes: Number(interval.value), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); setStatus(mode === "off" ? "Auto SNAP on start disabled" : `Auto SNAP on start saved · ${mode === "compare" ? "Compare only" : "Compare + Apply safe"}`); await load(); }));
@@ -2907,6 +2941,10 @@ function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
   maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
   maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
+  actionButton("Check Library Changes", async () => {
+    $("workspaceDialog").close();
+    await requestLibraryChangeProbe();
+  }, maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
     setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
@@ -3600,6 +3638,7 @@ $("applyLibraryChanges").addEventListener("click", () => runAction(async () => {
   const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
   await reviewJob(job.id);
 }));
+$("reviewWindowsLibraryChanges").addEventListener("click", showWindowsLibraryChanges);
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));

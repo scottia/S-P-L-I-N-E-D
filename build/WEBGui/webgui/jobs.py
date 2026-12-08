@@ -331,12 +331,11 @@ class JobQueue:
             }
 
     def index_probe_state(self):
-        """Return active manifest-probe state without starting filesystem work."""
+        """Return the most recent manifest probe without starting filesystem work."""
         with closing(self.db.connect()) as db:
             row = db.execute(
                 "SELECT id,state FROM web_jobs WHERE kind='index-probe' "
-                "AND state IN ('queued','running','waiting') "
-                "ORDER BY created_at LIMIT 1"
+                "ORDER BY created_at DESC,id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row is not None else None
 

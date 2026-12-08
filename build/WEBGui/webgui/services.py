@@ -1299,7 +1299,8 @@ class Services:
                 " SELECT probe.* FROM catalog_inventory_probe probe "
                 " LEFT JOIN catalog_change_manifest saved "
                 " ON saved.album_path=probe.album_path "
-                " WHERE saved.album_path IS NULL),"
+                " WHERE saved.album_path IS NULL AND NOT EXISTS "
+                " (SELECT 1 FROM albums WHERE path=probe.album_path)),"
                 "removed AS ("
                 " SELECT saved.*,authoritative.path IS NOT NULL AS protected "
                 " FROM catalog_change_manifest saved "
@@ -1330,14 +1331,16 @@ class Services:
                 "(SELECT count(*) FROM removed WHERE NOT protected) AS raw_removed,"
                 "(SELECT n FROM moved) AS moved,"
                 "(SELECT count(*) FROM changed WHERE NOT protected) AS changed,"
-                "((SELECT count(*) FROM changed WHERE protected)+"
-                "(SELECT count(*) FROM removed WHERE protected)) AS protected"
+                "(SELECT count(*) FROM changed WHERE protected) AS protected"
             ).fetchone()
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_inventory_probe", root)
             moved = int(counts["moved"] or 0)
-            added = max(0, int(counts["raw_added"] or 0) - moved)
+            # New paths deferred to Windows can still participate in the
+            # existing move detector for WebGUI-owned Albums.
+            added = max(0, int(counts["raw_added"] or 0) - moved - pending["windows_added"])
             removed = max(0, int(counts["raw_removed"] or 0) - moved)
             changed = int(counts["changed"] or 0)
-            protected = int(counts["protected"] or 0)
+            protected = int(counts["protected"] or 0) + pending["windows_removed"]
             examples = [
                 str(row["album_path"])
                 for row in db.raw.execute(
@@ -1368,6 +1371,7 @@ class Services:
             "examples": examples,
             "scanned_albums": discovered,
             "scan_seconds": round(time.perf_counter() - started, 3),
+            **pending,
         }
         indexer.update_change_summary(r.database, summary)
         return summary
@@ -2346,6 +2350,7 @@ class Services:
                 raise indexer.GenerationLeaseLost(
                     "Catalog publication rejected a stale generation owner"
                 )
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music)
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"
@@ -2361,6 +2366,7 @@ class Services:
                             "moved": 0,
                             "removed": 0,
                             "examples": [],
+                            **pending,
                         }
                     ),
                     lease.generation_id,

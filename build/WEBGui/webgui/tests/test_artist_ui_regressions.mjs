@@ -480,16 +480,13 @@ test("library change completion clears a busy status after backgrounding", async
     {count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: false},
   ];
   const statuses = [];
-  const button = {};
+  const buttons = {applyLibraryChanges: {}, reviewWindowsLibraryChanges: {}};
   let scheduled = null;
   const context = load(libraryChangeFunctions, {
     state: {},
     api: async () => responses.shift(),
     post: async () => ({state: "queued"}),
-    $: id => {
-      assert.equal(id, "applyLibraryChanges");
-      return button;
-    },
+    $: id => buttons[id],
     setStatus: (message, type = "ready") => statuses.push({message, type}),
     auditEvent: () => {},
     setTimeout: callback => {
@@ -506,7 +503,8 @@ test("library change completion clears a busy status after backgrounding", async
   await scheduled();
   assert.equal(statuses.at(-1).message, "Music library is up to date");
   assert.equal(context.state.libraryChanges.checking, false);
-  assert.equal(button.hidden, true);
+  assert.equal(buttons.applyLibraryChanges.hidden, true);
+  assert.equal(buttons.reviewWindowsLibraryChanges.hidden, true);
 });
 
 test("library change probes are single-flight and exponentially bounded", async () => {
@@ -559,17 +557,14 @@ test("a low-priority library probe cannot overwrite interactive status", async (
   assert.deepEqual(statuses, []);
 });
 
-test("open WebGUI schedules an hourly read-only library change probe", async () => {
+test("WebGUI defers the startup library check until idle and then checks hourly", async () => {
   const timers = [];
   let probes = 0;
   const context = load(libraryChangeFunctions, {
-    state: {jobs: []},
+    state: {jobs: [], libraryLoading: true},
     api: async () => ({count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: false}),
     post: async () => { probes += 1; return {state: "queued"}; },
-    $: id => {
-      assert.equal(id, "applyLibraryChanges");
-      return {};
-    },
+    $: () => ({}),
     setStatus: () => {},
     auditEvent: () => {},
     setTimeout: (callback, delay) => {
@@ -580,13 +575,18 @@ test("open WebGUI schedules an hourly read-only library change probe", async () 
     document: {hidden: false, addEventListener: () => {}},
   });
 
-  context.scheduleHourlyLibraryChangeProbe();
+  assert.match(operationsSource, /scheduleLibraryChangeProbe\(LIBRARY_CHANGE_STARTUP_MS\)/);
+  vm.runInContext("scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS)", context);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].delay, 60 * 60 * 1000);
+  assert.equal(timers[0].delay, 10000);
   await timers[0].callback();
-  assert.equal(probes, 1);
+  assert.equal(probes, 0);
   assert.equal(timers.length, 2);
-  assert.equal(timers[1].delay, 60 * 60 * 1000);
+  assert.equal(timers[1].delay, 10000);
+  context.state.libraryLoading = false;
+  await timers[1].callback();
+  assert.equal(probes, 1);
+  assert.equal(timers[2].delay, 60 * 60 * 1000);
 });
 
 test("saving changed ignored folders immediately requests a change probe", () => {
@@ -2521,7 +2521,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     embedQueue: [],
     jobs: [job], reviewJobId: job.id, reviewJobState: "waiting", libraryMode: "artists",
   };
-  const loaded = [], statuses = [];
+  const loaded = [], statuses = [], noticeRefreshes = [];
   const context = load(pollJobsFunction, {
     state,
     api: async path => path === "/api/jobs" ? [{...job, state: "done", progress: {}, result: {
@@ -2531,6 +2531,8 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
     renderHero() {}, renderReview() {}, renderJob: async () => {},
     loadLibrary: async query => { loaded.push(query); },
+    checkLibraryChanges: async ({announce}) => { noticeRefreshes.push(announce); },
+    libraryChangeProbeFailed(error) { throw error; },
     setStatus: (...values) => { statuses.push(values); },
     applyAlbumCoordination() { return []; }, applyCompTrackCoordination() { return []; },
     $: id => ({open: false, value: id === "artistSearch" ? "adam" : ""}),
@@ -2539,6 +2541,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
   await context.pollJobs();
 
   assert.deepEqual(loaded, ["adam"]);
+  assert.deepEqual(noticeRefreshes, [false]);
   assert.deepEqual(statuses.at(-1), [
     "PostgreSQL full refresh complete · 51 Artists · 210 Albums · 6 Fallback · elapsed 4m 47s · 4 changed · 1 removed",
     "ready",
