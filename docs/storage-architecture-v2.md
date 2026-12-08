@@ -12,6 +12,12 @@ paths. Windows Setup creates `_config/windows/config.toml` and
 `_config/windows/ui.toml`. WebGUI Setup creates `_config/webgui/config.toml`.
 Both accept the same optional portable `.SPL` file. The installation root,
 media paths, credentials, and database connections are local to each client.
+Supported Config v5 installations without an active v2 root continue to use
+their existing directory resolvers. In that mode Windows uses the configured
+temporary cache for legacy Navidrome thumbnails and WebGUI uses its resolved
+cache. In v2 the provider cache is always the flat `_shared/navidrome`
+directory. Enabling Navidrome credentials does not switch away from the default
+cache or move its files.
 
 ```text
 splined/v2_common/
@@ -90,7 +96,7 @@ splined/v2_common/
 | `_shared/embedding_queue` | Ordinary Album queue and verified staged artwork. Windows stores `embed-queue.sqlite` under `sqlite/`. WebGUI owns its jobs in PostgreSQL and stores artwork under `staged_artwork/`. COMP remains direct. |
 | `_shared/navidrome` and `_shared/default_thumb_cache` | The flat default cache is always available. Each client adds provider assets for its configured Navidrome server and reuses verified resources through outages. Saved local artwork keeps priority. |
 | `_db` | Windows catalog at `sqlite/splined.db`. PostgreSQL data is engine-managed. Both retry JSON files sit beside its logical `data/` directory so artwork writes can still record pending coordination during a PostgreSQL outage. |
-| `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. Full encrypted Settings archives use `config/windows` and `config/webgui`. |
+| `_backups` | Normal owner-requested backups, diagnostics, snapshots, and schema-upgrade recovery. Full Settings archives with optional encryption use `config/windows` and `config/webgui`. |
 | `_logs` | Runtime and retained file diagnostics. Durable processing history remains with its existing database. |
 
 On Windows, the ordinary Album queue verifies the effective SQLite journal mode. Local storage uses WAL. A mapped drive or UNC path uses a rollback journal and full synchronous writes. The Windows queue worker holds an exclusive file lock for that queue while it processes and recovers jobs. Verify server locking and restart behavior on the selected share before using the queue across Windows hosts. The catalog continues to follow `scan.sqlite_shared` and its existing optional Windows client lock.
@@ -118,7 +124,7 @@ The independent owner-tree fixture compares full relative paths, including paren
 | `_cache/artwork/{embedded_originals,comp_repair}` | WebGUI `services.py`, `catalog.py`, and `tempfiles.py` write and read controlled originals, repair images and lifecycle markers. |
 | `_cache/samples` | Windows `scan_runtime.rs` and WebGUI `backend/splined.py` and `splined_scan.py` write enabled samples and discover existing ones. |
 | `_config/{windows,webgui}`, `_credentials/{windows,webgui}` | Windows `settings.rs` and `credential_store.rs`, and WebGUI `Runtime`, Settings handlers and provider integrations, read and write their own TOMLs and credentials. |
-| `_db/sqlite`, `_db/postgres`, `_db/postgres/data` | Windows `media_database.rs` opens and writes the SQLite catalog. WebGUI `Services` writes and replays the coordination files at the PostgreSQL parent. The PostgreSQL service alone owns its physical data directory. |
+| `_db/sqlite`, `_db/postgres`, `_db/postgres/data` | Windows `media_database.rs` opens and writes the SQLite catalog. WebGUI `server.py` and `reconciliation.py` can read that SQLite catalog through a separate read-only bind. WebGUI `Services` writes and replays the coordination files at the PostgreSQL parent. The PostgreSQL service alone owns its physical data directory, which is masked in the shipped development WebGUI service. |
 | `_logs/{sqlite,postgres}` and each `run` | Windows `initialize_ui_debug_log` and WebGUI `Services`, `backend/splined.py`, and COMP Repair write and apply lifecycle handling to runtime logs. |
 | `_logs/history/{postgres,sqlite}` | Reserved for retained diagnostic history files. Both clients keep authoritative processing history in their existing databases. |
 | `_shared/art/artist_art` | Windows Artist Art save and discovery in `main.rs`, and WebGUI `splined_artist_art.py`, `catalog.py` and `services.py`, resolve and save the same managed packages. |
@@ -135,7 +141,9 @@ The other approved directories are structural parents of the listed locations. A
 Both clients read and write version 1 presentation records at
 `_shared/default_thumb_cache/artist-name-<32-hex>-overview.json`. The hash is
 the existing managed Artist SHA-256 identity derived from Unicode NFKC and
-casefolded name evidence. Profiles carry the selected identity, separate
+casefolded name evidence. Both clients use one physical profile per resolved
+Artist presentation grouping and the same portable artwork references.
+Profiles carry the selected identity, separate
 local and provider resource sections, a local observation revision,
 provider identity hash, provider data and attempt revisions, and a retry
 time. Artwork references are storage-relative. Original media-library
@@ -190,6 +198,14 @@ locking behavior on the actual SMB server.
 | Similar Artists | Windows focused hydration and eligible Artist projection, and WebGUI `_overview_projection` and its Similar Artist thumbnail endpoint | Names and portable artwork references in the profile. Provider images follow the portrait filename pattern. | Membership comes from the current index. Inactive portraits are grayscale and the dot appears only for an eligible Artist. |
 | Genres | Windows `overview_genres` and WebGUI provider Artist detail and indexed genre projection | Genre values in the profile. | Current native genres participate in rendering. Missing provider results preserve verified genres. |
 | Top Songs | Windows `overview_top_songs` and WebGUI `_navidrome_overview_resources` | Ranked provider titles in the profile. | Both request up to 12 through `getTopSongs`, filter explicit mismatched credits, and retain the verified order offline. |
+
+The [Docker deployment guide](webgui-docker-deployment.md#optional-live-sqlite-evidence)
+documents the separate read-only live SQLite mount for library changes. The
+[storage and Settings source map](POLICY-INDEX.md#storage-v2-and-settings-source-map)
+identifies the current production entry points. The
+[validation ledger](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview)
+records exact revisions and distinguishes fixture measurements from owner
+installed observations.
 
 ### Materialized card fixture checks
 

@@ -33,7 +33,10 @@
         {"path": "scan.artist_separator_regex", "label": "Artist Filename / Tag Separator Regex", "type": "regex", "default": "(?i)(?: / | feat\\. | feat | ft\\. | ft |; )", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Applied only to a single joined Artist/TPE1 value or strict numbered filename. True multi-value tags remain authoritative. The default mirrors Navidrome: spaced slash, feat./feat, ft./ft, and semicolon-space."},
         {"path": "scan.artist_separator_profile", "label": "Artist Separator Profile", "type": "statement", "default": "Navidrome default", "advanced": true, "runtimes": ["windows", "webgui"], "help": "Saving or importing a different separator requires resetting this client's database before re-indexing."},
         {"path": "library.ignored_subs", "label": "Ignored Folders", "type": "list", "default": [], "runtimes": ["windows", "webgui"], "help": "Comma-separated folder names. Quotes are unnecessary for names containing spaces because this is not a shell command."},
-        {"path": "database.url", "label": "PostgreSQL Connection URL", "type": "password", "default": "", "advanced": true, "runtimes": ["webgui"], "help": "Container deployments manage this from PostgreSQL environment variables. It is never returned to the browser."}
+        {"path": "database.url", "label": "PostgreSQL Connection URL", "type": "password", "default": "", "advanced": true, "runtimes": ["webgui"], "help": "Container deployments manage this from PostgreSQL environment variables. It is never returned to the browser."},
+        {"path": "scan.sqlite_shared", "label": "Shared / Network SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Select SQLite shared-file storage and journaling. This does not enable PostgreSQL coordination or change catalog ownership."},
+        {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Independent opt-in for local or shared SQLite. Validate the saved coordination credential; an authorized PostgreSQL media-state revision activates in memory without local media-state mirroring. Windows retains synchronized catalog authority."},
+        {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Optional extra native client lock for shared SQLite only; independent of PostgreSQL artwork coordination."}
       ]
     },
     {
@@ -148,10 +151,7 @@
         {"path": "history.retention_days", "label": "History Retention (Days; 0 = All)", "type": "integer", "min": 0, "runtimes": ["windows", "webgui"]},
         {"path": "verbosity", "label": "Diagnostic Log Level", "type": "enum", "choices": ["none", "info", "debug", "warning", "error"], "runtimes": ["windows", "webgui"], "help": "None suppresses runtime/file logging after restart. PostgreSQL WebGUI events and native operational status remain available."},
         {"path": "logging.retention_days", "label": "Log Retention (Days)", "type": "integer", "min": 0, "runtimes": ["windows", "webgui"]},
-        {"path": "logging.database_audit", "label": "Database Audit Log", "type": "boolean", "advanced": true, "runtimes": ["webgui"]},
-        {"path": "scan.sqlite_shared", "label": "Shared / Network SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Select SQLite shared-file storage and journaling. This does not enable PostgreSQL coordination or change catalog ownership."},
-        {"path": "scan.postgres_coordination", "label": "Coordinate with WebGUI PostgreSQL", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Independent opt-in for local or shared SQLite. Validate the saved coordination credential; an authorized PostgreSQL media-state revision activates in memory without local media-state mirroring. Windows retains synchronized catalog authority."},
-        {"path": "scan.windows_client_lock", "label": "Use extra .client-lock for shared SQLite", "type": "boolean", "advanced": true, "runtimes": ["windows"], "help": "Optional extra native client lock for shared SQLite only; independent of PostgreSQL artwork coordination."}
+        {"path": "logging.database_audit", "label": "Database Audit Log", "type": "boolean", "advanced": true, "runtimes": ["webgui"]}
       ]
     }
   ]

@@ -143,10 +143,12 @@ state.
 Config v5 remains authoritative. Structured Slint Settings maps directly onto
 the Rust Config model; it does not use raw TOML or a separate settings
 authority. The Setup draft is deleted after both TOMLs and Configuration Path
-bootstrap are verified. The active `config.toml`, `ui.toml`, provider credential JSON files,
-and `<scan.cache_dir>\splined.db` keep their established responsibilities.
-Credentials are not written into Config v5, SQLite, logs, or backups unless the
-operator explicitly selects credentials for a protected Windows Settings backup archive. Portable Config v5 `.SPL` excludes credentials.
+bootstrap is verified. Under Storage v2 both TOMLs live in `_config/windows`,
+provider JSON defaults to `_credentials/windows`, and the native catalog is
+`_db/sqlite/splined.db`. Supported legacy installations still open their
+configured catalog under `scan.cache_dir`. Full Windows Settings backups
+include credentials and offer optional password encryption. Portable Config
+v5 `.SPL` exports omit credentials. [Storage Architecture v2](storage-architecture-v2.md)
 
 Cross-client Album artwork coordination is optional. In **Settings →
 Connections**, save and test **Album Coordination** against the same PostgreSQL

@@ -11,14 +11,17 @@ FIRST RUN
 
 1. Extract the complete SPLINED directory to a writable location.
 2. Run splined.exe.
-3. Complete structured Setup and select Save & Open Settings.
+3. In Setup, choose or browse to your Storage Root and select Save & Open Settings.
 
-The fresh archive has no data directory. Launch does not create configuration,
-database, cache, log, credential, or obsolete bootstrap folders. A validated
-explicit first save creates these files in the selected Configuration Path:
+The fresh archive has no data directory. A validated first save creates these
+files under the selected Storage Root:
 
-  config.toml
-  ui.toml
+  _config/windows/config.toml
+  _config/windows/ui.toml
+
+Storage v2 normally defaults to v2_common below the portable installation.
+The Windows Settings Files (.SPL) screen accepts compatible portable Settings
+from either Windows or WebGUI.
 
 All installations apply the SAME bundled, canonical media-state and COMP
 behavioral-policy contracts, whether SQLite is standalone or shared. The
@@ -33,23 +36,22 @@ mirroring has its own validated path.
 Setup must not create blank JSON or overwrite a conflicting existing credential
 or policy. Any policy revision conflict requires an explicit review.
 
-When Configuration Path is the portable directory, moving or copying the
-complete directory carries its settings with the app. An explicitly selected
-external Configuration Path remains external. Relative paths resolve from the
-directory containing splined.exe, independent of process CWD. Absolute,
-mapped-drive, and UNC paths remain unchanged.
+Moving the portable directory also moves any Storage v2 data stored within it.
+The default v2_common root resolves from the new application location. For an
+explicit root, select its intended location in Setup or use Settings > Library
+& Files > Use on Next Launch. An external root stays external until moved. Supported legacy
+Config v5 files retain the existing locator and relative path rules. Absolute
+mapped-drive and UNC paths remain explicit.
 
 CONFIGURATION AND DATA
 
-Config v5 controls the music library, SQLite database/cache directory,
-temporary run cache, credentials, logs, and history. Existing external paths are
-not relocated. Existing data\config.toml is discovered automatically; missing
-or invalid configuration opens Setup rather than silently loading defaults.
-The Rust application opens the configured SQLite database directly. Optional
-shared mode is a Windows/native shared-file arrangement: every participating
-client must open the same physical SQLite file, use compatible path mappings,
-and follow the documented locking and single-refresh precautions. WebGUI uses
-a separate PostgreSQL database and is not a shared-SQLite publisher.
+Config v5 controls the music library and runtime choices. Storage v2 puts the
+native catalog under _db/sqlite/splined.db and provider credentials under
+_credentials/windows. Existing data/config.toml remains discoverable for
+supported legacy installations. In shared SQLite mode, native clients open
+the same physical file and require reliable locking. WebGUI retains its
+PostgreSQL catalog and can read shared SQLite through an optional read-only
+directory bind for catalog reconciliation.
 
 BACKUP
 
@@ -57,13 +59,17 @@ Portable Settings import/export transfers compatible Config v5 preferences and
 excludes credentials, database connection details and machine-specific paths.
 The suggested filename is SPLINED-Settings-v<running application version>.SPL.
 
-The separate Backup screen exports and restores selected .spl archive categories. Selected
-categories overwrite their destinations. Unselected categories remain
-unchanged. Password protection is optional. Double-clicking an unprotected .spl
-backup automatically imports its Config v5 settings and loads the configured
-database. Password-protected backups open the Backup screen with the file
-preselected so its password can be entered. Portable SPLINED maintains the
-current-user .spl file association when it starts.
+Use Back Up Settings (.SPL) for the Full Settings archive, including
+credentials. Add a password (optional) encrypts it. The four backup directory
+preferences and the separate SQLite recovery and snapshot tools live in
+Settings Files (.SPL). A password-protected archive opens there with its file
+preselected. Reset forgotten password asks for confirmation before deleting
+the selected archive. Cancel preserves the file. From an existing workspace
+you can create a replacement from current settings with an optional password.
+
+Double-clicking an unprotected Full Settings archive can load its Config v5.
+Review any unavailable paths in Setup before saving. Portable SPLINED
+maintains the current-user .spl file association when it starts.
 
 PORTABLE UPDATES
 

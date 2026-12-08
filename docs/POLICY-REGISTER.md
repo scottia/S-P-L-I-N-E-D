@@ -144,9 +144,27 @@ coordination/routing corrections are recorded in [PR #377](https://github.com/sc
 | Existing policy | Clarification / acceptance boundary |
 | --- | --- |
 | `STATE-POLICY-001..003`, `LIFE-008` | Windows local/shared SQLite storage and optional PostgreSQL artwork coordination are independent Config v5 choices. PostgreSQL authorization and validated policy snapshots are required before activating its media-state authority. Local fallback remains valid; the active PostgreSQL media-state snapshot is in memory, not a local mirror. COMP policy revision delivery remains independent. |
-| `LIFE-002..003`, `LIFE-008` | Preserve the configured Windows `scan.temporary_cache_dir` for `navidrome-thumbnails` in every topology. Coordination, shared SQLite and persistent catalog location must not reroute that temporary cache. |
+| `LIFE-002..003`, `LIFE-008` | In Storage Architecture v2, use the approved persistent `_shared/default_thumb_cache` and `_shared/navidrome` paths, separately from disposable run files. Keep the configured legacy cache resolver for supported non-v2 installations. SQLite sharing and PostgreSQL artwork coordination remain independent of cache routing. See [Storage Architecture v2](storage-architecture-v2.md). |
 | `LIFE-007`, `ART-004`, `AUDIO-INTEGRITY-001..006` | Preserve configured source-selection and eligibility rules and the operator's pinned decisions. Provider metadata or artwork discovery does not create Artist membership, rewrite local identity or authorize audio-tag edits. Config v5 defaults, ranges, enablement, strict override, source override and fallback semantics must be evaluated against the applicable documented contract and source/test evidence; do not derive new policy approval from a current implementation. |
 | `LIFE-008`, `WEB-LIFE-008`, `SAFE-001` | Windows SQLite owns designated synchronized Artist/Album/Track fields. WebGUI PostgreSQL owns its local jobs, audit, validation and coordination evidence; standalone WebGUI retains its own catalog behavior. Reconciliation, refresh, validation and artwork presentation cannot transfer protected field ownership or silently create new Windows-owned identities. See [catalog authority](catalog-authority.md). |
+
+### Storage, Artist presentation and Settings
+
+The approved cross-client changes come from merged
+[PR #448](https://github.com/scottia/S-P-L-I-N-E-D/pull/448) and
+[PR #449](https://github.com/scottia/S-P-L-I-N-E-D/pull/449). Apply them
+under the existing identifiers.
+
+| Existing policy | Approved behavior |
+| --- | --- |
+| `ART-003..004`, `LIFE-002..003/008` | Use the 62-directory v2 layout, the 14 supplied Compose mappings and canonical shared filenames. Existing-file corrections are owner-reviewed and reconcile applicable database references before retiring redundant verified bytes. Keep independent directory preferences, native catalog authority, and protected queue and backup evidence. |
+| `ART-001..004`, `UI-001`, `LIFE-001..003/007/008` | Reuse one materialized Artist Overview Card per resolved Artist presentation grouping. Prefer current local artwork and verified cached presentation before provider retrieval. Keep verified fallback resources through outages. Current catalog evidence still supplies classification, membership, overrides and completion. |
+| `LIFE-008..009`, `WEB-LIFE-008..009`, `SAFE-001` | WebGUI applies eligible library changes with Windows closed. For protected Windows records, use the applicable read-only SQLite evidence and exact identity/path checks. Preserve ambiguous records, manual categorization and retirement history. |
+| `STATE-POLICY-001..004`, `LIFE-007..009` | Preserve independent Config v5, directory, sharing and backup choices. Windows Database Access sits under Advanced Library & Files. Portable Settings excludes credentials and machine paths. A Full Settings Backup accepts an optional password. Forgotten-password Reset requires confirmation to delete the selected file, can create a replacement, and offers Cancel. Enhancement resets change their respective preset values without granting artwork-write authority. |
+
+The [source map](POLICY-INDEX.md#storage-v2-and-settings-source-map) covers
+the production implementations. The [validation ledger](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview)
+distinguishes native and browser fixtures, exact-head CI and installed observations.
 
 ### Album overrides and COMP presentation transfers
 

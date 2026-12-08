@@ -205,8 +205,12 @@ Fallback group. Both clients use the same numeric-aware Album title ordering in
 The Overview groups locally evidenced Artist aliases into one visible Artist
 row and can show owned Albums, credited appearances and matching COMP Tracks.
 An appearance retains its original Album and Track identities. Saved Artist
-Art and provider details can enrich that overview. Read about [catalog
-ownership and identity](catalog-authority.md).
+Art and provider details can enrich that overview. Both clients reuse the
+[shared materialized Overview Card](storage-architecture-v2.md#shared-artist-overview-profiles)
+and resolve current membership, completion and classifications from their
+native catalogs. For startup and Artist selection timings, see the
+[installed and fixture evidence](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview).
+[Catalog ownership and identity](catalog-authority.md)
 
 ### Select work
 
@@ -584,7 +588,7 @@ Settings uses task-based sections:
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
 | **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
 | **Artwork Embedding** | Image directories, optional samples, file formats, preservation, square artwork, WebP preview, embedded thumbnail size, and Resolution Range |
-| **Connections** | Read-only Credential Path, provider credential files, and connection tests |
+| **Connections** | Read-only Credentials Path, Source Provider Credentials, and connection tests |
 | **Settings Files (.SPL)** | Portable Settings, full Windows archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
 | **Processing & Logs** | Read/Write default, history, timeouts, logging, retention, and status bar |
 
@@ -643,13 +647,17 @@ authorization, protection, and backup.
 A provider participates in artwork search only when it is in Source priority,
 not excluded, and enabled by its source policy. A successful connection test
 does not enable it automatically. **Include in artwork search** adds an enabled
-provider to the ordered list and removes its exclusion. Drag source cards to
-change priority; save the section to apply the order.
+provider to the ordered list and removes its exclusion. Select a provider
+square to load its settings in the Artwork Provider editor. Drag the squares
+to change priority, then save the section to apply the order.
 
-Navidrome is supplemental: `splined.db` remains Windows catalog authority. A
-connection is reported successful only after a real OpenSubsonic `ping.view`
-response. Thumbnails are cached under the Temporary Run Cache and do not write
-to the music library.
+Navidrome supplements the Windows catalog in `splined.db`. A successful
+connection requires an actual OpenSubsonic `ping.view` response. In Storage v2,
+Windows combines the default and provider caches while the service is
+available, prefers verified local Artist Art, and continues from the shared
+Overview Card and valid cached artwork during outages. The Temporary Run Cache
+location describes supported legacy configurations without active v2 storage.
+See the [shared Overview path and refresh rules](storage-architecture-v2.md#shared-artist-overview-profiles).
 
 ## Backup, restore, and updates
 
@@ -699,8 +707,11 @@ For complete protection:
 4. When WebGUI reconciliation is required, separately choose **Create SQLite
    Snapshot**. Windows uses SQLite's online backup API, validates schema,
    canonical `library_root`, and `quick_check`, closes the database, publishes
-   it atomically, and records a stable SHA-256. The optional adjacent
-   `.snapshot.json` file is diagnostic provenance only.
+   it atomically, and records a stable SHA-256. WebGUI's automatic discovery of
+   eligible published Windows evidence can verify that digest against the
+   adjacent `.snapshot.json` publication record. Manual snapshot selection
+   remains available, and routine Apply can use the mounted SQLite catalog
+   read-only without asking the operator to create a new snapshot.
 5. Under Advanced, select the legacy V/A / OST image option for a compatible
    normal database backup, or separately back up that image directory.
 6. Back up the music library itself. SPLINED state backups cannot restore
@@ -716,9 +727,12 @@ the established safe replacement path, and reloads the Media Library.
 
 For a full Settings archive, finish basic Windows Setup, choose the file
 under **Restore Full Settings (.SPL)**, and enter its password if one was set.
-**Reset forgotten password** confirms permanent deletion of the selected
-backup and offers to create a fresh backup with an optional password.
-**Cancel** preserves the original. The current Storage Root supplies the
+**Reset forgotten password** opens a confirmation for the selected backup.
+**Reset and delete backup** permanently removes that file. In an existing
+workspace, **Create a new backup after reset** writes a replacement from
+current settings with an optional password. **Cancel** before deletion
+preserves the original. An unencrypted Full Settings backup includes readable
+credentials, so keep it in a protected location. The current Storage Root supplies the
 default destination paths. Windows restores local
 policy files and retains the archived PostgreSQL policy snapshots as
 references. Use the WebGUI backup to recover active PostgreSQL policies.

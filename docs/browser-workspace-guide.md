@@ -20,8 +20,8 @@ are running.
 1. Open `http://127.0.0.1:8080` on the server or its configured address.
 2. Create the single WebGUI administrator with a username, password,
    confirmation, and the deployment's `SPLINED_WEB_TOKEN`.
-3. In **Settings**, choose server-visible paths for the Music Library,
-   Persistent Cache, V/A / OST Artist Images, logs, and credentials.
+3. In **Set Up WebGUI**, choose the server-visible Music Library. In a v2
+   deployment, review the paths derived from the server's Storage Root.
 4. Review output and provider settings, save, and choose **Full Refresh Library
    Index** for the first publication.
 5. Begin in `read` mode. Change **mode** to `write` only after the reported
@@ -33,10 +33,13 @@ After an account exists, **Forgot password?** validates the unchanged token,
 replaces only the password hash, and invalidates active browser sessions. It
 does not change PostgreSQL credentials, catalog rows, or artwork records.
 
-All WebGUI paths are paths on the server or inside the container, not on the
-computer running the browser. A blank V/A / OST Artist Images Directory uses
-Persistent Cache Directory itself. Any other value must resolve to a persistent
-server-visible image directory.
+All WebGUI paths are server or container paths. **Browse** opens server-visible
+Music Library and Scan Folder choices. With Storage v2, the read-only
+**V/A / OST Artist Images Directory** displays `_shared/art/artist_art`
+under the resolved root and **Sample Images Directory** displays
+`_cache/samples`. Credentials and logs show their resolved paths in their
+respective Settings sections. Existing non-v2 deployments retain their
+configured paths and legacy fallback behavior.
 
 ### Index maintenance
 
@@ -48,9 +51,10 @@ queries the shared SQLite catalog in a read-only transaction for protected
 Windows records. It can apply those changes while Windows is closed.
 Existing verified SQLite publications supply evidence when the live catalog
 is outside WebGUI's mounts. Previously synchronized
-fields retain Windows authority. The completion dialog distinguishes local
-PostgreSQL updates from reconciliation based on published Windows evidence.
-Subsequent checks retry authorized pending handoffs quietly as evidence
+fields retain Windows authority. The completion dialog reports local indexing
+and separately shows completed, partial, pending or failed reconciliation.
+The catalog and visible counts refresh after successful reconciliation.
+Subsequent checks retry eligible unresolved records quietly as evidence
 becomes available.
 Reserve **Full Refresh Library Index** for full catalog revalidation.
 
@@ -81,10 +85,13 @@ storage or connection failure alone supplies no removal authority.
 
 **Settings HELP** opens the authoritative
 [Config v5 reference](config-v5-reference.md). **Advanced ON/OFF · All
-Sections** is one workspace-wide state.
+Sections** is one workspace-wide state. **Full Screen** and **Exit Full
+Screen** in the Settings header resize its dialog. The workspace header has
+its own control for the browser's full-screen mode.
 
-- **Library & Files** owns library, cache, log, credential, Artist Art, and
-  optional Scan Folder paths. A blank Scan Folder uses Music Library.
+- **Library & Files** owns the Music Library, optional Scan Folder, indexing
+  options, Catalog Maintenance and the storage summary. A blank Scan Folder
+  uses Music Library. PostgreSQL catalog reset tools require Advanced.
 - **Media Classification** appears above Artwork Sources and owns configurable status
   colors, enabled rows, ranks, Disable Color, Reset, mixed frames, blinking
   dots, WebP options, banners, sharing, the existing OLED Chroma Wheel, and the
@@ -95,12 +102,15 @@ Sections** is one workspace-wide state.
 - **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
   Select Default or Custom A–D, edit the name and
   sliders, and choose **Apply** to save and activate the preset. The Tint
-  slider includes a color picker.
+  slider includes a color picker. **Reset Custom Sliders** zeros the selected
+  Custom slot. The purple **↺** next to Default here and in **Artists Art
+  Enhancements** restores the initial Default values.
 - **Artwork Embedding** contains Image Directories and File Features, including
   samples, fixed filename stems and formats, preservation, animated WebP
   preview, square artwork, and the embedded thumbnail preference. Resolution
   Range controls candidate sizes and bounded enlargement below File Features.
-- **Connections** edits and tests the supported credential files. Saved secrets
+- **Connections** shows **Credentials Path** and edits or tests the supported
+  files under **Source Provider Credentials**. Saved secrets
   are masked, separate from Config v5, and blank secret fields retain their
   existing values. With Advanced enabled, the same section exposes
   the shared [Artist & Album state policy](media-state-classification-policy.md)
@@ -108,10 +118,11 @@ Sections** is one workspace-wide state.
   AISPLINED Provider; validation and save update their revisioned PostgreSQL
   authorities without rebuilding WebGUI.
 - **Settings Files (.SPL)** imports and exports portable Config v5 preferences
-  and creates encrypted WebGUI Settings backups.
+  and creates WebGUI Full Settings backups with optional encryption.
 - Under **Library & Files**, **Catalog Maintenance** contains refresh, snapshot
   import, and Advanced reconciliation and appears above **SPLINED File Storage**.
-- **Processing & Logs** owns mode, history, diagnostic level, and retention.
+- **Processing & Logs** owns mode, history, diagnostic level, retention,
+  **Status Bar** controls and the read-only **Logging Path**.
 
 Container deployments normally supply PostgreSQL credentials through the
 environment, making the Advanced connection field server-managed. Diagnostic
@@ -343,11 +354,21 @@ WebGUI** accepts this file optionally and **Save Setup** writes the local
 full refresh or a deliberate SQLite snapshot import. **Processing & Logs**
 shows a bounded view of PostgreSQL WebGUI audit events.
 
-**Back Up Settings (.SPL)** creates one password-protected archive with
-`config.toml`, saved WebGUI credentials, current browser appearance and pane
-sizes, the active PostgreSQL Media State and COMP policies, any active shared
-Media Classification preferences, and the applicable JSON contracts. WebGUI
-saves an encrypted copy in `_backups/config/webgui` and downloads the same file.
+**Back Up Settings (.SPL)** creates one archive with `config.toml`, saved
+WebGUI credentials, current browser appearance and pane sizes, active PostgreSQL
+Media State and COMP policies, active shared Media Classification preferences
+when present, and applicable JSON contracts. WebGUI saves it in
+`_backups/config/webgui` and downloads the same file. **Add a password (optional)**
+encrypts the archive. An unencrypted backup can be opened by anyone with file
+access, including its saved credentials.
+
+Use **Enter the (optional) backup password** for encrypted files.
+**Reset forgotten backup password** identifies the selected backup and asks for
+confirmation before deletion. For a local downloaded file, a browser directory
+picker and permission to remove the matching file are required. **Cancel**
+keeps the backup. In an existing workspace, optionally select **Create a new
+backup after reset** and enter a new password to encrypt the replacement. The
+replacement uses current settings.
 
 Use **Restore Full Settings (.SPL)** in **Settings Files** or, when the
 deployment PostgreSQL connection is ready, in **Set Up WebGUI**. Restore

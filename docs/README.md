@@ -25,10 +25,11 @@ historical evidence separately from current behavior.
 - [Approved policy register](POLICY-REGISTER.md) — **owner-authoritative** Artist/Album rankings, dots, visual safeguards and review boundaries.
 - [Shared Windows/WebGUI lifecycle](lifecycle-policy.md) — [lifecycle-policy.json](../schema/lifecycle-policy.json) common behavior outcomes, native activation requirements, separate SQLite/PostgreSQL authority, WebGUI refinements and remaining validation gates.
 - [Policy and indexer source map](POLICY-INDEX.md) — each canonical contract's actual Windows/WebGUI consumers and tests.
-- [Documentation alignment inventory](documentation-alignment-inventory.md) — DOC-01/DOC-02 review status, changed guidance and outstanding source conflicts.
+- [Storage Architecture v2](storage-architecture-v2.md) — approved directory tree, WebGUI mounts, shared filename and Overview Card rules, and owner-run file reconciliation.
+- [Documentation alignment inventory](documentation-alignment-inventory.md) — current reconciliation matrix, exact baseline and historical DOC-01/DOC-02 review.
 - [Canonical policy and validation ledger](SCHEMA-VALIDATION.md) — packaging,
   loading, policy authority, raw versus effective content, CI and installed
-  acceptance. Includes the historical PR #413 evidence and the accepted engineering remediations through PR #441.
+  acceptance. Includes the historical #413 evidence, merged #443/#444 follow-ups, and the Storage v2 and Artist Overview evidence through #449.
 - [Artist/Album state policy delivery](media-state-classification-policy.md) and [COMP report policy](comp-report-policy.md) — operational handling of the protected media-state and COMP JSON contracts. Neither creates a second rulebook.
 - [Media Classification Settings](media-classification-settings.md) — editable baselines, sharing, ranks and fixed DOT positions.
 - [Config v5 reference](config-v5-reference.md) and [source policies/ranges](source-policies-range-types.md) — settings and candidate/artwork rules.

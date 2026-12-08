@@ -14,11 +14,13 @@ directory (Windows uses the active Configuration Path; legacy portable
 credential_dir = "credentials"
 ```
 
-Docker normally uses `/credentials`. Windows structured Setup requires the
-operator to choose a credential directory before the first save. Existing
-portable or packaged Config v5 values are loaded automatically and are not
-replaced with a legacy path. Standard filenames are fixed beneath the selected
-directory; `credential_file` and `token_file` are not Config v5 settings.
+The example above is the legacy file-backed schema default. With Storage v2,
+Windows uses `_credentials/windows` and the shipped WebGUI container uses
+`/splined/v2_common/_credentials/webgui`. **Settings → Connections →
+Credentials Path** shows the resolved client directory. Existing portable or
+packaged Config v5 remains supported through its existing resolver. Standard
+provider filenames are fixed beneath the active directory.
+[Config v5 credential settings](config-v5-reference.md#credentials)
 
 | Provider | File | Normal artwork access |
 | --- | --- | --- |
@@ -40,7 +42,7 @@ Credential JSON is sensitive. Never commit it, attach it to an issue, or copy se
 **Shared/network SQLite** selects the SQLite storage mode. **Coordinate with WebGUI PostgreSQL** is a separate opt-in in either local or shared SQLite mode.
 
 - Local SQLite without coordination does not create external shared-policy files during Setup Save. The built-in media-state default is available when no local policy exists.
-- Shared SQLite without coordination creates or adopts the local `media-state-classification.json` and `comp-report-policy.json` in the selected Provider Credential Directory.
+- Shared SQLite without coordination creates or adopts the local `media-state-classification.json` and `comp-report-policy.json` in the resolved Windows credential directory.
 - PostgreSQL coordination requires successful authorization, connection and policy validation in Setup before saving the selected credential. The validated PostgreSQL media-state snapshot activates directly in memory; this PostgreSQL operation does not write a local media-state mirror. COMP policy mirroring remains a separate mechanism.
 
 Use **Advanced → Connections → Artist & Album State Policy · JSON** and **Artist COMP Report Policy · JSON** for deliberate policy changes. The validated local media-state JSON (or built-in default if no file exists) remains the fallback until PostgreSQL policy validation succeeds. See [media-state policy delivery](media-state-classification-policy.md) and [COMP report policy](comp-report-policy.md). Never silently overwrite a conflicting local policy.
@@ -58,7 +60,9 @@ Credential file created; user-specific filesystem ACL protection
 is unavailable on this storage location.
 ```
 
-SPLINED does not add proprietary encryption, require DPAPI, or store secrets in the Registry. Use BitLocker, EFS, encrypted NAS/cloud storage, or another suitable encrypted volume when encryption at rest is required.
+Live provider files rely on filesystem protection. An optional password
+encrypts a Full Settings backup independently of the protection applied to
+the provider files. [Settings recovery](config-v5-reference.md#local-directories-and-settings-recovery)
 
 ## Fanart.tv v3.2
 
@@ -210,7 +214,12 @@ screenshots.
 
 Windows **Credentials > Navidrome** masks the active secret field and performs
 a live ping/library/artwork capability test. `SAVED` and `TESTED` are distinct:
-only a successful request marks the credential tested. WebGUI creates the same fixed file through **Settings → Provider Credentials → Navidrome**.
+only a successful request marks the credential tested. WebGUI creates the same fixed file through **Settings → Connections →
+Source Provider Credentials → Navidrome**. Stored credentials enable the
+provider lookup, while successful requests establish availability. The default
+cache remains available and verified provider artwork can remain visible during
+outages. Both clients prefer valid local artwork.
+[Shared cache behavior](storage-architecture-v2.md#shared-artist-overview-profiles)
 
 Candidate discovery prefers an exact MusicBrainz Release ID. Without that ID,
 one and only one normalized exact Artist + Album result is accepted. Ambiguous
@@ -238,10 +247,13 @@ move the standard provider files plus the non-secret
 verify filesystem permissions, then test provider status before deleting the
 old copy.
 
-On Windows, use selective `.spl` export to include credentials, internal
-settings, and SQLite as needed. On file-backed runtimes, back up the credential
-directory, Config v5, and `<scan.cache_dir>/splined.db`. Other candidate and
-sample cache files are disposable.
+Use **Back Up Settings (.SPL)** for settings and credentials. A password is
+optional, and portable Settings exports omit credentials. Use a separate
+[SQLite Database Backup](windows-guide.md#back-up) or
+[PostgreSQL backup](browser-workspace-guide.md#data-recovery-and-deployment)
+for the native catalog. The current v2 Windows database is
+`_db/sqlite/splined.db`. Legacy catalog locations still resolve through the
+existing Config v5 paths.
 
 ## Related documentation
 

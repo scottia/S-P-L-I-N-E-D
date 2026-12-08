@@ -163,7 +163,7 @@ channel.
 
 ## COMP report terminology follow-up
 
-Draft [PR #444](https://github.com/scottia/S-P-L-I-N-E-D/pull/444) takes the
+Merged [PR #444](https://github.com/scottia/S-P-L-I-N-E-D/pull/444) takes the
 merged PR #442 baseline (`6848c6d`) and uses **Needs artwork**,
 **Needs thumbnail repair**, and **Completed** in both clients' Artist and
 Fallback COMP reports. The [Windows view](../build/Windows/ui/app.slint),
@@ -177,9 +177,52 @@ The canonical validators, 111 repository tests and 169 WebGUI JavaScript
 regressions passed locally. Edge used the actual WebGUI renderer and disposable
 in-memory report data to exercise both reports. It verified all three counts,
 the zero-pending indicator, keyboard activation, show-all restoration, focus
-and selection retention, and a customized pending track color. The draft PR
-records exact-head CI and native Windows evidence. Fixture checks are separate
-from installed-client acceptance.
+and selection retention, and a customized pending track color. The PR records
+nine focused native Rust/Slint checks on the earlier fixture revision
+[`535c343`](https://github.com/scottia/S-P-L-I-N-E-D/commit/535c343ab9d8ae4dd7e5f53f845f82f7ded3af40).
+The final head [`0c4a7ed`](https://github.com/scottia/S-P-L-I-N-E-D/commit/0c4a7edb410c73e3e415d8065a7f85aad1e7f015)
+passed [ordinary PR validation](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/47561444362).
+It merged into `dev` at [`ef635e2`](https://github.com/scottia/S-P-L-I-N-E-D/commit/ef635e2851c04999ea6a6ddad32f0e54f3508abb).
+Fixture results are separate from installed-client acceptance.
+
+## Storage v2 and materialized Artist Overview
+
+The current source baseline is the #449 merge into `dev`, containing the
+approved #448 storage layout and the #449 startup, Settings, Overview Card and
+library change work. The [implementation map](POLICY-INDEX.md#storage-v2-and-settings-source-map)
+records both clients' production readers and writers. The
+[storage guide](storage-architecture-v2.md) records the 62 directories and
+14 shipped Compose binds. Its separate optional read-only SQLite bind enables
+live catalog evidence for library changes.
+
+| Merged work | Exact final head and CI | Separate runtime evidence |
+| --- | --- | --- |
+| [#448 Storage Architecture v2](https://github.com/scottia/S-P-L-I-N-E-D/pull/448), merge [`8a9ada8`](https://github.com/scottia/S-P-L-I-N-E-D/commit/8a9ada82b9e748c11fcae9a2546b2cdfd02cca24) | [`d178014`](https://github.com/scottia/S-P-L-I-N-E-D/commit/d178014ea22d97faf6fe7f146d7364f561334760) · [run 47768120067](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/47768120067) | Two targeted native Artist Overview Rust tests on the final revision. Historical [`951697e`](https://github.com/scottia/S-P-L-I-N-E-D/commit/951697e4be591166e35dd00adc3a88f13930c978) evidence covers 645 native library and 166 application tests, a separately run PostgreSQL biography fixture, 547 WebGUI Python and 170 Node tests. The disposable native and Edge checks exercised shared profiles, local artwork precedence and narrow biography rendering. |
+| [#449 materialized Cards and library changes](https://github.com/scottia/S-P-L-I-N-E-D/pull/449), merge [`685b218`](https://github.com/scottia/S-P-L-I-N-E-D/commit/685b218631ff598ac4b4af6c481b8dccf0073ebd) | [`6cf3f41`](https://github.com/scottia/S-P-L-I-N-E-D/commit/6cf3f412977b53b5f96a59f640531b1042e82ca7) · [run 47996531820](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/47996531820) | Eleven focused native final-head tests cover first redraw, background snapshot checks, monitoring and backup/restore. At [`844ea0b`](https://github.com/scottia/S-P-L-I-N-E-D/commit/844ea0b55d1dc9c18dbde69b8fa9c2f9e953953d), 561 Python and 170 JavaScript tests passed. Disposable SQLite/PostgreSQL and browser cases exercised additions with Windows closed, read-only SQLite locking, identity-safe retirement and no new SNAP generation. Earlier [`c96d805`](https://github.com/scottia/S-P-L-I-N-E-D/commit/c96d80502b9b17f1b01c0b34d0af45993ea43aa7) ran 646 native library and 166 application tests, plus the isolated PostgreSQL biography test separately. |
+
+The linked ordinary runs passed the canonical gate and WebGUI regression jobs.
+The Windows advisory job reports the standing PR exception. It runs on
+Ubuntu and performs no Rust/Slint compilation or Windows testing. The native
+test and build evidence in the last column came from separately recorded
+executions. Release promotion was skipped in these PR runs.
+
+**Owner-confirmed installed observation.** In #449 testing, Windows went from
+a white-screen wait measured in minutes to availability within seconds.
+The owner reported near-instant Artist selection and much faster scrolling
+on [`b5bde57`](https://github.com/scottia/S-P-L-I-N-E-D/commit/b5bde57de9bd986c300e5335319391b9f0910c55)
+after correcting cache, credential and Artist Art paths. Testing continued on
+[`cdfcfe5`](https://github.com/scottia/S-P-L-I-N-E-D/commit/cdfcfe5aa4e99ca2cc1d6e9a96c8ce4d49d03ba1)
+with the same paths and rapid availability. The historical Windows log sample recorded longest entry gaps of 118–122 s
+on `b5bde57` and 2.3–2.9 s on `cdfcfe5`. Time to the first logged Artist click
+went from 137–141 s to 5.5–8.1 s and includes operator interaction. These are installed observations
+for those builds and paths. [PR #449 validation record](https://github.com/scottia/S-P-L-I-N-E-D/pull/449)
+
+**Outstanding installed validation.** Final packaged splash cold-start
+behavior, multi-host SMB locking and measured owner-side performance on the
+final revision, and installed WebGUI Apply using the live SQLite bind remain
+separate acceptance items. The disposable fixture results establish the tested
+application behavior. Archived comparisons and any unresolved owner catalog
+differences are outside their measured scope.
 
 ## Current review gate and historical evidence
 
@@ -214,8 +257,12 @@ evaluation-only. Official Workflows 01–03 use validated promotion provenance.
 
 The DOC-01/DOC-02 baseline exposed four outdated descriptions in
 [`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json).
-Draft [PR #443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) aligns those
-values from the merged PR #442 baseline (`6848c6d`).
+Merged [PR #443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) aligned those
+values from the merged PR #442 baseline (`6848c6d`). The final head
+[`4fb52f0`](https://github.com/scottia/S-P-L-I-N-E-D/commit/4fb52f00e717661529e501d7832e5572ed689b86)
+passed [ordinary PR validation](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/47555581417)
+and merged into `dev` at
+[`7957db6`](https://github.com/scottia/S-P-L-I-N-E-D/commit/7957db6036b35ca212688a94f7cc67df2c9fe199).
 
 | Metadata | Verified alignment |
 | --- | --- |

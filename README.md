@@ -114,11 +114,14 @@ identical interfaces or use one shared live database.
 
 ## 🗃️ Library catalog
 
-Windows keeps its native catalog and durable work state in
-`<scan.cache_dir>/splined.db`. Ubuntu WebGUI keeps its catalog, completion
-ledger, and persistent queue in PostgreSQL. An explicit WebGUI import can copy
-recognized rows from a read-only SQLite snapshot before destination Album rows
-exist, but Windows and WebGUI do not open the same live database.
+Windows owns its native SQLite catalog at `_db/sqlite/splined.db` in Storage
+Architecture v2. Supported legacy setups keep it under `scan.cache_dir`.
+WebGUI owns its catalog, completion ledger and persistent queue in PostgreSQL.
+WebGUI can bootstrap an empty catalog from a read-only SQLite snapshot. For
+routine library changes it can also apply verified differences using supported
+published snapshots or an optional read-only view of shared Windows SQLite.
+[Storage Architecture v2](docs/storage-architecture-v2.md) ·
+[Catalog field authority](docs/catalog-authority.md)
 
 Catalog refreshes reconcile tagged identity with current library locations and
 publish the Artist/Album views used for artwork review. Albums without a

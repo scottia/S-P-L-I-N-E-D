@@ -93,6 +93,22 @@ separate from the protected source files.
   queue status/diagnostics and guarded native publication under
   `UI-001`, `LIFE-001/003/004/005/008/009` and the corresponding WebGUI refinements.
 
+## Storage v2 and Settings source map
+
+These references describe the production implementation merged through #449.
+Use the [storage contract and operator commands](storage-architecture-v2.md)
+for paths and maintenance, and the
+[validation ledger](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview)
+for revision-specific evidence.
+
+| Approved behavior | Windows source | WebGUI source and focused coverage |
+| --- | --- | --- |
+| Storage v2, 62 fixed directories and 14 shipped development Compose binds (`LIFE-008/009`, `SAFE-001`) | [Storage paths](../build/Windows/src/storage.rs), [Config v5 resolver](../build/Windows/src/config.rs), [Setup and local overrides](../build/Windows/src/portable.rs) | [Path contract](../build/WEBGui/webgui/storage-paths.json), [storage resolver](../build/WEBGui/webgui/storage.py), [runtime binding](../build/WEBGui/webgui/runtime.py), [development Compose](../build/WEBGui/docker/compose.splined-dev.yaml), [directory and mount tests](../build/WEBGui/webgui/tests/test_storage_paths.py) |
+| Canonical filenames, shared files, and owner-run reference reconciliation (`ART-001/004`, `SAFE-001`, `LIFE-008/009`) | [Shared storage identities](../build/Windows/src/storage.rs), [native maintenance and receipts](../build/Windows/src/storage_maintenance.rs) | [Storage resolver](../build/WEBGui/webgui/storage.py), [preview, staging and finalization](../build/WEBGui/webgui/storage_maintenance.py), [file and reference fixtures](../build/WEBGui/webgui/tests/test_storage_maintenance.py) |
+| Persistent artwork and one materialized Overview Card per resolved presentation grouping, local artwork precedence, Navidrome failover (`ART-001/004`, `LIFE-001/002/008/009`, `UI-001`) | [Overview format and publication](../build/Windows/src/artist_overview.rs), [cache selection and selection handlers](../build/Windows/src/main.rs), [native selection and current catalog projection](../build/Windows/src/application.rs), [render tests](../build/Windows/src/artist_overview_render_tests.rs) | [Overview format and publication](../build/WEBGui/webgui/artist_overview.py), [catalog projection and artwork lookup](../build/WEBGui/webgui/catalog.py), [native browser renderer](../build/WEBGui/webgui/static/app.js), [shared Overview fixtures](../build/WEBGui/webgui/tests/test_shared_artist_overview.py) |
+| Startup splash, deferred work and catalog changes (`LIFE-001..003/008/009`, `WEB-LIFE-001/002`) | [Startup and first redraw](../build/Windows/src/main.rs), [SQLite loading and publication](../build/Windows/src/media_database.rs), [Slint window](../build/Windows/ui/app.slint) | [Job coordination](../build/WEBGui/webgui/jobs.py), [HTTP and live SQLite selection](../build/WEBGui/webgui/server.py), [incremental library reconciliation](../build/WEBGui/webgui/library_reconciliation.py), [identity and path comparison](../build/WEBGui/webgui/reconciliation.py), [field authority](../build/WEBGui/webgui/catalog_authority.py), [PostgreSQL fixtures](../build/WEBGui/webgui/tests/test_webgui_postgres.py) |
+| Client-local directories, independent classification sharing, Advanced Settings placement, presets and archive recovery (`STATE-POLICY-001..004`, `UI-001`, `LIFE-008/009`) | [Slint Settings and Setup](../build/Windows/ui/app.slint), [backup and restore](../build/Windows/src/backup.rs), [archive format](../build/Windows/src/settings_archive.rs) | [Settings and backup controls](../build/WEBGui/webgui/static/operations.js), [archive handling](../build/WEBGui/webgui/settings_archive.py), [Config v5 presentation](../schema/settings-ui.json), [Settings tests](../build/WEBGui/webgui/tests/test_settings_contract.py), [browser regressions](../build/WEBGui/webgui/tests/test_artist_ui_regressions.mjs) |
+
 ## Audio mutation ownership and focused coverage
 
 `AUDIO-INTEGRITY-001..006` from the owner-approved

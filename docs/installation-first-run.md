@@ -71,7 +71,7 @@ the active `config.toml` before startup. When that archive has shared SQLite ena
 but the optional Windows `.client-lock` disabled, SPLINED asks Yes/No whether
 to enable the extra lock; No leaves it off. An unavailable archive path opens
 Setup with the imported fields for correction rather than preventing the app
-window from opening. A password-protected backup opens Backup & Updates with
+window from opening. A password-protected backup opens Settings Files (.SPL) with
 the archive preselected so its password can be entered.
 Setup also offers **Existing settings (.spl)** and **Load into Setup**. This
 reads either an unprotected or password-protected archive without saving it,
@@ -144,8 +144,12 @@ use its independent SQLite store. The optional import bootstraps an empty Postgr
 SQLite snapshot. It keeps the stored path namespace. Separately, Advanced
 SQLite Reconciliation compares a stable Windows snapshot against an existing
 PostgreSQL catalog and maps the source root to the WebGUI root for safe changes.
-Use the [WebGUI guide](browser-workspace-guide.md#data-recovery-and-deployment)
-and [catalog authority](catalog-authority.md) to choose the appropriate path.
+For routine additions, moves, changes and removals, use **Apply Library
+Changes**. A compatible optional read-only bind lets WebGUI consult Windows
+SQLite while Windows is closed. See the
+[WebGUI recovery guide](browser-workspace-guide.md#data-recovery-and-deployment),
+[library change workflow](browser-workspace-guide.md#index-maintenance), and
+[catalog authority](catalog-authority.md).
 
 ## Safe validation
 
