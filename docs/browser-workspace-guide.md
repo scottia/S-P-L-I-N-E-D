@@ -41,17 +41,25 @@ server-visible image directory.
 ### Index maintenance
 
 After the workspace loads, WebGUI checks Album folders and filenames in the
-background without opening every normal track. **Apply Library Changes**
-publishes the WebGUI-owned changes shown in the header. Changed COMP/Fallback
-Albums rebuild their complete Track identity inventory during that explicit
-update. Reserve **Full Refresh Library Index** for a full catalog revalidation.
+background without opening every normal track. **Apply Library Changes** runs
+the incremental update. When Windows evidence is needed, the same job asks the
+coordinated Windows client to update its SQLite index and publish a verified
+snapshot in the shared snapshot directory. WebGUI reads the publication and
+applies the safely matched changes to PostgreSQL. Windows must be running with
+its PostgreSQL coordination connection and the shared snapshot mount available.
+Reserve **Full Refresh Library Index** for a full catalog revalidation.
 
 Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
-to check on demand. **Windows Library Changes** shows counts and example paths
-for new Albums awaiting Windows SQLite reconciliation and Windows-owned Albums
-missing from the current inventory, including newly ignored folders. The notice
-remains visible while those differences exist. Full Refresh follows the existing
-ownership rules for reconciled fields. [Catalog authority](catalog-authority.md)
+to check on demand. **Windows Library Changes** shows additions, missing or
+excluded Albums, and unresolved paths. A confirmed Windows retirement removes
+the obsolete PostgreSQL entries and archives their category and processing
+history. When the automatic attempt cannot obtain Windows evidence for a
+missing Album on the verified shared library, **Remove** explicitly archives
+and removes that Album from PostgreSQL. **Cancel** retains the notice. **Save
+for Later** places the discrepancy in **Saved Library Reviews** and quiets the
+notice. Later checks retry saved items in the background and clear resolved
+items. A storage or connection failure alone supplies no removal authority.
+[Catalog authority](catalog-authority.md)
 
 ### Settings map
 

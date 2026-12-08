@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -23,6 +24,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from webgui.audit import sanitize_text
+from webgui.runtime import core
 from webgui.catalog_authority import (
     TABLE_KEYS as AUTHORITY_TABLE_KEYS,
     WINDOWS_MANAGED_TABLES,
@@ -251,18 +253,19 @@ class SQLiteReconciler:
         if self.audit:
             self.audit(action, "SQLite reconciliation", details, **fields)
 
-    def _processing_active(self) -> bool:
+    def _processing_active(self, library_job="") -> bool:
         """Keep catalog reconciliation invisible while Album work is active."""
         with closing(self.database.connect()) as db:
             return bool(
                 db.raw.execute(
                     "SELECT 1 FROM web_jobs "
-                    "WHERE state IN ('staged','queued','running','waiting') LIMIT 1"
+                    "WHERE state IN ('staged','queued','running','waiting') AND id<>%s LIMIT 1",
+                    (library_job,),
                 ).fetchone()
             )
 
-    def _require_idle(self) -> None:
-        if self._processing_active():
+    def _require_idle(self, library_job="") -> None:
+        if self._processing_active(library_job):
             raise RuntimeError(
                 "SQLite reconciliation is deferred while Album processing is active"
             )
@@ -331,7 +334,7 @@ class SQLiteReconciler:
         return sorted(result, key=lambda item: item["label"].casefold())
 
     @staticmethod
-    def _fingerprint(path: Path) -> str:
+    def _fingerprint(path: Path, snapshot_digest: str | None = None) -> str:
         # Authorized reconciliation inputs are standalone snapshots produced
         # through SQLite's online-backup API.  Read and identify that immutable
         # artifact only; read-only SQLite connections must not create or make
@@ -339,9 +342,14 @@ class SQLiteReconciler:
         digest = sha256()
         digest.update(path.name.encode("utf-8", "surrogateescape"))
         digest.update(b"\0")
+        published = sha256() if snapshot_digest is not None else None
         with path.open("rb") as handle:
             while chunk := handle.read(1024 * 1024):
                 digest.update(chunk)
+                if published is not None:
+                    published.update(chunk)
+        if published is not None and published.hexdigest() != snapshot_digest:
+            raise ValueError("The Windows snapshot does not match the verified publication")
         return digest.hexdigest()
 
     @staticmethod
@@ -1094,6 +1102,58 @@ class SQLiteReconciler:
             ),
         )
 
+    @staticmethod
+    def _library_scope(legacy, available, source_root, target, paths, ignored, follow_saved_moves):
+        albums = SQLiteReconciler._read_source(legacy, "albums", available)
+        album_paths = {}
+        for row in albums:
+            try:
+                mapped = map_library_path(row["path"], source_root, str(target))
+            except ValueError:
+                continue
+            album_paths.setdefault(mapped, []).append(row)
+        active_keys = {row["album_key"] for row in albums}
+        retirements = defaultdict(list)
+        for row in SQLiteReconciler._read_source(legacy, "retired_album_paths", available):
+            try:
+                mapped = map_library_path(row["album_path"], source_root, str(target))
+            except ValueError:
+                continue
+            if mapped in paths["removed"] and mapped not in album_paths:
+                retirements[mapped].append(row)
+        if follow_saved_moves:
+            moved = {rows[0]["album_key"] for rows in retirements.values()
+                     if len(rows) == 1 and rows[0]["reason"] == "moved"}
+            for path, rows in album_paths.items():
+                if len(rows) != 1 or rows[0]["album_key"] not in moved:
+                    continue
+                destination = Path(path)
+                if destination.is_relative_to(target) and destination.is_dir() and not any(
+                    core.should_ignore(part, ignored) for part in destination.relative_to(target).parts
+                ):
+                    paths["added"].add(path)
+        selected = [row for path in paths["added"] for row in album_paths.get(path, ())]
+        selected_keys = {row["album_key"] for row in selected}
+        artist_keys = {row["artist_key"] for row in selected}
+        tracks = [row for row in SQLiteReconciler._read_source(legacy, "tracks", available)
+                  if row["album_key"] in selected_keys]
+        track_keys = {str(row["track_key"]) for row in tracks}
+        source = {
+            "artists": [row for row in SQLiteReconciler._read_source(legacy, "artists", available)
+                        if row["artist_key"] in artist_keys],
+            "albums": selected,
+            "tracks": tracks,
+        }
+        if track_keys and "cache_entries" in available:
+            keys = sorted("art004:track:" + key for key in track_keys)
+            source["cache_entries"] = []
+            for pos in range(0, len(keys), 500):
+                batch = keys[pos:pos + 500]
+                query = "SELECT * FROM cache_entries WHERE cache_key IN (" + ",".join("?" for _ in batch) + ")"
+                source["cache_entries"].extend(_normalize_sqlite_row(dict(row)) for row in legacy.execute(query, batch))
+        known = paths["removed"].intersection(album_paths.keys() | retirements.keys())
+        return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, known
+
     def compare(
         self,
         source_path: Any,
@@ -1101,18 +1161,24 @@ class SQLiteReconciler:
         target_root: Any = "",
         *,
         trigger: str = "manual",
+        library_job: str = "",
+        library_paths: dict[str, set[str]] | None = None,
+        snapshot_digest: str | None = None,
+        ignored=(),
+        follow_saved_moves=False,
     ) -> dict[str, Any]:
         with self._operation_lock:
-            self._require_idle()
+            self._require_idle(library_job)
             source = self._source(source_path)
             target = Path(str(target_root or self.target_root)).resolve()
             if target != self.target_root:
                 raise PermissionError("The target mapping must be the configured WebGUI music library")
-            before = self._fingerprint(source)
+            before = self._fingerprint(source, snapshot_digest)
             run_id = uuid4().hex
             label = self._source_label(source)
             counts = {"differences": 0, "safe": 0, "conflicts": 0, "derived": 0}
             table_counts: dict[str, dict[str, int]] = {}
+            retirements = []
             active_table = ""
             self._event(
                 "sqlite-reconciliation",
@@ -1150,9 +1216,11 @@ class SQLiteReconciler:
                     # SHARE blocks enqueue/claim updates for this transaction;
                     # the state check also refuses work already in the queue.
                     raw.execute("LOCK TABLE web_jobs IN SHARE MODE")
+                    self._require_library_job(raw, library_job)
                     if raw.execute(
                         "SELECT 1 FROM web_jobs "
-                        "WHERE state IN ('staged','queued','running','waiting') LIMIT 1"
+                        "WHERE state IN ('staged','queued','running','waiting') AND id<>%s LIMIT 1",
+                        (library_job,),
                     ).fetchone():
                         raise RuntimeError(
                             "SQLite reconciliation is deferred while Album processing is active"
@@ -1174,9 +1242,17 @@ class SQLiteReconciler:
                         "cache_entries",
                         "cache_history",
                     ]
+                    if library_paths is None:
+                        source_rows = {name: self._read_source(legacy, name, available) for name in table_names}
+                        native_retirements, active_album_keys = {}, set()
+                    else:
+                        source_rows, native_retirements, active_album_keys, known_removals = self._library_scope(
+                            legacy, available, str(source_root), target, library_paths, ignored, follow_saved_moves,
+                        )
+                        table_names = list(source_rows)
                     target_rows = {name: self._target_rows(raw, name) for name in table_names}
                     target_columns = {name: self._target_columns(raw, name) for name in table_names}
-                    source_rows = {name: self._read_source(legacy, name, available) for name in table_names}
+                    moved_albums = {}
                     table_counts = {
                         name: {
                             "source_rows": len(source_rows[name]),
@@ -1255,6 +1331,12 @@ class SQLiteReconciler:
                     ready_artist_keys.difference_update(duplicate_artist_keys)
 
                     album_maps = self._match_maps("albums", target_rows["albums"])
+                    retired_paths = {}
+                    for retirement in raw.execute("SELECT album_path,retired_at FROM retired_album_paths"):
+                        retired_at = _timestamp(retirement["retired_at"])
+                        previous = retired_paths.get(retirement["album_path"])
+                        if retired_at and (previous is None or retired_at > previous):
+                            retired_paths[retirement["album_path"]] = retired_at
                     album_keys: dict[str, str] = {}
                     unresolved_album_keys: set[str] = set()
                     ready_album_keys: set[str] = set()
@@ -1280,12 +1362,24 @@ class SQLiteReconciler:
                             match, identity = self._find_entity_match(
                                 "albums", mapped, album_maps
                             )
+                            if library_paths is not None and match and match["path"] != mapped["path"]:
+                                retired = native_retirements.get(match["path"], {})
+                                if retired.get("album_key") == source_key and retired.get("reason") == "moved":
+                                    moved_albums[source_key] = (match["path"], mapped["path"])
+                                else:
+                                    match = None
+                                    identity = {"status": "conflict", "reason": "no-authoritative-retirement-for-album-move"}
                             if not match and identity.get("status") == "unmatched":
-                                identity = self._insert_identity(
-                                    "albums",
-                                    mapped,
-                                    parent_ready=source_artist_key in ready_artist_keys,
-                                )
+                                retired_at = retired_paths.get(mapped.get("path"))
+                                observed_at = _timestamp(mapped.get("last_seen_at"))
+                                if retired_at and (observed_at is None or observed_at <= retired_at):
+                                    identity = {"status": "blocked", "reason": "snapshot-predates-catalog-retirement"}
+                                else:
+                                    identity = self._insert_identity(
+                                        "albums",
+                                        mapped,
+                                        parent_ready=source_artist_key in ready_artist_keys,
+                                    )
                         if match:
                             mapped["album_key"] = match["album_key"]
                             ready_album_keys.add(source_key)
@@ -1309,6 +1403,7 @@ class SQLiteReconciler:
                     ready_album_keys.difference_update(duplicate_album_keys)
 
                     track_maps = self._match_maps("tracks", target_rows["tracks"])
+                    track_keys = {}
                     projected_tracks = []
                     ready_track_paths: set[str] = set(target_track_paths)
                     active_table = "tracks"
@@ -1333,6 +1428,16 @@ class SQLiteReconciler:
                             match, identity = self._find_entity_match(
                                 "tracks", mapped, track_maps
                             )
+                            if not match and identity["status"] == "unmatched" and source_album_key in moved_albums:
+                                old, new = moved_albums[source_album_key]
+                                if Path(mapped["path"]).is_relative_to(new):
+                                    previous = str(Path(old) / Path(mapped["path"]).relative_to(new))
+                                    match, identity = self._find_entity_match(
+                                        "tracks", {"path": previous}, track_maps,
+                                    )
+                            if library_paths is not None and match and match["album_key"] != mapped["album_key"]:
+                                match = None
+                                identity = {"status": "conflict", "reason": "track-linked-to-a-different-album"}
                             if not match and identity.get("status") == "unmatched":
                                 identity = self._insert_identity(
                                     "tracks",
@@ -1355,6 +1460,7 @@ class SQLiteReconciler:
                                     .casefold()
                                 )
                         projected_tracks.append((mapped, match))
+                        track_keys[str(row["track_key"])] = mapped
                     duplicate_track_keys = self._reject_source_fan_in(
                         "tracks", projected_tracks
                     )
@@ -1363,6 +1469,23 @@ class SQLiteReconciler:
                             "tracks", projected_tracks
                         )
                     )
+                    if moved_albums:
+                        old_members = defaultdict(set)
+                        new_members = defaultdict(set)
+                        for row in target_rows["tracks"]:
+                            old_members[row["album_key"]].add(row["track_key"])
+                        unsafe_targets = {album_keys[key] for key in unresolved_album_keys}
+                        for candidate, matched in projected_tracks:
+                            if matched and candidate["_reconciliation_source_key"] not in duplicate_track_keys:
+                                new_members[candidate["album_key"]].add(matched["track_key"])
+                            if (candidate.get("_reconciliation_identity") or {}).get("status") not in {None, "insertable"}:
+                                unsafe_targets.add(candidate["album_key"])
+                        blocked_moves = {album_keys[key] for key in moved_albums if album_keys[key] in unsafe_targets
+                                         or old_members[album_keys[key]] != new_members[album_keys[key]]
+                                         or self._recoverable_album_work(raw, album_keys[key])}
+                        for candidate, _ in projected_albums + projected_tracks:
+                            if candidate["album_key"] in blocked_moves:
+                                candidate["_reconciliation_identity"] = {"status": "blocked", "reason": "album-move-track-evidence-incomplete"}
                     if duplicate_track_keys:
                         for source_row, _target_row in projected_tracks:
                             if str(
@@ -1389,6 +1512,14 @@ class SQLiteReconciler:
                         rows = []
                         for row in source_rows[table]:
                             mapped = self._map_row(table, row, str(source_root), str(target))
+                            if library_paths is not None and table == "cache_entries":
+                                key = str(row["cache_key"]).removeprefix("art004:track:")
+                                track = track_keys.get(key)
+                                if not track or key in duplicate_track_keys or (track.get("_reconciliation_identity") or {}).get("status") in {
+                                    "ambiguous", "blocked", "conflict", "rejected",
+                                }:
+                                    continue
+                                mapped["cache_key"] = "art004:track:" + str(track["track_key"])
                             source_album_key = str(row.get("album_key") or "")
                             if table in {"cache_entries", "cache_history"} and source_album_key:
                                 mapped["album_key"] = album_keys.get(
@@ -1516,6 +1647,15 @@ class SQLiteReconciler:
                             ] += 1
                             counts["differences"] += 1
                             counts["safe" if resolution == "safe" else "derived" if resolution == "derived" else "conflicts"] += 1
+                    for row in target_rows["albums"]:
+                        retired = native_retirements.get(row["path"], {})
+                        if retired.get("reason") != "removed" or retired["album_key"] in active_album_keys:
+                            continue
+                        if row["album_key"] in active_album_keys:
+                            continue
+                        last_seen, retired_at = _timestamp(row.get("last_seen_at")), _timestamp(retired.get("retired_at"))
+                        if last_seen and retired_at and last_seen <= retired_at:
+                            retirements.append({"key": row["album_key"], "row_digest": _digest(row), "evidence": retired})
                     after = self._fingerprint(source)
                     if after != before:
                         raise ValueError("SQLite snapshot changed during comparison; retry with a stable snapshot")
@@ -1537,6 +1677,9 @@ class SQLiteReconciler:
                     **counts,
                     "tables": table_counts,
                 }
+                if library_paths is not None:
+                    result["retirements"] = retirements
+                    result["known_removals"] = sorted(known_removals)
                 self._event(
                     "sqlite-reconciliation",
                     result,
@@ -1613,21 +1756,23 @@ class SQLiteReconciler:
         raw.execute(statement, [source[name] for name in names] + [source[name] for name in keys])
 
     @staticmethod
-    def _recalculate(db) -> None:
+    def _recalculate(db, artist_keys=None) -> None:
         from splined_media_database import (
             aggregate_artist,
             album_counts_toward_artist_status,
         )
 
-        rows = list(
-            db.execute(
-                "SELECT a.album_key,a.artist_key,a.path,a.compilation,a.musicbrainz_albumid,"
-                "a.processed_at,a.selected_source,"
-                "a.bypassed,a.timeout_until,p.total_tracks,p.completed_tracks,p.status AS progress_status "
-                "FROM albums a LEFT JOIN compilation_album_progress p ON p.album_path=a.path"
-            )
+        projection = (
+            "SELECT a.album_key,a.artist_key,a.path,a.compilation,a.musicbrainz_albumid,"
+            "a.processed_at,a.selected_source,"
+            "a.bypassed,a.timeout_until,p.total_tracks,p.completed_tracks,p.status AS progress_status "
+            "FROM albums a LEFT JOIN compilation_album_progress p ON p.album_path=a.path"
         )
-        by_artist: dict[str, list[str]] = {}
+        if artist_keys is None:
+            rows = list(db.execute(projection))
+        else:
+            rows = db.raw.execute(projection + " WHERE a.artist_key=ANY(%s)", (sorted(artist_keys),)).fetchall()
+        by_artist: dict[str, list[str]] = {key: [] for key in artist_keys or ()}
         now = datetime.now(timezone.utc)
         for row in rows:
             artist_key = str(row["artist_key"])
@@ -1714,20 +1859,91 @@ class SQLiteReconciler:
                 (album_path, total, completed, status, datetime.now(timezone.utc).isoformat(), "web-reconcile"),
             )
 
-    def apply(self, run_id: Any) -> dict[str, Any]:
+    def _album_path_unavailable(self, value, ignored):
+        path = Path(value)
+        if not path.is_relative_to(self.target_root) or ".." in path.parts or path == self.target_root:
+            return False
+        if any(core.should_ignore(part, ignored) for part in path.relative_to(self.target_root).parts):
+            return True
+        try:
+            path.stat()
+        except FileNotFoundError:
+            return True
+        return False
+
+    @staticmethod
+    def _require_library_job(raw, job_id):
+        if job_id and not raw.execute(
+            "SELECT 1 FROM web_jobs WHERE id=%s AND kind='index' AND state='running'", (job_id,),
+        ).fetchone():
+            raise ValueError("The Apply Library Changes job is no longer active")
+
+    @staticmethod
+    def _recoverable_album_work(raw, key):
+        return raw.execute(
+            "SELECT 1 FROM web_jobs WHERE kind='embed-album' AND payload->>'album_id'=%s "
+            "AND state IN ('paused','failed') LIMIT 1", (key,),
+        ).fetchone() is not None
+
+    @staticmethod
+    def _archive_retirement(raw, row, evidence):
+        key, path = row["album_key"], row["path"]
+        tracks = raw.execute("SELECT * FROM tracks WHERE album_key=%s", (key,)).fetchall()
+        category = raw.execute("SELECT * FROM album_category_overrides WHERE album_key=%s", (key,)).fetchone()
+        appearances = raw.execute("SELECT * FROM artist_album_appearances WHERE album_key=%s", (key,)).fetchall()
+        archived = {"album": row, "tracks": tracks, "category": category, "appearances": appearances, "retirement": evidence}
+        raw.execute(
+            "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,event_at) "
+            "VALUES(%s,'catalog-retirement',%s,'archive',%s,%s)",
+            ("catalog-retirement:" + key, key, _canonical(archived), datetime.now(timezone.utc).isoformat()),
+        )
+        raw.execute(
+            "INSERT INTO retired_album_paths(album_key,album_path,reason,retired_at,splined_version) "
+            "VALUES(%s,%s,%s,%s,%s) ON CONFLICT(album_key) DO UPDATE SET "
+            "album_path=excluded.album_path,reason=excluded.reason,retired_at=excluded.retired_at,"
+            "splined_version=excluded.splined_version",
+            (key, path, evidence["reason"], evidence["retired_at"], evidence["splined_version"]),
+        )
+        track_keys = [track["track_key"] for track in tracks]
+        raw.execute("DELETE FROM catalog_sync_authority WHERE (entity_table='albums' AND entity_key=%s) "
+                    "OR (entity_table='tracks' AND entity_key=ANY(%s))", (key, track_keys))
+        raw.execute("DELETE FROM cache_entries WHERE cache_key=ANY(%s)",
+                    (["webgui:library-review:" + key] + ["art004:track:" + track for track in track_keys],))
+        raw.execute("DELETE FROM album_refresh_review_queue WHERE album_key=%s", (key,))
+        raw.execute("DELETE FROM catalog_change_manifest WHERE album_key=%s AND album_path=%s", (key, path))
+        raw.execute("DELETE FROM tracks WHERE album_key=%s", (key,))
+        raw.execute("DELETE FROM albums WHERE album_key=%s", (key,))
+
+    @staticmethod
+    def _restore_retired_category(raw, album_key):
+        row = raw.execute(
+            "SELECT payload_json::jsonb -> 'category' ->> 'category' AS category FROM cache_history "
+            "WHERE album_key=%s AND cache_type='catalog-retirement' AND action='archive' "
+            "ORDER BY history_id DESC LIMIT 1", (album_key,),
+        ).fetchone()
+        if row and row["category"]:
+            raw.execute("INSERT INTO album_category_overrides(album_key,category) VALUES(%s,%s) "
+                        "ON CONFLICT(album_key) DO NOTHING", (album_key, row["category"]))
+
+    def apply(self, run_id: Any, *, library_job="", retirements=(), library_paths=None, ignored=()) -> dict[str, Any]:
         run = sanitize_text(run_id, limit=100)
         if not run:
             raise ValueError("Choose a reconciliation run")
         affected_album_keys: set[str] = set()
+        affected_artists: set[str] = set()
+        retired_albums = []
+        moved_albums = []
         with self._operation_lock, closing(self.database.connect()) as db, db:
             raw = db.raw
             # Hold the jobs table stable for the whole apply transaction. A
             # worker cannot transition a queued Album into running between the
             # idle check and status reconciliation.
             raw.execute("LOCK TABLE web_jobs IN SHARE MODE")
+            self._require_library_job(raw, library_job)
             if raw.execute(
                 "SELECT 1 FROM web_jobs "
-                "WHERE state IN ('staged','queued','running','waiting') LIMIT 1"
+                "WHERE state IN ('staged','queued','running','waiting') AND id<>%s LIMIT 1",
+                (library_job,),
             ).fetchone():
                 raise RuntimeError(
                     "SQLite reconciliation is deferred while Album processing is active"
@@ -1793,6 +2009,22 @@ class SQLiteReconciler:
                             current_digest = _digest(projected) if projected is not None else ""
                             if current_digest != str(difference["old_digest"]):
                                 raise ValueError("PostgreSQL state changed after comparison")
+                            if library_job and table == "albums":
+                                new_path = application_value.get("path", "")
+                                previous_path = current["path"] if current else None
+                                if new_path not in library_paths["added"] or not Path(new_path).is_dir():
+                                    raise ValueError("An Album path changed after the library check")
+                                affected_artists.add(application_value["artist_key"])
+                                if current:
+                                    affected_artists.add(current["artist_key"])
+                                    if previous_path != new_path:
+                                        if self._recoverable_album_work(raw, current["album_key"]):
+                                            raise ValueError("The moved Album has recoverable Embedding Center work")
+                                        if not self._album_path_unavailable(previous_path, ignored):
+                                            raise ValueError("The previous Album path is still available")
+                                        moved_albums.append(previous_path)
+                                        raw.execute("DELETE FROM cache_entries WHERE cache_key=%s",
+                                                    ("webgui:library-review:" + application_value["album_key"],))
                             if current is None:
                                 insert_value = dict(application_value)
                                 if table == "artists":
@@ -1800,6 +2032,8 @@ class SQLiteReconciler:
                                 elif table == "albums":
                                     insert_value["status"] = "unprocessed"
                                 self._insert(raw, table, insert_value)
+                                if table == "albums":
+                                    self._restore_retired_category(raw, insert_value["album_key"])
                             else:
                                 self._update(raw, table, application_value)
                         raw.execute(
@@ -1826,6 +2060,8 @@ class SQLiteReconciler:
                     applied += 1
                     stats["applied"] = int(stats.get("applied", 0)) + 1
                 except Exception as error:
+                    if library_job:
+                        raise ValueError("The Windows catalog changes could not be applied atomically: " + sanitize_text(error, limit=500)) from error
                     message = sanitize_text(error, limit=1000)
                     raw.execute(
                         "UPDATE salite_diff SET resolution='skipped',application_outcome='failed',error=%s WHERE id=%s",
@@ -1843,8 +2079,26 @@ class SQLiteReconciler:
                                 "error": message,
                             }
                         )
-            self._recalculate_comp_progress(db)
-            self._recalculate(db)
+            if library_job:
+                for item in retirements:
+                    row = self._row_by_key(raw, "albums", {"album_key": item["key"]})
+                    if row is None or _digest(row) != item["row_digest"]:
+                        continue
+                    if row["path"] not in library_paths["removed"] or not self._album_path_unavailable(row["path"], ignored):
+                        continue
+                    if not raw.execute("SELECT 1 FROM catalog_sync_authority WHERE entity_table='albums' AND "
+                                       "entity_key=%s AND authority='windows'", (item["key"],)).fetchone():
+                        continue
+                    if self._recoverable_album_work(raw, item["key"]):
+                        continue
+                    self._archive_retirement(raw, row, item["evidence"])
+                    affected_artists.add(row["artist_key"])
+                    retired_albums.append(row["path"])
+                self._recalculate(db, affected_artists)
+                applied += len(retired_albums)
+            else:
+                self._recalculate_comp_progress(db)
+                self._recalculate(db)
             raw.execute(
                 "UPDATE sqlite_reconciliation_runs SET status=%s,applied=%s,"
                 "failures=failures+%s,table_counts=%s,finished_at=now() WHERE run_id=%s",
@@ -1875,16 +2129,18 @@ class SQLiteReconciler:
         )
         result = {
             "run_id": run,
-            "attempted": len(rows),
+            "attempted": len(rows) + len(retired_albums),
             "applied": applied,
             "failures": failures,
-            "complete": failures == 0 and applied == len(rows),
+            "complete": failures == 0 and applied == len(rows) + len(retired_albums),
             "conflicts_applied": 0,
             "album_validations": validations,
             "album_validation_retries": validation_retries,
             "tables": apply_table_counts,
             "failure_details": failure_details,
         }
+        if library_job:
+            result.update(retired_albums=retired_albums, moved_albums=moved_albums)
         self._event(
             "sqlite-reconciliation",
             result,

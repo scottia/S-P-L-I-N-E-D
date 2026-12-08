@@ -2224,8 +2224,9 @@ class Services:
                     "SELECT 1 FROM catalog_sync_authority authority "
                     "WHERE authority.entity_table='albums' "
                     "AND authority.entity_key=albums.album_key "
-                    "AND authority.authority='windows')",
-                    (lease.generation_id, lease.owner_token),
+                    "AND authority.authority='windows') "
+                    "AND (%s > 0 OR NOT %s)",
+                    (lease.generation_id, lease.owner_token, discovered, bool(managed_albums)),
                 )
             )
             for stale in removed:

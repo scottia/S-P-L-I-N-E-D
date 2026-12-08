@@ -1,6 +1,7 @@
 """Integration tests use a dedicated PostgreSQL schema and generated silent audio."""
 
 from __future__ import annotations
+from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -45,6 +46,7 @@ from webgui.catalog_authority import WINDOWS_SYNCHRONIZED_FIELDS, mark_windows_a
 from webgui.runtime import Runtime
 from webgui.services import Services
 from webgui.jobs import JobAdapter, JobQueue
+from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.reconciliation import SQLiteReconciler
 from webgui.server import create_app
 from webgui.catalog import ARTIST_PROJECTION_CACHE_KEY, embedded_track_artwork_bytes, explicit_artist_credits, normalized_artist_identity, ordered_artist_mbids
@@ -5483,15 +5485,175 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#adminSetupForm button[type=submit]").click()
                     notice = page.get_by_role("button", name="Windows Library Changes (2)")
                     expect(notice).to_be_visible(timeout=30000)
-                    expect(page.locator("#applyLibraryChanges")).to_be_hidden()
+                    expect(page.locator("#applyLibraryChanges")).to_have_text("Apply Library Changes (2)")
                     notice.click()
                     expect(page.get_by_role("dialog").get_by_text("1 added · 1 missing or excluded")).to_be_visible()
                     expect(page.get_by_role("dialog").get_by_text(str(added), exact=False)).to_be_visible()
                     expect(page.get_by_role("dialog").get_by_text(str(missing), exact=False)).to_be_visible()
+                    page.get_by_role("dialog").get_by_role("button", name="Apply Library Changes", exact=True).click()
+                    expect(page.locator("#statusText")).to_contain_text("Library changes pending", timeout=30000)
+                    expect(notice).to_be_visible()
                     browser.close()
             finally:
                 server.should_exit = True
                 thread.join(timeout=10)
+
+    def _library_sync_fixture(self):
+        root = self.root / "music"
+        anchor = self.files[0].parent
+        moved = anchor.with_name("Album to Move")
+        removed = anchor.with_name("Album to Remove")
+        for folder in (moved, removed):
+            folder.mkdir()
+            track = folder / "1.flac"
+            shutil.copy2(self.files[0], track)
+            audio = FLAC(track)
+            audio["album"] = folder.name
+            audio["musicbrainz_albumid"] = str(uuid4())
+            audio.pop("musicbrainz_trackid", None)
+            audio.save()
+        self.services.refresh_index(mode="incremental")
+        with closing(self.db.connect()) as db, db:
+            albums = {row["path"]: dict(row) for row in db.execute("SELECT * FROM albums")}
+            artists = [dict(row) for row in db.execute("SELECT * FROM artists")]
+            tracks = defaultdict(list)
+            for row in db.execute("SELECT * FROM tracks ORDER BY path"):
+                tracks[row["album_key"]].append(dict(row))
+            for row in albums.values():
+                mark_windows_authority(db.raw, "albums", row["album_key"], "before", "windows")
+            for folder in (moved, removed):
+                db.raw.execute("INSERT INTO album_category_overrides(album_key,category) VALUES (%s,'soundtracks')",
+                               (albums[str(folder)]["album_key"],))
+        snapshots = self.root / "snapshots"
+        snapshots.mkdir()
+        reconciler = SQLiteReconciler(self.db, self.runtime.cache, root, snapshot_roots=(snapshots,), start_scheduler=False)
+        self.queue = JobQueue(self.services, reconciler)
+        return root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler
+
+    def _publish_library_sync_fixture(self, job, root, snapshots, artists, albums, tracks, retired):
+        request = self.wait_for_job(job, lambda row: row["progress"].get("catalog_snapshot", {}).get("state") == "requested", timeout=20)
+        exchange = request["progress"]["catalog_snapshot"]
+        path = snapshots / exchange["name"]
+        windows_root = "N:/Music"
+        schema = (Path(__file__).parents[4] / "schema" / "media.sql").read_text(encoding="utf-8")
+        def insert(db, table, rows):
+            columns = {row[1] for row in db.execute(f'PRAGMA table_info("{table}")')}
+            for raw in rows:
+                row = {key: value for key, value in raw.items() if key in columns}
+                for key in ("path", "primary_path", "representative_file", "cover_path", "album_path", "track_key"):
+                    if row.get(key) and Path(row[key]).is_relative_to(root):
+                        row[key] = windows_root + "/" + Path(row[key]).relative_to(root).as_posix()
+                names = ",".join(row)
+                placeholders = ",".join("?" for _ in row)
+                db.execute(f"INSERT INTO {table}({names}) VALUES({placeholders})", tuple(row.values()))
+        with closing(sqlite3.connect(path)) as native, native:
+            native.executescript(schema)
+            native.execute("PRAGMA user_version=3")
+            native.execute("INSERT INTO picker_inventory VALUES('splined-media-library',?,'{}','2099-01-01','3.0.44')",
+                           (json.dumps({"library_root": windows_root}),))
+            insert(native, "artists", artists)
+            insert(native, "albums", albums)
+            insert(native, "tracks", tracks)
+            insert(native, "retired_album_paths", retired)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute("UPDATE web_jobs SET progress=progress||%s WHERE id=%s",
+                           (Jsonb({"catalog_snapshot": {**exchange, "state": "ready", "sha256": digest}}), job))
+        return path, digest
+
+    def test_apply_library_changes_uses_native_publication_for_add_move_and_remove(self):
+        root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
+        destination = moved.with_name("Moved Album")
+        added = anchor.with_name("New Album")
+        moved.rename(destination)
+        shutil.rmtree(removed)
+        added.mkdir()
+        shutil.copy2(self.files[0], added / "1.flac")
+        base, moving, retiring = (albums[str(path)] for path in (anchor, moved, removed))
+        added_id = "mbid:" + str(uuid4())
+        published = [base, {**moving, "path": str(destination), "representative_file": str(destination / "1.flac")},
+                     {**moving, "album_key": added_id, "album_name": added.name, "path": str(added),
+                      "representative_file": str(added / "1.flac"), "musicbrainz_albumid": added_id[5:]}]
+        prior_track = tracks[moving["album_key"]][0]
+        new_tracks = tracks[base["album_key"]] + [
+            {**prior_track, "track_key": str(folder / "1.flac"), "path": str(folder / "1.flac"), "album_key": key}
+            for folder, key in ((destination, moving["album_key"]), (added, added_id))
+        ]
+        retired = [{"album_key": row["album_key"], "album_path": row["path"], "reason": reason,
+                    "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}
+                   for row, reason in ((moving, "moved"), (retiring, "removed"))]
+        fixture = self.queue.enqueue("index", {"mode": "incremental"})
+        path, digest = self._publish_library_sync_fixture(fixture["id"], root, snapshots, artists, published, new_tracks, retired)
+        result = self.wait_for_job(fixture["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
+        self.assertEqual(result["state"], "done", result["error"])
+        sync = result["result"]["library_sync"]
+        self.assertNotIn("pending", sync)
+        self.assertEqual(sync["retired_albums"], [str(removed)])
+        self.assertEqual(sync["moved_albums"], [str(moved)])
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
+        with closing(self.db.connect()) as db:
+            self.assertEqual({row[0] for row in db.execute("SELECT path FROM albums")}, {str(anchor), str(added), str(destination)})
+            self.assertEqual(db.execute("SELECT category FROM album_category_overrides WHERE album_key=?", (moving["album_key"],)).fetchone()[0], "soundtracks")
+            self.assertEqual(db.execute("SELECT track_key FROM tracks WHERE path=?", (str(destination / "1.flac"),)).fetchone()[0], prior_track["track_key"])
+            history = db.execute("SELECT payload_json FROM cache_history WHERE album_key=? AND cache_type='catalog-retirement'", (retiring["album_key"],)).fetchone()
+            self.assertEqual(json.loads(history[0])["category"]["category"], "soundtracks")
+        self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 0)
+        self.assertEqual(library_reviews(reconciler, []), [])
+
+    def test_unavailable_windows_review_is_durable_and_saved_items_retry_automatically(self):
+        root, anchor, deferred, removed, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
+        destination = deferred.with_name("Deferred Album at Its New Path")
+        deferred.rename(destination)
+        shutil.rmtree(removed)
+        with patch("webgui.library_reconciliation._request_snapshot", return_value=(None, "Windows unavailable")):
+            first = self.queue.enqueue("index", {"mode": "incremental"})
+            result = self.wait_for_job(first["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
+        self.assertEqual(result["result"]["library_sync"]["pending"], "Windows unavailable")
+        pending = {item["path"]: item for item in library_reviews(reconciler, [])}
+        self.assertEqual(set(pending), {str(deferred), str(removed)})
+        for path, action in ((deferred, "save"), (removed, "remove")):
+            item = pending[str(path)]
+            review_library_removal(reconciler, [], item["album_key"], item["review"]["revision"], action)
+        self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 0)
+        self.assertTrue(library_reviews(reconciler, [])[0]["review"]["saved"])
+        self.queue.close()
+        self.queue = JobQueue(self.services, reconciler)
+        self.queue.enqueue("index-probe", {})
+        job = None
+        for _ in range(100):
+            with closing(self.db.connect()) as db:
+                job = db.raw.execute("SELECT id FROM web_jobs WHERE payload->>'deferred_library_review'='true'").fetchone()
+            if job:
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(job)
+        stay = albums[str(anchor)]
+        old = albums[str(deferred)]
+        self._publish_library_sync_fixture(
+            job["id"], root, snapshots, artists,
+            [stay, {**old, "path": str(destination), "representative_file": str(destination / "1.flac")}],
+            tracks[stay["album_key"]] + [{**tracks[old["album_key"]][0], "track_key": str(destination / "1.flac"),
+                                          "path": str(destination / "1.flac")}],
+            [{"album_key": old["album_key"], "album_path": old["path"], "reason": "moved",
+              "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
+        )
+        result = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
+        self.assertEqual(result["result"]["library_sync"]["moved_albums"], [str(deferred)])
+        self.assertEqual(library_reviews(reconciler, []), [])
+
+    def test_library_sync_does_not_retire_records_on_an_empty_disconnected_mount(self):
+        root, _, _, _, albums, _, _, _, reconciler = self._library_sync_fixture()
+        root.rename(self.root / "offline-media")
+        root.mkdir()
+        with patch("webgui.library_reconciliation._request_snapshot", side_effect=AssertionError("unverified inventory")):
+            job = self.queue.enqueue("index", {"mode": "incremental"})
+            result = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
+        self.assertEqual(result["state"], "done", result["error"])
+        self.assertIn("inventory is unavailable", result["result"]["library_sync"]["pending"])
+        self.assertEqual(library_reviews(reconciler, []), [])
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], len(albums))
+            self.assertEqual(db.execute("SELECT count(*) FROM retired_album_paths").fetchone()[0], 0)
 
     def test_library_change_notice_excludes_windows_authoritative_album_deltas(self):
         with closing(self.db.connect()) as db, db:

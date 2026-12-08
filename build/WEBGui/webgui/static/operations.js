@@ -261,13 +261,12 @@ async function checkLibraryChanges({announce = true} = {}) {
     const wasChecking = !!state.libraryChanges?.checking;
     state.libraryChanges = changes;
     const button = $("applyLibraryChanges");
-    button.hidden = !changes.count;
-    button.textContent = changes.count
-      ? `Apply Library Changes (${changes.count})`
-      : "Apply Library Changes";
     const windowsAdded = changes.windows_added || 0;
     const windowsRemoved = changes.windows_removed || 0;
     const windowsTotal = windowsAdded + windowsRemoved;
+    const total = Number(changes.count || 0) + windowsTotal;
+    button.hidden = !total;
+    button.textContent = total ? `Apply Library Changes (${total})` : "Apply Library Changes";
     const review = $("reviewWindowsLibraryChanges");
     review.hidden = !windowsTotal;
     review.textContent = `Windows Library Changes (${windowsTotal})`;
@@ -326,17 +325,84 @@ function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
   }, delay);
 }
 
-function showWindowsLibraryChanges() {
+async function showWindowsLibraryChanges(savedOnly = false) {
   const changes = state.libraryChanges || {};
-  const body = dialog("Windows Library Changes");
-  body.append(node("p", "", `${changes.windows_added || 0} added · ${changes.windows_removed || 0} missing or excluded`));
-  if (changes.windows_added) body.append(node("p", "", "For added Albums, update the Windows library and compare a fresh SQLite snapshot."));
-  if (changes.windows_removed) body.append(node("p", "", "Missing or excluded Windows Albums remain in PostgreSQL for review."));
-  const examples = node("ul");
-  for (const {kind, path} of changes.windows_examples || []) {
-    examples.append(node("li", "", `${kind === "added" ? "Added" : "Missing or excluded"} · ${path}`));
+  const title = savedOnly ? "Saved Library Reviews" : "Windows Library Changes";
+  const body = dialog(title);
+  if (!savedOnly) {
+    body.append(node("p", "", `${changes.windows_added || 0} added · ${changes.windows_removed || 0} missing or excluded`));
+    const examples = node("ul");
+    for (const {kind, path} of changes.windows_examples || []) {
+      examples.append(node("li", "", `${kind === "added" ? "Added" : "Missing or excluded"} · ${path}`));
+    }
+    body.append(examples);
+    if (changes.windows_added || changes.windows_removed) {
+      actionButton("Apply Library Changes", async () => {
+        $("workspaceDialog").close();
+        await applyLibraryChanges();
+      }, body);
+    }
   }
-  body.append(examples);
+  const reviews = (await api("/api/reconciliation/library-review")).filter(item => !!item.review.saved === savedOnly);
+  if (!$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
+  if (savedOnly && !reviews.length) body.append(node("p", "", "No saved library reviews."));
+  if (reviews.length && !savedOnly) body.append(node("h3", "", "Unresolved Removals"));
+  for (const item of reviews) {
+    const row = node("section", "operation-box");
+    row.append(node("p", "", item.album_name), node("p", "", item.path));
+    const act = async action => {
+      if (action === "remove" && !window.confirm(`Remove ${item.album_name} from the WebGUI catalog? Its history will be retained. SQLite and music files are left in place.`)) return;
+      await post("/api/reconciliation/library-review", {action, album_key: item.album_key, revision: item.review.revision});
+      if (action === "remove") {
+        await refreshLibraryAfterReconciliation();
+      }
+      await checkLibraryChanges({announce: false});
+      await showWindowsLibraryChanges(savedOnly);
+    };
+    if (item.review.can_remove) actionButton("Remove", () => act("remove"), row);
+    actionButton(savedOnly ? "Resume Review" : "Save for Later", () => act(savedOnly ? "resume" : "save"), row);
+    if (!savedOnly) actionButton("Cancel", () => $("workspaceDialog").close(), row);
+    body.append(row);
+  }
+}
+
+async function refreshLibraryAfterReconciliation() {
+  const selection = state.selectionRequest;
+  const artistId = state.artist?.id;
+  const albumId = state.album?.id;
+  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value);
+  if (selection !== state.selectionRequest) return;
+  if (artistId) {
+    try {
+      const overview = await api("/api/artist/overview?id=" + encodeURIComponent(artistId));
+      if (selection !== state.selectionRequest) return;
+      state.artist = overview.artist;
+      state.artistMetadata = overview.metadata || state.artistMetadata;
+      state.compAlbums = overview.comp_albums || [];
+    } catch (error) {
+      if (selection !== state.selectionRequest) return;
+      if (error.httpStatus !== 404) throw error;
+      state.artist = null; state.artistMetadata = null; state.compAlbums = [];
+    }
+  }
+  if (albumId) {
+    try {
+      const album = await api("/api/album?id=" + encodeURIComponent(albumId));
+      const tracks = state.editorMode === "fallback" ? await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId)) : null;
+      if (selection !== state.selectionRequest) return;
+      state.album = album;
+      if (tracks) {
+        const key = state.fallbackTrack?.key;
+        state.fallbackTracks = tracks.sort(compareCompTrackFiles);
+        state.fallbackTrack = state.fallbackTracks.find(track => track.key === key) || null;
+      }
+    } catch (error) {
+      if (selection !== state.selectionRequest) return;
+      if (error.httpStatus !== 404) throw error;
+      state.album = null; state.fallbackTrack = null; state.fallbackTracks = [];
+    }
+  }
+  renderLibrary(); renderHero(); renderReview();
 }
 function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
@@ -1706,6 +1772,7 @@ async function pollSharedState() {
 }
 function activeIndexJob() {
   return (state.jobs || []).find(job => job.kind === "index"
+    && !job.payload?.deferred_library_review
     && ["queued", "running", "waiting"].includes(job.state)) || null;
 }
 function indexControlIntent() {
@@ -1716,7 +1783,7 @@ function indexControlIntent() {
 }
 function renderIndexProgress() {
   const job = activeIndexJob();
-  const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused") || null;
+  const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused" && !item.payload?.deferred_library_review) || null;
   const generation = state.indexStatus?.generation || null;
   const generationActive = generation && ["building", "validating", "publishing"].includes(generation.state);
   const active = Boolean(job || generationActive);
@@ -1828,6 +1895,10 @@ async function performJobsPoll() {
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
     for (const albumId of completedAlbums) await refreshCompletedAlbum(albumId);
+    const deferredApplied = state.jobs.some(job => job.kind === "index" && job.payload?.deferred_library_review
+      && job.state === "done" && job.result?.library_sync?.applied
+      && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
+    if (deferredApplied) await refreshLibraryAfterReconciliation();
     if (completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
@@ -1874,7 +1945,8 @@ async function performJobsPoll() {
           } else if (job.kind === "index") {
             const query = state.libraryMode === "artists" ? ($("artistSearch").value || "") : ($("albumSearch").value || "");
             setStatus("PostgreSQL refresh complete · updating the library view…", "busy");
-            await loadLibrary(query);
+            if (job.result?.library_sync?.applied) await refreshLibraryAfterReconciliation();
+            else await loadLibrary(query);
             const mode = job.result?.mode === "incremental" ? "incremental" : "full";
             const details = [];
             const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
@@ -1884,7 +1956,11 @@ async function performJobsPoll() {
             }
             if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
             if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
-            setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+            const sync = job.result?.library_sync;
+            if (sync?.retired_albums?.length) details.push(`${sync.retired_albums.length} Windows Album removals`);
+            if (sync?.moved_albums?.length) details.push(`${sync.moved_albums.length} Windows Album moves`);
+            if (sync?.pending) setStatus(`Library changes pending · ${sync.pending}`, "ready");
+            else setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
             void checkLibraryChanges({announce: false}).catch(libraryChangeProbeFailed);
           }
           else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
@@ -2945,6 +3021,7 @@ function renderCatalogMaintenance(host, advanced = false) {
     $("workspaceDialog").close();
     await requestLibraryChangeProbe();
   }, maintenance);
+  actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
     setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
@@ -3633,12 +3710,18 @@ document.addEventListener("click", event => {
     details: {label: String(button.textContent || "").trim().slice(0, 120), disabled: !!button.disabled},
   });
 }, true);
-$("applyLibraryChanges").addEventListener("click", () => runAction(async () => {
+async function applyLibraryChanges() {
   $("applyLibraryChanges").hidden = true;
-  const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
-  await reviewJob(job.id);
-}));
-$("reviewWindowsLibraryChanges").addEventListener("click", showWindowsLibraryChanges);
+  try {
+    const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
+    await reviewJob(job.id);
+  } catch (error) {
+    $("applyLibraryChanges").hidden = false;
+    throw error;
+  }
+}
+$("applyLibraryChanges").addEventListener("click", () => runAction(applyLibraryChanges));
+$("reviewWindowsLibraryChanges").addEventListener("click", () => runAction(() => showWindowsLibraryChanges()));
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));

@@ -35,6 +35,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
+from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.storage import configured_storage, installation_storage
 from webgui import imaging
 from webgui import index_coordinator as indexer
@@ -70,7 +71,7 @@ def _sqlite_snapshot_roots(storage=None) -> tuple[Path, ...]:
     if configured:
         return (Path(configured),)
     conventional = (storage or installation_storage()).path("snapshots")
-    return (conventional,) if conventional.is_dir() else ()
+    return (conventional,)
 
 
 class Context:
@@ -147,7 +148,7 @@ class Context:
             album_validator=self.services.validate_album_embedding,
         )
         if self.start_worker:
-            self.jobs = JobQueue(self.services)
+            self.jobs = JobQueue(self.services, self.reconciliation)
             self._start_artist_projection_warmup()
         self.url = url
         self.error = ""
@@ -399,7 +400,6 @@ class Context:
                 runtime, image_signing_key=self.image_signing_key
             )
             self.services.start_audit_session()
-            self.jobs = JobQueue(self.services) if self.start_worker else None
             self.reconciliation = SQLiteReconciler(
                 database,
                 runtime.cache,
@@ -409,6 +409,7 @@ class Context:
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
+            self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
             self.url = url
             self.error = ""
         self._start_artist_projection_warmup()
@@ -427,6 +428,8 @@ class Context:
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
+        if self.jobs:
+            self.jobs.reconciliation = self.reconciliation
 
     def _update_shared_classification(self, snapshot, enabled):
         with self._shared_media_lock:
@@ -451,7 +454,7 @@ class Context:
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
-        self.jobs = JobQueue(self.services) if self.start_worker else None
+        self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
         self._start_artist_projection_warmup()
 
     def reset_database(self, target: str, confirmation: str):
@@ -1789,6 +1792,22 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.reconciliation:
             raise ValueError("SQLite reconciliation is unavailable")
         return context.reconciliation.sources()
+
+    @app.get("/api/reconciliation/library-review")
+    def reconciliation_library_reviews():
+        services = context.require()
+        return library_reviews(context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []))
+
+    @app.post("/api/reconciliation/library-review")
+    def reconciliation_library_review(payload: dict):
+        services = context.require()
+        result = review_library_removal(
+            context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []),
+            str(payload.get("album_key", "")), str(payload.get("revision", "")), str(payload.get("action", "")),
+        )
+        if result["action"] == "remove":
+            services.catalog.invalidate_artist_projection()
+        return result
 
     @app.get("/api/reconciliation")
     def reconciliation_history(run_id: str = "", resolution: str = "", limit: int = 500):

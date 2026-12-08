@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 import splined as core
 from interaction.status import use_adapter
 from webgui import index_coordinator as indexer
+from webgui.library_reconciliation import apply_windows_library_changes, has_saved_library_reviews
 from webgui.comp_report_policy import active_policy_revision, comp_report_policy
 
 
@@ -129,8 +130,9 @@ class JobAdapter:
 
 
 class JobQueue:
-    def __init__(self, services):
+    def __init__(self, services, reconciliation=None):
         self.services = services
+        self.reconciliation = reconciliation
         self.db = services.runtime.database
         self.stopped = threading.Event()
         self.wake = threading.Event()
@@ -175,7 +177,7 @@ class JobQueue:
                 "OR (kind='scan' AND state='queued'))"
             )
             db.execute(
-                "UPDATE web_jobs SET state='queued',decision=NULL,"
+                "UPDATE web_jobs SET state='queued',decision=NULL,progress=progress - 'catalog_snapshot',"
                 "error='Recovering interrupted catalog generation',updated_at=now() "
                 "WHERE kind='index' AND state IN ('running','waiting')"
             )
@@ -351,12 +353,15 @@ class JobQueue:
         with self.control_lock:
             return row["kind"] == "embed-album" and self.pause_all_albums
 
-    def enqueue(self, kind, payload, *, staged=False):
+    def enqueue(self, kind, payload, *, staged=False, deferred_library_review=False):
         if kind not in {"embed-album", "comp", "index", "index-probe", "scan"}:
             raise ValueError("Unknown work type")
         if not isinstance(payload, dict):
             raise ValueError("Invalid work request")
         payload = dict(payload)
+        payload.pop("deferred_library_review", None)
+        if deferred_library_review:
+            payload["deferred_library_review"] = True
         payload.setdefault("library_root", str(self.services.runtime.music))
         job_id = uuid4().hex
         with closing(self.db.connect()) as db, db:
@@ -370,8 +375,9 @@ class JobQueue:
                     "SELECT id,state,payload,kind FROM web_jobs "
                     "WHERE kind=ANY(%s) "
                     "AND state IN ('queued','running','waiting') "
+                    "AND (%s OR payload->>'deferred_library_review' IS DISTINCT FROM 'true') "
                     "ORDER BY created_at LIMIT 1",
-                    (active_kinds,),
+                    (active_kinds, kind != "index" or deferred_library_review),
                 ).fetchone()
                 if active:
                     correlation = payload.get("_audit", {})
@@ -862,20 +868,40 @@ class JobQueue:
                                 payload, adapter.progress, adapter.cancelled
                             )
                         elif kind == "index":
-                            result = self.services.refresh_index(
-                                adapter.progress,
-                                adapter.cancelled,
-                                str(payload.get("mode", "full")),
+                            mode = str(payload.get("mode", "full"))
+                            saved_only = bool(payload.get("deferred_library_review"))
+                            result = {"mode": mode} if saved_only else self.services.refresh_index(
+                                adapter.progress, adapter.cancelled, mode,
                             )
+                            if mode == "incremental" and self.reconciliation and not adapter.cancelled():
+                                outcome = apply_windows_library_changes(
+                                    self.reconciliation, adapter, self.services.runtime.cfg["library"].get("ignored_subs", []),
+                                    saved_only=saved_only,
+                                )
+                                if outcome:
+                                    result["library_sync"] = outcome
+                                    if outcome.get("applied"):
+                                        self.services.catalog.invalidate_artist_projection()
+                                        result.update(
+                                            artists=len(self.services.catalog.artists("")),
+                                            identified_albums=len(self.services.catalog.albums("", False)),
+                                            fallback_albums=len(self.services.catalog.albums("", True)),
+                                        )
                         elif kind == "index-probe":
                             result = self.services.detect_index_changes(
                                 adapter.progress, adapter.cancelled
                             )
+                            if self.reconciliation and not adapter.cancelled() and has_saved_library_reviews(self.db):
+                                self.enqueue("index", {"mode": "incremental"}, deferred_library_review=True)
                         elif kind == "comp":
                             result = self.services.run_comp(payload, adapter)
                         elif kind == "scan":
                             result = self.services.run_scan(payload, adapter)
                     self._finish_job(job["id"], "done", result=result)
+                    if kind == "index" and payload.get("deferred_library_review") and (
+                        result.get("library_sync") or {}
+                    ).get("moved_albums"):
+                        self.enqueue("index-probe", {})
                 except indexer.GenerationInterrupted:
                     # Preserve the running job and building generation. The
                     # next worker expires the old lease and requeues this exact

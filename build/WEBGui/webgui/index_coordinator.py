@@ -404,16 +404,14 @@ def stage_batch(
             )
 
 
-def windows_inventory_changes(raw, inventory: str, root: Path) -> dict[str, Any]:
-    """Compare observed paths with published membership, including imports without a manifest."""
+def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False):
     configured = raw.execute(
         "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
         "AND entity_table IN ('artists','albums') LIMIT 1"
     ).fetchone() is not None
-    summary = {"windows_added": 0, "windows_removed": 0, "windows_examples": []}
     if not configured:
-        return summary
-    rows = raw.execute(
+        return ()
+    return raw.execute(
         sql.SQL(
             "WITH differences(kind,path) AS ("
             " SELECT 'added', observed.album_path FROM {inventory} observed "
@@ -422,18 +420,39 @@ def windows_inventory_changes(raw, inventory: str, root: Path) -> dict[str, Any]
             " JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
             "  AND authority.entity_key=albums.album_key AND authority.authority='windows' "
             " WHERE starts_with(albums.path,%s) AND NOT EXISTS "
-            " (SELECT 1 FROM {inventory} observed WHERE observed.album_path=albums.path)"
-            "), ranked AS ("
-            " SELECT kind,path,count(*) OVER (PARTITION BY kind) AS total,"
-            " row_number() OVER (PARTITION BY kind ORDER BY path) AS position FROM differences"
-            ") SELECT kind,path,total FROM ranked WHERE position<=5 ORDER BY kind,path"
-        ).format(inventory=sql.Identifier(inventory)),
-        (str(root).rstrip("/\\") + os.sep,),
+            " (SELECT 1 FROM {inventory} observed WHERE observed.album_path=albums.path) "
+            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries review "
+            " WHERE review.cache_key='webgui:library-review:'||albums.album_key "
+            " AND review.payload_json::jsonb->>'path'=albums.path "
+            " AND review.payload_json::jsonb->>'saved'='true'))"
+            ") {projection}"
+        ).format(inventory=sql.Identifier(inventory), projection=projection),
+        (str(root).rstrip("/\\") + os.sep, include_saved),
     )
+
+
+def windows_inventory_changes(raw, inventory: str, root: Path) -> dict[str, Any]:
+    """Compare observed paths with published membership, including imports without a manifest."""
+    rows = _windows_inventory_difference(raw, inventory, root, sql.SQL(
+        ", ranked AS ("
+        " SELECT kind,path,count(*) OVER (PARTITION BY kind) AS total,"
+        " row_number() OVER (PARTITION BY kind ORDER BY path) AS position FROM differences"
+        ") SELECT kind,path,total FROM ranked WHERE position<=5 ORDER BY kind,path"
+    ))
+    summary = {"windows_added": 0, "windows_removed": 0, "windows_examples": []}
     for row in rows:
         summary["windows_" + row["kind"]] = int(row["total"])
         summary["windows_examples"].append({"kind": row["kind"], "path": row["path"]})
     return summary
+
+
+def windows_inventory_paths(raw, root: Path) -> dict[str, set[str]]:
+    paths: dict[str, set[str]] = {"added": set(), "removed": set()}
+    for row in _windows_inventory_difference(
+        raw, "catalog_change_manifest", root, sql.SQL("SELECT kind,path FROM differences"), include_saved=True,
+    ):
+        paths[row["kind"]].add(str(row["path"]))
+    return paths
 
 
 def update_change_summary(database, summary: Mapping[str, Any]):

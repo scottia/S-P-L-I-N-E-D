@@ -857,6 +857,14 @@ impl ScanController {
     }
 
     pub fn refresh_library(&self, full_refresh: bool) -> Result<(), String> {
+        self.refresh_library_checked(full_refresh, || true)
+    }
+
+    pub fn refresh_library_checked(
+        &self,
+        full_refresh: bool,
+        can_publish: impl Fn() -> bool,
+    ) -> Result<(), String> {
         let generation = match self.refresh_flight.claim() {
             RefreshClaim::Attached(generation) => return self.refresh_flight.wait(generation),
             RefreshClaim::Leader(generation) => generation,
@@ -895,6 +903,9 @@ impl ScanController {
             let progress_batch =
                 i64::try_from(config.scan.index_batch_size.clamp(1, 64)).unwrap_or(16);
             let snapshot = media_snapshot_with_progress(&config, full_refresh, &mut |status| {
+                if status.phase == "publishing" && !can_publish() {
+                    return false;
+                }
                 let remaining_estimate = if status.phase == "publishing" {
                     0
                 } else {

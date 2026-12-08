@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod biography_layout;
+mod library_reconciliation;
 #[cfg(test)]
 mod single_album_launch_tests;
 
@@ -6025,6 +6026,7 @@ fn shared_comp_album_scope(
 fn start_album_coordination_worker(
     ui: &AppWindow,
     state: Arc<Mutex<ApplicationState>>,
+    controller: Arc<ScanController>,
 ) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let Some((database, coordination_root, config)) = state.lock().ok().map(|app| {
@@ -6090,6 +6092,8 @@ fn start_album_coordination_worker(
             let mut pool = None;
             let mut connection_warning = false;
             let mut consecutive_failures = 0_u32;
+            let mut catalog_response: Option<tokio::task::JoinHandle<Result<(), String>>> = None;
+            let mut next_catalog_poll = Instant::now();
             while !worker_stop.load(Ordering::Relaxed) {
                 let mut remote_failed = false;
                 let mut remote_succeeded = false;
@@ -6144,6 +6148,22 @@ fn start_album_coordination_worker(
                     }
                 }
                 if let Some(connected) = pool.as_ref() {
+                    if catalog_response.as_ref().is_some_and(|task| task.is_finished()) {
+                        if let Some(task) = catalog_response.take() {
+                            if let Ok(Err(error)) = task.await {
+                                if let Ok(mut app) = worker_state.lock() {
+                                    app.push_log(format!("Windows library synchronization unavailable: {error}"));
+                                }
+                            }
+                        }
+                    }
+                    if catalog_response.is_none() && Instant::now() >= next_catalog_poll {
+                        next_catalog_poll = Instant::now() + Duration::from_secs(5);
+                        catalog_response = Some(tokio::spawn(library_reconciliation::respond(
+                            connected.clone(), database_url.clone(), Arc::clone(&worker_state),
+                            Arc::clone(&controller), weak.clone(),
+                        )));
+                    }
                     // Album and COMP-track coordination are separate
                     // contracts. Always run both lanes so an unrelated Album
                     // row cannot suppress a verified track-scoped override.
@@ -6956,7 +6976,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     };
-    let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
+    let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state), Arc::clone(&controller));
     if !setup_required {
         let check_config = state.lock().ok().map(|app| app.config.clone());
         if let Some(check_config) = check_config {
