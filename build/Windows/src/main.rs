@@ -6478,8 +6478,24 @@ fn startup_window_position(
     )
 }
 
-fn load_application_state_with_startup_feedback()
--> Result<(ApplicationState, bool, Option<String>, StartupWindow), slint::PlatformError> {
+type LoadedApplicationState = (ApplicationState, bool, Option<String>);
+type WorkspaceShutdown = Box<dyn FnOnce()>;
+
+struct WorkspaceStartup {
+    window: StartupWindow,
+    progress_timer: Timer,
+    state_load_started: Instant,
+    restore_request: Option<PathBuf>,
+    automatic_settings_import: Option<Result<Config, String>>,
+    staged_archive_config: Option<Config>,
+    prompt_for_import_client_lock: bool,
+    association_warning: Option<String>,
+}
+
+fn open_startup_window() -> Result<
+    (StartupWindow, Timer, tokio::sync::oneshot::Receiver<LoadedApplicationState>),
+    slint::PlatformError,
+> {
     // The shared SQLite snapshot can legitimately take several seconds over a
     // network path.  Put a rendered, branded window on screen before that I/O
     // begins so Windows never presents an unresponsive white application
@@ -6542,22 +6558,49 @@ fn load_application_state_with_startup_feedback()
             }
         });
     }
-    let weak = window.as_weak();
-    let worker = std::thread::spawn(move || {
+    window.show()?;
+    let (loaded_sender, loaded_receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
         let state = load_application_state(&progress_sender);
-        let _ = progress_sender.send("Catalog loaded. Preparing the artwork workspace…");
-        let _ = slint::invoke_from_event_loop(move || {
-            let _ = weak.upgrade();
-            let _ = slint::quit_event_loop();
-        });
-        state
+        let _ = progress_sender.send("Preparing the artwork workspace…");
+        let _ = loaded_sender.send(state);
     });
-    window.run()?;
-    progress_timer.stop();
-    let (state, setup_required, startup_error) = worker
-        .join()
-        .expect("startup catalog loader must return an application state");
-    Ok((state, setup_required, startup_error, window))
+    Ok((window, progress_timer, loaded_receiver))
+}
+
+fn dismiss_splash_after_workspace_redraw(
+    ui: &AppWindow,
+    splash: &StartupWindow,
+    timer: Timer,
+    log: Option<UiDebugLog>,
+) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    let mut pending = Some((splash.as_weak(), timer));
+    ui.window().on_winit_window_event(move |_, event| {
+        if matches!(
+            event,
+            WindowEvent::RedrawRequested | WindowEvent::CloseRequested
+        ) && let Some((splash, timer)) = pending.take()
+        {
+            let drew_workspace = matches!(event, WindowEvent::RedrawRequested);
+            let log = log.clone();
+            // The filter runs before Slint paints. Dismiss on the next turn.
+            Timer::single_shot(Duration::ZERO, move || {
+                timer.stop();
+                if let Some(splash) = splash.upgrade() {
+                    let _ = splash.hide();
+                }
+                if drew_workspace {
+                    record_startup_timing("startup-workspace-first-redraw".to_string());
+                    if let Some(log) = log.as_ref() {
+                        log.record("startup-workspace-first-redraw");
+                    }
+                }
+            });
+        }
+        EventResult::Propagate
+    });
 }
 
 #[cfg(all(test, windows))]
@@ -6625,8 +6668,57 @@ fn main() -> Result<(), slint::PlatformError> {
     let association_warning =
         splined_core::file_association::register_portable_backup_association().err();
     let state_load_started = Instant::now();
-    let (mut state, mut setup_required, mut startup_error, startup_window) =
-        load_application_state_with_startup_feedback()?;
+    let (startup_window, progress_timer, loaded) = open_startup_window()?;
+    let startup = WorkspaceStartup {
+        window: startup_window.clone_strong(),
+        progress_timer,
+        state_load_started,
+        restore_request,
+        automatic_settings_import,
+        staged_archive_config,
+        prompt_for_import_client_lock,
+        association_warning,
+    };
+    let startup_result = Rc::new(RefCell::new(None));
+    let workspace_result = Rc::clone(&startup_result);
+    let _startup_task = slint::spawn_local(async move {
+        let result = match loaded.await {
+            Ok(state) => open_workspace(state, startup),
+            Err(_) => Err("The Windows startup catalog loader stopped unexpectedly.".into()),
+        };
+        if result.is_err() {
+            let _ = slint::quit_event_loop();
+        }
+        *workspace_result.borrow_mut() = Some(result);
+    })
+    .map_err(|error| slint::PlatformError::from(error.to_string()))?;
+
+    record_startup_timing("startup-event-loop begin".to_string());
+    let result = slint::run_event_loop();
+    let _ = startup_window.hide();
+    record_startup_timing("startup-event-loop end".to_string());
+    if let Some(workspace) = startup_result.borrow_mut().take() {
+        let shutdown = workspace?;
+        shutdown();
+    }
+    result
+}
+
+fn open_workspace(
+    (mut state, mut setup_required, mut startup_error): LoadedApplicationState,
+    startup: WorkspaceStartup,
+) -> Result<WorkspaceShutdown, slint::PlatformError> {
+    let WorkspaceStartup {
+        window: startup_window,
+        progress_timer: startup_progress_timer,
+        state_load_started,
+        restore_request,
+        automatic_settings_import,
+        staged_archive_config,
+        prompt_for_import_client_lock,
+        association_warning,
+    } = startup;
+    let archive_setup_staged = staged_archive_config.is_some();
     startup_window.set_startup_stage("Preparing the artwork workspace…".into());
     startup_window.set_startup_elapsed(
         format!(
@@ -6635,7 +6727,6 @@ fn main() -> Result<(), slint::PlatformError> {
         )
         .into(),
     );
-    startup_window.show()?;
     if let Some(mut config) = staged_archive_config {
         let reason = automatic_settings_import
             .as_ref()
@@ -6861,7 +6952,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_snapshot_backup_schedule(SharedString::from(normalize_backup_schedule(
         &preferences.snapshot_backup_schedule,
     )));
-    refresh_backup_status_ui(&ui);
+    refresh_startup_backup_status_ui(&ui, ui_debug_log.clone());
     ui.set_backup_mode(SharedString::from(
         if preferences.backup_mode.eq_ignore_ascii_case("restore") {
             "Restore"
@@ -7748,53 +7839,73 @@ fn main() -> Result<(), slint::PlatformError> {
         schedule_shared_policy_refresh(ui.as_weak(), Arc::clone(&state));
     }
 
-    // Present the completed workspace before dismissing startup feedback so
-    // Windows never exposes an unpainted handoff frame.
     let pending_storage_root = Arc::new(Mutex::new(None));
     bind_settings_storage_root(&ui, Arc::clone(&pending_storage_root));
-    ui.show()?;
-    let _ = startup_window.hide();
-    record_startup_timing("startup-event-loop begin".to_string());
-    let result = ui.run();
-    record_startup_timing("startup-event-loop end".to_string());
-    album_coordination_stop.store(true, Ordering::Relaxed);
-    if let Some(stop) = embed_queue_stop {
-        stop.store(true, Ordering::Relaxed);
-    }
-    let (window_width, window_height) = app_logical_window_size(&ui);
-    workspace_layout.borrow_mut().record_normal_window(
-        window_width,
-        window_height,
-        ui.window().is_maximized(),
+    dismiss_splash_after_workspace_redraw(
+        &ui,
+        &startup_window,
+        startup_progress_timer,
+        ui_debug_log.clone(),
     );
-    if !ui.get_setup_required()
-        && !interface_restore_pending_restart.load(Ordering::SeqCst)
-        && let Some(preferences) = capture_ui_preferences(
-            &ui,
-            &state,
-            &workspace_layout,
-            &appearance,
-            &custom_window_state,
-        )
-        && let Err(error) = splined_core::settings::save_ui_preferences(&preferences)
-    {
-        eprintln!("Unable to save SPLINED interface preferences: {error}");
-    }
-    if let Ok(app) = state.lock() {
-        for path in runtime_temporary_cache_paths(&app.config) {
-            splined_core::pipeline::cleanup_run_cache_files(&path);
+    let show_result = ui.show();
+    let timers = (
+        restore_maximized_timer,
+        startup_reflow_timer,
+        notice_timer,
+        geometry_timer,
+        preference_timer,
+        webp_timer,
+        database_monitor_timer,
+        media_classification_timer,
+        storage_timer,
+        scheduled_backup_timer,
+    );
+    let shutdown: WorkspaceShutdown = Box::new(move || {
+        drop(timers);
+        let _ = ui.hide();
+        album_coordination_stop.store(true, Ordering::Relaxed);
+        if let Some(stop) = embed_queue_stop {
+            stop.store(true, Ordering::Relaxed);
         }
-    }
-    if let Ok(mut pending) = pending_storage_root.lock()
-        && let Some(storage) = pending.take()
-        && let Err(error) = splined_core::portable::remember_setup_storage_root(&storage)
-    {
-        if let Some(log) = ui_debug_log.as_ref() {
-            log.record(format!("Unable to remember the selected Storage Root: {error}"));
+        let (window_width, window_height) = app_logical_window_size(&ui);
+        workspace_layout.borrow_mut().record_normal_window(
+            window_width,
+            window_height,
+            ui.window().is_maximized(),
+        );
+        if !ui.get_setup_required()
+            && !interface_restore_pending_restart.load(Ordering::SeqCst)
+            && let Some(preferences) = capture_ui_preferences(
+                &ui,
+                &state,
+                &workspace_layout,
+                &appearance,
+                &custom_window_state,
+            )
+            && let Err(error) = splined_core::settings::save_ui_preferences(&preferences)
+        {
+            eprintln!("Unable to save SPLINED interface preferences: {error}");
         }
-        eprintln!("Unable to remember the selected Storage Root: {error}");
+        if let Ok(app) = state.lock() {
+            for path in runtime_temporary_cache_paths(&app.config) {
+                splined_core::pipeline::cleanup_run_cache_files(&path);
+            }
+        }
+        if let Ok(mut pending) = pending_storage_root.lock()
+            && let Some(storage) = pending.take()
+            && let Err(error) = splined_core::portable::remember_setup_storage_root(&storage)
+        {
+            if let Some(log) = ui_debug_log.as_ref() {
+                log.record(format!("Unable to remember the selected Storage Root: {error}"));
+            }
+            eprintln!("Unable to remember the selected Storage Root: {error}");
+        }
+    });
+    if let Err(error) = show_result {
+        shutdown();
+        return Err(error);
     }
-    result
+    Ok(shutdown)
 }
 
 fn runtime_temporary_cache_paths(config: &Config) -> Vec<PathBuf> {
@@ -11089,7 +11200,7 @@ fn backup_summary_text(
     )
 }
 
-fn refresh_backup_status_ui(ui: &AppWindow) {
+fn refresh_backup_summaries(ui: &AppWindow) -> Option<PathBuf> {
     let settings = PathBuf::from(ui.get_settings_backup_directory().as_str());
     let database = PathBuf::from(ui.get_database_backup_directory().as_str());
     let diagnostics = PathBuf::from(ui.get_diagnostics_backup_directory().as_str());
@@ -11148,9 +11259,13 @@ fn refresh_backup_status_ui(ui: &AppWindow) {
         .into(),
     );
     ui.set_snapshot_total_size(human_file_size(stats.total_bytes).into());
-    let latest = stats.latest.map_or_else(
+    stats.latest
+}
+
+fn latest_snapshot_status(latest: Option<&Path>) -> String {
+    latest.map_or_else(
         || "No authoritative snapshot has been created yet.".to_string(),
-        |path| match validate_reconciliation_snapshot(&path) {
+        |path| match validate_reconciliation_snapshot(path) {
             Ok(validation) => format!(
                 "{} · quick_check = ok · schema v{} · SHA-256 {}…",
                 path.file_name()
@@ -11166,8 +11281,45 @@ fn refresh_backup_status_ui(ui: &AppWindow) {
                     .unwrap_or("snapshot.sqlite")
             ),
         },
-    );
-    ui.set_snapshot_latest_status(latest.into());
+    )
+}
+
+fn refresh_backup_status_ui(ui: &AppWindow) {
+    let latest = refresh_backup_summaries(ui);
+    ui.set_snapshot_latest_status(latest_snapshot_status(latest.as_deref()).into());
+}
+
+fn refresh_startup_backup_status_ui(ui: &AppWindow, log: Option<UiDebugLog>) {
+    const CHECKING: &str = "Checking the latest SQLite snapshot…";
+    let Some(latest) = refresh_backup_summaries(ui) else {
+        ui.set_snapshot_latest_status(latest_snapshot_status(None).into());
+        return;
+    };
+
+    ui.set_snapshot_latest_status(CHECKING.into());
+    let directory = ui.get_snapshot_backup_directory().to_string();
+    let weak = ui.as_weak();
+    // An optional backup integrity check must not delay the first usable frame.
+    Timer::single_shot(Duration::ZERO, move || {
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let status = latest_snapshot_status(Some(&latest));
+            if let Some(log) = log {
+                log.record(format!(
+                    "startup-snapshot-check elapsed_ms={}",
+                    started.elapsed().as_millis()
+                ));
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade()
+                    && ui.get_snapshot_backup_directory().as_str() == directory
+                    && ui.get_snapshot_latest_status().as_str() == CHECKING
+                {
+                    ui.set_snapshot_latest_status(status.into());
+                }
+            });
+        });
+    });
 }
 
 fn normalize_backup_schedule(value: &str) -> &'static str {

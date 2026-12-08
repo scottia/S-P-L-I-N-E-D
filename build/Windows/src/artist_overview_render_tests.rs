@@ -312,6 +312,32 @@ fn in_gui_fixture_process(test: &str) -> bool {
 }
 
 #[test]
+fn windows_startup_checks_snapshot_off_the_ui_thread() {
+    if !in_gui_fixture_process("windows_startup_checks_snapshot_off_the_ui_thread") {
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(
+        directory.path().join("splined-snapshot-invalid.sqlite"),
+        b"invalid snapshot",
+    )
+    .unwrap();
+    let (sender, events) = mpsc::channel();
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(TestPlatform(window, sender))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    let backup_directory = directory.path().to_string_lossy().into_owned();
+    ui.set_snapshot_backup_directory(backup_directory.into());
+
+    refresh_startup_backup_status_ui(&ui, None);
+    assert_eq!(
+        ui.get_snapshot_latest_status(),
+        "Checking the latest SQLite snapshot…"
+    );
+    wait_for(&events, || ui.get_snapshot_latest_status().contains("INVALID"));
+}
+
+#[test]
 fn windows_settings_source_card_click_loads_provider_policy() {
     if !in_gui_fixture_process("windows_settings_source_card_click_loads_provider_policy") {
         return;
