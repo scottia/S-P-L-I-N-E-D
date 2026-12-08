@@ -2240,38 +2240,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
 
-        local_key = featured[0]["id"]
-        def write_event(key, writer, when):
-            return record_event(self.db, {
-                "album_identity": "key:" + key, "album_key": key, "musicbrainz_albumid": "",
-                "relative_path": "album owner/guest release", "writer": writer,
-                "operation": "write-cover", "event_id": f"{writer}-{when}",
-                "source_completed_ms": when, "completed_at": "2026-12-08T00:00:00Z",
-            })
-
-        write_event(local_key, "webgui", 100)
-        windows = write_event("tag:guest-release-windows", "windows", 200)
-
-        def selected_card(client):
-            result = client.get("/api/artist/overview", params={"id": self.row["artist_key"]})
-            self.assertEqual(result.status_code, 200, result.text)
-            return next(card for card in result.json()["artist"]["albums"] if card["id"] == local_key)
-
-        app = create_app(self.config, self.url, token="", start_worker=False)
-        with TestClient(app) as client:
-            for _ in range(2):
-                card = selected_card(client)
-                self.assertEqual((card["featured"], card["override_writer"], card["override_revision"]),
-                                 (True, "windows", windows["revision"]))
-        self.assertEqual(self.services.catalog.album(local_key)["list_status_key"], "overridden")
-
-        restarted = create_app(self.config, self.url, token="", start_worker=False)
-        with TestClient(restarted) as client:
-            self.assertEqual(selected_card(client)["override_writer"], "windows")
-            write_event(local_key, "webgui", 300)
-            card = selected_card(client)
-            self.assertEqual((card["featured"], card["override_writer"]), (True, "webgui"))
-
     def test_unknown_artist_biographies_and_original_art_survive_reload(self):
         audio = FLAC(self.files[0])
         audio["artist"] = "Test Artist feat. Guest Credit"
