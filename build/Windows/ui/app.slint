@@ -74,6 +74,8 @@ component Panel inherits Rectangle {
 }
 component Heading inherits Text { color: AppTheme.foreground; font-size: (19px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
 component Label inherits Text { color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; }
+component SettingsHeading inherits Heading { color: AppTheme.violet; }
+component SettingsLabel inherits Label { color: #ECC05F; }
 component NeonPanel inherits Rectangle {
     background: AppTheme.system ? AppTheme.panel-background : (AppTheme.chalk ? @linear-gradient(135deg, #302936, #17131b) : (AppTheme.light ? @linear-gradient(135deg, #f8f7f4, #ecebea) : @linear-gradient(135deg, #292c2e, #18191b)));
     border-width: (0px * AppTheme.ui-scale);
@@ -951,7 +953,7 @@ component SourceCard inherits Rectangle {
             enabled: root.drag-reorder-enabled && root.source-row.name != "samples" && root.source-row.name != "local";
             data: root.make-drag-data(root.source-row.name);
             allow-move: true;
-            source-touch := TouchArea { enabled: !root.drag-reorder-enabled; mouse-cursor: pointer; clicked => root.chosen(root.source-row.name); }
+            source-touch := TouchArea { mouse-cursor: pointer; clicked => root.chosen(root.source-row.name); }
             VerticalLayout { padding: (6px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
         HorizontalLayout { height: (25px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
             Rectangle {
@@ -1167,7 +1169,7 @@ component SettingsEnhancementSlider inherits Rectangle {
     VerticalLayout {
         padding: 7px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale;
         HorizontalLayout {
-            Text { text: root.item.name; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; }
+            SettingsLabel { text: root.item.name; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; }
             if root.item.name == "Tint": SettingsColorSwatch {
                 width: 26px * AppTheme.ui-scale; height: 17px * AppTheme.ui-scale;
                 label: "Choose Tint color"; swatch: root.tint-swatch;
@@ -1210,6 +1212,25 @@ component ThemeColorInput inherits VerticalLayout {
     Text { text: root.label; horizontal-alignment: center; color: #eeeeee; font-size: 10px * AppTheme.ui-scale; }
 }
 
+component DefaultResetGlyph inherits Rectangle {
+    callback clicked();
+    width: 28px * AppTheme.ui-scale;
+    height: 24px * AppTheme.ui-scale;
+    background: reset-hover.has-hover ? AppTheme.card-hover : transparent;
+    accessible-role: button;
+    accessible-label: "Reset Default values to default";
+    accessible-action-default => root.clicked();
+    Path {
+        width: 18px * AppTheme.ui-scale; height: self.width;
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        viewbox-width: 24; viewbox-height: 24;
+        stroke: AppTheme.violet; stroke-width: 2px * AppTheme.ui-scale;
+        commands: "M 4 10 A 8 8 0 1 1 6 18 M 4 4 V 10 H 10";
+    }
+    reset-hover := TouchArea { mouse-cursor: pointer; clicked => root.clicked(); }
+    Tooltip { text: @markdown("Reset Default values to default"); }
+}
+
 component EnhancementMenuSlider inherits Rectangle {
     in property <UiAdjustmentRow> item;
     in property <bool> active: true;
@@ -1223,10 +1244,9 @@ component EnhancementMenuSlider inherits Rectangle {
     background: AppTheme.card; opacity: root.active ? 1.0 : 0.55;
     VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
         HorizontalLayout { height: (24px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
-            Text { text: root.item.name; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
-            if root.item.name == "Default": Rectangle { width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.image-surface;
-                TouchArea { mouse-cursor: pointer; clicked => root.open-default-settings(); }
-            }
+            Text { text: root.item.name; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: root.item.name == "Default" ? 0 : 1; overflow: elide; vertical-alignment: center; }
+            if root.item.name == "Default": DefaultResetGlyph { clicked => root.open-default-settings(); }
+            if root.item.name == "Default": Rectangle { horizontal-stretch: 1; }
             if root.item.name == "Tint": Rectangle { width: (15px * AppTheme.ui-scale); height: (15px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.tint-palette-ready ? AppTheme.green : AppTheme.border; background: root.tint-palette-color;
             }
             Text { text: root.item.value + root.item.unit; color: AppTheme.cyan; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; width: (47px * AppTheme.ui-scale); horizontal-alignment: right; vertical-alignment: center; }
@@ -1423,7 +1443,7 @@ component SettingField {
     callback edited(string);
     height: (34px * AppTheme.ui-scale);
     HorizontalLayout { spacing: (8px * AppTheme.ui-scale);
-        Label { text: root.label; width: (230px * AppTheme.ui-scale); color: root.enabled ? AppTheme.foreground : AppTheme.secondary-foreground; }
+        SettingsLabel { text: root.label; width: (230px * AppTheme.ui-scale); }
         LineEdit { text <=> root.value; placeholder-text: root.hint; horizontal-stretch: 1; enabled: root.enabled; edited(value) => root.edited(value); }
     }
 }
@@ -1436,7 +1456,7 @@ component PathSettingField {
     callback edited(string);
     height: (36px * AppTheme.ui-scale);
     HorizontalLayout { spacing: (8px * AppTheme.ui-scale);
-        Label { text: root.label; width: (230px * AppTheme.ui-scale); color: root.enabled ? AppTheme.foreground : AppTheme.secondary-foreground; }
+        SettingsLabel { text: root.label; width: (230px * AppTheme.ui-scale); }
         LineEdit { text <=> root.value; placeholder-text: root.hint; horizontal-stretch: 1; enabled: root.enabled; edited(value) => root.edited(value); }
         Button { text: "Browse…"; width: (88px * AppTheme.ui-scale); enabled: root.enabled; clicked => root.browse(); }
     }
@@ -1471,7 +1491,7 @@ component SettingToggle {
     in property <bool> enabled: true;
     callback toggled(bool);
     height: (28px * AppTheme.ui-scale);
-    RadioToggle { label: root.label; checked <=> root.value; enabled: root.enabled; toggled(value) => root.toggled(value); }
+    RadioToggle { label: root.label; label-color: #ECC05F; checked <=> root.value; enabled: root.enabled; toggled(value) => root.toggled(value); }
 }
 
 component SettingsHelpTip inherits Rectangle {
@@ -2139,6 +2159,9 @@ export component AppWindow inherits Window {
     in-out property <string> settings-artist-separator-profile: "Navidrome default";
     in property <string> settings-artist-separator-warning;
     in-out property <string> settings-configuration-dir;
+    in-out property <string> settings-next-storage-root;
+    in-out property <bool> settings-storage-checking: false;
+    in-out property <string> settings-storage-message;
     in-out property <string> settings-database-dir;
     in-out property <string> settings-shared-artist-art-dir;
     in-out property <string> storage-cache-usage: "Calculating…";
@@ -2199,7 +2222,7 @@ export component AppWindow inherits Window {
     in property <[UiWindowsEventRow]> settings-windows-events;
     in property <string> settings-windows-events-text: "Press Refresh to view case-insensitive Windows event results.";
     in property <string> diagnostic-log-detail;
-    in property <bool> settings-section-dirty: false;
+    in-out property <bool> settings-section-dirty: false;
     in-out property <bool> settings-ai-enabled: false;
     in-out property <string> settings-ai-endpoint;
     in-out property <string> settings-ai-minimum: "600";
@@ -2263,6 +2286,10 @@ export component AppWindow inherits Window {
     in-out property <[string]> archived-backup-files;
     in-out property <string> archived-backup-selection;
     in-out property <bool> restore-password-prompt-visible: false;
+    in-out property <bool> backup-reset-visible: false;
+    in-out property <bool> backup-reset-busy: false;
+    in-out property <bool> backup-reset-create-new: false;
+    in-out property <string> backup-reset-message;
     in-out property <string> backup-schedule: "Off";
     in-out property <string> database-backup-schedule: "Off";
     in-out property <string> diagnostics-backup-schedule: "Off";
@@ -2276,6 +2303,10 @@ export component AppWindow inherits Window {
     in property <string> snapshot-latest-status;
     in property <string> webgui-runtime-label: "Separate service · status and configuration are not available to Windows";
     in-out property <string> backup-password;
+    in-out property <string> new-backup-password;
+    in-out property <string> replacement-backup-password;
+    in-out property <bool> settings-preset-factory-restored: false;
+    property <bool> reset-default-on-entry: false;
     in-out property <bool> backup-settings: true;
     in-out property <bool> backup-credentials: true;
     in-out property <bool> backup-database: false;
@@ -2360,6 +2391,12 @@ export component AppWindow inherits Window {
     callback apply-built-in-filter(int); callback adjustment-preset-pressed(int); callback adjustment-preset-confirmed(int, string);
     callback request-artist-compilation-repair(); callback launch-artist-compilation-report(bool);
     callback settings-preset-select(int, bool);
+    callback settings-preset-reset(bool);
+    Timer {
+        interval: 1ms;
+        running: root.reset-default-on-entry;
+        triggered => { root.reset-default-on-entry = false; root.settings-preset-reset(true); }
+    }
     callback settings-preset-apply();
     callback settings-adjustment-changed(int, int);
     callback settings-choose-tint();
@@ -2384,6 +2421,7 @@ export component AppWindow inherits Window {
     callback setup-database-path-edited(string);
     callback setup-storage-edited(string);
     callback open-setup-storage();
+    callback select-settings-storage-root();
     callback test-setup-postgres(string, string, string);
     callback refresh-database-monitor();
     callback browse-backup-directory(string); callback browse-restore-file(); callback browse-setup-settings-file(); callback load-setup-settings-file();
@@ -2396,6 +2434,8 @@ export component AppWindow inherits Window {
     callback save-credential(string, string, string, string, string, string, string);
     callback test-credential(string, string, string, string, string, string, string);
     callback backup-action(string, string, string, bool, bool, bool, bool, bool); callback check-update();
+    callback prepare-backup-password-reset();
+    callback confirm-backup-password-reset(bool, string);
     callback choose-import-client-lock(bool);
     callback install-store-update();
     callback open-about-link(string);
@@ -3468,7 +3508,7 @@ export component AppWindow inherits Window {
                                     reset-portrait-fit => root.portrait-framing(1.0, 0.0, 0.0);
                                     reset-banner-fit => root.auto-banner-framing();
                                     activate-detailed => root.activate-detailed-adjustments();
-                                    open-default-settings => { root.settings-section = "Enhancement"; root.page-index = 1; }
+                                    open-default-settings => { root.settings-section = "Enhancement"; root.page-index = 1; root.reset-default-on-entry = true; }
                                 }
                             }
                             if !root.awaiting-musicbrainz && root.workspace-mode == 3: NeonPanel { vertical-stretch: 1; horizontal-stretch: 1;
@@ -3783,25 +3823,25 @@ export component AppWindow inherits Window {
             Panel { height: (68px * AppTheme.ui-scale);
                 HorizontalLayout { padding-left: (14px * AppTheme.ui-scale); padding-right: (14px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                     VerticalLayout { spacing: (1px * AppTheme.ui-scale);
-                        Heading { text: "Settings"; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                        SettingsHeading { text: "Settings"; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; }
                         Text { text: "Save each section separately. Advanced reveals specialist controls in context."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
                     NeonAction { width: (142px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: "Settings HELP ↗"; clicked => root.open-about-link("settings-help"); }
-                    NeonAction { width: (132px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: root.settings-advanced-visible ? "Advanced ON" : "Advanced"; tone: root.settings-advanced-visible ? "purple" : "cyan"; clicked => { root.settings-advanced-visible = !root.settings-advanced-visible; } }
+                    NeonAction { width: (132px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: root.settings-advanced-visible ? "Advanced ON" : "Advanced OFF"; tone: root.settings-advanced-visible ? "purple" : "cyan"; clicked => { root.settings-advanced-visible = !root.settings-advanced-visible; root.confirm-reset-database = false; } }
                 }
             }
             HorizontalLayout { spacing: (7px * AppTheme.ui-scale); vertical-stretch: 1;
                 NeonPanel { width: (230px * AppTheme.ui-scale);
                     VerticalLayout { padding: (8px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                        Text { text: "SETTINGS SECTIONS"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (26px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "SETTINGS SECTIONS"; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (26px * AppTheme.ui-scale); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "⌂"; label: "Library & Files"; selected: root.settings-section == "Library"; activated => { root.settings-section = "Library"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◉"; label: "Media Classification"; selected: root.settings-section == "Media Classification"; activated => { root.settings-section = "Media Classification"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◎"; label: "Artwork Sources"; selected: root.settings-section == "Sources"; activated => { root.settings-section = "Sources"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Enhancement"; selected: root.settings-section == "Enhancement"; activated => { root.settings-section = "Enhancement"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Embedding"; selected: root.settings-section == "Embedding"; activated => { root.settings-section = "Embedding"; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◇"; label: "Connections"; selected: root.settings-section == "Connections"; activated => { root.settings-section = "Connections"; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Backup / Restore"; selected: root.settings-section == "Backup"; activated => { root.settings-section = "Backup"; root.refresh-archived-backups(); root.page-index = 2; } }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Settings Files (.SPL)"; selected: root.settings-section == "Backup"; activated => { root.settings-section = "Backup"; root.refresh-archived-backups(); root.page-index = 2; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "▶"; label: "Processing & Logs"; selected: root.settings-section == "Runtime"; activated => { root.settings-section = "Runtime"; } }
                         Rectangle { vertical-stretch: 1; background: transparent; }
                         Text { text: "Each section saves only its own settings. Advanced reveals optional controls within Library, Connections, and Processing."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (78px * AppTheme.ui-scale); }
@@ -3810,15 +3850,33 @@ export component AppWindow inherits Window {
                 if root.settings-section == "Library": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Heading { text: "Library & Files"; color: AppTheme.cyan; horizontal-stretch: 1; }
+                            SettingsHeading { text: "Library & Files"; horizontal-stretch: 1; }
                             NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: "Choose where music, the library index, disposable previews, credentials, and logs live."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains splined.db, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
-                                Heading { text: "Library And Application Paths"; height: (27px * AppTheme.ui-scale); }
-                                PathSettingField { label: "Storage Root"; value <=> root.settings-configuration-dir; hint: "Set SPLINED_STORAGE_ROOT before launch"; enabled: false; }
+                                SettingsHeading { text: "Library And Application Paths"; height: (27px * AppTheme.ui-scale); }
+                                PathSettingField {
+                                    label: "Storage Root";
+                                    value <=> root.settings-next-storage-root;
+                                    hint: "Folder containing _config and _db";
+                                    enabled: !root.setup-storage-pinned && !root.settings-storage-checking;
+                                    browse => root.browse-setting-directory("next-storage-root");
+                                }
+                                if !root.setup-storage-pinned: NeonAction {
+                                    width: (208px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale);
+                                    label: root.settings-storage-checking ? "Checking Storage Root…" : "Use on Next Launch";
+                                    tone: "cyan";
+                                    enabled: !root.settings-storage-checking && !root.running && !root.operation-busy && !root.media-refresh-running;
+                                    clicked => root.select-settings-storage-root();
+                                }
+                                if root.setup-storage-pinned || root.settings-storage-message != "": Text {
+                                    text: root.setup-storage-pinned ? "SPLINED_STORAGE_ROOT selects the root for this launch." : root.settings-storage-message;
+                                    color: AppTheme.secondary-foreground;
+                                    wrap: word-wrap;
+                                }
                                 PathSettingField { label: "Music Library *"; value <=> root.settings-music-library; hint: "Existing local or UNC directory"; browse => root.browse-setting-directory("music"); }
                                 PathSettingField { label: "Various Artist"; value <=> root.settings-various-artist-path; hint: "Defaults to Music Library"; browse => root.browse-setting-directory("various-artist"); }
                                 PathSettingField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Music Library"; browse => root.browse-setting-directory("soundtracks"); }
@@ -3828,7 +3886,7 @@ export component AppWindow inherits Window {
                                 if root.settings-scan-mode: Text { text: "Optional alternate folder to scan while the Music Library remains the catalog authority."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
                                 PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns splined.db"; enabled: false; browse => root.browse-setting-directory("database"); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Text { text: "Library Index"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                                    SettingsHeading { text: "Library Index"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
                                     NeonAction { width: (128px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "STOP INDEX") : "Refresh DB"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
                                 }
                                 if root.media-refresh-running: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.quiet-surface;
@@ -3841,26 +3899,10 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 SettingsHelpTip { summary: "What does Refresh DB do?"; detail: "Perform a deliberate full SQLite index rebuild. One representative track defines each normal Album; unchanged tag evidence is reused and full tags are read for changed COMP/Fallback tracks. The yellow Home notice offers a separate incremental update only when Album folders were added or removed. Neither action inspects embedded art or modifies music files. Another Windows client must close the shared database first."; }
-                                if !root.confirm-reset-database: NeonAction {
-                                    width: (220px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: "Reset SQLite Database"; danger: true;
-                                    enabled: !root.media-refresh-running && !root.running && !root.operation-busy;
-                                    clicked => { root.confirm-reset-database = true; }
-                                }
-                                if root.confirm-reset-database: Rectangle { height: (76px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
-                                    VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
-                                        Text { text: "Remove all SQLite index, queue, coordination, cache, and history records? Schema/indexes stay; music files are unchanged."; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (31px * AppTheme.ui-scale); }
-                                        HorizontalLayout { height: (28px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                            Rectangle { horizontal-stretch: 1; background: transparent; }
-                                            NeonAction { width: (142px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label: "RESET DATABASE"; danger: true; clicked => { root.confirm-reset-database = false; root.reset-database(); } }
-                                            NeonAction { width: (72px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label: "Cancel"; clicked => { root.confirm-reset-database = false; } }
-                                        }
-                                    }
-                                }
-                                SettingsHelpTip { summary: "What does Reset SQLite Database do?"; detail: "This destructive action empties SPLINED's accepted SQLite application tables while preserving the schema, indexes, and user_version. It does not delete splined.db or touch music. Use Refresh DB afterward to build a new index. Shared database locking is honored."; }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                    Heading { text: "Artist Credit Separator"; height: (27px * AppTheme.ui-scale); color: AppTheme.cyan; }
+                                    SettingsHeading { text: "Artist Credit Separator"; height: (27px * AppTheme.ui-scale); }
                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Text { text: "Profile"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; width: (208px * AppTheme.ui-scale); vertical-alignment: center; }
+                                        Text { text: "Profile"; color: #ECC05F; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; width: (208px * AppTheme.ui-scale); vertical-alignment: center; }
                                         Text { text: root.settings-artist-separator-profile; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
                                     }
                                     SettingField { label: "Artist Filename / Tag Separator Regex"; value <=> root.settings-artist-separator-regex; hint: "Portable separator expression"; }
@@ -3870,13 +3912,12 @@ export component AppWindow inherits Window {
                                     SettingsHelpTip { summary: "How is the Artist separator applied?"; detail: "Use literal delimiters, positive ASCII classes, whitespace \\s, groups and alternatives. A leading (?i) folds ASCII case. Groups may be optional. Individual characters and classes support ?, * and +. The expression must consume characters. Import a JSON separators array for literal delimiters. After changing and saving this setting, Reset SQLite Database before Refresh DB."; }
                                 }
                                 PathSettingField { label: "Temporary Cache Directory"; value <=> root.settings-temporary-cache-dir; hint: "Disposable run files"; enabled: false; browse => root.browse-setting-directory("temporary"); }
-                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; enabled: false; browse => root.browse-setting-directory("credentials"); }
                                 SettingField { label: "Ignored Folders"; value <=> root.settings-ignored-subs; hint: "Comma-separated"; }
-                                Heading { text: "Confirmation Messages"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Confirmation Messages"; height: (27px * AppTheme.ui-scale); }
                                 SettingToggle { label: "Disable Intro Message"; value <=> root.settings-disable-intro-message; }
                                 SettingToggle { label: "Disable Confirmation Messages"; value <=> root.settings-disable-confirmation-messages; }
                                 Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                                Heading { text: "SPLINED File Storage"; height: (27px * AppTheme.ui-scale); color: AppTheme.cyan; }
+                                SettingsHeading { text: "SPLINED File Storage"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (28px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                     Text { text: "Temporary Cache Directory"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
                                     Text { text: root.storage-cache-usage; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
@@ -3887,14 +3928,44 @@ export component AppWindow inherits Window {
                                 }
                                 SettingsHelpTip { summary: "What is included in storage usage?"; detail: "Temporary Cache Directory includes disposable candidate and preview files. SQLite shows splined.db and its current journal sidecars. The values refresh while this page is open; cache cleanup removes only stale SPLINED-generated artwork, not the database, saved samples, or Artist image files."; }
                                 Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                                Heading { text: "Runtime"; height: (27px * AppTheme.ui-scale); color: AppTheme.violet; }
+                                SettingsHeading { text: "Runtime"; height: (27px * AppTheme.ui-scale); }
                                 Text { text: root.version-label; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (24px * AppTheme.ui-scale); }
                                 Text { text: root.database-label; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                                 HorizontalLayout { min-height: (28px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                                    Text { text: "WebGUI Runtime"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; width: (210px * AppTheme.ui-scale); vertical-alignment: center; }
+                                    Text { text: "WebGUI Runtime"; color: #ECC05F; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; width: (210px * AppTheme.ui-scale); vertical-alignment: center; }
                                     Text { text: root.webgui-runtime-label; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
                                 }
                                 Text { text: root.running ? "SPLINED run: active" : "SPLINED run: idle"; color: root.running ? AppTheme.yellow : AppTheme.green; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (22px * AppTheme.ui-scale); }
+                                if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
+                                    SettingsHeading { text: "Reset SQLite Catalog"; height: (27px * AppTheme.ui-scale); }
+                                    if !root.confirm-reset-database: NeonAction {
+                                        width: (220px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: "Reset SQLite Database"; danger: true;
+                                        enabled: !root.media-refresh-running && !root.running && !root.operation-busy;
+                                        clicked => { root.confirm-reset-database = true; }
+                                    }
+                                    if root.confirm-reset-database: Rectangle { height: (76px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
+                                        VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
+                                            Text { text: "Remove all SQLite index, queue, coordination, cache, and history records? Schema/indexes stay; music files are unchanged."; color: AppTheme.foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (31px * AppTheme.ui-scale); }
+                                            HorizontalLayout { height: (28px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                                                Rectangle { horizontal-stretch: 1; background: transparent; }
+                                                NeonAction { width: (142px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label: "RESET DATABASE"; danger: true; clicked => { root.confirm-reset-database = false; root.reset-database(); } }
+                                                NeonAction { width: (72px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); label: "Cancel"; clicked => { root.confirm-reset-database = false; } }
+                                            }
+                                        }
+                                    }
+                                    SettingsHelpTip { summary: "What does Reset SQLite Database do?"; detail: "This destructive action empties SPLINED's accepted SQLite application tables while preserving the schema, indexes, and user_version. It does not delete splined.db or touch music. Use Refresh DB afterward to build a new index. Shared database locking is honored."; }
+                                }
+                                if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
+                                    SettingsHeading { text: "Database Access"; height: (29px * AppTheme.ui-scale); }
+                                    SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
+                                    SettingToggle { label: "Coordinate with WebGUI PostgreSQL"; value <=> root.settings-postgres-coordination; }
+                                    RadioToggle { label: "Use extra .client-lock for shared SQLite"; checked <=> root.settings-windows-client-lock; enabled: root.settings-sqlite-shared; height: (30px * AppTheme.ui-scale); }
+                                    SettingsHelpTip { summary: "What must I check before sharing SQLite?"; detail: "Advanced: every client must point to the same database on a share with reliable cross-host locking. Shared mode uses SQLite rollback journaling and a 30-second busy timeout. The extra .client-lock is recommended only when every client participates and can acquire it; otherwise coordinate writes yourself. Read the Shared DB Guide before enabling."; }
+                                    NeonAction { label: "Shared DB Guide ↗"; clicked => root.open-about-link("shared-db"); }
+                                    SettingsHeading { text: "Reset Operational Settings"; height: (29px * AppTheme.ui-scale); }
+                                    SettingsHelpTip { summary: "What would Reset / Validate / Save change?"; detail: "This restores output, enhancement, source, scan, logging and history settings to safe defaults. Processing Mode becomes READ. It preserves the database, music, credentials, interface preferences and backup schedules. A timestamped config backup is made first."; }
+                                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Reset / Validate / Save"; danger: true; enabled: !root.running; clicked => { root.reset-settings-preview-visible = true; root.reset-settings-confirm-visible = false; root.reset-settings-confirmation-text = ""; } }
+                                }
                             }
                         }
                     }
@@ -3903,27 +3974,27 @@ export component AppWindow inherits Window {
                     if !root.settings-logging-expanded: NeonPanel { horizontal-stretch: 1;
                         VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                Heading { text: "Processing"; color: AppTheme.cyan; horizontal-stretch: 1; }
+                                SettingsHeading { text: "Processing"; horizontal-stretch: 1; }
                                 NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => { root.save-settings(); root.save-interface-settings(); } }
                             }
                             ScrollView { vertical-stretch: 1;
                                 VerticalLayout { spacing: (7px * AppTheme.ui-scale);
                                     SettingsHelpTip { summary: "When can SPLINED change files?"; detail: "Read reviews without writing artwork. Write permits validated output during an explicit run. Shared/Network SQLite reads an externally managed library inventory. These settings do not start a run."; }
                                     HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "Processing Mode"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "Processing Mode"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Read", "Write"]; current-value <=> root.settings-mode; }
                                     }
                                     HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "Processing Override Delay"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "Processing Override Delay"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: root.settings-override-options; current-value <=> root.settings-scan-timeout; }
                                     }
                                     SettingsHelpTip { summary: "What does Processing Override Delay do?"; detail: "It controls when a previously completed album becomes eligible for another scan. Always Override removes the waiting period. One Month is 30 days. It never writes files by itself."; }
                                     SettingToggle { label: "Status History Enabled"; value <=> root.settings-history-enabled; }
                                     SettingField { label: "History Retention (Days; 0 = All)"; value <=> root.settings-history-retention; hint: "14"; }
                                     SettingsHelpTip { summary: "How do run controls differ from saved settings?"; detail: "Scope and LIVE WRITE/READ below affect the next launch in this workspace. Processing Mode above is the saved default. A run begins only after you select work and press LAUNCH."; }
-                                    Heading { text: "Display"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
+                                    SettingsHeading { text: "Display"; height: (29px * AppTheme.ui-scale); }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "UI Scale"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "UI Scale"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["80%", "90%", "100%", "110%", "125%"]; current-value <=> root.settings-display-scale; }
                                     }
                                     Text { text: "Windows PerMonitorV2 DPI remains active. UI Scale proportionally adjusts SPLINED text, controls, hit areas, thumbnails, rows, cards and spacing without stretching the window."; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (38px * AppTheme.ui-scale); wrap: word-wrap; }
@@ -3932,18 +4003,18 @@ export component AppWindow inherits Window {
                                         NeonAction { label: "Mode  " + root.launch-mode-label; enabled: !root.running; clicked => root.set-launch-mode(root.launch-mode-label == "READ"); }
                                     }
                                     Text { text: "Run " + root.run-completed + " / " + root.run-total + " Completed  ·  " + root.run-failed + " Failed"; color: root.run-failed > 0 ? AppTheme.danger : AppTheme.green; height: (24px * AppTheme.ui-scale); }
-                                    Heading { text: "Status Bar"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
+                                    SettingsHeading { text: "Status Bar"; height: (29px * AppTheme.ui-scale); }
                                     SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages use their theme colors. The preview shows the current status when the status bar is visible and a working example otherwise. Mild and Off reduce or hide the activity treatment."; }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "Intensity"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "Intensity"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Aggressive", "Full", "Mild", "Off"]; current-value <=> root.settings-status-bar-intensity; }
                                     }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "Position"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "Position"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Top", "Middle", "Bottom"]; current-value <=> root.settings-status-bar-position; }
                                     }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                        Label { text: "Size"; width: (208px * AppTheme.ui-scale); }
+                                        SettingsLabel { text: "Size"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Small", "Medium", "Large"]; current-value <=> root.settings-status-bar-size; }
                                     }
                                     OperationStatusBanner {
@@ -3956,17 +4027,6 @@ export component AppWindow inherits Window {
                                         header-aligned: root.settings-status-bar-position == "Top";
                                         active: root.operation-active || !root.operation-visible;
                                     }
-                                    if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                        Heading { text: "Database Access"; height: (29px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                                        SettingToggle { label: "Shared/Network SQLite"; value <=> root.settings-sqlite-shared; }
-                                        SettingToggle { label: "Coordinate with WebGUI PostgreSQL"; value <=> root.settings-postgres-coordination; }
-                                        RadioToggle { label: "Use extra .client-lock for shared SQLite"; checked <=> root.settings-windows-client-lock; enabled: root.settings-sqlite-shared; height: (30px * AppTheme.ui-scale); }
-                                        SettingsHelpTip { summary: "What must I check before sharing SQLite?"; detail: "Advanced: every client must point to the same database on a share with reliable cross-host locking. Shared mode uses SQLite rollback journaling and a 30-second busy timeout. The extra .client-lock is recommended only when every client participates and can acquire it; otherwise coordinate writes yourself. Read the Shared DB Guide before enabling."; }
-                                        NeonAction { label: "Shared DB Guide ↗"; clicked => root.open-about-link("shared-db"); }
-                                        Heading { text: "Reset Operational Settings"; height: (29px * AppTheme.ui-scale); color: AppTheme.danger; }
-                                        SettingsHelpTip { summary: "What would Reset / Validate / Save change?"; detail: "This restores output, enhancement, source, scan, logging and history settings to safe defaults. Processing Mode becomes READ. It preserves the database, music, credentials, interface preferences and backup schedules. A timestamped config backup is made first."; }
-                                        NeonAction { width: (220px * AppTheme.ui-scale); label: "Reset / Validate / Save"; danger: true; enabled: !root.running; clicked => { root.reset-settings-preview-visible = true; root.reset-settings-confirm-visible = false; root.reset-settings-confirmation-text = ""; } }
-                                    }
                                 }
                             }
                         }
@@ -3974,13 +4034,13 @@ export component AppWindow inherits Window {
                     NeonPanel { horizontal-stretch: 2;
                         VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                Heading { text: "Logging"; color: AppTheme.violet; horizontal-stretch: 1; }
+                                SettingsHeading { text: "Logging"; horizontal-stretch: 1; }
                                 NeonAction { width: (38px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: root.settings-logging-expanded ? "−" : "+"; tone: "cyan"; clicked => { root.settings-logging-expanded = !root.settings-logging-expanded; } }
                             }
-                            PathSettingField { label: "Log Directory"; value <=> root.settings-log-dir; hint: "Persistent diagnostics"; enabled: false; browse => root.browse-setting-directory("logs"); }
+                            PathSettingField { label: "Log Directory"; value <=> root.settings-log-dir; hint: "Persistent diagnostics"; browse => root.browse-setting-directory("logs"); edited(value) => { root.settings-section-dirty = true; } }
                             HorizontalLayout { height: (25px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                Label { text: "Diagnostic Log Level"; horizontal-stretch: 1; }
-                                Label { text: "Log Retention (Days)"; width: (142px * AppTheme.ui-scale); }
+                                SettingsLabel { text: "Diagnostic Log Level"; horizontal-stretch: 1; }
+                                SettingsLabel { text: "Log Retention (Days)"; width: (142px * AppTheme.ui-scale); }
                             }
                             HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                 ComboBox { horizontal-stretch: 1; model: ["None", "Current", "Verbose", "Debugger", "Error"]; current-value <=> root.settings-verbosity; }
@@ -3988,7 +4048,7 @@ export component AppWindow inherits Window {
                             }
                             SettingsHelpTip { summary: "What does each log level show?"; detail: "None disables file diagnostics after restart. Current is the in-memory run log and clears on exit. Verbose adds run decisions. Debugger includes technical debug and trace events. Error shows failures and the newest Diagnostic Summary JSON if one exists. File logging changes take effect on the next app launch."; }
                             SettingToggle { label: "Database Audit Log"; value <=> root.settings-database-audit; }
-                            Text { text: "Windows Events · Audit"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: (22px * AppTheme.ui-scale); }
+                            SettingsHeading { text: "Windows Events · Audit"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (22px * AppTheme.ui-scale); }
                             HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                 ComboBox { width: (160px * AppTheme.ui-scale); model: ["All severities", "Critical", "Error", "Warning", "Info", "Debug", "Verbose"]; current-value <=> root.settings-event-severity; }
                                 LineEdit { horizontal-stretch: 1; text <=> root.settings-event-action; placeholder-text: "Action contains · any event text"; }
@@ -4022,7 +4082,7 @@ export component AppWindow inherits Window {
                 if root.settings-section == "Media Classification": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: 10px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
                         HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
-                            Heading { text: "Media Classification"; color: AppTheme.cyan; horizontal-stretch: 1; }
+                            SettingsHeading { text: "Media Classification"; horizontal-stretch: 1; }
                             if root.media-classification-conflict: NeonAction { width: 110px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Reload Shared"; clicked => root.reload-shared-media-classification(); }
                             NeonAction { width: 170px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: root.media-classification-saving ? "Saving…" : "Save Media Classification"; label-font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; enabled: !root.media-classification-saving; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
@@ -4125,7 +4185,7 @@ export component AppWindow inherits Window {
                                     background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
                                     HorizontalLayout { padding: 9px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
                                         VerticalLayout { horizontal-stretch: 1; max-width: 510px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
-                                            Heading { text: "Album Card Banner Customization"; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; height: 26px * AppTheme.ui-scale; }
+                                            SettingsHeading { text: "Album Card Banner Customization"; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; height: 26px * AppTheme.ui-scale; }
                                             HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
                                                 NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
                                                 NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
@@ -4221,31 +4281,25 @@ export component AppWindow inherits Window {
                 if root.settings-section == "Enhancement" || root.settings-section == "Embedding": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Heading { text: root.settings-section == "Enhancement" ? "Artwork Enhancement" : "Artwork Embedding"; color: AppTheme.violet; horizontal-stretch: 1; }
+                            SettingsHeading { text: root.settings-section == "Enhancement" ? "Artwork Enhancement" : "Artwork Embedding"; horizontal-stretch: 1; }
                             if root.settings-section == "Embedding": NeonAction { width: 72px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: root.settings-section == "Enhancement" ? "Set enhancement defaults before saving artwork." : "Set file, scaling, and thumbnail preferences for embedding."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         artwork-settings-scroll := ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 if root.settings-section == "Embedding": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                Heading { text: "Image Directories"; height: (27px * AppTheme.ui-scale); }
-                                HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Label { text: "V/A / OST Artist Images Directory"; width: (230px * AppTheme.ui-scale); }
-                                    LineEdit { text <=> root.settings-shared-artist-art-dir; placeholder-text: "Persistent Artist Art for shared album folders"; enabled: false; horizontal-stretch: 1; }
-                                }
-                                Heading { text: "Sample Images"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Image Directories"; height: (27px * AppTheme.ui-scale); }
+                                PathSettingField { label: "V/A / OST Artist Images Directory"; value <=> root.settings-shared-artist-art-dir; hint: "Shared Artist artwork"; browse => root.browse-setting-directory("artist-art"); edited(value) => { root.settings-section-dirty = true; } }
+                                SettingsHeading { text: "Sample Images"; height: (27px * AppTheme.ui-scale); }
                                 SettingToggle { label: "Write Sample Cover Images"; value <=> root.settings-sample-write; }
-                                if root.settings-sample-write: HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                    Label { text: "Sample Images Directory"; width: (230px * AppTheme.ui-scale); }
-                                    LineEdit { text <=> root.settings-sample-dir; placeholder-text: "Artist / Album Sample Library"; enabled: false; horizontal-stretch: 1; }
-                                }
-                                Heading { text: "File Features"; height: (27px * AppTheme.ui-scale); }
+                                PathSettingField { label: "Sample Images Directory"; value <=> root.settings-sample-dir; hint: "Artist / Album Sample Library"; browse => root.browse-sample-directory(); edited(value) => { root.settings-section-dirty = true; } }
+                                SettingsHeading { text: "File Features"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Default Filename Stems"; width: (230px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Default Filename Stems"; width: (230px * AppTheme.ui-scale); }
                                     Text { text: "cover · artist · banner"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                                 }
                                 HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Supported Image Formats"; width: (230px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Supported Image Formats"; width: (230px * AppTheme.ui-scale); }
                                     Text { text: "JPEG · PNG · WebP"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                                 }
                                 SettingToggle { label: "Preserve Existing cover.* / artist.* / banner.*"; value <=> root.settings-preserve-file; }
@@ -4254,13 +4308,13 @@ export component AppWindow inherits Window {
                                 Text { text: "On previews suitable cover.webp animation once, then shows the still and blue info. Large or long animations use the still. WRITE Cover always preserves WebP source material."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (50px * AppTheme.ui-scale); wrap: word-wrap; }
                                 SettingToggle { label: "Square Artwork"; value <=> root.settings-square; }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Square Mode"; width: (230px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Square Mode"; width: (230px * AppTheme.ui-scale); }
                                     ComboBox { model: ["Crop", "Off"]; current-value <=> root.settings-square-mode; }
                                 }
                                 SettingField { label: "Square Round-To"; value <=> root.settings-square-round-to; hint: "16"; }
                                 SettingField { label: "Embedded Thumbnail Preference"; value <=> root.settings-embedded-thumbnail-size; hint: "1200 px (300–4000)"; }
                                 SettingsHelpTip { summary: "Will the thumbnail preference shrink cover.*?"; detail: "No. The preference sets the square embedded image size for audio tracks; the saved cover.* retains its full resolution. EMBED Batch writes a chosen or upscaled cover.* while staging; track embedding waits for Start All Staged."; }
-                                Heading { text: "Resolution Range"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Resolution Range"; height: (27px * AppTheme.ui-scale); }
                                 SettingsHelpTip { summary: "What do these resolution values mean?"; detail: "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale below Ideal permits an optional larger preview, bounded by Max upscale percent. Existing native art above Ideal is preserved instead of being reduced."; }
                                 SettingField { label: "Minimum"; value <=> root.settings-range-min; hint: "1200"; }
                                 SettingField { label: "Ideal"; value <=> root.settings-range-ideal; hint: "1800"; }
@@ -4272,7 +4326,7 @@ export component AppWindow inherits Window {
                                 SettingToggle { label: "Evaluate Final Image"; value <=> root.settings-evaluate-final; }
                                 }
                                 if root.settings-section == "Enhancement": VerticalLayout { spacing: (5px * AppTheme.ui-scale);
-                                Heading { text: "Enhancement Defaults"; height: 25px * AppTheme.ui-scale; }
+                                SettingsHeading { text: "Enhancement Defaults"; height: 25px * AppTheme.ui-scale; }
                                 for preset in root.adjustment-preset-rows: HorizontalLayout { height: 34px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
                                     property <string> slot-name: preset.index == 0 ? "Default" : "Custom " + (preset.index == 1 ? "A" : (preset.index == 2 ? "B" : (preset.index == 3 ? "C" : "D")));
                                     MediaClassificationCheck {
@@ -4280,12 +4334,16 @@ export component AppWindow inherits Window {
                                         checked: root.settings-preview-preset-index == preset.index;
                                         toggled(value) => root.settings-preset-select(preset.index, false);
                                     }
-                                    Label { text: parent.slot-name; width: 82px * AppTheme.ui-scale; }
+                                    HorizontalLayout { width: 90px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
+                                        property <string> slot-name: parent.slot-name;
+                                        SettingsLabel { text: parent.slot-name; }
+                                        if preset.index == 0: DefaultResetGlyph { clicked => root.settings-preset-reset(true); }
+                                    }
                                     LineEdit {
                                         text: root.settings-preview-preset-index == preset.index ? root.settings-preset-name : preset.name;
                                         enabled: root.settings-preview-preset-index == preset.index;
                                         accessible-label: "Preset name";
-                                        width: min(160px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.29);
+                                        width: min(250px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.35);
                                         edited(value) => { root.settings-preset-name = value; }
                                     }
                                     Text { text: preset.summary; color: AppTheme.secondary-foreground; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; }
@@ -4293,10 +4351,31 @@ export component AppWindow inherits Window {
                                 HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
                                     NeonAction { label: "Use Selected Slider Values"; width: 215px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.settings-preset-select(root.settings-preview-preset-index, true); }
                                     NeonAction { label: "Apply"; width: 70px * AppTheme.ui-scale; clicked => root.settings-preset-apply(); }
+                                    Rectangle { horizontal-stretch: 1;
+                                        if root.settings-preset-status != "": Text {
+                                            width: parent.width; height: parent.height;
+                                            text: root.settings-preset-status; color: AppTheme.secondary-foreground;
+                                            vertical-alignment: center; overflow: elide;
+                                            Tooltip {
+                                                Text {
+                                                    width: min(420px * AppTheme.ui-scale, artwork-settings-scroll.visible-width * 0.65);
+                                                    text: root.settings-preset-status; color: AppTheme.foreground; wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 12px * AppTheme.ui-scale;
+                                    SettingsHeading { text: "Filter Customization"; }
+                                    RadioToggle {
+                                        width: 218px * AppTheme.ui-scale;
+                                        label: "Reset Custom Sliders"; label-color: #ECC05F; accessible-role: radio-button;
+                                        checked <=> root.settings-preset-factory-restored;
+                                        enabled: root.settings-preview-preset-index > 0 && !root.settings-preset-factory-restored;
+                                        toggled(value) => root.settings-preset-reset(false);
+                                    }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
-                                if root.settings-preset-status != "": Text { text: root.settings-preset-status; color: AppTheme.secondary-foreground; wrap: word-wrap; }
-                                Heading { text: "Filter Customization"; height: 25px * AppTheme.ui-scale; }
                                 enhancement-preview := NeonPanel { width: max(1px, artwork-settings-scroll.visible-width - 18px); height: 150px * AppTheme.ui-scale; clip: true;
                                     property <length> divider-width: 2px * AppTheme.ui-scale;
                                     property <length> pane-width: (self.width - self.divider-width) / 2;
@@ -4335,7 +4414,7 @@ export component AppWindow inherits Window {
                 if root.settings-section == "Sources" || root.settings-section == "Connections": NeonPanel { horizontal-stretch: 1;
                     VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Heading { text: root.settings-section == "Sources" ? "Artwork Sources" : "Connections"; color: AppTheme.magenta; horizontal-stretch: 1; }
+                            SettingsHeading { text: root.settings-section == "Sources" ? "Artwork Sources" : "Connections"; horizontal-stretch: 1; }
                             if root.settings-section == "Sources": NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                             if root.settings-section == "Connections" && root.settings-advanced-visible: NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
@@ -4344,15 +4423,15 @@ export component AppWindow inherits Window {
                             VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 if root.settings-section == "Sources": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Why can a connected provider say Excluded?"; detail: "A connection Test proves the service is reachable; it does not put the provider in artwork search. Enable the provider below, then Save Artwork Sources. Drag source cards to change search priority, or use Up/Dn. Samples and Local Files stay fixed. Exclusions suppress candidates."; }
-                                Heading { text: "Artwork Search Order"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Artwork Search Order"; height: (27px * AppTheme.ui-scale); }
                                 Text { text: "Drag a provider by its name onto another card. Use < / > for precise moves."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (20px * AppTheme.ui-scale); }
                                 ScrollView { height: (130px * AppTheme.ui-scale);
                                     HorizontalLayout { spacing: (6px * AppTheme.ui-scale); padding-left: (6px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale);
                                     for source in root.settings-source-rows: SourceCard {
                                         width: (126px * AppTheme.ui-scale); height: (130px * AppTheme.ui-scale); source-row: source;
                                         drag-reorder-enabled: true;
-                                        selected: root.selected-source-name == source.name;
-                                        chosen(name) => { root.selected-source-name = name; root.candidate-source-filter(name); }
+                                        selected: root.settings-policy-source == source.name;
+                                        chosen(name) => { if name != "samples" && name != "local" { root.load-source-policy(name); } }
                                         reorder(name, direction) => root.settings-source-step(name, direction);
                                         make-drag-data(name) => root.make-source-drag-data(name);
                                         accept-drop(data, target) => root.can-drop-source(data, target);
@@ -4362,9 +4441,9 @@ export component AppWindow inherits Window {
                                 }
                                 SettingField { label: "Source Priority"; value <=> root.settings-source-order; hint: "Ordered Providers"; }
                                 SettingField { label: "Excluded Sources"; value <=> root.settings-source-exclusions; hint: "Comma-separated"; }
-                                Heading { text: "Selected Source Quality Policy"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Selected Source Quality Policy"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Artwork Provider"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Artwork Provider"; width: (220px * AppTheme.ui-scale); }
                                     ComboBox { horizontal-stretch: 1; model: ["deezer", "itunes", "fanarttv", "lastfm", "musicbrainz", "coverartarchive", "discogs", "amazon", "navidrome"]; current-value <=> root.settings-policy-source; selected(value) => root.load-source-policy(value); }
                                 }
                                 SettingToggle { label: "Include in Album Art Search"; value <=> root.settings-policy-enabled; }
@@ -4373,7 +4452,7 @@ export component AppWindow inherits Window {
                                 SettingToggle { label: "Strict Range Override"; value <=> root.settings-policy-strict; }
                                 SettingToggle { label: "Custom Source Policy"; value <=> root.settings-policy-override; }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Minimum Range"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Minimum Range"; width: (220px * AppTheme.ui-scale); }
                                     ComboBox { horizontal-stretch: 1; model: ["BelowMinimum", "LowerRange", "Ideal", "UpperRange", "Ladder", "AboveLadder"]; current-value <=> root.settings-policy-minimum-range; }
                                 }
                                 SettingToggle { label: "Adjacent Lower Fallback"; value <=> root.settings-policy-fallback; }
@@ -4387,21 +4466,23 @@ export component AppWindow inherits Window {
                                 }
                                 if root.settings-section == "Connections": VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Does Test enable artwork search?"; detail: "No. Test checks the provider connection (Navidrome uses a live OpenSubsonic ping). Credentials are stored in separate provider JSON files. To include a connected service in candidate search, also enable it and save Artwork Sources."; }
-                                Heading { text: "Source Provider Credentials"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Credentials Path"; height: (27px * AppTheme.ui-scale); }
+                                PathSettingField { label: "Provider Credential Directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; enabled: false; }
+                                SettingsHeading { text: "Source Provider Credentials"; height: (27px * AppTheme.ui-scale); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Provider"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Provider"; width: (220px * AppTheme.ui-scale); }
                                     ComboBox { horizontal-stretch: 1; model: ["Navidrome", "Fanart.tv", "Last.fm", "Discogs", "MusicBrainz OAuth", "Album Coordination"]; current-value <=> root.credential-provider; selected(value) => root.load-credential(value); }
                                 }
                                 if root.credential-provider == "Navidrome": SettingField { label: "Server Name"; value <=> root.credential-server-name; hint: "SPLINED · shown in Navidrome logs"; }
                                 if root.credential-provider == "Navidrome" || root.credential-provider == "Album Coordination": SettingField { label: root.credential-provider == "Album Coordination" ? "PostgreSQL Server URL" : "Server URL"; value <=> root.credential-server; hint: root.credential-provider == "Album Coordination" ? "postgresql://host:5432/database" : "https://music.example"; }
                                 if root.credential-provider != "Album Coordination": HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: "Authentication"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: "Authentication"; width: (220px * AppTheme.ui-scale); }
                                     ComboBox { horizontal-stretch: 1; model: ["password", "api_key"]; current-value <=> root.credential-auth; }
                                 }
                                 SettingField { label: "Username"; value <=> root.credential-username; hint: root.credential-provider == "Album Coordination" ? "PostgreSQL user" : "Optional"; }
                                 if root.credential-provider != "Album Coordination": SettingField { label: "API key / Client ID"; value <=> root.credential-identifier; hint: "Optional"; }
                                 HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    Label { text: root.credential-provider == "Album Coordination" ? "PostgreSQL Password" : "Password / token"; width: (220px * AppTheme.ui-scale); }
+                                    SettingsLabel { text: root.credential-provider == "Album Coordination" ? "PostgreSQL Password" : "Password / token"; width: (220px * AppTheme.ui-scale); }
                                     LineEdit { text <=> root.credential-secret; input-type: InputType.password; horizontal-stretch: 1; }
                                 }
                                 if root.credential-provider == "Album Coordination": SettingsHelpTip { summary: "What does Album Coordination connect?"; detail: "Optional. Use the same PostgreSQL database as WebGUI. A successful write or embed then persists the opposing-app grayscale thumbnail and red frame across normal Windows restarts. The password stays in the protected credential directory, not Config v5 or SQLite."; }
@@ -4412,21 +4493,21 @@ export component AppWindow inherits Window {
                                     Button { text: "Save Connection"; clicked => root.save-credential(root.credential-provider, root.credential-server-name, root.credential-server, root.credential-auth, root.credential-username, root.credential-identifier, root.credential-secret); }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                    Heading { text: "Artist & Album State Policy · JSON"; height: (27px * AppTheme.ui-scale); }
+                                    SettingsHeading { text: "Artist & Album State Policy · JSON"; height: (27px * AppTheme.ui-scale); }
                                     Text { text: "Functional Artist/Album condition definitions and validated fallback delivery. Media Classification Settings own configurable colors, enabled presentation and ranks."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (38px * AppTheme.ui-scale); }
                                     SettingsHelpTip { summary: "How is media-state-classification.json used?"; detail: "Windows uses the validated local policy or the packaged default at startup. Shared SQLite can use an editable local policy. With PostgreSQL coordination, Windows activates the authorized and validated PostgreSQL policy in memory. The default editor text comes from the packaged schema. Reference: docs/media-state-classification-policy.md"; }
                                     TextEdit { height: (300px * AppTheme.ui-scale); text <=> root.settings-media-state-policy-json; wrap: word-wrap; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                     Text { text: root.settings-media-state-policy-status; color: AppTheme.green; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); overflow: elide; }
-                                    Heading { text: "Artist COMP Report Policy · JSON"; height: (27px * AppTheme.ui-scale); }
+                                    SettingsHeading { text: "Artist COMP Report Policy · JSON"; height: (27px * AppTheme.ui-scale); }
                                     Text { text: "Shared matching, grouping, existing-artwork reuse, batch completion, coordination publishing, refresh, and pinned-revision rules."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (38px * AppTheme.ui-scale); }
                                     SettingsHelpTip { summary: "How is comp-report-policy.json used?"; detail: "Every COMP batch pins one validated policy revision. Coordinated Windows starts from its local mirror, checks PostgreSQL asynchronously, and activates a newer revision only after processing is idle. Reference: docs/comp-report-policy.md"; }
                                     TextEdit { height: (300px * AppTheme.ui-scale); text <=> root.settings-comp-report-policy-json; wrap: word-wrap; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                     Text { text: root.settings-comp-report-policy-status; color: AppTheme.green; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; height: (18px * AppTheme.ui-scale); overflow: elide; }
                                 }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
-                                    Heading { text: "Optional / Future Scope"; height: (27px * AppTheme.ui-scale); color: AppTheme.yellow; }
+                                    SettingsHeading { text: "Optional / Future Scope"; height: (27px * AppTheme.ui-scale); }
                                     SettingsHelpTip { summary: "Do I need AISPLINED for normal artwork work?"; detail: "No. AISPLINED is an optional, not-yet-complete provider. Keep it off unless you are specifically testing it. Its settings are saved separately from the credentials above."; }
-                                    Heading { text: "AISPLINED Provider"; height: (27px * AppTheme.ui-scale); }
+                                    SettingsHeading { text: "AISPLINED Provider"; height: (27px * AppTheme.ui-scale); }
                                     RadioToggle { label: "AISPLINED provider (t.b.d)"; label-color: #7c8993; label-italic: true; checked <=> root.settings-ai-enabled; }
                                     SettingField { label: "Endpoint"; value <=> root.settings-ai-endpoint; hint: "Optional endpoint"; }
                                     SettingField { label: "Minimum Short Side"; value <=> root.settings-ai-minimum; hint: "600"; }
@@ -4444,24 +4525,24 @@ export component AppWindow inherits Window {
             Panel { height: (68px * AppTheme.ui-scale);
                 HorizontalLayout { padding-left: (14px * AppTheme.ui-scale); padding-right: (14px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                     VerticalLayout { spacing: (1px * AppTheme.ui-scale);
-                        Heading { text: "Settings"; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                        SettingsHeading { text: "Settings"; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; }
                         Text { text: "Save each section separately. Advanced reveals specialist controls in context."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
                     }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (132px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: root.settings-advanced-visible ? "Advanced ON" : "Advanced"; tone: root.settings-advanced-visible ? "purple" : "cyan"; clicked => { root.settings-advanced-visible = !root.settings-advanced-visible; } }
+                    NeonAction { width: (132px * AppTheme.ui-scale); height: (38px * AppTheme.ui-scale); label: root.settings-advanced-visible ? "Advanced ON" : "Advanced OFF"; tone: root.settings-advanced-visible ? "purple" : "cyan"; clicked => { root.settings-advanced-visible = !root.settings-advanced-visible; root.confirm-reset-database = false; } }
                 }
             }
             HorizontalLayout { spacing: (7px * AppTheme.ui-scale); vertical-stretch: 1;
                 NeonPanel { width: (230px * AppTheme.ui-scale);
                     VerticalLayout { padding: (8px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                        Text { text: "SETTINGS SECTIONS"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (26px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "SETTINGS SECTIONS"; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (26px * AppTheme.ui-scale); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "⌂"; label: "Library & Files"; selected: false; activated => { root.settings-section = "Library"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◉"; label: "Media Classification"; selected: false; activated => { root.settings-section = "Media Classification"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◎"; label: "Artwork Sources"; selected: false; activated => { root.settings-section = "Sources"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Enhancement"; selected: false; activated => { root.settings-section = "Enhancement"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "🖼"; label: "Artwork Embedding"; selected: false; activated => { root.settings-section = "Embedding"; root.page-index = 1; } }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "◇"; label: "Connections"; selected: false; activated => { root.settings-section = "Connections"; root.page-index = 1; } }
-                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Backup / Restore"; selected: true; activated => root.refresh-archived-backups(); }
+                        ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "↕"; label: "Settings Files (.SPL)"; selected: true; activated => root.refresh-archived-backups(); }
                         ModeTab { height: (42px * AppTheme.ui-scale); icon-text: "▶"; label: "Processing & Logs"; selected: false; activated => { root.settings-section = "Runtime"; root.page-index = 1; } }
                         Rectangle { vertical-stretch: 1; background: transparent; }
                         Text { text: "Each section saves only its own settings. Advanced reveals optional controls within Library, Connections, and Processing."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (78px * AppTheme.ui-scale); }
@@ -4470,35 +4551,35 @@ export component AppWindow inherits Window {
             NeonPanel { horizontal-stretch: 1;
                 ScrollView {
                 VerticalLayout { padding: (12px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                    Heading { text: "Portable Settings (.SPL)"; color: AppTheme.violet; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Transfer compatible Media Classification, banner, theme, artwork, embedding, enhancement and source preferences between Windows and WebGUI. Credentials, authentication, connection details and machine-specific paths are excluded."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
+                    SettingsHeading { text: "Portable Settings (.SPL)"; height: (30px * AppTheme.ui-scale); }
+                    Text { text: "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         NeonAction { label: "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
                     }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
                     HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Heading { text: "Windows Backups"; color: AppTheme.cyan; horizontal-stretch: 1; }
+                        SettingsHeading { text: "Windows Backups"; horizontal-stretch: 1; }
                         NeonAction { width: (208px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: "SAVE Backup Preferences"; tone: "active"; clicked => root.save-backup-preferences(); }
                     }
-                    Text { text: "Save Backup Preferences records schedules and retention. Backup locations are derived from the Storage Root."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); wrap: word-wrap; }
+                    Text { text: "Save Backup Preferences records the selected directories, schedules and retention limits."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Label { text: "Backup Type"; width: (230px * AppTheme.ui-scale); }
+                        SettingsLabel { text: "Backup Type"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: ["Backup Saved Settings", "Backup SQLite Database", "Backup .JSON Diagnostic Summaries", "Backup SQLite Database Snapshots"]; current-value <=> root.backup-selected-type; }
                     }
-                    if root.backup-selected-type == "Backup Saved Settings": PathSettingField { label: "Backup Directory"; value <=> root.settings-backup-directory; hint: "Settings Archive directory"; enabled: false; browse => root.browse-backup-directory("settings"); }
-                    if root.backup-selected-type == "Backup SQLite Database": PathSettingField { label: "Backup Directory"; value <=> root.database-backup-directory; hint: "Restorable SQLite Database Backup directory"; enabled: false; browse => root.browse-backup-directory("database"); }
-                    if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": PathSettingField { label: "Backup Directory"; value <=> root.diagnostics-backup-directory; hint: "Diagnostic Summary directory"; enabled: false; browse => root.browse-backup-directory("diagnostics"); }
-                    if root.backup-selected-type == "Backup SQLite Database Snapshots": PathSettingField { label: "Backup Directory"; value <=> root.snapshot-backup-directory; hint: "Authoritative reconciliation snapshot directory"; enabled: false; browse => root.browse-backup-directory("snapshot"); }
+                    if root.backup-selected-type == "Backup Saved Settings": PathSettingField { label: "Backup Directory"; value <=> root.settings-backup-directory; hint: "Settings Archive directory"; browse => root.browse-backup-directory("settings"); }
+                    if root.backup-selected-type == "Backup SQLite Database": PathSettingField { label: "Backup Directory"; value <=> root.database-backup-directory; hint: "Restorable SQLite Database Backup directory"; browse => root.browse-backup-directory("database"); }
+                    if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": PathSettingField { label: "Backup Directory"; value <=> root.diagnostics-backup-directory; hint: "Diagnostic Summary directory"; browse => root.browse-backup-directory("diagnostics"); }
+                    if root.backup-selected-type == "Backup SQLite Database Snapshots": PathSettingField { label: "Backup Directory"; value <=> root.snapshot-backup-directory; hint: "Authoritative reconciliation snapshot directory"; browse => root.browse-backup-directory("snapshot"); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Label { text: "Schedule"; width: (230px * AppTheme.ui-scale); }
+                        SettingsLabel { text: "Schedule"; width: (230px * AppTheme.ui-scale); }
                         if root.backup-selected-type == "Backup Saved Settings": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.backup-schedule; }
                         if root.backup-selected-type == "Backup SQLite Database": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.database-backup-schedule; }
                         if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.diagnostics-backup-schedule; }
                         if root.backup-selected-type == "Backup SQLite Database Snapshots": ComboBox { horizontal-stretch: 1; model: ["Off", "Daily", "Weekly", "Monthly"]; current-value <=> root.snapshot-backup-schedule; }
                     }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Label { text: "Max Files"; width: (230px * AppTheme.ui-scale); }
+                        SettingsLabel { text: "Max Files"; width: (230px * AppTheme.ui-scale); }
                         if root.backup-selected-type == "Backup Saved Settings": LineEdit { horizontal-stretch: 1; text <=> root.max-settings-backup-files; placeholder-text: "0 = Keep All"; }
                         if root.backup-selected-type == "Backup SQLite Database": LineEdit { horizontal-stretch: 1; text <=> root.max-database-backup-files; placeholder-text: "0 = Keep All"; }
                         if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": LineEdit { horizontal-stretch: 1; text <=> root.max-diagnostic-backup-files; placeholder-text: "0 = Keep All"; }
@@ -4506,66 +4587,66 @@ export component AppWindow inherits Window {
                     }
                     SettingsHelpTip { summary: "How do independent schedules and retention work?"; detail: "Each type owns its directory, schedule and Max Files value. Zero keeps all matching files. Retention manages only timestamped SPLINED files of that type inside that directory and never removes unrelated files."; }
                     if root.backup-selected-type == "Backup Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "Full Settings Backup (.SPL)"; height: (28px * AppTheme.ui-scale); }
-                        Text { text: "One encrypted .SPL contains Config v5, interface preferences, credentials, policies, and contracts. Scheduled Settings backups save preferences."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "Full Settings Backup (.SPL)"; height: (28px * AppTheme.ui-scale); }
+                        Text { text: root.new-backup-password == "" ? "Save FULL Windows settings, classifications, policy revisions, and credentials in one .SPL. Add a password to encrypt the backup." : "Save FULL Windows settings, classifications, policy revisions, and credentials in one encrypted .SPL."; color: AppTheme.violet; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
                         HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Label { text: "Backup Password"; width: (230px * AppTheme.ui-scale); }
-                            LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; }
+                            SettingsLabel { text: "Add a password (optional)"; width: (252px * AppTheme.ui-scale); }
+                            LineEdit { text <=> root.new-backup-password; input-type: InputType.password; horizontal-stretch: 1; }
                         }
-                        NeonAction { label: "Back Up Settings (.SPL)"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running && root.backup-password != ""; clicked => root.backup-action("backup-settings", root.settings-backup-directory, root.backup-password, true, true, false, true, false); }
+                        NeonAction { label: "Back Up Settings (.SPL)"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-settings", root.settings-backup-directory, root.new-backup-password, true, true, false, true, false); }
                     }
                     if root.backup-selected-type == "Backup SQLite Database": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "SQLite Database Backup"; height: (28px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "SQLite Database Backup"; height: (28px * AppTheme.ui-scale); }
                         if root.settings-advanced-visible: RadioToggle { label: "Include legacy V/A / OST Artist images for compatible backups"; checked <=> root.backup-artist-images; }
                         NeonAction { label: "Backup SQLite Database"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-database", root.database-backup-directory, "", false, false, true, false, false); }
                     }
                     if root.backup-selected-type == "Backup .JSON Diagnostic Summaries": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: ".JSON Diagnostic Summary"; height: (28px * AppTheme.ui-scale); }
+                        SettingsHeading { text: ".JSON Diagnostic Summary"; height: (28px * AppTheme.ui-scale); }
                         SettingsHelpTip { summary: "What can a Diagnostic Summary change?"; detail: "Nothing. It is a secret-safe reference artifact for review. Loading it later displays the JSON in Verbose / Run Details without restoring application state."; }
                         NeonAction { label: "Backup .JSON Diagnostic Summary"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-diagnostics", root.diagnostics-backup-directory, "", false, false, false, false, true); }
                     }
                     if root.backup-selected-type == "Backup SQLite Database Snapshots": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "Authoritative SQLite Database Snapshot"; height: (28px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "Authoritative SQLite Database Snapshot"; height: (28px * AppTheme.ui-scale); }
                         Text { text: "Windows online backup · schema and library_root validation · quick_check · SHA-256 · atomic publication"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (26px * AppTheme.ui-scale); wrap: word-wrap; }
                         NeonAction { label: "Create SQLite Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
                     }
                     Text { text: "Automatic jobs run only while SPLINED is open and idle."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (28px * AppTheme.ui-scale); }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    Text { text: "BACKUP STATUS SUMMARY"; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
+                    SettingsHeading { text: "Backup Status Summary"; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (24px * AppTheme.ui-scale); }
                     Text { text: root.backup-settings-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
                     Text { text: root.backup-database-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
                     Text { text: root.backup-diagnostics-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
                     Text { text: root.backup-snapshot-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
 
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    Heading { text: "▦  SQL Database Snapshots"; height: (32px * AppTheme.ui-scale); color: AppTheme.cyan; }
-                    PathSettingField { label: "Snapshot Directory"; value <=> root.snapshot-backup-directory; hint: "Windows → WebGUI reconciliation snapshots"; enabled: false; browse => root.browse-backup-directory("snapshot"); }
+                    SettingsHeading { text: "▦  SQL Database Snapshots"; height: (32px * AppTheme.ui-scale); }
+                    PathSettingField { label: "Snapshot Directory"; value <=> root.snapshot-backup-directory; hint: "Windows → WebGUI reconciliation snapshots"; browse => root.browse-backup-directory("snapshot"); }
                     NeonAction { label: "Create SQLite Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
                     HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Current / Max Files"; color: AppTheme.foreground; width: (230px * AppTheme.ui-scale); }
+                        Text { text: "Current / Max Files"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
                         Text { text: root.snapshot-current-max; color: AppTheme.yellow; }
                     }
                     HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Total File Size"; color: AppTheme.foreground; width: (230px * AppTheme.ui-scale); }
+                        Text { text: "Total File Size"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
                         Text { text: root.snapshot-total-size; color: AppTheme.yellow; }
                     }
                     HorizontalLayout { min-height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Text { text: "Latest Snapshot"; color: AppTheme.foreground; width: (230px * AppTheme.ui-scale); }
+                        Text { text: "Latest Snapshot"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
                         Text { text: root.snapshot-latest-status; color: AppTheme.yellow; wrap: word-wrap; horizontal-stretch: 1; }
                     }
 
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    Heading { text: "Restore Windows Backups"; height: (32px * AppTheme.ui-scale); color: AppTheme.violet; }
+                    SettingsHeading { text: "Restore Windows Backups"; height: (32px * AppTheme.ui-scale); }
                     Text { text: "Restore actions are always explicit and manual. No restore is scheduled."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Label { text: "Restore Type"; width: (230px * AppTheme.ui-scale); }
+                        SettingsLabel { text: "Restore Type"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: ["Restore Saved Settings", "Restore SQLite Database", "Restore SQLite Database Snapshot"]; current-value <=> root.restore-selected-type; selected(value) => { root.restore-selected-type = value; root.refresh-archived-backups(); } }
                     }
                     if root.restore-selected-type == "Restore Saved Settings": PathSettingField { label: "Selected File"; value <=> root.settings-restore-path; hint: "Existing Windows Settings backup (.SPL)"; browse => root.browse-restore-file(); }
                     if root.restore-selected-type == "Restore SQLite Database": PathSettingField { label: "Selected File"; value <=> root.database-restore-path; hint: "Existing restorable .sqlite database"; browse => root.browse-restore-file(); }
                     if root.restore-selected-type == "Restore SQLite Database Snapshot": PathSettingField { label: "Selected File"; value <=> root.snapshot-restore-path; hint: "Existing authoritative .sqlite snapshot"; browse => root.browse-restore-file(); }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        Label { text: "Available Matching File"; width: (230px * AppTheme.ui-scale); }
+                        SettingsLabel { text: "Available Matching File"; width: (230px * AppTheme.ui-scale); }
                         ComboBox { horizontal-stretch: 1; model: root.archived-backup-files; current-value <=> root.archived-backup-selection; selected(value) => {
                             if (root.restore-selected-type == "Restore SQLite Database") { root.database-restore-path = value; }
                             else if (root.restore-selected-type == "Restore SQLite Database Snapshot") { root.snapshot-restore-path = value; }
@@ -4573,7 +4654,7 @@ export component AppWindow inherits Window {
                         } }
                     }
                     if root.restore-selected-type == "Restore Saved Settings": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        Heading { text: "Restore Settings (.SPL)"; height: (28px * AppTheme.ui-scale); }
+                        SettingsHeading { text: "Restore Full Settings (.SPL)"; height: (28px * AppTheme.ui-scale); }
                         Text { text: "A full backup restores Windows settings, credentials, and local policies together. Use the selections below for older archives."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (36px * AppTheme.ui-scale); }
                         HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                             RadioToggle { horizontal-stretch: 1; label: "Config V5 Settings"; checked <=> root.backup-settings; }
@@ -4581,7 +4662,7 @@ export component AppWindow inherits Window {
                             RadioToggle { horizontal-stretch: 1; label: "Interface Settings"; checked <=> root.backup-interface; }
                         }
                         HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                            Label { text: "Archive Password"; width: (230px * AppTheme.ui-scale); }
+                            SettingsLabel { text: "Enter the (optional) backup password"; width: (292px * AppTheme.ui-scale); }
                             LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; }
                         }
                         NeonAction { label: "Restore Saved Settings"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore", root.settings-restore-path, root.backup-password, root.backup-settings, root.backup-credentials, false, root.backup-interface, false); }
@@ -4593,7 +4674,7 @@ export component AppWindow inherits Window {
                     if root.restore-selected-type == "Restore SQLite Database Snapshot": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
                         NeonAction { label: "Restore SQLite Database Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("restore-snapshot", root.snapshot-restore-path, "", false, false, true, false, false); }
                     }
-                    SettingsHelpTip { summary: "Which Settings file should I choose?"; detail: "Use Import Settings for a portable .SPL from either client. Use Restore Saved Settings for a Windows backup archive."; }
+                    SettingsHelpTip { summary: "Which Settings file should I choose?"; detail: "Use Import Settings for a portable .SPL from either client. Use Restore Full Settings for a Windows backup archive."; }
                 }
                 }
             }
@@ -4824,18 +4905,47 @@ export component AppWindow inherits Window {
         }
     }
 
-    if root.restore-password-prompt-visible: Rectangle {
+    if root.restore-password-prompt-visible && !root.backup-reset-visible: Rectangle {
         x: (0px * AppTheme.ui-scale); y: (0px * AppTheme.ui-scale); width: root.width; height: root.height; background: #bf10080c;
         TouchArea { }
         Rectangle { width: min((580px * AppTheme.ui-scale), root.width - (48px * AppTheme.ui-scale)); height: (200px * AppTheme.ui-scale); x: (root.width - self.width) / 2; y: (root.height - self.height) / 2; border-radius: (10px * AppTheme.ui-scale); background: AppTheme.panel-background; border-color: AppTheme.yellow; border-width: (2px * AppTheme.ui-scale);
             VerticalLayout { padding: (18px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                Heading { text: "This Archive Requires A Password"; color: AppTheme.yellow; height: (32px * AppTheme.ui-scale); }
-                LineEdit { text <=> root.backup-password; input-type: InputType.password; placeholder-text: "Archive Password"; height: (36px * AppTheme.ui-scale); }
-                Text { text: root.service-status; color: AppTheme.danger; height: (25px * AppTheme.ui-scale); overflow: elide; }
+                SettingsHeading { text: "Restore Full Settings (.SPL)"; height: (32px * AppTheme.ui-scale); }
+                LineEdit { text <=> root.backup-password; input-type: InputType.password; placeholder-text: "Enter the (optional) backup password"; height: (36px * AppTheme.ui-scale); }
+                Text { text: root.backup-reset-message == "" ? root.service-status : root.backup-reset-message; color: AppTheme.danger; height: (25px * AppTheme.ui-scale); overflow: elide; }
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
-                    NeonAction { width: (120px * AppTheme.ui-scale); label: "Cancel"; clicked => { root.backup-password = ""; root.restore-password-prompt-visible = false; } }
+                    NeonAction { width: (84px * AppTheme.ui-scale); label: "Cancel"; clicked => { root.backup-password = ""; root.backup-reset-message = ""; root.restore-password-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (140px * AppTheme.ui-scale); label: "Restore"; tone: "active"; clicked => { root.backup-action("restore", root.restore-path, root.backup-password, root.backup-settings, root.backup-credentials, root.backup-database, root.backup-interface, false); } }
+                    NeonAction { width: (180px * AppTheme.ui-scale); label: "Reset forgotten password"; enabled: !root.backup-reset-busy; clicked => root.prepare-backup-password-reset(); }
+                    NeonAction { width: (100px * AppTheme.ui-scale); label: "Restore"; tone: "active"; enabled: !root.backup-reset-busy; clicked => { root.backup-action("restore", root.restore-path, root.backup-password, root.backup-settings, root.backup-credentials, root.backup-database, root.backup-interface, false); } }
+                }
+            }
+        }
+    }
+
+    if root.backup-reset-visible: Rectangle {
+        width: root.width; height: root.height; background: #bf10080c;
+        TouchArea { }
+        Rectangle { width: min(640px * AppTheme.ui-scale, root.width - 48px * AppTheme.ui-scale);
+            height: (root.backup-reset-create-new ? 338px : 245px) * AppTheme.ui-scale;
+            x: (root.width - self.width) / 2; y: (root.height - self.height) / 2;
+            border-radius: 10px * AppTheme.ui-scale; background: AppTheme.panel-background;
+            border-color: AppTheme.danger; border-width: 2px * AppTheme.ui-scale;
+            VerticalLayout { padding: 18px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                SettingsHeading { text: "Reset forgotten backup password"; height: 32px * AppTheme.ui-scale; }
+                Text { text: "Reset permanently deletes the selected .SPL. Cancel keeps the file and its existing password."; color: AppTheme.danger; wrap: word-wrap; height: 38px * AppTheme.ui-scale; }
+                Text { text: root.restore-path; color: AppTheme.foreground; wrap: word-wrap; height: 42px * AppTheme.ui-scale; overflow: elide; }
+                if !root.setup-required: SettingToggle { label: "Create a new backup after reset"; value <=> root.backup-reset-create-new; enabled: !root.backup-reset-busy; }
+                if root.backup-reset-create-new: VerticalLayout { spacing: 5px * AppTheme.ui-scale;
+                    SettingsLabel { text: "Add a password (optional)"; }
+                    LineEdit { text <=> root.replacement-backup-password; input-type: InputType.password; height: 32px * AppTheme.ui-scale; enabled: !root.backup-reset-busy; }
+                    Text { text: "With a blank password, anyone with the file can read its credentials."; color: AppTheme.violet; wrap: word-wrap; }
+                }
+                Text { text: root.backup-reset-message; color: AppTheme.danger; wrap: word-wrap; vertical-stretch: 1; }
+                HorizontalLayout { height: 38px * AppTheme.ui-scale; spacing: 10px * AppTheme.ui-scale;
+                    Rectangle { horizontal-stretch: 1; }
+                    NeonAction { width: 90px * AppTheme.ui-scale; label: "Cancel"; enabled: !root.backup-reset-busy; clicked => { root.backup-reset-visible = false; root.backup-reset-message = ""; root.replacement-backup-password = ""; } }
+                    NeonAction { width: 190px * AppTheme.ui-scale; label: "Reset and delete backup"; danger: true; enabled: !root.backup-reset-busy; clicked => root.confirm-backup-password-reset(root.backup-reset-create-new, root.replacement-backup-password); }
                 }
             }
         }

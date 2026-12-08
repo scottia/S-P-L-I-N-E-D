@@ -22,6 +22,104 @@ ARTWORK_DIRECTORIES = {PATHS[purpose] for purpose in (
 )}
 TEXT = ("portrait", "banner", "biography", "biography_source", "external_url")
 LISTS = ("genres", "similar", "top_songs")
+CARD_CATEGORIES = {"artist", "various-artists", "soundtracks", "misc-curated", "misc-undefined", "fallback"}
+
+
+def portable_reference(path, music, storage):
+    for prefix, root in (("music", music), ("storage", storage.root)):
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        reference = f"{prefix}/{relative.as_posix()}"
+        if _reference_parts(reference):
+            return reference
+    return ""
+
+
+def _reference_parts(reference):
+    if not isinstance(reference, str) or any(char in reference for char in ("\\", ":", "\0")):
+        return None
+    prefix, _, suffix = reference.partition("/")
+    parts = suffix.split("/")
+    if (prefix == "music" or prefix == "storage" and parts[:3] == ["_shared", "art", "artist_art"]) and all(
+        part and not part.endswith((".", " ")) for part in parts
+    ):
+        return prefix, parts
+    return None
+
+
+def resolve_reference(reference, music, storage, *, artwork=False):
+    parts = _reference_parts(reference)
+    if not parts:
+        return None
+    prefix, names = parts
+    root = music if prefix == "music" else storage.path("artist_art")
+    path = root.joinpath(*(names if prefix == "music" else names[3:]))
+    if artwork and path.suffix.casefold() not in {".png", ".jpg", ".jpeg", ".webp"}:
+        return None
+    try:
+        return path if path.resolve().is_relative_to(root.resolve()) else None
+    except (OSError, RuntimeError):
+        return None
+
+
+def file_stamp(path, *, directory=False):
+    try:
+        status = path.lstat()
+        if directory and stat.S_ISDIR(status.st_mode):
+            return [status.st_mtime_ns, 0]
+        if not directory and stat.S_ISREG(status.st_mode):
+            return [status.st_mtime_ns, status.st_size]
+    except OSError:
+        pass
+    return None
+
+
+def _stamp_valid(stamp):
+    return (isinstance(stamp, list) and len(stamp) == 2
+            and all(type(value) is int and 0 <= value < 2**64 for value in stamp))
+
+
+def _picture_valid(picture):
+    return (isinstance(picture, dict) and bool(_reference_parts(picture.get("reference")))
+            and _stamp_valid(picture.get("stamp")))
+
+
+def _card_valid(card):
+    if not isinstance(card, dict) or card.get("version") != 1:
+        return False
+    if not isinstance(card.get("mbid"), str) or not all(
+        isinstance(card.get(field), list) and all(isinstance(value, str) for value in card[field])
+        for field in ("roles", "genres", "indexed_tracks")
+    ):
+        return False
+    albums = card.get("albums")
+    if not isinstance(albums, dict) or not all(
+        _reference_parts(folder) and folder.startswith("music/") and isinstance(album, dict)
+        and all(isinstance(album.get(field), str) for field in (
+            "title", "display_title", "year", "mbid", "cover_stem", "indexed_cover",
+        ))
+        and isinstance(album.get("category"), str) and album["category"] in CARD_CATEGORIES
+        and type(album.get("featured")) is bool
+        and (album.get("rating") is None or type(album["rating"]) is int and 0 <= album["rating"] <= 5)
+        and (album.get("directory_stamp") is None or _stamp_valid(album["directory_stamp"]))
+        and (album.get("cover") is None or _picture_valid(album["cover"]))
+        for folder, album in albums.items()
+    ):
+        return False
+    art = card.get("art")
+    return art is None or (
+        isinstance(art, dict) and isinstance(art.get("targets"), list) and isinstance(art.get("images"), list)
+        and all(isinstance(target, dict) and _reference_parts(target.get("directory"))
+                and isinstance(target.get("stem"), str) and _stamp_valid(target.get("stamp"))
+                for target in art["targets"])
+        and all(_picture_valid(image) and image.get("role") in ("artist", "banner")
+                and all(type(image.get(field)) is int and 0 < image[field] < 2**32
+                        for field in ("width", "height", "frames"))
+                and isinstance(image.get("format"), str)
+                for image in art["images"])
+    )
 
 
 def observation():
@@ -40,7 +138,18 @@ def overview(**fields):
 def _decode(path, file_revision):
     with path.open("rb") as source:
         data = source.read(MAX_BYTES + 1)
-    return json.loads(data) if len(data) <= MAX_BYTES else None
+    if len(data) > MAX_BYTES:
+        return None
+    profile = json.loads(data)
+    if isinstance(profile, dict) and "card" in profile and (
+        not _card_valid(profile["card"]) or type(profile.get("card_revision")) is not int
+        or not 0 < profile["card_revision"] < 2**64
+        or type(profile.get("card_seen", 0)) is not int or not 0 <= profile.get("card_seen", 0) < 2**64
+    ):
+        profile.pop("card", None)
+        profile.pop("card_revision", None)
+        profile.pop("card_seen", None)
+    return profile
 
 
 def _valid(section):
@@ -164,6 +273,24 @@ class Store:
                     self._write(profile)
         except (OSError, ValueError):
             pass
+
+    def save_card(self, expected_revision, card, *, seen):
+        if not _card_valid(card):
+            return False
+        current = self.read()
+        if current and current.get("card") == card:
+            return current.get("card_revision") == expected_revision
+        try:
+            with self._publication() as profile:
+                if (profile.get("card_revision", 0) != expected_revision
+                        or profile.get("card_seen", 0) > seen or expected_revision >= 2**64 - 1):
+                    return False
+                if profile.get("card") != card:
+                    profile.update(card=card, card_revision=expected_revision + 1, card_seen=seen)
+                    self._write(profile)
+                return True
+        except (OSError, ValueError):
+            return False
 
     def begin(self, key, force=False):
         if not key:

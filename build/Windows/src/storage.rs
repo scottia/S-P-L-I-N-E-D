@@ -81,6 +81,31 @@ mod tests {
     use crate::config::{Config, load_config_at_path};
 
     #[test]
+    fn windows_directory_choices_survive_reload_without_overriding_storage_authority() {
+        let fixture = tempfile::tempdir().unwrap();
+        let storage = Storage::new(fixture.path().join("v2_common")).unwrap();
+        let mut config = Config::default();
+        config.apply_storage(&storage);
+        config.scan.sqlite_shared = true;
+        config.windows_directories.artist_art = crate::portable::display_path(&fixture.path().join("art"));
+        config.windows_directories.samples = crate::portable::display_path(&fixture.path().join("samples"));
+        config.windows_directories.logs = crate::portable::display_path(&fixture.path().join("logs"));
+        let file = storage.path("config_windows").join("config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, toml::to_string(&config).unwrap()).unwrap();
+
+        let loaded = load_config_at_path(&file, fixture.path()).unwrap();
+        assert_eq!(loaded.scan.shared_artist_art_dir, config.windows_directories.artist_art);
+        assert_eq!(loaded.samples.sample_dir, config.windows_directories.samples);
+        assert_eq!(loaded.scan.log_dir, config.windows_directories.logs);
+        assert_eq!(Path::new(&loaded.scan.cache_dir), storage.path("sqlite"));
+        assert_eq!(Path::new(&loaded.credentials.credential_dir), storage.path("credentials_windows"));
+        assert!(loaded.scan.sqlite_shared);
+        config.windows_directories.logs = "../unsafe".into();
+        assert!(crate::config::parse_config(&toml::to_string(&config).unwrap()).is_err());
+    }
+
+    #[test]
     fn shared_artwork_filenames_follow_the_unicode_and_provider_contract() {
         assert_eq!(artist_art_name_key("Straße"), artist_art_name_key(" STRASSE "));
         assert_eq!(artist_art_name_key("Ｃafé"), artist_art_name_key("Cafe\u{301}"));

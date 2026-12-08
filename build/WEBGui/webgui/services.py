@@ -1299,7 +1299,8 @@ class Services:
                 " SELECT probe.* FROM catalog_inventory_probe probe "
                 " LEFT JOIN catalog_change_manifest saved "
                 " ON saved.album_path=probe.album_path "
-                " WHERE saved.album_path IS NULL),"
+                " WHERE saved.album_path IS NULL AND NOT EXISTS "
+                " (SELECT 1 FROM albums WHERE path=probe.album_path)),"
                 "removed AS ("
                 " SELECT saved.*,authoritative.path IS NOT NULL AS protected "
                 " FROM catalog_change_manifest saved "
@@ -1330,14 +1331,16 @@ class Services:
                 "(SELECT count(*) FROM removed WHERE NOT protected) AS raw_removed,"
                 "(SELECT n FROM moved) AS moved,"
                 "(SELECT count(*) FROM changed WHERE NOT protected) AS changed,"
-                "((SELECT count(*) FROM changed WHERE protected)+"
-                "(SELECT count(*) FROM removed WHERE protected)) AS protected"
+                "(SELECT count(*) FROM changed WHERE protected) AS protected"
             ).fetchone()
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_inventory_probe", root)
             moved = int(counts["moved"] or 0)
-            added = max(0, int(counts["raw_added"] or 0) - moved)
+            # New paths deferred to Windows can still participate in the
+            # existing move detector for WebGUI-owned Albums.
+            added = max(0, int(counts["raw_added"] or 0) - moved - pending["windows_added"])
             removed = max(0, int(counts["raw_removed"] or 0) - moved)
             changed = int(counts["changed"] or 0)
-            protected = int(counts["protected"] or 0)
+            protected = int(counts["protected"] or 0) + pending["windows_removed"]
             examples = [
                 str(row["album_path"])
                 for row in db.raw.execute(
@@ -1360,6 +1363,8 @@ class Services:
 
         summary = {
             "count": added + changed + removed + moved,
+            "outstanding": added + changed + removed + moved + indexer.windows_outstanding(pending)
+            - min(moved, pending["windows_added"]),
             "added": added,
             "changed": changed,
             "removed": removed,
@@ -1368,12 +1373,13 @@ class Services:
             "examples": examples,
             "scanned_albums": discovered,
             "scan_seconds": round(time.perf_counter() - started, 3),
+            **pending,
         }
         indexer.update_change_summary(r.database, summary)
         return summary
 
     @serialized
-    def refresh_index(self, progress=None, cancelled=None, mode="full"):
+    def refresh_index(self, progress=None, cancelled=None, mode="full", *, allow_new_unowned=False):
         r = self.runtime
         root = r.music
         if not root.is_dir():
@@ -1831,6 +1837,7 @@ class Services:
                         protected_albums += 1
                     elif (
                         windows_authority_configured
+                        and not allow_new_unowned
                         and prior_at_path is None
                         and str(row["album_key"]) not in old_keys
                     ):
@@ -2106,6 +2113,10 @@ class Services:
                         and str(previous_by_key["path"]) != str(staged["album_path"])
                         else ""
                     )
+                    if (previous_at_path is not None
+                            and str(previous_at_path["album_key"]) in managed_albums
+                            and str(previous_at_path["album_key"]) != album_key):
+                        raise ValueError("A Windows-owned Album already has this folder")
                     if (
                         previous_at_path is not None
                         and str(previous_at_path["album_key"]) != album_key
@@ -2220,8 +2231,9 @@ class Services:
                     "SELECT 1 FROM catalog_sync_authority authority "
                     "WHERE authority.entity_table='albums' "
                     "AND authority.entity_key=albums.album_key "
-                    "AND authority.authority='windows')",
-                    (lease.generation_id, lease.owner_token),
+                    "AND authority.authority='windows') "
+                    "AND (%s > 0 OR NOT %s)",
+                    (lease.generation_id, lease.owner_token, discovered, bool(managed_albums)),
                 )
             )
             for stale in removed:
@@ -2265,7 +2277,10 @@ class Services:
                 "DELETE FROM catalog_change_manifest WHERE NOT EXISTS("
                 "SELECT 1 FROM catalog_generation_albums staged "
                 "WHERE staged.generation_id=%s AND staged.scan_token=%s "
-                "AND staged.album_path=catalog_change_manifest.album_path)",
+                "AND staged.album_path=catalog_change_manifest.album_path) AND NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=catalog_change_manifest.album_path)",
                 (lease.generation_id, lease.owner_token),
             )
             db.raw.execute(
@@ -2284,7 +2299,10 @@ class Services:
                 "track_count=excluded.track_count,total_size=excluded.total_size,"
                 "newest_mtime_ns=excluded.newest_mtime_ns,"
                 "last_seen_generation=excluded.last_seen_generation,"
-                "updated_at=now()",
+                "updated_at=now() WHERE NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=excluded.album_path)",
                 (lease.generation_id, lease.generation_id, lease.owner_token),
             )
             db.execute(
@@ -2346,6 +2364,7 @@ class Services:
                 raise indexer.GenerationLeaseLost(
                     "Catalog publication rejected a stale generation owner"
                 )
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music, generation=lease.generation_id)
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"
@@ -2361,6 +2380,7 @@ class Services:
                             "moved": 0,
                             "removed": 0,
                             "examples": [],
+                            **pending,
                         }
                     ),
                     lease.generation_id,

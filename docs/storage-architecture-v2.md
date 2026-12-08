@@ -141,6 +141,28 @@ provider identity hash, provider data and attempt revisions, and a retry
 time. Artwork references are storage-relative. Original media-library
 artwork still resolves through native local discovery.
 
+The optional version 1 `card` section extends the same profile with reusable
+Album Cards and evidence for the local Artist portrait and banner. Older
+version 1 profiles without a card load normally and gain a card on first
+selection. The original local and provider sections supply Biography, Similar
+Artists, genres, Top Songs and the continuous Overview background. Album Cards
+carry a portable Album folder, display title, release year, category, Featured
+context and any verified rating. Artwork references use `music/` for the
+configured music mount and `storage/_shared/art/artist_art/` for managed
+Artist Art. File identity and ordered, authoritative Artist Art targets allow
+the clients to reuse original images and file metadata across restarts.
+
+Catalog publication and reconciliation revisions invalidate the native scope
+used to select albums. The current catalog supplies membership, overrides,
+completion, status colors and COMP decisions on every render under
+`ART-001..004`, `UI-001` and `LIFE-001..003/007/008`. Native clients also
+validate file sizes and modification times before reusing recorded artwork.
+Changed artwork or directory evidence refreshes the affected presentation on
+selection. A later observation cannot overwrite a newer card revision. The
+profile retains the existing 128 KiB size limit. Oversized presentations use
+the native rendering path. Both clients apply the existing layout and
+interactive controls.
+
 Selection reads the saved profile and current local evidence before issuing
 provider requests. With Navidrome configured, the default profile and
 matching provider assets combine. An outage retains verified values and
@@ -169,7 +191,23 @@ locking behavior on the actual SMB server.
 | Genres | Windows `overview_genres` and WebGUI provider Artist detail and indexed genre projection | Genre values in the profile. | Current native genres participate in rendering. Missing provider results preserve verified genres. |
 | Top Songs | Windows `overview_top_songs` and WebGUI `_navidrome_overview_resources` | Ranked provider titles in the profile. | Both request up to 12 through `getTopSongs`, filter explicit mismatched credits, and retain the verified order offline. |
 
-### Disposable performance comparison
+### Materialized card fixture checks
+
+Run the WebGUI benchmark with the merged or candidate WebGUI directories in
+`PYTHONPATH` and a disposable PostgreSQL instance in
+`SPLINED_TEST_DATABASE_URL`. It counts SQL statements, full Artist-owner
+projections, Album cover resolutions, image header reads and fixture filesystem
+operations. Its elapsed selection time measures server work. The Python
+allocation sample measures one subsequent warm selection.
+
+On native Windows, run
+`cargo test --locked --manifest-path build/Windows/Cargo.toml --bin splined materialized_overview_render_timings -- --ignored --nocapture --test-threads=1`.
+The fixture drives the same Artist selection callback and Slint software
+renderer as the application. It reports rendered latency, image file decodes,
+artwork resolution calls and process working set. It uses disposable media
+directories and an in-memory catalog snapshot.
+
+### PR #448 fixture comparison
 
 Run `python build/WEBGui/webgui/tests/benchmark_artist_overview.py 3` with
 each checkout's WebGUI and backend directories in `PYTHONPATH` and a

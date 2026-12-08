@@ -1,4 +1,4 @@
-"""Encrypted, client-scoped Settings backup. Archive entries are logical names."""
+"""Client-scoped Settings backup. Archive entries are logical names."""
 
 from base64 import b64decode, b64encode
 from contextlib import closing
@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tomllib
 from uuid import uuid4
 
@@ -38,6 +39,7 @@ COMP_POLICY = "postgres/comp-report-policy.json"
 SHARED_SETTINGS = "postgres/media-classification-settings.json"
 REQUIRED = {"config.toml", MEDIA_POLICY, COMP_POLICY}
 CREDENTIALS = {f"credentials/{name}": name for name in core.FIXED_CREDENTIAL_FILES.values()}
+BACKUP_NAME = re.compile(r"SPLINED-WebGUI-Settings-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}\.spl")
 
 
 def _key(password, salt):
@@ -50,42 +52,75 @@ def _encoded(value):
     return b64encode(value).decode("ascii")
 
 
-def seal(files, password):
+def seal(files, password=""):
     _validate_files(files)
-    salt, nonce = os.urandom(16), os.urandom(12)
     data = json.dumps({"client": "webgui", "files": files}, ensure_ascii=False).encode("utf-8")
-    encrypted = AESGCM(_key(password, salt)).encrypt(nonce, data, FORMAT.encode("ascii"))
-    archive = json.dumps({
-        "format": FORMAT, "salt": _encoded(salt), "nonce": _encoded(nonce),
-        "ciphertext": _encoded(encrypted),
-    }).encode("utf-8")
+    if password == "":
+        envelope = {"format": FORMAT, "payload": _encoded(data), "sha256": hashlib.sha256(data).hexdigest()}
+    else:
+        salt, nonce = os.urandom(16), os.urandom(12)
+        encrypted = AESGCM(_key(password, salt)).encrypt(nonce, data, FORMAT.encode("ascii"))
+        envelope = {"format": FORMAT, "salt": _encoded(salt), "nonce": _encoded(nonce),
+                    "ciphertext": _encoded(encrypted)}
+    archive = json.dumps(envelope).encode("utf-8")
     if len(archive) > MAX_ARCHIVE_BYTES:
         raise ValueError("The Settings backup is too large")
     return archive
 
 
-def unseal(archive, password):
+def _envelope(archive):
     if not isinstance(archive, str) or len(archive.encode("utf-8")) > MAX_ARCHIVE_BYTES:
         raise ValueError("Choose a Settings backup of no more than 8 MiB")
     try:
         envelope = json.loads(archive)
         if not isinstance(envelope, dict) or envelope.get("format") != FORMAT:
             raise ValueError()
-        salt = b64decode(envelope["salt"], validate=True)
-        nonce = b64decode(envelope["nonce"], validate=True)
-        encrypted = b64decode(envelope["ciphertext"], validate=True)
-        if len(salt) != 16 or len(nonce) != 12:
-            raise ValueError()
-    except (TypeError, KeyError, ValueError, RecursionError):
-        raise ValueError("Choose an encrypted SPLINED Settings backup") from None
-    key = _key(password, salt)
+        return envelope
+    except (ValueError, RecursionError):
+        raise ValueError("Choose a full SPLINED Settings backup") from None
+
+
+def unseal(archive, password=""):
+    envelope = _envelope(archive)
+    if "ciphertext" in envelope and password == "":
+        raise ValueError("Enter the password set on this backup")
     try:
-        document = json.loads(AESGCM(key).decrypt(nonce, encrypted, FORMAT.encode("ascii")))
-    except (InvalidTag, ValueError, RecursionError):
+        if set(envelope) == {"format", "payload", "sha256"}:
+            data = b64decode(envelope["payload"], validate=True)
+            if hashlib.sha256(data).hexdigest() != envelope["sha256"]:
+                raise ValueError()
+        else:
+            salt = b64decode(envelope["salt"], validate=True)
+            nonce = b64decode(envelope["nonce"], validate=True)
+            encrypted = b64decode(envelope["ciphertext"], validate=True)
+            if len(salt) != 16 or len(nonce) != 12:
+                raise ValueError()
+            data = AESGCM(_key(password, salt)).decrypt(nonce, encrypted, FORMAT.encode("ascii"))
+        document = json.loads(data)
+    except (InvalidTag, TypeError, KeyError, ValueError, RecursionError):
         raise ValueError("The backup password is incorrect or the backup is damaged") from None
     if not isinstance(document, dict) or document.get("client") != "webgui":
         raise ValueError("Choose a full Settings backup created by WebGUI")
     return _validate_files(document.get("files"))
+
+
+def reset_archive(runtime, filename, archive):
+    envelope = _envelope(archive)
+    if set(envelope) != {"format", "salt", "nonce", "ciphertext"}:
+        raise ValueError("Choose a password-protected full Settings backup")
+    if not runtime.storage or not isinstance(filename, str) or not BACKUP_NAME.fullmatch(filename):
+        return False
+    path = runtime.storage.path("backup_config_webgui") / filename
+    if path.parent.is_symlink() or path.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("The server backup must be an ordinary file")
+    try:
+        with path.open("rb") as source:
+            if source.read(MAX_ARCHIVE_BYTES + 1) != archive.encode("utf-8"):
+                raise ValueError("The server backup differs from the selected file")
+    except FileNotFoundError:
+        return False
+    path.unlink()
+    return True
 
 
 def _validate_files(files):

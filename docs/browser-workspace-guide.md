@@ -40,14 +40,42 @@ server-visible image directory.
 
 ### Index maintenance
 
-On later launches WebGUI compares indexed Album folders and filenames without
-opening every normal track. The header reports separate added, changed, and
-removed counts before applying that delta. Changed COMP/Fallback Albums rebuild
-their complete track identity inventory during the explicit update. Use
-**Settings → Full Refresh Library Index** only for a deliberate full rebuild.
-When Windows SNAP reconciliation is in use, Full Refresh preserves reconciled
-fields and updates only the WebGUI/derived portions described in the
-[catalog authority contract](catalog-authority.md).
+Ten seconds after the workspace loads, WebGUI starts a background library check.
+It checks again hourly. **Apply Library Changes** shows the outstanding count
+and starts one incremental operation for additions, moves, changes and
+removals. WebGUI indexes new Albums from the mounted music library and
+queries the shared SQLite catalog in a read-only transaction for protected
+Windows records. It can apply those changes while Windows is closed.
+Existing verified SQLite publications supply evidence when the live catalog
+is outside WebGUI's mounts. Previously synchronized
+fields retain Windows authority. The completion dialog distinguishes local
+PostgreSQL updates from reconciliation based on published Windows evidence.
+Subsequent checks retry authorized pending handoffs quietly as evidence
+becomes available.
+Reserve **Full Refresh Library Index** for full catalog revalidation.
+
+The standard Compose mappings expose the snapshot directory. If the live
+catalog is outside the container's mounts, add the following read-only bind
+to the existing WebGUI service. Mount the directory so SQLite can see its
+rollback journal. The shared catalog must use SQLite DELETE journaling on
+storage with reliable cross-client file locking.
+
+```yaml
+- ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/sqlite:/splined/v2_common/_db/sqlite:ro
+```
+
+Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
+to check on demand. Automatic retirement requires the same authoritative Album
+key and mapped path. A replacement Album at a reused folder goes to review
+when the evidence is ambiguous. The operation protects manual categorization
+and retains retirement and processing history. After an unresolved removal,
+**Review Unresolved Removals** in the result or Catalog Maintenance offers **Remove**, **Cancel** and **Save for
+Later**. Remove revalidates the record and archives it in the WebGUI catalog.
+SQLite and music files stay in place. Cancel preserves the notice. Save for
+Later quiets that removal and keeps it in **Saved Library Reviews** across
+restarts. Later checks retry saved items and clear resolved reviews. A
+storage or connection failure alone supplies no removal authority.
+[Catalog authority](catalog-authority.md)
 
 ### Settings map
 
@@ -284,7 +312,7 @@ cross-client override state never change a card's sort group.
 PostgreSQL is the live WebGUI catalog, job, Audit, and runtime store. Windows
 keeps its catalog in SQLite and can use the same PostgreSQL service for
 artwork coordination. An explicitly selected, read-only Windows SQLite
-snapshot is authoritative for the catalog, identity,
+snapshot from SQLite schema v2 or v3 is authoritative for the catalog, identity,
 metadata, and processing fields shared by both schemas only after deterministic
 identity/path comparison and explicit **Apply Safe Differences**. PostgreSQL-
 only job, Audit, validation, and browser fields are preserved. Ambiguous or

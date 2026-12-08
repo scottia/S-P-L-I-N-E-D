@@ -21,6 +21,9 @@ All runtimes:        Config v5
 ## Location and path rules
 
 In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
+To switch to another existing Windows workspace, edit the Storage Root in
+**Settings → Library & Files**, select **Use on Next Launch**, then close and
+reopen SPLINED. Windows uses `_credentials/windows` under the selected root.
 `SPLINED_STORAGE_ROOT` may override it before launch. Under that root,
 Windows **Save & Open Settings** creates `_config/windows/config.toml` and
 `_config/windows/ui.toml`. WebGUI **Save Setup** creates
@@ -30,7 +33,10 @@ The WebGUI root is visible to the server. See
 [Storage Architecture v2](storage-architecture-v2.md) for the defaults and
 the derived directory layout.
 
-Storage paths come from the selected root. Preserve music-library, category,
+The selected root supplies storage defaults. Windows stores explicitly selected
+Artist Images, Sample Images, and Log Directory overrides in the
+`[windows_directories]` table and saves the four backup paths in `ui.toml`.
+Portable Settings leaves these paths local. Preserve music-library, category,
 and scan settings independently. Relative Windows media paths resolve from the
 portable or packaged state directory. Relative WebGUI media paths resolve from
 the active Config v5 directory. Retain absolute mapped-drive, UNC, and
@@ -41,7 +47,10 @@ container-visible media paths for existing installations.
 - **Library & Files** contains Music Library, the optional Scan Mode target,
   ignored folders, **Catalog Maintenance**, and the storage summary. Catalog
   Maintenance provides full refresh, SQLite snapshot import, and Advanced
-  reconciliation above **SPLINED File Storage**.
+  reconciliation above **SPLINED File Storage**. **Browse** selects a
+  server-visible Music Library folder from the media mount and a Scan Folder
+  from the configured library.
+  The PostgreSQL catalog reset controls appear only with Advanced enabled.
 - **Media Classification**: shared status colors, enabled presentation rows,
   ranks, mixed frames, blinking dots, WebP options, configurable Album Card
   banners, sharing, the existing OLED Chroma Wheel, and the live Album Status
@@ -50,11 +59,16 @@ container-visible media paths for existing installations.
 - **Artwork Enhancement** contains Enhancement Defaults and Filter Customization.
   Select Default or Custom A–D, edit the name and
   sliders, and choose **Apply** to save and activate the preset. The Tint
-  slider includes a color picker.
+  slider includes a color picker. **Reset Custom Sliders** zeros the sliders
+  for the selected Custom slot. Use **↺** next to Default in Settings or Artist
+  Art Enhancements to load the original Default values. **Apply** saves the
+  preset after review.
 - **Artwork Embedding** contains Image Directories and File Features, including
   samples, fixed filename stems and formats, preservation, animated WebP
   preview, square artwork, and the embedded thumbnail preference. Resolution
   Range controls candidate sizes and bounded enlargement below File Features.
+  **Upscale Preview** shows the resulting image and active adjustments in
+  Selected Artwork before any explicit write.
 - **Connections**: provider credentials and connection tests.
   With Advanced enabled, this section also edits and validates the shared
   [Artist & Album state policy](media-state-classification-policy.md). WebGUI
@@ -67,7 +81,8 @@ container-visible media paths for existing installations.
 - **Settings Files (.SPL)** imports and exports compatible Config v5 and
   interface preferences and offers full WebGUI backup and restore.
 - **Processing & Logs**: processing mode, completion history, Log Directory,
-  diagnostic level, retention, and bounded WebGUI events.
+  diagnostic level, retention, and bounded WebGUI events. Connections and Logs
+  display their resolved deployment paths as read-only fields.
 
 ## General settings
 
@@ -180,6 +195,11 @@ See [media database](splined-media-database.md) and the
 | `upscale_tint_percent` | `0` | Signed tint strength, `-100`–`100` percent |
 | `upscale_tint_color` | `"#FFB36B"` | Tint color in `#RRGGBB` form |
 | `evaluate_final_image` | `true` | Rank the image SPLINED would actually write |
+
+The Artwork Enhancement preset editors center **Sharpen** and **Softness** at
+0%, with a range of −20% to +20%. Negative Sharpen softens the image, and
+negative Softness sharpens it. The preset retains the signed selections. The
+Config v5 fields above retain the effective filter strengths from 0% to 20%.
 
 Upscaling preserves aspect ratio. By default it does not sharpen. Before enlargement,
 SPLINED measures luminance, shadow/highlight clipping, and contrast. It applies
@@ -426,8 +446,13 @@ Select Media and stores completion, bypass, timeout, and source-selection state
 in that same database.
 
 Full Settings backups package the client TOML files, credentials, active
-settings policy snapshots, and JSON contracts in one password-protected
-`.SPL`. The active TOMLs continue to hold configuration and interface
+settings policy snapshots, and JSON contracts in one `.SPL`. In either client, enter
+a password to encrypt the backup. With a blank password, anyone with the file
+can read its credentials. Resetting a forgotten password permanently deletes
+the selected backup, with an option to create a new one. WebGUI can remove its
+server copy. Deleting a download from WebGUI requires browser support for
+granting access to the file's folder. Cancel keeps the selected file.
+The active TOMLs continue to hold configuration and interface
 preferences. Windows and WebGUI restore to their own settings and credential
 directories. WebGUI publishes its recovered policies as validated PostgreSQL
 revisions. Windows restores local policies and records coordinated policy
@@ -436,7 +461,7 @@ snapshots in the archive for reference.
 Full PostgreSQL recovery uses a consistent database dump plus its config,
 credential, staged-artwork, external Artist Art, and music volumes.
 See the [server deployment guide](webgui-docker-deployment.md).
-On Windows use **Settings > Backup / Restore**. Rust-owned UI preferences keep
+On Windows use **Settings → Settings Files (.SPL)**. Rust-owned UI preferences keep
 independent directories, schedules, and retention limits for Settings archives,
 restorable SQLite Database Backups, secret-free Diagnostic `.json`, and
 authoritative SQLite Database Snapshots used by read-only WebGUI

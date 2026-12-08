@@ -2765,11 +2765,13 @@ pub fn persist_opposing_album_artwork(
     }
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let canonical_album = mapper.to_canonical(&local_album_path.to_string_lossy())?;
-    let Some((stored_path, album_mbid)) = connection
+    let Some((stored_path, album_mbid, prior_cover, prior_update)) = connection
         .query_row(
-            "SELECT path, COALESCE(musicbrainz_albumid,'') FROM albums WHERE album_key=? COLLATE NOCASE",
+            "SELECT path, COALESCE(musicbrainz_albumid,''), cover_path, updated_at \
+             FROM albums WHERE album_key=? COLLATE NOCASE",
             [album_key],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+                      row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?)),
         )
         .optional()
         .map_err(db_error("read opposing Album artwork identity"))?
@@ -2846,7 +2848,8 @@ pub fn persist_opposing_album_artwork(
              artwork_webp=?, artwork_other=?, root_files=?, cover_files=?, cover_names_json=?, \
              local_art_json=?, other_filenames_json=?, webp_found=?, webp_size_mb=?, \
              webp_resolution=NULLIF(?,''), webp_conversion=?, updated_at=? \
-             WHERE album_key=? COLLATE NOCASE AND lower(path)=lower(?)",
+             WHERE album_key=? COLLATE NOCASE AND lower(path)=lower(?) \
+             AND COALESCE(musicbrainz_albumid,'')=? AND cover_path IS ? AND updated_at IS ?",
             params![
                 i64::from(cover.found),
                 cover.path,
@@ -2870,6 +2873,9 @@ pub fn persist_opposing_album_artwork(
                 now,
                 album_key,
                 canonical_album,
+                album_mbid,
+                prior_cover,
+                prior_update,
             ],
         )
         .map_err(db_error("persist opposing Album artwork"))?;

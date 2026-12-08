@@ -26,7 +26,7 @@ from splined_artist_separator import parse as parse_artist_separator, warning as
 from webgui.catalog import ASSETS, ArtistProjectionPending
 from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
-from webgui.settings_archive import export_archive, restore_archive
+from webgui.settings_archive import export_archive, reset_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
 from webgui.jobs import JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
@@ -35,6 +35,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
+from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.storage import configured_storage, installation_storage
 from webgui import imaging
 from webgui import index_coordinator as indexer
@@ -70,7 +71,11 @@ def _sqlite_snapshot_roots(storage=None) -> tuple[Path, ...]:
     if configured:
         return (Path(configured),)
     conventional = (storage or installation_storage()).path("snapshots")
-    return (conventional,) if conventional.is_dir() else ()
+    return (conventional,)
+
+
+def _shared_sqlite_catalog(storage):
+    return storage.path("sqlite") / "splined.db" if storage else None
 
 
 class Context:
@@ -143,11 +148,12 @@ class Context:
             self.runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
         if self.start_worker:
-            self.jobs = JobQueue(self.services)
+            self.jobs = JobQueue(self.services, self.reconciliation)
             self._start_artist_projection_warmup()
         self.url = url
         self.error = ""
@@ -267,6 +273,10 @@ class Context:
             "artwork_directories": {
                 "artist_art": str(core.runtime_artist_art_dir(self.config_file, cfg).resolve()),
                 "samples": str(core.runtime_sample_dir(self.config_file, cfg).resolve()),
+            },
+            "runtime_directories": {
+                "credentials": str(core.runtime_credential_dir(self.config_file, cfg).resolve()),
+                "logging": str(core.runtime_log_dir(self.config_file, cfg).resolve()),
             },
             "setup_required": self.setup_required(),
             "media_classification_revision": shared_revision,
@@ -395,16 +405,17 @@ class Context:
                 runtime, image_signing_key=self.image_signing_key
             )
             self.services.start_audit_session()
-            self.jobs = JobQueue(self.services) if self.start_worker else None
             self.reconciliation = SQLiteReconciler(
                 database,
                 runtime.cache,
                 runtime.music,
                 self.services.audit,
                 snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+                shared_catalog=_shared_sqlite_catalog(runtime.storage),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
+            self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
             self.url = url
             self.error = ""
         self._start_artist_projection_warmup()
@@ -420,9 +431,12 @@ class Context:
             self.runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
+        if self.jobs:
+            self.jobs.reconciliation = self.reconciliation
 
     def _update_shared_classification(self, snapshot, enabled):
         with self._shared_media_lock:
@@ -444,10 +458,11 @@ class Context:
             runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
-        self.jobs = JobQueue(self.services) if self.start_worker else None
+        self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
         self._start_artist_projection_warmup()
 
     def reset_database(self, target: str, confirmation: str):
@@ -999,7 +1014,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         with context.lifecycle_lock:
             context.require()
             name, archive = export_archive(
-                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password"),
+                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password", ""),
             )
         return Response(
             content=archive, media_type="application/octet-stream",
@@ -1008,7 +1023,15 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/settings/restore")
     def restore_settings(payload: dict):
-        return context.restore_settings_archive(payload.get("archive"), payload.get("password"))
+        return context.restore_settings_archive(payload.get("archive"), payload.get("password", ""))
+
+    @app.post("/api/settings/backup/reset")
+    def reset_settings_backup(payload: dict):
+        if payload.get("confirm_delete") is not True:
+            raise ValueError("Confirm deleting the selected backup")
+        with context.lifecycle_lock:
+            context.require()
+            return {"deleted": reset_archive(context.runtime, payload.get("filename"), payload.get("archive"))}
 
     @app.get("/api/settings/media-state-policy")
     def get_media_state_policy(editor: bool = False):
@@ -1067,15 +1090,27 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return record["policy"]
 
     @app.get("/api/settings/library-directories")
-    def library_directories(path: str = ""):
-        runtime = context.require().runtime
-        root = runtime.music.resolve()
-        requested = Path(path).resolve() if path.strip() else root
+    def library_directories(path: str = "", library: bool = False):
+        if context.runtime:
+            root = context.runtime.music.resolve()
+        else:
+            config = context.settings()["config"]
+            music = str(config.get("library", {}).get("music_library", "")).strip() or "/music"
+            root = core.resolve_path(context.config_file, music).resolve()
+        selection = Path(path) if path.strip() else root
+        music_mount = Path("/music").resolve()
+        if library and music_mount.is_dir() and root.is_relative_to(music_mount):
+            root = music_mount
+            if not path.strip() and not selection.is_dir():
+                selection = root
+        if selection.is_symlink():
+            raise HTTPException(404, "Library directory is unavailable")
+        requested = selection.resolve()
         try:
             requested.relative_to(root)
         except ValueError as error:
             raise HTTPException(400, "Directory must remain inside Music Library") from error
-        if not requested.is_dir() or requested.is_symlink():
+        if not requested.is_dir():
             raise HTTPException(404, "Library directory is unavailable")
         try:
             directories = sorted(
@@ -1281,7 +1316,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         result = services.index_changes(refresh=False)
         probe = context.jobs.index_probe_state() if context.jobs else None
-        result["checking"] = probe is not None
+        result["checking"] = bool(probe and probe["state"] in {"queued", "running", "waiting"})
+        result["probe_incomplete"] = bool(probe and probe["state"] in {"failed", "paused", "cancelled"})
         result["probe_job_id"] = probe.get("id", "") if probe else ""
         return result
 
@@ -1306,11 +1342,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     def artist_overview(id: str):
         catalog = context.require().catalog
         seen = time.time_ns() // 1_000_000
-        artist = catalog.artist(id, require_eligible=True)
+        artist = catalog.artist(id, require_eligible=True, materialize=True)
         artist_id = str(artist["id"])
         return {
             "artist": artist,
-            "comp_albums": catalog.artist_comp_albums(artist_id),
+            "comp_albums": catalog.artist_comp_albums(artist_id, overview=catalog.storage is not None),
             "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
 
@@ -1764,6 +1800,22 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.reconciliation:
             raise ValueError("SQLite reconciliation is unavailable")
         return context.reconciliation.sources()
+
+    @app.get("/api/reconciliation/library-review")
+    def reconciliation_library_reviews():
+        services = context.require()
+        return library_reviews(context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []))
+
+    @app.post("/api/reconciliation/library-review")
+    def reconciliation_library_review(payload: dict):
+        services = context.require()
+        result = review_library_removal(
+            context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []),
+            str(payload.get("album_key", "")), str(payload.get("revision", "")), str(payload.get("action", "")),
+        )
+        if result["action"] == "remove":
+            services.catalog.invalidate_artist_projection()
+        return result
 
     @app.get("/api/reconciliation")
     def reconciliation_history(run_id: str = "", resolution: str = "", limit: int = 500):

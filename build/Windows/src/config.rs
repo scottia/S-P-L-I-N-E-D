@@ -353,6 +353,44 @@ impl Default for AiSplinedConfig {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowsDirectories {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub artist_art: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub samples: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub logs: String,
+}
+
+impl WindowsDirectories {
+    fn is_empty(&self) -> bool {
+        self.artist_art.is_empty() && self.samples.is_empty() && self.logs.is_empty()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (label, value) in [
+            ("V/A / OST Artist Images Directory", &self.artist_art),
+            ("Sample Images Directory", &self.samples),
+            ("Log Directory", &self.logs),
+        ] {
+            validate_local_directory(value, label)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn validate_local_directory(value: &str, label: &str) -> Result<(), String> {
+    let path = Path::new(value.trim());
+    if !value.trim().is_empty()
+        && (!path.is_absolute() || path.components().any(|part| part == std::path::Component::ParentDir))
+    {
+        return Err(format!("{label} must be an absolute folder path without parent traversal."));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_config_version")]
@@ -364,6 +402,8 @@ pub struct Config {
     pub configuration_path: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub storage_root: String,
+    #[serde(default, skip_serializing_if = "WindowsDirectories::is_empty")]
+    pub windows_directories: WindowsDirectories,
     pub mode: Mode,
     pub verbosity: Verbosity,
     #[serde(default)]
@@ -573,6 +613,7 @@ impl Default for Config {
             config_version: CURRENT_CONFIG_VERSION,
             configuration_path: String::new(),
             storage_root: String::new(),
+            windows_directories: WindowsDirectories::default(),
             mode: Mode::Read,
             verbosity: Verbosity::Info,
             scan: ScanConfig::default(),
@@ -683,6 +724,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
         .is_some_and(|policy| policy.contains_key("strict_override"));
     let mut config: Config = toml::from_str(text)
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
+    config.windows_directories.validate()?;
     config.media_classification = config.media_classification.normalized();
     config.media_classification_local = config
         .media_classification_local
@@ -988,13 +1030,16 @@ impl Config {
 
     pub fn apply_storage(&mut self, storage: &crate::storage::Storage) {
         let display = |purpose| display_path(&storage.path(purpose));
+        let selected = |purpose, value: &str| {
+            if value.trim().is_empty() { display(purpose) } else { value.trim().to_owned() }
+        };
         self.storage_root = display_path(storage.root());
         self.configuration_path = display("config_windows");
         self.scan.cache_dir = display("sqlite");
         self.scan.temporary_cache_dir = display("tmp");
-        self.scan.shared_artist_art_dir = display("artist_art");
-        self.scan.log_dir = display("sqlite_logs");
-        self.samples.sample_dir = display("samples");
+        self.scan.shared_artist_art_dir = selected("artist_art", &self.windows_directories.artist_art);
+        self.scan.log_dir = selected("sqlite_logs", &self.windows_directories.logs);
+        self.samples.sample_dir = selected("samples", &self.windows_directories.samples);
         self.credentials.credential_dir = display("credentials_windows");
         let credentials = storage.path("credentials_windows");
         self.fanarttv.credential_file = display_path(&credentials.join("fanarttv.json"));

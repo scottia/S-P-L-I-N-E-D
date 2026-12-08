@@ -82,6 +82,14 @@ struct BackupEnvelope {
     authentication: String,
 }
 
+pub(crate) fn protected_settings_archive(body: &str) -> bool {
+    serde_json::from_str::<BackupEnvelope>(body.trim_start_matches('\u{feff}'))
+        .is_ok_and(|envelope| {
+            envelope.format == FORMAT && envelope.version == FORMAT_VERSION
+                && envelope.password_protected && envelope.salt.is_some() && envelope.iv.is_some()
+        })
+}
+
 pub fn export_backup(
     requested_path: &Path,
     config: &Config,

@@ -176,12 +176,10 @@ async function initialize() {
     setStatus(`PostgreSQL ${migration.application_version || ""} · schema automatically upgraded to v${migration.current} · applied ${migration.applied.join(", ")}${pruned ? ` · removed ${pruned} pre-v3 diagnostic records` : ""}`);
   }
   if (settings.artist_separator_warning) setStatus(settings.artist_separator_warning, "error");
-  // Discover physical library changes after the workspace is usable. This
-  // remains a read-only check; the operator explicitly chooses whether to run
-  // the incremental PostgreSQL refresh from the header notice. Do not start a
-  // complete NAS inventory walk during the first interactive Artist load.
-  // The hourly timer performs the same check once the workspace is settled.
-  scheduleHourlyLibraryChangeProbe();
+  // Show the last completed check immediately and defer the fresh inventory
+  // probe until the first interactive Artist load has settled.
+  void checkLibraryChanges().catch(libraryChangeProbeFailed);
+  scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
 }
 function showAuthentication(status) {
   document.body.className = "auth-required";
@@ -224,10 +222,11 @@ async function submitPasswordRecovery(payload) {
   }
 }
 let libraryChangePollTimer = null;
-let libraryChangeHourlyTimer = null;
+let libraryChangeProbeTimer = null;
 let libraryChangePolling = null;
 let libraryChangePollAttempt = 0;
 const LIBRARY_CHANGE_HOURLY_MS = 60 * 60 * 1000;
+const LIBRARY_CHANGE_STARTUP_MS = 10000;
 const LIBRARY_CHANGE_POLL_DELAYS_MS = [1000, 2000, 4000, 8000, 15000];
 function interactiveLifecycleWorkActive() {
   return !!state.launchActive || !!state.writePending || !!state.libraryLoading
@@ -238,7 +237,6 @@ function libraryChangeProbeFailed(error) {
   libraryChangePollTimer = null;
   state.libraryChanges = {...(state.libraryChanges || {}), checking: false};
   libraryChangePollAttempt = 0;
-  if (!interactiveLifecycleWorkActive()) setStatus("Unable to check the music library for changes", "error");
   auditEvent("library-change-check", "failed", {severity: "warning", error: error.message});
 }
 function scheduleLibraryChangePoll() {
@@ -255,25 +253,22 @@ function scheduleLibraryChangePoll() {
     try { await checkLibraryChanges(); } catch (error) { libraryChangeProbeFailed(error); }
   }, delay);
 }
+function renderApplyLibraryChanges() {
+  const changes = state.libraryChanges || {};
+  const total = changes.outstanding ?? (Number(changes.count || 0)
+    + Number(changes.windows_added || 0) + Number(changes.windows_changed || 0)
+    + Number(changes.windows_removed || 0));
+  const button = $("applyLibraryChanges");
+  button.hidden = !total;
+  button.disabled = Boolean(state.libraryApplyPending || activeIndexJob());
+  button.textContent = total ? `Apply Library Changes (${total})` : "Apply Library Changes";
+}
 async function checkLibraryChanges() {
   if (libraryChangePolling) return libraryChangePolling;
   const task = (async () => {
     const changes = await api("/api/library/changes");
-    const wasChecking = !!state.libraryChanges?.checking;
     state.libraryChanges = changes;
-    const button = $("applyLibraryChanges");
-    button.hidden = !changes.count;
-    button.textContent = changes.count
-      ? `Apply Library Changes (${changes.count})`
-      : "Apply Library Changes";
-    const ownsStatus = !interactiveLifecycleWorkActive();
-    if (changes.count && ownsStatus) {
-      setStatus(`Music library changes · ${changes.added} added · ${changes.changed} changed · ${changes.moved || 0} moved · ${changes.removed} removed`);
-    } else if (changes.checking && ownsStatus) {
-      setStatus("Checking the music library for changes…", "busy");
-    } else if (wasChecking && ownsStatus) {
-      setStatus("Music library is up to date");
-    }
+    renderApplyLibraryChanges();
     if (changes.checking) scheduleLibraryChangePoll();
     else libraryChangePollAttempt = 0;
     return changes;
@@ -293,27 +288,91 @@ document.addEventListener("visibilitychange", () => {
 });
 async function requestLibraryChangeProbe() {
   libraryChangePollAttempt = 0;
-  const probe = await post("/api/library/check-changes");
-  if (["queued", "running", "waiting"].includes(probe.state) && !interactiveLifecycleWorkActive()) {
-    setStatus("Checking the music library for changes…", "busy");
-  }
+  await post("/api/library/check-changes");
   await checkLibraryChanges();
 }
-function scheduleHourlyLibraryChangeProbe() {
-  if (libraryChangeHourlyTimer !== null) return;
-  libraryChangeHourlyTimer = setTimeout(async () => {
-    libraryChangeHourlyTimer = null;
-    const catalogBusy = (state.jobs || []).some(job =>
-      ["index", "index-probe"].includes(job.kind)
-      && ["queued", "running", "waiting"].includes(job.state));
+function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
+  if (libraryChangeProbeTimer !== null) return;
+  libraryChangeProbeTimer = setTimeout(async () => {
+    libraryChangeProbeTimer = null;
+    if (interactiveLifecycleWorkActive() || state.libraryChanges?.checking) {
+      scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
+      return;
+    }
     try {
-      if (!catalogBusy) await requestLibraryChangeProbe();
+      await requestLibraryChangeProbe();
     } catch (error) {
       libraryChangeProbeFailed(error);
     } finally {
-      scheduleHourlyLibraryChangeProbe();
+      scheduleLibraryChangeProbe();
     }
-  }, LIBRARY_CHANGE_HOURLY_MS);
+  }, delay);
+}
+
+async function showWindowsLibraryChanges(savedOnly = false) {
+  const title = savedOnly ? "Saved Library Reviews" : "Unresolved Library Removals";
+  const body = dialog(title);
+  const reviews = (await api("/api/reconciliation/library-review")).filter(item => !!item.review.saved === savedOnly);
+  if (!$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
+  if (savedOnly && !reviews.length) body.append(node("p", "", "No saved library reviews."));
+  if (!savedOnly && !reviews.length) body.append(node("p", "", "No unresolved removals are available for review."));
+  for (const item of reviews) {
+    const row = node("section", "operation-box");
+    row.append(node("p", "", item.album_name), node("p", "", item.path));
+    if (item.review.reason) row.append(node("p", "", item.review.reason));
+    const act = async action => {
+      if (action === "remove" && !window.confirm(`Remove ${item.album_name} from the WebGUI catalog? Its history will be retained. SQLite and music files are left in place.`)) return;
+      await post("/api/reconciliation/library-review", {action, album_key: item.album_key, revision: item.review.revision});
+      if (action === "remove") {
+        await refreshLibraryAfterReconciliation();
+      }
+      await checkLibraryChanges();
+      await showWindowsLibraryChanges(savedOnly);
+    };
+    if (item.review.can_remove) actionButton("Remove", () => act("remove"), row);
+    actionButton(savedOnly ? "Resume Review" : "Save for Later", () => act(savedOnly ? "resume" : "save"), row);
+    if (!savedOnly) actionButton("Cancel", () => $("workspaceDialog").close(), row);
+    body.append(row);
+  }
+}
+
+async function refreshLibraryAfterReconciliation() {
+  const selection = state.selectionRequest;
+  const artistId = state.artist?.id;
+  const albumId = state.album?.id;
+  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value);
+  if (selection !== state.selectionRequest) return;
+  if (artistId) {
+    try {
+      const overview = await api("/api/artist/overview?id=" + encodeURIComponent(artistId));
+      if (selection !== state.selectionRequest) return;
+      state.artist = overview.artist;
+      state.artistMetadata = overview.metadata || state.artistMetadata;
+      state.compAlbums = overview.comp_albums || [];
+    } catch (error) {
+      if (selection !== state.selectionRequest) return;
+      if (error.httpStatus !== 404) throw error;
+      state.artist = null; state.artistMetadata = null; state.compAlbums = [];
+    }
+  }
+  if (albumId) {
+    try {
+      const album = await api("/api/album?id=" + encodeURIComponent(albumId));
+      const tracks = state.editorMode === "fallback" ? await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId)) : null;
+      if (selection !== state.selectionRequest) return;
+      state.album = album;
+      if (tracks) {
+        const key = state.fallbackTrack?.key;
+        state.fallbackTracks = tracks.sort(compareCompTrackFiles);
+        state.fallbackTrack = state.fallbackTracks.find(track => track.key === key) || null;
+      }
+    } catch (error) {
+      if (selection !== state.selectionRequest) return;
+      if (error.httpStatus !== 404) throw error;
+      state.album = null; state.fallbackTrack = null; state.fallbackTracks = [];
+    }
+  }
+  renderLibrary(); renderHero(); renderReview();
 }
 function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
@@ -1641,7 +1700,7 @@ async function pollSharedState() {
       const compTrackCoordination = results[1].status === "fulfilled" ? results[1].value : null;
       if (results[2].status === "fulfilled") {
         state.indexStatus = results[2].value;
-        renderIndexProgress();
+        if (!activeIndexJob()) renderIndexProgress();
       }
       const changedOverrides = applyAlbumCoordination(albumCoordination);
       const priorTrackOverrides = state.compTrackOverrides;
@@ -1683,6 +1742,7 @@ async function pollSharedState() {
 }
 function activeIndexJob() {
   return (state.jobs || []).find(job => job.kind === "index"
+    && !job.payload?.deferred_library_review
     && ["queued", "running", "waiting"].includes(job.state)) || null;
 }
 function indexControlIntent() {
@@ -1693,10 +1753,10 @@ function indexControlIntent() {
 }
 function renderIndexProgress() {
   const job = activeIndexJob();
-  const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused") || null;
+  renderApplyLibraryChanges();
+  const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused" && !item.payload?.deferred_library_review) || null;
   const generation = state.indexStatus?.generation || null;
-  const generationActive = generation && ["building", "validating", "publishing"].includes(generation.state);
-  const active = Boolean(job || generationActive);
+  const active = Boolean(job);
   const button = $("indexStopProcess"), status = $("status");
   if (!active) {
     state.indexJobId = pausedJob?.id || null;
@@ -1734,6 +1794,12 @@ function renderIndexProgress() {
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
+  if (phase === "windows-reconciliation") {
+    setStatus(message, "busy");
+    status.classList?.remove?.("index-progress");
+    status.style?.removeProperty?.("--index-progress");
+    return;
+  }
   if (!totalKnown) {
     setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
     status.classList?.remove?.("index-progress");
@@ -1772,6 +1838,7 @@ async function performJobsPoll() {
       api("/api/jobs/control-state"),
     ]);
     state.jobs = jobs; state.queueControls = queueControls;
+    renderIndexProgress();
     const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
     if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
@@ -1805,6 +1872,13 @@ async function performJobsPoll() {
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
     for (const albumId of completedAlbums) await refreshCompletedAlbum(albumId);
+    const deferredApplied = state.jobs.some(job => job.kind === "index" && job.payload?.deferred_library_review
+      && job.state === "done" && (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
+      && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
+    if (deferredApplied) {
+      await refreshLibraryAfterReconciliation();
+      void checkLibraryChanges().catch(libraryChangeProbeFailed);
+    }
     if (completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
@@ -1826,19 +1900,15 @@ async function performJobsPoll() {
       if (["queued", "running"].includes(job?.state)
         && job.progress?.message && key !== lastPrompt) {
         if (job.kind === "comp") setStatus(job.progress.message, "busy");
-        else if (job.kind === "index") {
-          const completed = Number(job.progress?.completed || 0);
-          const total = Number(job.progress?.total || 0);
-          setStatus(`PostgreSQL ${job.payload?.mode === "incremental" ? "incremental" : "full"} refresh · ${completed}/${total || "?"} Albums · ${job.progress.message}`, "busy");
-        }
+
       }
-      if (job && key !== lastPrompt && (job.state === "waiting" || $("workspaceDialog").open)) {
+      if (job && key !== lastPrompt && (job.state === "waiting" || (job.kind !== "index" && $("workspaceDialog").open))) {
         lastPrompt = key; await renderJob(job);
       }
       if (job && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
         if (job.state === "done") {
-          await refreshQueuedAlbumAfterSave(job);
+          if (job.kind !== "index") await refreshQueuedAlbumAfterSave(job);
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
             && String(item.payload?.artist_id || "") === scopeArtistId && !["done", "failed", "cancelled"].includes(item.state))
@@ -1850,8 +1920,9 @@ async function performJobsPoll() {
               setStatus(completedEmbedStatusMessage(job), "ready");
           } else if (job.kind === "index") {
             const query = state.libraryMode === "artists" ? ($("artistSearch").value || "") : ($("albumSearch").value || "");
-            setStatus("PostgreSQL refresh complete · updating the library view…", "busy");
-            await loadLibrary(query);
+            if (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
+              await refreshLibraryAfterReconciliation();
+            else await loadLibrary(query);
             const mode = job.result?.mode === "incremental" ? "incremental" : "full";
             const details = [];
             const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
@@ -1861,7 +1932,14 @@ async function performJobsPoll() {
             }
             if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
             if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
-            setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+            if (job.result?.library_sync && mode === "incremental") {
+              const [message, tone] = indexReconciliationStatus(job);
+              setStatus(message, tone);
+            } else {
+              setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+            }
+            void checkLibraryChanges().catch(libraryChangeProbeFailed);
+            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
           }
           else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
@@ -1869,10 +1947,12 @@ async function performJobsPoll() {
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
           setStatus(job.error || "Queued artwork failed", "error");
+          if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
         } else if (job.state === "cancelled") {
           if (job.kind === "index") {
             const mode = job.payload?.mode === "incremental" ? "incremental" : "full";
             setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
+            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
           } else setStatus("Queued artwork cancelled", "ready");
         }
       }
@@ -1883,11 +1963,25 @@ async function reviewJob(id, quietRunning = false) {
   state.reviewJobId = id; lastPrompt = "";
   const job = (state.jobs || []).find(item => item.id === id);
   state.reviewJobState = job?.state || "";
-  if (job && job.state !== "waiting" && !["failed", "paused"].includes(job.state)) {
+  if (job?.kind === "index" && ["done", "failed", "cancelled"].includes(job.state)) {
+    await renderJob(job);
+  } else if (job && job.state !== "waiting" && !["failed", "paused"].includes(job.state)) {
     if ($("workspaceDialog").open) $("workspaceDialog").close();
     setStatus(job.progress?.message || `${job.kind} ${job.state || "queued"}`, ["done", "cancelled"].includes(job.state) ? "ready" : "busy");
   } else if (job) await renderJob(job);
   await pollJobs();
+}
+function indexReconciliationStatus(job) {
+  const sync = job.result?.library_sync;
+  if (job.state === "failed") return ["Library changes failed", "error"];
+  if (job.state === "cancelled") return ["Library changes cancelled", "ready"];
+  if (!sync) return ["Local indexing completed", "ready"];
+  if (sync.state === "local-complete") return ["WebGUI library changes applied", "ready"];
+  if (sync.state === "partial") return ["Library reconciliation partially completed", "ready"];
+  if (sync.state === "review") return ["Unresolved library discrepancies require review", "ready"];
+  if (sync.state === "failed") return ["Authoritative library reconciliation failed", "error"];
+  if (sync.pending) return ["Library changes still pending", "ready"];
+  return ["Library reconciliation completed successfully", "ready"];
 }
 async function renderJob(job) {
   const prompt = job.progress.prompt;
@@ -1905,8 +1999,11 @@ async function renderJob(job) {
     return;
   }
   const body = dialog("Queued work · " + job.kind);
-  body.append(node("p", "", job.payload.name || job.state));
-  if (job.progress.message) body.append(node("p", "operation-progress", job.progress.message));
+  const index = job.kind === "index";
+  if (!index) body.append(node("p", "", job.payload.name || job.state));
+  if (job.progress.message && !(index && ["done", "failed", "cancelled"].includes(job.state))) {
+    body.append(node("p", "operation-progress", job.progress.message));
+  }
   if (job.error) body.append(node("p", "operation-error", job.error));
   const diagnostics = job.progress.current?.diagnostics?.items || [];
   if (job.kind === "comp" && diagnostics.length) {
@@ -1917,14 +2014,35 @@ async function renderJob(job) {
   if (!restartPause) for (const message of distinctDiagnostics(diagnostics))
     body.append(node("p", "operation-error", message));
   if (job.state !== "waiting" || !prompt) {
-    body.append(node("p", "", job.state === "done" ? "Finished" : job.state));
+    if (index && ["done", "failed", "cancelled"].includes(job.state)) {
+      const [message] = indexReconciliationStatus(job);
+      body.append(node("h3", "", message));
+      if (job.result?.library_sync || job.progress.local_index_result) {
+        body.append(node("p", "", "Local indexing completed."));
+      }
+      const sync = job.result?.library_sync;
+      if (sync?.pending) body.append(node("p", "", sync.pending));
+      if (sync?.evidence) body.append(node("p", "", sync.evidence));
+      if (sync && Number.isFinite(sync.outstanding)) {
+        body.append(node("p", "", `${sync.outstanding} outstanding library changes`));
+      }
+      if (sync?.run_id) body.append(node("p", "", `Reconciliation run ${sync.run_id}`));
+      if (sync?.applied) body.append(node("p", "", `${sync.applied} catalog updates applied`));
+      if (sync?.retired_albums?.length) body.append(node("p", "", `${sync.retired_albums.length} obsolete Albums removed`));
+      if (sync?.moved_albums?.length) body.append(node("p", "", `${sync.moved_albums.length} Albums moved`));
+      if (sync?.changed_albums?.length) body.append(node("p", "", `${sync.changed_albums.length} Albums refreshed`));
+      if (sync?.removed_tracks) body.append(node("p", "", `${sync.removed_tracks} obsolete Tracks removed`));
+      if (sync?.review_count) actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), body);
+    } else {
+      body.append(node("p", "", job.state === "done" ? "Finished" : job.state));
+    }
     if(job.result) for(const [key,value] of Object.entries(job.result)) if(typeof value!=="object") body.append(node("p","",key.replaceAll("_"," ")+": "+value));
     if (job.state === "done") {
       if (job.kind === "comp") runAction(async () => {
         await refreshQueuedAlbumAfterSave(job);
         if (state.compReportVisible && state.artist) probeArtistCompStatuses();
       });
-      actionButton("Next queued decision", async () => { const next = state.jobs.find(item => item.state === "waiting"); if (next) await reviewJob(next.id); else { state.reviewJobId = null; $("workspaceDialog").close(); } });
+      if (!index) actionButton("Next queued decision", async () => { const next = state.jobs.find(item => item.state === "waiting"); if (next) await reviewJob(next.id); else { state.reviewJobId = null; $("workspaceDialog").close(); } });
     }
     if (["paused", "failed"].includes(job.state)) actionButton("Resume", () => queueAction("retry", job.id));
     return;
@@ -1967,29 +2085,58 @@ function setSettingValue(object, path, value) {
   for (const key of keys.slice(0, -1)) owner = owner[key] ||= {};
   if (value === undefined) delete owner[keys.at(-1)]; else owner[keys.at(-1)] = value;
 }
-async function browseLibrarySetting(input) {
+async function browseLibrarySetting(input, label, library) {
   const chooser = document.createElement("dialog"); chooser.className = "server-directory-dialog";
-  const heading = node("h3", "", "Choose category root"), current = node("code", "server-directory-current", "");
+  const heading = node("h3", "", "Choose " + label), current = node("code", "server-directory-current", "");
   const directories = node("div", "server-directory-list"), actions = node("div", "server-directory-actions");
-  const back = node("button", "minor-button", "Up"), cancel = node("button", "minor-button", "Cancel"), choose = node("button", "operation-button", "Select this root");
+  const back = node("button", "minor-button", "Up"), cancel = node("button", "minor-button", "Cancel"), choose = node("button", "operation-button", "Select this folder");
   for (const button of [back, cancel, choose]) button.type = "button";
   actions.append(back, cancel, choose); chooser.append(heading, current, directories, actions); document.body.append(chooser);
-  let selected = input.value.trim();
-  async function load(path) {
-    const value = await api("/api/settings/library-directories?path=" + encodeURIComponent(path || ""));
-    selected = value.current; current.textContent = value.current; back.disabled = !value.parent; clear(directories);
-    back.onclick = () => value.parent && runAction(() => load(value.parent));
-    for (const item of value.directories) {
-      const button = node("button", "server-directory-row", "📁  " + item.name); button.type = "button";
-      button.addEventListener("click", () => runAction(() => load(item.path))); directories.append(button);
-    }
-    if (!value.directories.length) directories.append(node("p", "settings-subcopy", "No child folders"));
+  const request = new AbortController();
+  let folder = null, loading = false;
+  function updateNavigation() {
+    choose.disabled = loading || !folder;
+    back.disabled = loading || !folder?.parent;
+    directories.inert = loading;
+    directories.setAttribute("aria-busy", String(loading));
   }
+  async function load(path) {
+    if (loading || !chooser.open) return;
+    loading = true;
+    updateNavigation();
+    try {
+      const query = new URLSearchParams({path, library: String(library)});
+      const value = await api("/api/settings/library-directories?" + query, {signal: request.signal});
+      if (!chooser.open) return;
+      folder = value;
+      current.textContent = folder.current;
+      clear(directories);
+      for (const item of folder.directories) {
+        const button = node("button", "server-directory-row", "📁  " + item.name); button.type = "button";
+        button.addEventListener("click", () => runAction(() => load(item.path))); directories.append(button);
+      }
+      if (!folder.directories.length) directories.append(node("p", "settings-subcopy", "No child folders"));
+    } catch (error) {
+      if (chooser.open) throw error;
+    } finally {
+      loading = false;
+      updateNavigation();
+    }
+  }
+  back.addEventListener("click", () => { if (folder?.parent) runAction(() => load(folder.parent)); });
   cancel.addEventListener("click", () => chooser.close());
-  choose.addEventListener("click", () => { input.value = selected; input.dispatchEvent(new Event("input", {bubbles: true})); chooser.close(); });
-  chooser.addEventListener("close", () => chooser.remove(), {once: true});
+  choose.addEventListener("click", () => {
+    if (loading || !folder || !chooser.open) return;
+    input.value = folder.current;
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    chooser.close();
+  });
+  chooser.addEventListener("close", () => { request.abort(); chooser.remove(); }, {once: true});
   chooser.showModal();
-  try { await load(selected); } catch (error) { await load(""); setStatus(error.message, "error"); }
+  try { await load(input.value.trim()); } catch (error) {
+    await load("");
+    if (chooser.open) setStatus(error.message, "error");
+  }
 }
 function settingsInput(host, descriptor, path, draft, bindings, saved) {
   const label = node("label", "setting-field"), title = node("span", "setting-label", descriptor.label);
@@ -2020,10 +2167,12 @@ function settingsInput(host, descriptor, path, draft, bindings, saved) {
   if (saved.database_managed && path === "database.url") { input.disabled = true; input.placeholder = "Managed by server environment"; }
   shell.append(input);
   if (descriptor.type === "path" && [
-    "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path"
+    "library.music_library", "library.various_artist_path", "library.soundtracks_path",
+    "library.curated_compilations_path", "scan.scan_library_dir",
   ].includes(path)) {
     const browse = node("button", "minor-button setting-path-browse", "Browse…"); browse.type = "button";
-    browse.addEventListener("click", () => runAction(() => browseLibrarySetting(input))); shell.append(browse);
+    browse.setAttribute("aria-label", "Browse " + descriptor.label);
+    browse.addEventListener("click", () => runAction(() => browseLibrarySetting(input, descriptor.label, path === "library.music_library"))); shell.append(browse);
   }
   if (descriptor.suffix) shell.append(node("span", "setting-suffix", descriptor.suffix));
   if (descriptor.type === "boolean") label.append(shell, title); else label.append(title, shell);
@@ -2095,8 +2244,17 @@ function renderArtistSeparatorImport(host, draft, rerender) {
 function enhancementValues(draft) {
   return ENHANCEMENT_VALUE_FIELDS.map(([, path, fallback]) => Number(settingValue(draft, path, fallback)));
 }
+function effectiveEnhancementValues(values) {
+  const effective = ENHANCEMENT_VALUE_FIELDS.map(([, , fallback], index) => Number(values[index] ?? fallback));
+  const sharpen = Math.max(-20, Math.min(20, effective[1]));
+  const softness = Math.max(-20, Math.min(20, effective[2]));
+  // A negative adjustment runs the opposite filter, as in the Windows editor.
+  effective[1] = Math.min(20, Math.max(0, sharpen) + Math.max(0, -softness));
+  effective[2] = Math.min(20, Math.max(0, softness) + Math.max(0, -sharpen));
+  return effective;
+}
 function applyEnhancementValues(draft, values) {
-  ENHANCEMENT_VALUE_FIELDS.forEach(([, path, fallback], index) => setSettingValue(draft, path, Number(values[index] ?? fallback)));
+  effectiveEnhancementValues(values).forEach((value, index) => setSettingValue(draft, ENHANCEMENT_VALUE_FIELDS[index][1], value));
 }
 function hsvToHex(hue, saturation, value) {
   hue = ((hue % 360) + 360) % 360; saturation = Math.max(0, Math.min(1, saturation)); value = Math.max(0, Math.min(1, value));
@@ -2373,21 +2531,23 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   host.append(panel);
 }
 
-function renderArtworkEnhancement(host, draft, applyPreset) {
+function renderArtworkEnhancement(host, draft, applyPreset, resetDefault = false) {
   const graphical = normalizeGraphicalEnhancement(settingValue(draft, "webgui_ui.enhancement", {}));
   const presets = graphical.adjustment_presets;
   const activeValues = enhancementValues(draft);
   const tintColor = value => /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : "#FFB36B";
   const activeTint = tintColor(settingValue(draft, "output.upscale_tint_color"));
-  const matching = presets.findIndex(preset => preset.saved && tintColor(preset.tint_color) === activeTint
-    && activeValues.every((value, index) => value === preset.values?.[index]));
+  const matching = presets.findIndex(preset => preset.saved && Array.isArray(preset.values)
+    && tintColor(preset.tint_color) === activeTint
+    && effectiveEnhancementValues(preset.values).every((value, index) => value === activeValues[index]));
   let selected = Math.max(0, matching);
   const panel = node("section", "enhancement-defaults-panel");
   panel.append(node("h4", "settings-group-heading", "Enhancement Defaults"));
   const presetRows = node("div", "preset-rows");
   const rows = presets.map((preset, index) => {
     const label = index ? "Custom " + "ABCD"[index - 1] : "Default";
-    const row = node("div", "preset-row"), choice = node("label", "preset-choice");
+    const row = node("div", "preset-row"), slot = node("div", "preset-slot");
+    const choice = node("label", "preset-choice");
     const radio = node("input");
     radio.type = "radio";
     radio.name = "enhancement-preset";
@@ -2396,10 +2556,12 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
       loadPreset();
     });
     choice.append(radio, node("span", "", label));
+    slot.append(choice);
+    if (index === 0) slot.append(defaultResetButton(() => resetSliders(true)));
     const name = node("input");
     name.maxLength = 18;
     name.setAttribute("aria-label", label + " preset name");
-    row.append(choice, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
+    row.append(slot, name, node("small", "", preset.saved ? preset.values.join(" · ") : "Not saved yet"));
     presetRows.append(row);
     return {radio, name};
   });
@@ -2422,7 +2584,14 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     const values = sliders.map(({input}) => Number(input.value));
     const preset = {name, values, tint_color: tint.value.toUpperCase(), saved: true};
     await applyPreset(selected, preset, graphical);
-  }), node("h4", "settings-group-heading", "Filter Customization"));
+  }));
+  const customization = node("div", "filter-customization-heading");
+  const resetChoice = node("label", "preset-choice"), resetCustom = node("input");
+  resetCustom.type = "radio";
+  resetChoice.append(resetCustom, node("span", "", "Reset Custom Sliders"));
+  customization.append(node("h4", "settings-group-heading", "Filter Customization"), resetChoice);
+  panel.append(customization);
+  resetCustom.addEventListener("change", () => resetSliders(false));
 
   const sample = "/assets/splined-watermark.png";
   const compare = node("div", "enhancement-compare");
@@ -2446,7 +2615,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
   tint.type = "color";
   tint.title = "Choose Tint color";
   tint.setAttribute("aria-label", "Choose Tint color");
-  tint.addEventListener("input", schedulePreview);
+  tint.addEventListener("input", () => { resetCustom.checked = false; schedulePreview(); });
   const sliders = ENHANCEMENT_VALUE_FIELDS.map(([label, , , minimum, maximum, suffix]) => {
     const row = node("div", "enhancement-default-slider"), top = node("div");
     const title = node("label", "", label), value = node("b"), input = node("input");
@@ -2456,6 +2625,7 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     input.min = minimum;
     input.max = maximum;
     input.addEventListener("input", () => {
+      resetCustom.checked = false;
       value.textContent = input.value + suffix;
       schedulePreview();
     });
@@ -2496,32 +2666,52 @@ function renderArtworkEnhancement(host, draft, applyPreset) {
     }, 120);
   }
 
+  function setSliderValues(values, color) {
+    sliders.forEach(({input, value, suffix}, index) => {
+      input.value = values[index] ?? activeValues[index];
+      value.textContent = input.value + suffix;
+    });
+    tint.value = color;
+    schedulePreview();
+  }
+  function resetSliders(factory) {
+    if (!factory && selected === 0) return;
+    if (factory && selected !== 0) {
+      selected = 0;
+      loadPreset();
+    }
+    setSliderValues(factory ? enhancementValues({}) : ENHANCEMENT_VALUE_FIELDS.map(() => 0),
+      factory ? tintColor() : tint.value);
+    resetCustom.checked = !factory;
+  }
   function loadPreset(useActive = false) {
     const preset = presets[selected];
     const useSaved = !useActive && preset.saved;
     const values = useSaved ? preset.values || [] : activeValues;
+    resetCustom.checked = false;
+    resetCustom.disabled = selected === 0;
     rows.forEach(({radio, name}, index) => {
       radio.checked = selected === index;
       name.disabled = selected !== index;
       name.value = presets[index].name;
     });
-    sliders.forEach(({input, value, suffix}, index) => {
-      input.value = values[index] ?? activeValues[index];
-      value.textContent = input.value + suffix;
-    });
-    tint.value = useSaved ? tintColor(preset.tint_color) : activeTint;
-    schedulePreview();
+    setSliderValues(values, useSaved ? tintColor(preset.tint_color) : activeTint);
   }
-  loadPreset(true);
+  loadPreset(matching < 0);
+  if (resetDefault) resetSliders(true);
 }
 
-function renderArtworkDirectory(host, label, value) {
-  const field = node("label", "setting-field");
+function renderArtworkDirectory(host, label, value, showLabel = true) {
+  const field = node("label", "setting-field derived-path");
+  field.classList.add("greyed-path");
   const path = node("input");
   path.type = "text";
   path.readOnly = true;
-  path.value = value;
-  field.append(node("span", "", label), path);
+  path.value = value || "";
+  path.setAttribute("aria-label", label);
+  if (showLabel) field.append(node("span", "", label));
+  else field.classList.add("path-only");
+  field.append(path);
   host.append(field);
   return field;
 }
@@ -2536,7 +2726,7 @@ function formatStorageBytes(value) {
   const units = ["B", "KiB", "MiB", "GiB", "TiB"], index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
-function renderStorageSettings(host, storageRoot) {
+function renderStorageSettings(host, storageRoot, advanced) {
   host.append(node("h4", "settings-group-heading", "SPLINED File Storage"));
   const summary = node("div", "storage-summary"); summary.append(node("p", "settings-subcopy", "Loading persistent WebGUI storage…")); host.append(summary);
   void api("/api/storage").then(value => {
@@ -2554,6 +2744,7 @@ function renderStorageSettings(host, storageRoot) {
     const runtime = node("div", "storage-runtime"); runtime.append(node("strong", "", "Runtime"), node("span", "", `v${value.version} · PostgreSQL · ${(value.mode || "read").toUpperCase()}`)); summary.append(runtime);
   }).catch(error => { clear(summary); summary.append(node("p", "operation-error", error.message)); });
   settingsHelp(host, "What is included in storage usage?", "The exact catalog size comes from PostgreSQL. Persistent Cache, V/A / OST Artist Images, Provider Credentials, and Configuration are mounted paths; SPLINED does not recursively scan those network folders merely to open Settings.");
+  if (!advanced) return;
   const reset = node("section", "database-reset");
   reset.append(
     node("h4", "settings-group-heading", "Reset PostgreSQL Catalog"),
@@ -2627,8 +2818,10 @@ function renderSourceOrderSettings(host, draft, selectedProvider, selectProvider
   }
   host.append(strip);
 }
-async function renderConnectionSettings(host, initialProvider) {
+async function renderConnectionSettings(host, initialProvider, credentialsPath) {
   settingsHelp(host, "Does Test enable artwork search?", "No. Test validates the saved provider connection. Include the provider separately under Artwork Sources.");
+  host.append(node("h4", "settings-group-heading", "Credentials Path"));
+  renderArtworkDirectory(host, "Credentials Path", credentialsPath, false);
   host.append(node("h4", "settings-group-heading", "Source Provider Credentials"));
   const picker = node("label", "settings-provider-picker"), select = node("select"); picker.append(node("span", "", "Provider"));
   for (const name of ["navidrome", "fanarttv", "lastfm", "discogs", "musicbrainz"]) { const option = node("option", "", name === "fanarttv" ? "Fanart.tv" : name[0].toUpperCase() + name.slice(1)); option.value = name; select.append(option); }
@@ -2798,6 +2991,7 @@ async function renderCompReportPolicyEditor(host) {
     const last = result.last_run, settings = result.settings || {};
     savedSettings = {...settings};
     summary.textContent = last ? `Last run ${last.run_id} · ${last.status} · ${last.differences} difference(s) · ${last.applied || 0} applied · ${last.conflicts} conflict(s) · ${last.failures} failure(s)` : "No reconciliation run has been recorded.";
+    if (last?.status === "failed" && last.error) summary.textContent += " · " + last.error;
     summary.classList.toggle("operation-error", Boolean(last?.failures));
     latestRun = last?.run_id || ""; apply.disabled = !latestRun || !result.pending_safe;
     differences.textContent = result.differences?.length ? [...result.differences].reverse().map(item => `${String(item.id).padStart(7, "0")}  ${item.entity_table}  ${item.difference_type}  ${item.resolution}  ${item.application_outcome}  ${item.entity_key}${item.error ? "  ERROR=" + item.error : ""}`).join("\n") : "No recorded differences match this filter.";
@@ -2821,7 +3015,17 @@ async function renderCompReportPolicyEditor(host) {
     setStatus("Saved SQLite snapshot and library path mapping"); await load();
   }));
   compare.addEventListener("click", () => runAction(async () => { if (!source.value) throw new Error("Choose the new Windows snapshot before comparing"); const result = await post("/api/reconciliation/compare", {source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); latestRun = result.run_id; setStatus(`SQLite comparison recorded ${result.differences} difference(s) · ${result.safe} safe · ${result.conflicts} conflict(s)`); await load(); }));
-  apply.addEventListener("click", () => runAction(async () => { if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return; const result = await post("/api/reconciliation/apply", {run_id: latestRun}); setStatus(result.failures ? `SQLite apply incomplete · ${result.applied}/${result.attempted} applied · ${result.failures} failed; review Failed / skipped` : `Applied all ${result.applied} safe SQLite difference(s) and recalculated statuses`, result.failures ? "error" : "ready"); await load(); }));
+  apply.addEventListener("click", () => runAction(async () => {
+    if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return;
+    const result = await post("/api/reconciliation/apply", {run_id: latestRun});
+    setStatus(result.failures ? `SQLite apply incomplete · ${result.applied}/${result.attempted} applied · ${result.failures} failed; review Failed / skipped` : `Applied all ${result.applied} safe SQLite difference(s) and recalculated statuses`, result.failures ? "error" : "ready");
+    await load();
+    if (result.applied && state.libraryChanges?.windows_added) {
+      clearTimeout(libraryChangeProbeTimer);
+      libraryChangeProbeTimer = null;
+      scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
+    }
+  }));
   source.addEventListener("change", describeSource); refresh.addEventListener("click", () => void load()); resolution.addEventListener("change", () => void load());
   const startupMode = () => [...startupRadios.entries()].find(([, input]) => input.checked)?.[0] || "off";
   saveStartup.addEventListener("click", () => runAction(async () => { const mode = startupMode(); await post("/api/reconciliation/settings", {enabled: enabled.checked, auto_apply_safe: autoApply.checked, startup_mode: mode, interval_minutes: Number(interval.value), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); setStatus(mode === "off" ? "Auto SNAP on start disabled" : `Auto SNAP on start saved · ${mode === "compare" ? "Compare only" : "Compare + Apply safe"}`); await load(); }));
@@ -2831,6 +3035,12 @@ function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
   maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
   maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
+  actionButton("Check Library Changes", async () => {
+    $("workspaceDialog").close();
+    await requestLibraryChangeProbe();
+  }, maintenance);
+  actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), maintenance);
+  actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
     setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
@@ -2882,8 +3092,8 @@ function settingsAction(button, action) {
 function renderPortableSettings(host, onImported) {
   const settings = node("section", "backup-column");
   settings.append(node("h4", "", "Portable Settings (.SPL)"));
-  settings.append(node("p", "settings-subcopy", "Share compatible preferences with Windows or another WebGUI. Storage paths, connections, and credentials stay local."));
-  const download = node("a", "operation-button full-action", "EXPORT SETTINGS (.SPL)");
+  settings.append(node("p", "settings-subcopy backup-description", "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."));
+  const download = node("a", "operation-button full-action centered-action", "EXPORT SETTINGS (.SPL)");
   download.href = "/api/settings/export";
   download.download = "";
   settings.append(download);
@@ -2906,48 +3116,134 @@ function renderPortableSettings(host, onImported) {
   settings.append(button, error);
   host.append(settings);
 }
+async function downloadFullSettingsBackup(password) {
+  const browser = {theme: state.theme || "default"};
+  try {
+    const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
+    if (layout) browser.layout = layout;
+  } catch { /* Browser storage is optional. */ }
+  const response = await fetch("/api/settings/backup", {
+    method: "POST",
+    headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
+    body: JSON.stringify({password, browser}),
+  });
+  if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = node("a");
+  link.href = objectUrl;
+  link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  setStatus(password ? "Encrypted Settings backup created" : "Settings backup created without a password");
+}
+function fullSettingsFile(file) {
+  if (!file || file.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+  return file;
+}
+function confirmBackupReset(file, setup, managedCopy, onDeleted) {
+  const dialog = node("dialog", "server-directory-dialog backup-reset-dialog");
+  dialog.append(node("h3", "", "Reset forgotten backup password"),
+    node("p", "settings-warning", "Reset permanently deletes " + file.name + ". Cancel keeps the file and its existing password."));
+  const location = node("select");
+  const server = node("option", "", "WebGUI's saved backup folder"); server.value = "server";
+  location.append(server);
+  if (typeof window.showDirectoryPicker === "function") {
+    const device = node("option", "", "Folder on this device"); device.value = "device"; location.append(device);
+  }
+  const target = node("label", "setting-field");
+  target.append(node("span", "", "Remove from"), location);
+  dialog.append(target);
+  if (typeof window.showDirectoryPicker !== "function")
+    dialog.append(node("p", "settings-subcopy", "This browser connection can remove the WebGUI server copy. Device downloads can be removed in your file manager."));
+  const replace = node("input"); replace.type = "checkbox";
+  const replaceLabel = node("label", "preset-choice");
+  replaceLabel.append(replace, node("span", "", "Create a new backup after reset"));
+  const replacement = node("div");
+  const password = field(replacement, "Add a password (optional)", "", "password");
+  password.autocomplete = "new-password";
+  replacement.append(node("p", "settings-subcopy", "With a blank password, anyone with the file can read its credentials."));
+  replacement.hidden = true;
+  replace.addEventListener("change", () => { replacement.hidden = !replace.checked; });
+  if (!setup) dialog.append(replaceLabel, replacement);
+  const cancel = node("button", "minor-button", "Cancel"); cancel.type = "button";
+  const remove = node("button", "operation-button danger-action", "Reset and delete backup"); remove.type = "button";
+  const actions = node("div", "server-directory-actions"); actions.append(cancel, remove);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (cancel.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), {once: true});
+  const error = settingsAction(remove, async () => {
+    const createReplacement = replace.checked;
+    const replacementPassword = password.value;
+    cancel.disabled = true;
+    try {
+      let directory;
+      if (location.value === "device") {
+        try { directory = await window.showDirectoryPicker({mode: "readwrite"}); }
+        catch (failure) { if (failure.name === "AbortError") return; throw failure; }
+      }
+      if (directory) {
+        const candidate = await (await directory.getFileHandle(file.name)).getFile();
+        if (candidate.size !== file.size) throw new Error("The backup in that folder differs from the selected file");
+        const selected = new Uint8Array(await file.arrayBuffer());
+        const actual = new Uint8Array(await candidate.arrayBuffer());
+        if (selected.some((value, index) => value !== actual[index]))
+          throw new Error("The backup in that folder differs from the selected file");
+        const envelope = JSON.parse(new TextDecoder().decode(selected));
+        if (envelope?.format !== "SPLINED-SETTINGS-BACKUP/1" || typeof envelope.ciphertext !== "string")
+          throw new Error("Choose a password-protected full Settings backup");
+        await directory.removeEntry(file.name);
+      } else if (!await managedCopy(file)) {
+        throw new Error("The selected backup is unavailable in WebGUI’s saved backup folder");
+      }
+      dialog.close();
+      onDeleted();
+      setStatus("Selected Settings backup deleted");
+      if (createReplacement) {
+        try { await downloadFullSettingsBackup(replacementPassword); }
+        catch (failure) {
+          setStatus("Selected backup deleted · unable to create a new backup: " + failure.message, "error");
+        }
+      }
+    } finally { cancel.disabled = false; }
+  });
+  dialog.append(actions, error);
+  document.body.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+}
 function renderFullSettingsBackup(host, setup = false) {
   const panel = node("section", "backup-column");
   panel.append(node("h4", "", "Full Settings Backup"));
   if (!setup) {
-    panel.append(node("p", "settings-subcopy", "Save WebGUI settings, policy revisions, and credentials in one encrypted .SPL."));
-    const exportPassword = field(panel, "New backup password", "", "password");
+    const description = node("p", "settings-subcopy backup-description");
+    panel.append(description);
+    const exportPassword = field(panel, "Add a password (optional)", "", "password");
     exportPassword.autocomplete = "new-password";
+    const updateDescription = () => {
+      description.textContent = exportPassword.value
+        ? "Save FULL WebGUI settings, classifications, policy revisions, and credentials in one encrypted .SPL."
+        : "Save FULL WebGUI settings, classifications, policy revisions, and credentials in one .SPL. Add a password to encrypt the backup.";
+    };
+    exportPassword.addEventListener("input", updateDescription);
+    updateDescription();
     const download = node("button", "operation-button full-action", "Back Up Settings (.SPL)");
     download.type = "button";
     panel.append(download, settingsAction(download, async () => {
-      const browser = {theme: state.theme || "default"};
-      try {
-        const layout = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
-        if (layout) browser.layout = layout;
-      } catch { /* Browser storage is optional. */ }
-      const response = await fetch("/api/settings/backup", {
-        method: "POST",
-        headers: {"Content-Type": "application/json", "X-SPLINED-CSRF": state.csrf},
-        body: JSON.stringify({password: exportPassword.value, browser}),
-      });
-      if (!response.ok) throw new Error((await response.json()).error || "Unable to back up Settings");
-      const objectUrl = URL.createObjectURL(await response.blob());
-      const link = node("a");
-      link.href = objectUrl;
-      link.download = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/)?.[1] || "SPLINED-WebGUI-Settings.spl";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      await downloadFullSettingsBackup(exportPassword.value);
       exportPassword.value = "";
-      setStatus("Encrypted Settings backup created");
+      updateDescription();
     }));
   }
   const recovery = node("details");
   recovery.append(node("summary", "", "Restore Full Settings (.SPL)"));
   recovery.append(node("p", "settings-subcopy", "Restore saved settings, credentials, and policy revisions into this WebGUI installation."));
   const file = portableSettingsPicker(recovery, "Full WebGUI backup (.SPL)");
-  const password = field(recovery, "Backup file password", "", "password");
+  const password = field(recovery, "Enter the (optional) backup password", "", "password");
   password.autocomplete = "current-password";
   const restore = node("button", "operation-button full-action", "Restore Settings");
   restore.type = "button";
   recovery.append(restore, settingsAction(restore, async () => {
-    const selected = file.files[0];
-    if (!selected || selected.size > 8 * 1024 * 1024) throw new Error("Choose a full .SPL backup of no more than 8 MiB");
+    const selected = fullSettingsFile(file.files[0]);
     if (!window.confirm("Restore Settings and publish the saved policy revisions to this WebGUI database?")) return;
     const result = await post("/api/settings/restore", {archive: await selected.text(), password: password.value});
     try {
@@ -2955,6 +3251,22 @@ function renderFullSettingsBackup(host, setup = false) {
       if (result.browser.layout) localStorage.setItem(layoutStorageKey, JSON.stringify(result.browser.layout));
     } catch { /* Server Settings are already restored. */ }
     location.reload();
+  }));
+  const reset = node("button", "minor-button", "Reset forgotten backup password");
+  reset.type = "button";
+  reset.disabled = true;
+  file.addEventListener("change", () => { reset.disabled = !file.files.length; });
+  recovery.append(reset, settingsAction(reset, () => {
+    confirmBackupReset(fullSettingsFile(file.files[0]), setup, async selected => {
+      const result = await post("/api/settings/backup/reset", {
+        filename: selected.name, archive: await selected.text(), confirm_delete: true,
+      });
+      return result.deleted;
+    }, () => {
+      file.value = "";
+      password.value = "";
+      reset.disabled = true;
+    });
   }));
   panel.append(recovery);
   host.append(panel);
@@ -2976,6 +3288,8 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   loggingExpand.addEventListener("click", () => setLoggingExpanded(!layout.classList.contains("logging-expanded")));
   setLoggingExpanded(false);
   loggingHeading.append(loggingExpand); logging.append(loggingHeading);
+  logging.append(node("h4", "settings-group-heading runtime-path-heading", "Logging Path"));
+  renderArtworkDirectory(logging, "Logging Path", saved.runtime_directories.logging, false);
   for (const descriptor of section.fields || []) {
     if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
     if (["scan.sqlite_shared", "scan.windows_client_lock"].includes(descriptor.path)) continue;
@@ -2994,7 +3308,11 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
     select.addEventListener("change", () => { statusBar[key] = select.value; setSettingValue(draft, "webgui_ui.status_bar", {...statusBar}); applyStatusBarPreferences(statusBar); });
     row.append(select); statusControls.append(row);
   }
-  processing.append(statusControls);
+  const preview = node("div", "status settings-status-preview");
+  preview.id = "settingsStatusPreview";
+  preview.setAttribute("aria-label", "Status Bar Preview");
+  preview.append(node("span"), node("span", "status-progress"));
+  processing.append(statusControls, preview);
   const logHeading = node("div", "diagnostic-heading"); logHeading.append(node("strong", "", "WebGUI Events · Audit")); const refresh = node("button", "operation-button", "Refresh"); refresh.type = "button"; logHeading.append(refresh); logging.append(logHeading);
   const auditFilters = node("div", "audit-filters");
   const severity = node("select"), allSeverity = node("option", "", "All severities"); allSeverity.value = ""; severity.append(allSeverity);
@@ -3020,9 +3338,10 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   const updateDownload = () => download.href = "/api/audit/export?" + query();
   for (const input of [severity, action, correlation, since, until]) input.addEventListener("change", updateDownload);
   action.addEventListener("input", () => { updateDownload(); window.clearTimeout(action._auditTimer); action._auditTimer = window.setTimeout(load, 180); });
-    refresh.addEventListener("click", load); updateDownload(); void load(); layout.append(processing, logging); host.append(layout);
+  refresh.addEventListener("click", load); updateDownload(); void load(); layout.append(processing, logging); host.append(layout);
+  applyStatusBarPreferences(statusBar);
 }
-async function openSettings() {
+async function openSettings(resetDefault = false) {
   state.reviewJobId = null;
   let saved, contract;
   [saved, contract] = await Promise.all([api("/api/settings"), api("/api/settings/contract")]);
@@ -3030,7 +3349,8 @@ async function openSettings() {
   const workspace = node("div", "settings-workspace"), nav = node("nav", "settings-nav"), content = node("section", "settings-content");
   workspace.append(nav, content); body.append(workspace);
   const classificationView = {};
-  let active = "library", advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
+  let active = resetDefault && !saved.setup_required ? "artwork-enhancement" : "library";
+  let advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
   const available = contract.sections.filter(section => !section.runtimes || section.runtimes.includes("webgui"));
   workspace.addEventListener("shared-classification-changed", event => {
     const status = event.detail;
@@ -3084,7 +3404,8 @@ async function openSettings() {
           enhancement.adjustment_presets[index] = preset;
           setSettingValue(config, "webgui_ui.enhancement", enhancement);
         },
-      ));
+      ), resetDefault);
+      resetDefault = false;
     }
     if (section.id === "sources") renderSourceOrderSettings(fields, draft, sourceProvider, value => sourceProvider = value, () => renderSection(active, true));
     if (section.id === "backup") {
@@ -3180,13 +3501,15 @@ async function openSettings() {
       renderArtworkDirectory(fields, "V/A / OST Artist Images Directory", saved.artwork_directories.artist_art);
       fields.append(node("h4", "settings-group-heading", "Sample Images"));
     }
-    if (section.id === "runtime") renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
+    if (section.id === "runtime") {
+      renderRuntimeSettings(fields, section, draft, bindings, saved, advanced);
+    }
     else {
       let displayedGroup = "";
       const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
         : "";
       if (section.id === "connections") {
-        void renderConnectionSettings(fields, credentialProvider);
+        void renderConnectionSettings(fields, credentialProvider, saved.runtime_directories.credentials);
         if (advanced) { void renderMediaStatePolicyEditor(fields); void renderCompReportPolicyEditor(fields); }
         fields.append(node("h4", "settings-group-heading future-scope-heading", "Optional / Future Scope"));
       }
@@ -3203,7 +3526,7 @@ async function openSettings() {
         const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
         if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
           const directory = renderArtworkDirectory(fields, "Sample Images Directory", saved.artwork_directories.samples);
-          const updateSamplePath = () => { directory.hidden = !input.checked; };
+          const updateSamplePath = () => { directory.classList.toggle("greyed-path", !input.checked); };
           input.addEventListener("change", updateSamplePath);
           updateSamplePath();
           fields.append(node("h4", "settings-group-heading", "File Features"));
@@ -3225,7 +3548,7 @@ async function openSettings() {
         if (advanced) renderArtistSeparatorImport(fields, draft, () => renderSection(active, true));
         if (!saved.setup_required) {
           renderCatalogMaintenance(fields, advanced);
-          renderStorageSettings(fields, saved.config.storage_root);
+          renderStorageSettings(fields, saved.config.storage_root, advanced);
         }
       }
     }
@@ -3337,23 +3660,29 @@ async function chooseMusicBrainz() {
   setStatus(`MusicBrainz Album results ready · ${familyCount} release ${familyCount === 1 ? "family" : "families"} · ${matches.length} editions`, matches.length ? "busy" : "error");
 }
 async function upscaleArtist() {
-  const components = state.radioCurrent
-    ? [["artist", state.selectedPortrait?.image || state.artist?.portrait], ["banner", state.selectedBanner?.image || state.artist?.banner]].filter(([, source]) => !!source).map(([kind]) => kind)
-    : state.radioArtist && state.radioBanner ? ["artist", "banner"]
-    : state.radioBanner ? ["banner"] : ["artist"];
-  for (const kind of components) {
-    const source = kind === "banner" ? state.selectedBanner?.image || state.artist?.banner : state.selectedPortrait?.image || state.artist?.portrait;
-    if (!source) throw new Error("Choose artist artwork before upscaling");
-    const extra = state.radioCurrent
-      ? {adjustments: state.fx.current || {}, package_adjustments: {}, fit: {zoom: 1, x: 0, y: 0}}
-      : {package_adjustments: {}};
-    const result = await post("/api/preview/upscale", componentPayload(kind, source, extra));
+  const snapshot = artistPreviewSnapshot();
+  const request = state.selectionRequest;
+  const selected = state.radioCurrent || state.radioArtist && state.radioBanner
+    ? snapshot.components : snapshot.components.filter(component => component.kind === (state.radioBanner ? "banner" : "artist"));
+  const components = selected.filter(component => component.source);
+  if (!components.length) throw new Error("Choose artist artwork before upscaling");
+  const signature = JSON.stringify(snapshot);
+  cancelArtworkPreviewRender();
+  setStatus("Preparing upscale preview…", "busy");
+  const previews = await Promise.all(components.map(async ({kind, source, ...edits}) => [
+    kind, await post("/api/preview/upscale", componentPayload(kind, source, edits)),
+  ]));
+  if (request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
+      || state.editorMode !== "artist" || state.compReportVisible) return;
+  for (const [kind, result] of previews) {
     const candidate = {...result, name: "Upscaled " + kind, source: "Prepared", kind};
     if (kind === "banner") state.selectedBanner = candidate; else state.selectedPortrait = candidate;
+    state.renderedPreview[kind] = null;
     state.fx[kind] = {}; state.fit[kind] = {zoom: 1, x: 0, y: 0};
   }
   if (state.radioCurrent) state.fx.current = {};
-  renderPanes(); renderReview(); setStatus("Upscaled artwork ready to write");
+  if (state.themedPackaging) state.fx.package = {};
+  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(previews[0][1]), "ready");
 }
 $("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
@@ -3400,17 +3729,36 @@ document.addEventListener("click", event => {
     details: {label: String(button.textContent || "").trim().slice(0, 120), disabled: !!button.disabled},
   });
 }, true);
-$("applyLibraryChanges").addEventListener("click", () => runAction(async () => {
-  $("applyLibraryChanges").hidden = true;
-  const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
-  await reviewJob(job.id);
-}));
+async function applyLibraryChanges() {
+  if (state.libraryApplyPending || activeIndexJob()) return;
+  state.libraryApplyPending = true;
+  renderApplyLibraryChanges();
+  try {
+    const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
+    state.libraryApplyJobId = job.id;
+    state.reviewJobId = job.id;
+    state.reviewJobState = job.state || "queued";
+    await pollJobs();
+  } finally {
+    state.libraryApplyPending = false;
+    renderApplyLibraryChanges();
+  }
+}
+$("applyLibraryChanges").addEventListener("click", () => runAction(applyLibraryChanges));
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));
-$("workspaceDialog").addEventListener("cancel", () => { state.reviewJobId = null; });
+$("workspaceDialog").addEventListener("cancel", event => {
+  if (event.currentTarget.classList.contains("settings-fullscreen")) {
+    event.preventDefault();
+    setSettingsFullscreen(false);
+  } else state.reviewJobId = null;
+});
 $("workspaceDialog").addEventListener("close", () => {
-  if (!$("workspaceDialog").open) stagedAlbumReview = null;
+  if (!$("workspaceDialog").open) {
+    stagedAlbumReview = null;
+    setSettingsFullscreen(false);
+  }
 });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
 $("bypassButton").addEventListener("click", () => runAction(async () => {
@@ -3520,6 +3868,12 @@ async function repairFallback() {
 }
 const quickPreview=applyPreviewEffects;
 let previewTimer,previewGeneration=0,previewController=null,artistPreviewSignature="";
+function cancelArtworkPreviewRender() {
+  clearTimeout(previewTimer);
+  previewGeneration++;
+  previewController?.abort();
+  previewController = null;
+}
 function artistPreviewSnapshot() {
   const portrait=state.selectedPortrait?.image||state.artist?.portrait||"";
   const banner=state.selectedBanner?.image||state.artist?.banner||"";
@@ -3530,7 +3884,8 @@ function artistPreviewSnapshot() {
     package_adjustments:!current&&state.themedPackaging ? state.fx.package||{} : {},
     fit:current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0},
   });
-  return {portrait,banner,current,components:[component("artist",portrait),component("banner",banner)]};
+  return {portrait,banner,current,artist:state.radioArtist,bannerSelected:state.radioBanner,
+    components:[component("artist",portrait),component("banner",banner)]};
 }
 function artistComponentEdited(component) {
   const values=[...Object.values(component.adjustments||{}),...Object.values(component.package_adjustments||{})];
@@ -3610,13 +3965,15 @@ applyPreviewEffects=function () {
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{
     const requests=[];
-    const add=(selector,kind,url,extra={})=>{
-      const element=document.querySelector(selector);if (!element || !url) return;
+    const add=(kind,url,extra={})=>{
+      const elements=[...document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')];if (!elements.length || !url) return;
       requests.push((async()=>{
         const result=await post('/api/preview/render',componentPayload(kind,url,extra));
-        if (generation!==previewGeneration || !element.isConnected) return;
+        if (generation!==previewGeneration || !elements.some(element=>element.isConnected)) return;
         state.renderedPreview[kind==='cover'?'album':kind]=result;
-        element.src=result.image;element.style.filter='none';element.style.transform='none';
+        for (const element of elements.filter(item=>item.isConnected)) {
+          element.src=result.image;element.style.filter='none';element.style.transform='none';
+        }
       })());
     };
     const decision=activeArtworkDecision();
@@ -3631,12 +3988,10 @@ applyPreviewEffects=function () {
       const source=decision?.jobKind==='comp' && decision.selected
         ? decision.selected.image : state.editorMode==='fallback'
           ? (state.fallbackPreviewMode ? state.fallbackTrack?.image : "") : state.compTrack?.image;
-      add('#selectedFrame .selected-image','comp',source,{upscale:!!state.upscalePreview});
-      add('#albumPane img','comp',source,{upscale:!!state.upscalePreview});
+      add('comp',source,{upscale:!!state.upscalePreview});
     } else if (state.editorMode==='album') {
       const source=editableArtworkSource();
-      add('#selectedFrame .selected-image','cover',source,{upscale:!!state.upscalePreview});
-      add('#albumPane img','cover',source,{upscale:!!state.upscalePreview});
+      add('cover',source,{upscale:!!state.upscalePreview});
     }
     await Promise.all(requests);
   }),220);

@@ -3,10 +3,11 @@
 use crate::storage::{Storage, artist_art_name_key, sha256_hex};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, VecDeque},
     fs,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{Mutex, OnceLock, atomic::{AtomicUsize, Ordering}},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -101,12 +102,35 @@ mod tests {
         let reopened = Store::new(storage.clone(), "STRASSE");
         assert_eq!(reopened.path, store.path);
         assert_eq!(reopened.read().unwrap().provider.top_songs, ["One"]);
+        let music = root.path().join("music");
+        let album = music.join("Straße").join("Fixture");
+        fs::create_dir_all(&album).unwrap();
+        let cover = album.join("cover.png");
+        image::RgbaImage::new(16, 16).save(&cover).unwrap();
+        let folder = portable_reference(&album, &music, &storage).unwrap();
+        let card = Card {
+            version: 1,
+            albums: BTreeMap::from([(folder.clone(), CardAlbum {
+                title: "Fixture".into(), display_title: "Fixture".into(),
+                category: "artist".into(), year: "2003".into(),
+                cover: Some(CardPicture {
+                    reference: portable_reference(&cover, &music, &storage).unwrap(),
+                    stamp: file_stamp(&cover, false).unwrap(),
+                }),
+                ..CardAlbum::default()
+            })]),
+            ..Card::default()
+        };
+        assert!(store.save_card(0, 10, card.clone()));
+        assert!(reopened.save_card(1, 11, card.clone()));
+        assert_eq!(reopened.read().unwrap().card_revision, 1);
         if let Some(python) = std::env::var_os("SPLINED_STORAGE_TEST_PYTHON") {
             let script = r#"
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 import sys
-from webgui.artist_overview import Store, overview, provider_key
+from webgui.artist_overview import Store, file_stamp, overview, provider_key, resolve_reference
 from webgui.storage import Storage, navidrome_artwork_filename
 from PIL import Image
 root, path = map(Path, sys.argv[1:3])
@@ -114,6 +138,13 @@ store = Store(Storage(root), "STRASSE")
 assert store.path.samefile(path)
 key = provider_key("https://navidrome.invalid")
 doc = store.read()
+card = deepcopy(doc["card"])
+album = card["albums"]["music/Straße/Fixture"]
+cover = resolve_reference(album["cover"]["reference"], root / "music", store.storage, artwork=True)
+assert cover.samefile(root / "music" / "Straße" / "Fixture" / "cover.png")
+assert album["cover"]["stamp"] == file_stamp(cover)
+album["rating"] = 5
+assert store.save_card(doc["card_revision"], card, seen=12)
 provider = store.provider_for(doc, key)
 assert provider["biography"] == "Windows provider biography"
 assert provider["top_songs"] == ["One"] and provider["genres"] == ["Jazz"]
@@ -143,6 +174,7 @@ store.finish(key, lease, overview(biography="WebGUI provider biography", biograp
                 String::from_utf8_lossy(&output.stderr)
             );
             let result = reopened.read().unwrap();
+            assert_eq!(result.card.unwrap().albums[&folder].rating, Some(5));
             assert_eq!(result.provider.biography, "WebGUI provider biography");
             assert_eq!(result.provider.top_songs, ["Two"]);
             assert_eq!(result.provider.genres, ["Soul"]);
@@ -170,6 +202,27 @@ store.finish(key, lease, overview(biography="WebGUI provider biography", biograp
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn card_publication_preserves_old_readers_and_rejects_stale_writers() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::new(Storage::new(root.path()).unwrap(), "Artist");
+        store.save_local(5, Overview { biography: "Verified".into(), ..Overview::default() });
+        let original = fs::read(&store.path).unwrap();
+        let claim = store.path.with_extension("json.pending");
+        fs::File::create(&claim).unwrap();
+        let card = Card { version: 1, ..Card::default() };
+        assert!(!store.save_card(0, 10, card.clone()));
+        assert_eq!(fs::read(&store.path).unwrap(), original);
+        assert_eq!(store.read().unwrap().local.biography, "Verified");
+        fs::remove_file(claim).unwrap();
+        assert!(store.save_card(0, 10, card.clone()));
+        let different = Card { roles: vec!["Featured".into()], ..card };
+        assert!(!store.save_card(0, 11, different.clone()));
+        assert!(!store.save_card(1, 9, different.clone()));
+        assert!(store.save_card(1, 12, different));
+        assert_eq!(store.read().unwrap().card_revision, 2);
     }
 }
 
@@ -253,6 +306,127 @@ pub struct Profile {
     pub attempt_revision: u64,
     pub retry_at: u64,
     pub refreshing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "read_card")]
+    pub card: Option<Card>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub card_revision: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub card_seen: u64,
+}
+
+fn is_zero(value: &u64) -> bool { *value == 0 }
+
+fn read_card<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<Card>, D::Error> {
+    let decoded = serde_json::Value::deserialize(value)?;
+    Ok(serde_json::from_value::<Card>(decoded).ok().filter(|card| card.version == 1))
+}
+
+pub type FileStamp = [u64; 2];
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct Card {
+    pub version: u8,
+    pub mbid: String,
+    pub roles: Vec<String>,
+    pub genres: Vec<String>,
+    pub indexed_tracks: Vec<String>,
+    pub albums: BTreeMap<String, CardAlbum>,
+    pub art: Option<CardArt>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardAlbum {
+    pub title: String,
+    pub display_title: String,
+    pub year: String,
+    pub mbid: String,
+    pub category: String,
+    pub featured: bool,
+    pub rating: Option<u8>,
+    pub cover_stem: String,
+    pub indexed_cover: String,
+    pub directory_stamp: Option<FileStamp>,
+    pub cover: Option<CardPicture>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardPicture {
+    pub reference: String,
+    pub stamp: FileStamp,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardArt {
+    pub targets: Vec<CardArtTarget>,
+    pub images: Vec<CardArtImage>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardArtTarget {
+    pub directory: String,
+    pub stem: String,
+    pub stamp: FileStamp,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct CardArtImage {
+    #[serde(flatten)]
+    pub picture: CardPicture,
+    pub role: String,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub format: String,
+}
+
+pub fn file_stamp(path: &Path, directory: bool) -> Option<FileStamp> {
+    let stat = fs::symlink_metadata(path).ok()?;
+    if if directory { !stat.is_dir() } else { !stat.is_file() } {
+        return None;
+    }
+    let timestamp = stat.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    Some([timestamp.try_into().ok()?, if directory { 0 } else { stat.len() }])
+}
+
+fn reference_parts(reference: &str) -> Option<(&str, &str)> {
+    if reference.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let (prefix, suffix) = reference.split_once('/')?;
+    if suffix.split('/').any(|part| part.is_empty() || part.ends_with(['.', ' '])) {
+        return None;
+    }
+    match prefix {
+        "music" => Some((prefix, suffix)),
+        "storage" if suffix == "_shared/art/artist_art" || suffix.starts_with("_shared/art/artist_art/") =>
+            Some((prefix, suffix)),
+        _ => None,
+    }
+}
+
+pub fn portable_reference(path: &Path, music: &Path, storage: &Storage) -> Option<String> {
+    for (prefix, root) in [("music", music), ("storage", storage.root())] {
+        if let Ok(relative) = path.strip_prefix(root) {
+            let value = format!("{prefix}/{}", relative.to_str()?.replace('\\', "/"));
+            if reference_parts(&value).is_some() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_picture(reference: &str, music: &Path, storage: &Storage) -> Option<PathBuf> {
+    let (kind, suffix) = reference_parts(reference)?;
+    let (root, path) = if kind == "music" {
+        (music.to_path_buf(), music.join(suffix))
+    } else {
+        (storage.path("artist_art"), storage.root().join(suffix))
+    };
+    if !matches!(path.extension()?.to_str()?.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp") {
+        return None;
+    }
+    path.canonicalize().ok()?.starts_with(root.canonicalize().ok()?).then_some(path)
 }
 
 impl Profile {
@@ -291,6 +465,11 @@ pub fn observation() -> u64 {
         .as_millis() as u64
 }
 
+pub fn card_observation() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok()
+        .and_then(|time| time.as_nanos().try_into().ok()).unwrap_or_default()
+}
+
 static ACTIVE_PROVIDER_REFRESHES: AtomicUsize = AtomicUsize::new(0);
 
 pub struct RefreshSlot;
@@ -319,6 +498,10 @@ pub struct Store {
     path: PathBuf,
 }
 
+type ProfileStamp = (u64, Option<SystemTime>, Option<SystemTime>);
+type ProfileCache = VecDeque<(PathBuf, ProfileStamp, Profile)>;
+static PROFILE_CACHE: OnceLock<Mutex<ProfileCache>> = OnceLock::new();
+
 struct Publication(PathBuf);
 
 impl Drop for Publication {
@@ -342,6 +525,30 @@ impl Store {
     }
 
     pub fn read(&self) -> Option<Profile> {
+        let metadata = fs::symlink_metadata(&self.path).ok()?;
+        if !metadata.is_file() {
+            return None;
+        }
+        let stamp = (metadata.len(), metadata.modified().ok(), metadata.created().ok());
+        let cache = PROFILE_CACHE.get_or_init(|| Mutex::new(VecDeque::new()));
+        if let Ok(mut items) = cache.lock()
+            && let Some(index) = items.iter().position(|(path, key, _)| path == &self.path && *key == stamp)
+            && let Some(item) = items.remove(index)
+        {
+            let profile = item.2.clone();
+            items.push_front(item);
+            return Some(profile);
+        }
+        let profile = self.read_uncached()?;
+        if let Ok(mut items) = cache.lock() {
+            items.retain(|(path, _, _)| path != &self.path);
+            items.push_front((self.path.clone(), stamp, profile.clone()));
+            items.truncate(64);
+        }
+        Some(profile)
+    }
+
+    fn read_uncached(&self) -> Option<Profile> {
         if !fs::symlink_metadata(&self.path).ok()?.is_file() {
             return None;
         }
@@ -354,7 +561,12 @@ impl Store {
         if bytes.len() as u64 > MAX_BYTES {
             return None;
         }
-        let profile: Profile = serde_json::from_slice(&bytes).ok()?;
+        let mut profile: Profile = serde_json::from_slice(&bytes).ok()?;
+        if profile.card.is_none() || profile.card_revision == 0 {
+            profile.card = None;
+            profile.card_revision = 0;
+            profile.card_seen = 0;
+        }
         (profile.version == 1
             && profile.identity == self.identity
             && artist_art_name_key(&profile.artist) == self.identity)
@@ -375,6 +587,9 @@ impl Store {
             attempt_revision: 0,
             retry_at: 0,
             refreshing: false,
+            card: None,
+            card_revision: 0,
+            card_seen: 0,
         }
     }
 
@@ -400,7 +615,7 @@ impl Store {
                 Err(_) => return None,
             }
         };
-        let mut profile = match self.read() {
+        let mut profile = match self.read_uncached() {
             Some(profile) => profile,
             None if fs::symlink_metadata(&self.path).is_ok() => return None,
             None => self.empty(),
@@ -424,7 +639,30 @@ impl Store {
             },
         )
         .ok()?;
+        if let Some(cache) = PROFILE_CACHE.get()
+            && let Ok(mut items) = cache.lock()
+        {
+            items.retain(|(path, _, _)| path != &self.path);
+        }
         Some(result)
+    }
+
+    pub fn save_card(&self, expected_revision: u64, seen: u64, card: Card) -> bool {
+        if let Some(current) = self.read() && current.card.as_ref() == Some(&card) {
+            return current.card_revision == expected_revision;
+        }
+        self.update(|profile| {
+            if profile.card_revision != expected_revision || profile.card_seen > seen {
+                return None;
+            }
+            if profile.card.as_ref() == Some(&card) {
+                return None;
+            }
+            profile.card_revision = expected_revision.checked_add(1)?;
+            profile.card_seen = seen;
+            profile.card = Some(card);
+            Some(())
+        }).is_some()
     }
 
     pub fn save_local(&self, seen: u64, local: Overview) {

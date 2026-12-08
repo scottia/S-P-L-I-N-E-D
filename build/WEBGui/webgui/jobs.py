@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 import splined as core
 from interaction.status import use_adapter
 from webgui import index_coordinator as indexer
+from webgui.library_reconciliation import apply_windows_library_changes, has_saved_library_reviews
 from webgui.comp_report_policy import active_policy_revision, comp_report_policy
 
 
@@ -129,8 +130,9 @@ class JobAdapter:
 
 
 class JobQueue:
-    def __init__(self, services):
+    def __init__(self, services, reconciliation=None):
         self.services = services
+        self.reconciliation = reconciliation
         self.db = services.runtime.database
         self.stopped = threading.Event()
         self.wake = threading.Event()
@@ -175,7 +177,7 @@ class JobQueue:
                 "OR (kind='scan' AND state='queued'))"
             )
             db.execute(
-                "UPDATE web_jobs SET state='queued',decision=NULL,"
+                "UPDATE web_jobs SET state='queued',decision=NULL,progress=progress - 'catalog_snapshot',"
                 "error='Recovering interrupted catalog generation',updated_at=now() "
                 "WHERE kind='index' AND state IN ('running','waiting')"
             )
@@ -331,14 +333,26 @@ class JobQueue:
             }
 
     def index_probe_state(self):
-        """Return active manifest-probe state without starting filesystem work."""
+        """Return the most recent manifest probe without starting filesystem work."""
         with closing(self.db.connect()) as db:
             row = db.execute(
                 "SELECT id,state FROM web_jobs WHERE kind='index-probe' "
-                "AND state IN ('queued','running','waiting') "
-                "ORDER BY created_at LIMIT 1"
+                "ORDER BY created_at DESC,id DESC LIMIT 1"
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def _authorized_library_retry(self):
+        with closing(self.db.connect()) as db:
+            return db.raw.execute(
+                "SELECT 1 FROM catalog_index_state state JOIN web_jobs job "
+                "ON job.result->>'generation_id'=state.active_generation_id "
+                "WHERE job.kind='index' AND job.state='done' AND job.payload->>'mode'='incremental' "
+                "AND job.payload->>'deferred_library_review' IS DISTINCT FROM 'true' "
+                "AND job.result#>>'{library_sync,state}' IN ('pending','partial','review','failed') "
+                "AND COALESCE((state.change_summary->>'windows_added')::int,0)"
+                "+COALESCE((state.change_summary->>'windows_changed')::int,0)"
+                "+COALESCE((state.change_summary->>'windows_removed')::int,0)>0 LIMIT 1",
+            ).fetchone() is not None
 
     def cancel_requested(self, job_id):
         if self.stopped.is_set():
@@ -352,12 +366,18 @@ class JobQueue:
         with self.control_lock:
             return row["kind"] == "embed-album" and self.pause_all_albums
 
-    def enqueue(self, kind, payload, *, staged=False):
+    def enqueue(self, kind, payload, *, staged=False, deferred_library_review=False, authorized_retry=False):
         if kind not in {"embed-album", "comp", "index", "index-probe", "scan"}:
             raise ValueError("Unknown work type")
         if not isinstance(payload, dict):
             raise ValueError("Invalid work request")
         payload = dict(payload)
+        payload.pop("deferred_library_review", None)
+        payload.pop("authorized_library_retry", None)
+        if authorized_retry:
+            payload["authorized_library_retry"] = True
+        if deferred_library_review:
+            payload["deferred_library_review"] = True
         payload.setdefault("library_root", str(self.services.runtime.music))
         job_id = uuid4().hex
         with closing(self.db.connect()) as db, db:
@@ -371,8 +391,9 @@ class JobQueue:
                     "SELECT id,state,payload,kind FROM web_jobs "
                     "WHERE kind=ANY(%s) "
                     "AND state IN ('queued','running','waiting') "
+                    "AND (%s OR payload->>'deferred_library_review' IS DISTINCT FROM 'true') "
                     "ORDER BY created_at LIMIT 1",
-                    (active_kinds,),
+                    (active_kinds, kind != "index" or deferred_library_review),
                 ).fetchone()
                 if active:
                     correlation = payload.get("_audit", {})
@@ -863,15 +884,52 @@ class JobQueue:
                                 payload, adapter.progress, adapter.cancelled
                             )
                         elif kind == "index":
-                            result = self.services.refresh_index(
-                                adapter.progress,
-                                adapter.cancelled,
-                                str(payload.get("mode", "full")),
-                            )
+                            mode = str(payload.get("mode", "full"))
+                            background = bool(payload.get("deferred_library_review"))
+                            saved_only = background and not payload.get("authorized_library_retry")
+                            local_result = job["progress"].get("local_index_result")
+                            if background:
+                                result = {"mode": mode}
+                            elif isinstance(local_result, dict) and local_result.get("mode") == mode:
+                                result = dict(local_result)
+                            else:
+                                if mode == "incremental":
+                                    result = self.services.refresh_index(
+                                        adapter.progress, adapter.cancelled, mode, allow_new_unowned=True,
+                                    )
+                                else:
+                                    result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
+                                if mode == "incremental" and not adapter.cancelled():
+                                    adapter.progress({"local_index_result": result})
+
+                            if mode == "incremental" and self.reconciliation and not adapter.cancelled():
+                                outcome = apply_windows_library_changes(
+                                    self.reconciliation, adapter, self.services.runtime.cfg["library"].get("ignored_subs", []),
+                                    saved_only=saved_only, background=background,
+                                )
+                                result["library_sync"] = outcome or {"state": "local-complete", "outstanding": 0}
+                                if outcome:
+                                    if outcome["state"] in {"pending", "review"} and any(
+                                        result.get(field) for field in ("changed_albums", "removed_albums", "moved_albums")
+                                    ):
+                                        outcome["state"] = "partial"
+                                    result["deferred_albums"] = outcome["outstanding"]
+                                    if outcome.get("applied") or outcome.get("changed_albums"):
+                                        self.services.catalog.invalidate_artist_projection()
+                                        result.update(
+                                            artists=len(self.services.catalog.artists("")),
+                                            identified_albums=len(self.services.catalog.albums("", False)),
+                                            fallback_albums=len(self.services.catalog.albums("", True)),
+                                        )
                         elif kind == "index-probe":
                             result = self.services.detect_index_changes(
                                 adapter.progress, adapter.cancelled
                             )
+                            if self.reconciliation and not adapter.cancelled():
+                                retry = self._authorized_library_retry()
+                                if retry or has_saved_library_reviews(self.db):
+                                    self.enqueue("index", {"mode": "incremental"}, deferred_library_review=True,
+                                                 authorized_retry=retry)
                         elif kind == "comp":
                             result = self.services.run_comp(payload, adapter)
                         elif kind == "scan":

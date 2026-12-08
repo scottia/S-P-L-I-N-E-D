@@ -1092,12 +1092,19 @@ mod tests {
         preferences.artwork_editing_expanded = false;
         preferences.settings_backup_directory = "C:/private/backups".into();
         preferences.candidate_included_sources = vec!["deezer".into(), "itunes".into()];
+        config.windows_directories.artist_art = "C:/private/artist-art".into();
+        config.windows_directories.samples = "C:/private/samples".into();
+        config.windows_directories.logs = "C:/private/logs".into();
         let text = export_spl(&config, portable_interface(&preferences).unwrap()).unwrap();
         assert!(text.starts_with("SPLINED-SETTINGS/1\n"));
         assert!(!text.trim_start().starts_with('{'));
         assert!(!text.contains("private/music"));
         assert!(!text.contains("private/credentials"));
         assert!(!text.contains("private/backups"));
+        assert!(!text.contains("windows_directories"));
+        assert!(!text.contains("private/artist-art"));
+        assert!(!text.contains("private/samples"));
+        assert!(!text.contains("private/logs"));
         assert!(!text.contains("configuration_path"));
         let imported = import_spl(&text).unwrap();
         let merged = apply_import(&config, &imported).unwrap();
@@ -1107,6 +1114,7 @@ mod tests {
         );
         assert_eq!(merged.library.music_library, "C:/private/music");
         assert_eq!(merged.credentials.credential_dir, "C:/private/credentials");
+        assert_eq!(merged.windows_directories, config.windows_directories);
         let mut imported_preferences = crate::settings::UiPreferences::default();
         imported_preferences.settings_backup_directory = "D:/local/backups".into();
         apply_interface_import(&mut imported_preferences, &imported.interface).unwrap();

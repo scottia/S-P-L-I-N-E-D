@@ -51,11 +51,20 @@ const CONTRACTS: &[(&str, &str)] = &[
 ];
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Envelope {
     format: String,
     salt: String,
     nonce: String,
     ciphertext: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlainEnvelope {
+    format: String,
+    payload: String,
+    sha256: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +92,20 @@ fn key(password: &str, salt: &[u8]) -> Result<aead::LessSafeKey, String> {
 }
 
 fn seal(files: BTreeMap<String, String>, password: &str) -> Result<String, String> {
+    let mut bytes = serde_json::to_vec(&Document {
+        client: "windows".into(),
+        files,
+    })
+    .map_err(|_| "Unable to encode Settings backup.")?;
+    let base64 = base64::engine::general_purpose::STANDARD;
+    if password.is_empty() {
+        let archive = serde_json::to_string(&PlainEnvelope {
+            format: FORMAT.into(),
+            payload: base64.encode(&bytes),
+            sha256: crate::storage::sha256_hex(&bytes),
+        }).map_err(|_| "Unable to encode Settings backup.")?;
+        return archive_size(archive);
+    }
     let random = rand::SystemRandom::new();
     let salt = rand::generate::<[u8; 16]>(&random)
         .map_err(|_| "Unable to generate Settings backup salt.")?
@@ -90,11 +113,6 @@ fn seal(files: BTreeMap<String, String>, password: &str) -> Result<String, Strin
     let nonce = rand::generate::<[u8; 12]>(&random)
         .map_err(|_| "Unable to generate Settings backup nonce.")?
         .expose();
-    let mut bytes = serde_json::to_vec(&Document {
-        client: "windows".into(),
-        files,
-    })
-    .map_err(|_| "Unable to encode Settings backup.")?;
     key(password, &salt)?
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
@@ -102,7 +120,6 @@ fn seal(files: BTreeMap<String, String>, password: &str) -> Result<String, Strin
             &mut bytes,
         )
         .map_err(|_| "Unable to encrypt Settings backup.")?;
-    let base64 = base64::engine::general_purpose::STANDARD;
     let archive = serde_json::to_string(&Envelope {
         format: FORMAT.into(),
         salt: base64.encode(salt),
@@ -110,6 +127,10 @@ fn seal(files: BTreeMap<String, String>, password: &str) -> Result<String, Strin
         ciphertext: base64.encode(bytes),
     })
     .map_err(|_| "Unable to encode encrypted Settings backup.")?;
+    archive_size(archive)
+}
+
+fn archive_size(archive: String) -> Result<String, String> {
     if archive.len() > MAX_ARCHIVE {
         return Err("The Settings backup is too large.".into());
     }
@@ -128,7 +149,15 @@ fn unseal(body: &str, password: &str) -> Result<Document, String> {
     if body.len() > MAX_ARCHIVE {
         return Err("Choose a Settings backup of no more than 8 MiB.".into());
     }
-    let invalid = "Choose an encrypted SPLINED Settings backup.";
+    if let Ok(envelope) = serde_json::from_str::<PlainEnvelope>(body) {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(envelope.payload).map_err(|_| "The Settings backup is damaged.")?;
+        if envelope.format != FORMAT || crate::storage::sha256_hex(&bytes) != envelope.sha256 {
+            return Err("The Settings backup is damaged.".into());
+        }
+        return windows_document(&bytes);
+    }
+    let invalid = "Choose a full SPLINED Settings backup.";
     let envelope: Envelope = serde_json::from_str(body).map_err(|_| invalid)?;
     if envelope.format != FORMAT {
         return Err(invalid.into());
@@ -143,6 +172,9 @@ fn unseal(body: &str, password: &str) -> Result<Document, String> {
     if salt.len() != 16 {
         return Err(invalid.into());
     }
+    if password.is_empty() {
+        return Err("This SPLINED backup requires a password.".into());
+    }
     let mut bytes = base64.decode(envelope.ciphertext).map_err(|_| invalid)?;
     let data = key(password, &salt)?
         .open_in_place(
@@ -151,12 +183,106 @@ fn unseal(body: &str, password: &str) -> Result<Document, String> {
             &mut bytes,
         )
         .map_err(|_| "The backup password is incorrect or the backup is damaged.")?;
+    windows_document(data)
+}
+
+fn windows_document(data: &[u8]) -> Result<Document, String> {
     let document: Document =
         serde_json::from_slice(data).map_err(|_| "The Settings backup contents are invalid.")?;
     if document.client != "windows" {
         return Err("Choose a full Settings backup created by Windows.".into());
     }
     Ok(document)
+}
+
+#[derive(Clone)]
+pub struct BackupPasswordReset {
+    path: PathBuf,
+    digest: String,
+}
+
+impl BackupPasswordReset {
+    pub fn inspect(path: &Path) -> Result<Self, String> {
+        if !path.is_absolute()
+            || path.components().any(|part| part == std::path::Component::ParentDir)
+            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("spl"))
+        {
+            return Err("Choose the password-protected Settings backup (.SPL).".into());
+        }
+        let file = fs::File::open(path).map_err(|error| format!("Unable to open the selected backup: {error}"))?;
+        if !fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err("Choose a regular Settings backup file.".into());
+        }
+        let bytes = reset_backup_bytes(&file)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| "Invalid Settings backup.")?;
+        let modern = serde_json::from_str::<Envelope>(text)
+            .is_ok_and(|envelope| envelope.format == FORMAT && !envelope.ciphertext.is_empty());
+        if !modern && !crate::backup::protected_settings_archive(text) {
+            return Err("Choose a password-protected Windows Settings backup.".into());
+        }
+        Ok(Self { path: path.to_owned(), digest: crate::storage::sha256_hex(&bytes) })
+    }
+
+    #[cfg(windows)]
+    pub fn delete(&self) -> Result<(), String> {
+        use std::os::windows::{fs::{MetadataExt, OpenOptionsExt}, io::AsRawHandle};
+        use windows_sys::Win32::Foundation::GENERIC_READ;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_ATTRIBUTE_REPARSE_POINT, FILE_DISPOSITION_INFO,
+            FILE_FLAG_OPEN_REPARSE_POINT, FileDispositionInfo, SetFileInformationByHandle,
+        };
+        let file = fs::OpenOptions::new()
+            .access_mode(GENERIC_READ | DELETE)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&self.path)
+            .map_err(|error| format!("Unable to open the selected backup for removal: {error}"))?;
+        let metadata = file.metadata().map_err(|error| error.to_string())?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("The selected backup is a filesystem link.".into());
+        }
+        self.verify(&file)?;
+        // Delete through the verified handle while concurrent writes and renames are denied.
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if unsafe {
+            SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
+                std::ptr::from_ref(&disposition).cast(), std::mem::size_of_val(&disposition) as u32)
+        } == 0
+        {
+            return Err(format!("Unable to delete the selected backup: {}", std::io::Error::last_os_error()));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    pub fn delete(&self) -> Result<(), String> {
+        if !fs::symlink_metadata(&self.path).is_ok_and(|metadata| metadata.is_file()) {
+            return Err("Choose a regular Settings backup file.".into());
+        }
+        let file = fs::File::open(&self.path).map_err(|error| error.to_string())?;
+        self.verify(&file)?;
+        fs::remove_file(&self.path).map_err(|error| error.to_string())
+    }
+
+    fn verify(&self, file: &fs::File) -> Result<(), String> {
+        if crate::storage::sha256_hex(&reset_backup_bytes(file)?) != self.digest {
+            return Err("The backup has changed since confirmation opened. Select it again.".into());
+        }
+        Ok(())
+    }
+}
+
+fn reset_backup_bytes(file: &fs::File) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return Err("Choose a regular Settings backup file.".into());
+    }
+    file.take((MAX_ARCHIVE + 1) as u64).read_to_end(&mut bytes)
+        .map_err(|error| format!("Unable to read the selected backup: {error}"))?;
+    if bytes.len() > MAX_ARCHIVE {
+        return Err("Choose a Settings backup of no more than 8 MiB.".into());
+    }
+    Ok(bytes)
 }
 
 fn read_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -294,9 +420,6 @@ fn read_postgres(config: &Config, files: &mut BTreeMap<String, String>) -> Resul
 }
 
 pub fn export(path: &Path, config: &Config, password: &str) -> Result<PathBuf, String> {
-    if password.is_empty() {
-        return Err("Enter a password for the full Settings backup.".into());
-    }
     let layout = crate::portable::app_layout()?;
     export_at(path, config, password, &layout.config_file, &layout.ui_file)
 }
@@ -337,10 +460,8 @@ fn export_at(
     }
     read_postgres(config, &mut files)?;
     let archive = seal(files, password)?;
-    crate::safe_write::replace_text_file(path, &archive, "encrypted Settings backup", |text| {
-        serde_json::from_str::<Envelope>(text)
-            .map(|_| ())
-            .map_err(|_| "Invalid staged Settings archive.".into())
+    crate::safe_write::replace_text_file(path, &archive, "Settings backup", |text| {
+        unseal(text, password).map(|_| ())
     })?;
     Ok(path.to_path_buf())
 }
@@ -481,8 +602,11 @@ mod tests {
         fs::write(&credentials[LOCAL_COMP], comp).unwrap();
 
         let path = fixture.path().join("fixture.spl");
-        assert!(export_at(&path, &config, "", &config_file, &interface).is_err());
-        assert!(!path.exists());
+        let plain_path = fixture.path().join("no-password.spl");
+        export_at(&plain_path, &config, "", &config_file, &interface).unwrap();
+        let plain = fs::read_to_string(&plain_path).unwrap();
+        assert_eq!(unseal(&plain, "").unwrap().files["credentials/discogs.json"], secret);
+        assert!(BackupPasswordReset::inspect(&plain_path).is_err());
         export_at(&path, &config, "fixture password", &config_file, &interface).unwrap();
         let archive = fs::read_to_string(path).unwrap();
         assert!(!archive.contains("fixture-secret-token"));
@@ -529,5 +653,29 @@ mod tests {
             comp
         );
         assert_eq!(fs::read_to_string(credential).unwrap(), secret);
+        assert!(restore(&plain, "").unwrap().interface_restored);
+        let mut damaged: PlainEnvelope = serde_json::from_str(&plain).unwrap();
+        damaged.sha256 = "0".repeat(64);
+        assert!(unseal(&serde_json::to_string(&damaged).unwrap(), "").is_err());
+    }
+
+    #[test]
+    fn reset_deletes_only_the_confirmed_protected_backup() {
+        let fixture = tempfile::tempdir().unwrap();
+        let chosen = fixture.path().join("selected.SPL");
+        let other = fixture.path().join("other.spl");
+        let original = seal(BTreeMap::new(), "forgotten").unwrap();
+        let different = seal(BTreeMap::new(), "different").unwrap();
+        fs::write(&chosen, &original).unwrap();
+        fs::write(&other, &original).unwrap();
+        let reset = BackupPasswordReset::inspect(&chosen).unwrap();
+        // Canceling after inspection leaves even byte-identical neighboring archives intact.
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), original);
+        fs::write(&chosen, &different).unwrap();
+        assert!(reset.delete().unwrap_err().contains("changed since confirmation"));
+        assert_eq!(fs::read_to_string(&chosen).unwrap(), different);
+        BackupPasswordReset::inspect(&chosen).unwrap().delete().unwrap();
+        assert!(!chosen.exists());
+        assert_eq!(fs::read_to_string(&other).unwrap(), original);
     }
 }
