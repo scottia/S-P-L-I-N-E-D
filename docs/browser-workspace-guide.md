@@ -43,12 +43,13 @@ server-visible image directory.
 Ten seconds after the workspace loads, WebGUI starts a background library check.
 It checks again hourly. **Apply Library Changes** shows the outstanding count
 and starts one incremental operation for additions, moves, changes and
-removals. When Windows evidence is required, the same operation requests an
-incremental SQLite update and a verified publication from the coordinated
-Windows client. Windows must be running with PostgreSQL coordination enabled
-and its snapshot directory mounted in WebGUI. The completion dialog reports
-local indexing and the authoritative reconciliation result separately. A
-subsequent check can retry an authorized pending handoff in the background.
+removals. WebGUI indexes new Albums from the mounted music library and
+uses existing verified SQLite publications for protected Windows records.
+It can apply those changes while Windows is closed. Previously synchronized
+fields retain Windows authority. The completion dialog distinguishes local
+PostgreSQL updates from reconciliation based on published Windows evidence.
+Subsequent checks retry authorized pending handoffs quietly as evidence
+becomes available.
 Reserve **Full Refresh Library Index** for full catalog revalidation.
 
 Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**

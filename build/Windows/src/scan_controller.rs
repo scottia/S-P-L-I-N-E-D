@@ -857,23 +857,6 @@ impl ScanController {
     }
 
     pub fn refresh_library(&self, full_refresh: bool) -> Result<(), String> {
-        self.refresh_library_checked(full_refresh, || true)
-    }
-
-    pub fn refresh_library_checked(
-        &self,
-        full_refresh: bool,
-        can_publish: impl Fn() -> bool,
-    ) -> Result<(), String> {
-        self.refresh_library_checked_with_visibility(full_refresh, true, can_publish)
-    }
-
-    pub fn refresh_library_checked_with_visibility(
-        &self,
-        full_refresh: bool,
-        show_progress: bool,
-        can_publish: impl Fn() -> bool,
-    ) -> Result<(), String> {
         let generation = match self.refresh_flight.claim() {
             RefreshClaim::Attached(generation) => return self.refresh_flight.wait(generation),
             RefreshClaim::Leader(generation) => generation,
@@ -912,9 +895,6 @@ impl ScanController {
             let progress_batch =
                 i64::try_from(config.scan.index_batch_size.clamp(1, 64)).unwrap_or(16);
             let snapshot = media_snapshot_with_progress(&config, full_refresh, &mut |status| {
-                if status.phase == "publishing" && !can_publish() {
-                    return false;
-                }
                 let remaining_estimate = if status.phase == "publishing" {
                     0
                 } else {
@@ -926,7 +906,7 @@ impl ScanController {
                     .max(1);
                 let percent =
                     ((status.completed_albums.saturating_mul(100) / total).clamp(0, 99)) as i32;
-                if show_progress && let Ok(mut app) = state.lock() {
+                if let Ok(mut app) = state.lock() {
                     app.media_refresh_phase = status.phase.clone();
                     app.media_refresh_current_path = status.current_path.clone();
                     app.media_refresh_completed = status.completed_albums;
@@ -949,9 +929,7 @@ impl ScanController {
                         "orange".into()
                     };
                 }
-                if show_progress {
-                    let _ = notices.send(ControllerNotice::StateChanged);
-                }
+                let _ = notices.send(ControllerNotice::StateChanged);
                 !cancelled.load(Ordering::SeqCst)
             })?;
             self.state

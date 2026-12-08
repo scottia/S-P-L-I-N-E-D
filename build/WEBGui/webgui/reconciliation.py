@@ -172,6 +172,11 @@ def _timestamp(value: Any) -> datetime | None:
         return None
 
 
+def _catalog_observation(row):
+    return max((stamp for name in ("updated_at", "last_seen_at", "processed_at")
+                if (stamp := _timestamp(row.get(name))) is not None), default=None)
+
+
 def classify_difference(table: str, source: dict[str, Any], target: dict[str, Any] | None) -> str:
     """Classify a deterministically associated Windows-authority difference."""
     identity = source.get("_reconciliation_identity") or {}
@@ -333,6 +338,46 @@ class SQLiteReconciler:
             if len(result) >= 200:
                 break
         return sorted(result, key=lambda item: item["label"].casefold())
+
+    @staticmethod
+    def _snapshot_library_root(legacy, available):
+        inventory = SQLiteReconciler._read_source(legacy, "picker_inventory", available)
+        if not inventory:
+            return ""
+        row = next((entry for entry in inventory if entry.get("inventory_key") == "splined-media-library"), inventory[0])
+        try:
+            root = json.loads(str(row.get("signature_json") or "{}"))["library_root"]
+            return root.strip() if isinstance(root, str) else ""
+        except (KeyError, TypeError, ValueError):
+            return ""
+
+    def _matches_library_anchors(self, legacy, anchors, root):
+        if not anchors or not root:
+            return False
+        expected = {anchor["album_key"]: str(self.target_root / anchor["path"]) for anchor in anchors}
+        placeholders = ",".join("?" for _ in expected)
+        for key, path in legacy.execute(
+            f"SELECT album_key,path FROM albums WHERE album_key IN ({placeholders})", tuple(expected),
+        ):
+            try:
+                if map_library_path(path, root, str(self.target_root)) == expected[key]:
+                    return True
+            except ValueError:
+                continue
+        return False
+
+    def library_anchor_root(self, source, anchors, configured_root=""):
+        """Check the catalog association using a small indexed read of the published file."""
+        try:
+            with closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True)) as legacy:
+                legacy.row_factory = sqlite3.Row
+                available = self._source_tables(legacy)
+                source_root = str(configured_root or "").strip() or self._snapshot_library_root(legacy, available)
+                if self._matches_library_anchors(legacy, anchors, source_root):
+                    return source_root
+        except sqlite3.Error:
+            return None
+        return None
 
     @staticmethod
     def _fingerprint(path: Path, snapshot_digest: str | None = None) -> str:
@@ -1103,8 +1148,7 @@ class SQLiteReconciler:
             ),
         )
 
-    @staticmethod
-    def _library_scope(legacy, available, source_root, target, paths, ignored, follow_saved_moves):
+    def _library_scope(self, raw, legacy, available, source_root, target, paths, ignored, follow_saved_moves):
         albums = SQLiteReconciler._read_source(legacy, "albums", available)
         album_paths = {}
         for row in albums:
@@ -1133,12 +1177,36 @@ class SQLiteReconciler:
                     core.should_ignore(part, ignored) for part in destination.relative_to(target).parts
                 ):
                     paths["added"].add(path)
-        selected = [row for path in paths["added"] | paths.get("changed", set())
-                    for row in album_paths.get(path, ())]
+        candidates = paths["added"] | paths.get("changed", set())
+        selected = [album_paths[path][0] for path in candidates if len(album_paths.get(path, ())) == 1]
         selected_keys = {row["album_key"] for row in selected}
+        tracks_by_album = defaultdict(list)
+        for row in SQLiteReconciler._read_source(legacy, "tracks", available):
+            if row["album_key"] in selected_keys:
+                tracks_by_album[row["album_key"]].append(row)
+        observed = {row["album_path"]: row["track_count"] for row in raw.execute(
+            "SELECT a.album_path,a.track_count FROM catalog_generation_albums a JOIN catalog_index_state s "
+            "ON s.active_generation_id=a.generation_id JOIN catalog_generations g "
+            "ON g.generation_id=a.generation_id AND g.owner_token=a.scan_token WHERE a.album_path=ANY(%s)",
+            (sorted(candidates),),
+        )} if candidates else {}
+        verified = []
+        for album in selected:
+            path = map_library_path(album["path"], source_root, str(target))
+            members = tracks_by_album[album["album_key"]]
+            if not members or len(members) != observed.get(path):
+                continue
+            try:
+                member_paths = [Path(map_library_path(track["path"], source_root, str(target))) for track in members]
+            except ValueError:
+                continue
+            if len(set(member_paths)) == len(members) and all(
+                member.is_relative_to(Path(path)) and member.is_file() for member in member_paths
+            ):
+                verified.append(album)
+        selected = verified
         artist_keys = {row["artist_key"] for row in selected}
-        tracks = [row for row in SQLiteReconciler._read_source(legacy, "tracks", available)
-                  if row["album_key"] in selected_keys]
+        tracks = [track for album in selected for track in tracks_by_album[album["album_key"]]]
         track_keys = {str(row["track_key"]) for row in tracks}
         source = {
             "artists": [row for row in SQLiteReconciler._read_source(legacy, "artists", available)
@@ -1153,8 +1221,7 @@ class SQLiteReconciler:
                 batch = keys[pos:pos + 500]
                 query = "SELECT * FROM cache_entries WHERE cache_key IN (" + ",".join("?" for _ in batch) + ")"
                 source["cache_entries"].extend(_normalize_sqlite_row(dict(row)) for row in legacy.execute(query, batch))
-        known = paths["removed"].intersection(album_paths.keys() | retirements.keys())
-        return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, known
+        return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, album_paths
 
     def compare(
         self,
@@ -1168,6 +1235,7 @@ class SQLiteReconciler:
         snapshot_digest: str | None = None,
         ignored=(),
         follow_saved_moves=False,
+        library_anchors=(),
     ) -> dict[str, Any]:
         with self._operation_lock:
             self._require_idle(library_job)
@@ -1203,14 +1271,11 @@ class SQLiteReconciler:
                     if not {"artists", "albums"}.issubset(available):
                         raise ValueError("The SQLite snapshot is missing its artists or albums table")
                     if not source_root:
-                        inventory = self._read_source(legacy, "picker_inventory", available)
-                        if inventory:
-                            try:
-                                source_root = json.loads(str(inventory[0].get("signature_json") or "{}"))["library_root"]
-                            except (KeyError, TypeError, ValueError):
-                                source_root = ""
+                        source_root = self._snapshot_library_root(legacy, available)
                     if not str(source_root or "").strip():
                         raise ValueError("Enter the SQLite snapshot's original library root")
+                    if library_anchors and not self._matches_library_anchors(legacy, library_anchors, source_root):
+                        raise ValueError("The published SQLite snapshot belongs to a different library")
 
                     raw = db.raw
                     # A queued job must not start after the preliminary idle
@@ -1248,9 +1313,10 @@ class SQLiteReconciler:
                         source_rows = {name: self._read_source(legacy, name, available) for name in table_names}
                         native_retirements, active_album_keys = {}, set()
                     else:
-                        source_rows, native_retirements, active_album_keys, known_removals = self._library_scope(
-                            legacy, available, str(source_root), target, library_paths, ignored, follow_saved_moves,
+                        source_rows, native_retirements, active_album_keys, active_album_paths = self._library_scope(
+                            raw, legacy, available, str(source_root), target, library_paths, ignored, follow_saved_moves,
                         )
+                        known_removals = set()
                         table_names = list(source_rows)
                     target_rows = {name: self._target_rows(raw, name) for name in table_names}
                     target_columns = {name: self._target_columns(raw, name) for name in table_names}
@@ -1599,6 +1665,13 @@ class SQLiteReconciler:
                                 stats["unchanged"] += 1
                                 continue
                             resolution = classify_difference(table, source_value, target_value)
+                            if library_paths is not None and target_row is not None and table in WINDOWS_MANAGED_TABLES:
+                                source_seen, target_seen = _catalog_observation(source_row), _catalog_observation(target_row)
+                                if target_seen and (not source_seen or source_seen < target_seen):
+                                    resolution = "conflict"
+                                    source_value["_reconciliation_identity"] = {
+                                        "status": "blocked", "reason": "publication-predates-the-catalog",
+                                    }
                             # A completion record may be inserted only for a
                             # track that the WebGUI catalog already indexes.
                             # Source-only/hidden Windows folders remain visible
@@ -1691,13 +1764,21 @@ class SQLiteReconciler:
                                    for path in member_paths):
                                 continue
                             changed_checks.append({"key": key, "path": matched["path"], "members": member_paths})
-                        for row in target_rows["albums"]:
+                        removals = library_paths["removed"]
+                        owned_by_path = {row["path"]: row for row in target_rows["albums"]
+                                         if row["path"] in removals and row["album_key"] in owned_albums}
+                        pending_keys = {row["album_key"] for row in owned_by_path.values()}
+                        live_source_keys = {
+                            row["album_key"] for path, rows in active_album_paths.items() for row in rows
+                            if row["album_key"] in pending_keys and not self._album_path_unavailable(path, ignored)
+                            and Path(path).is_dir()
+                        }
+                        for row in owned_by_path.values():
                             retired = native_retirements.get(row["path"], {})
                             key = row["album_key"]
-                            if row["path"] not in library_paths["removed"] or key not in owned_albums:
-                                continue
                             if key in active_album_keys:
-                                known_removals.add(row["path"])
+                                if key in live_source_keys:
+                                    known_removals.add(row["path"])
                                 continue
                             if retired and retired["album_key"] != key:
                                 # A tombstone for another Album does not prove
@@ -1710,6 +1791,7 @@ class SQLiteReconciler:
                             last_seen = _timestamp(row.get("last_seen_at"))
                             retired_at = _timestamp(retired.get("retired_at"))
                             if last_seen and retired_at and last_seen <= retired_at:
+                                known_removals.add(row["path"])
                                 retirements.append({
                                     "key": key, "mapped_path": row["path"], "source_root": str(source_root),
                                     "row_digest": _digest(row), "evidence": retired,

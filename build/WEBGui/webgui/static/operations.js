@@ -1794,7 +1794,7 @@ function renderIndexProgress() {
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
-  if (["windows-snapshot", "windows-index", "windows-reconciliation"].includes(phase)) {
+  if (phase === "windows-reconciliation") {
     setStatus(message, "busy");
     status.classList?.remove?.("index-progress");
     status.style?.removeProperty?.("--index-progress");
@@ -1976,6 +1976,7 @@ function indexReconciliationStatus(job) {
   if (job.state === "failed") return ["Library changes failed", "error"];
   if (job.state === "cancelled") return ["Library changes cancelled", "ready"];
   if (!sync) return ["Local indexing completed", "ready"];
+  if (sync.state === "local-complete") return ["WebGUI library changes applied", "ready"];
   if (sync.state === "partial") return ["Library reconciliation partially completed", "ready"];
   if (sync.state === "review") return ["Unresolved library discrepancies require review", "ready"];
   if (sync.state === "failed") return ["Authoritative library reconciliation failed", "error"];

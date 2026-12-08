@@ -1379,7 +1379,7 @@ class Services:
         return summary
 
     @serialized
-    def refresh_index(self, progress=None, cancelled=None, mode="full"):
+    def refresh_index(self, progress=None, cancelled=None, mode="full", *, allow_new_unowned=False):
         r = self.runtime
         root = r.music
         if not root.is_dir():
@@ -1837,6 +1837,7 @@ class Services:
                         protected_albums += 1
                     elif (
                         windows_authority_configured
+                        and not allow_new_unowned
                         and prior_at_path is None
                         and str(row["album_key"]) not in old_keys
                     ):
@@ -2112,6 +2113,10 @@ class Services:
                         and str(previous_by_key["path"]) != str(staged["album_path"])
                         else ""
                     )
+                    if (previous_at_path is not None
+                            and str(previous_at_path["album_key"]) in managed_albums
+                            and str(previous_at_path["album_key"]) != album_key):
+                        raise ValueError("A Windows-owned Album already has this folder")
                     if (
                         previous_at_path is not None
                         and str(previous_at_path["album_key"]) != album_key

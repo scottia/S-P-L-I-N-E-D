@@ -40,9 +40,13 @@ their Artist aggregate.
 - Full Refresh anchors a managed Album at its authoritative Artist and Album
   keys, preserves synchronized fields, and never deletes a managed Album or
   Track merely because physical inventory changed.
-- Once Windows ownership is configured, an entirely new physical Album is
-  deferred until a Windows SNAP introduces its synchronized identity. Existing
-  unmanaged WebGUI rows continue to use normal indexing behavior.
+- **Apply Library Changes** indexes new, unowned Albums that WebGUI verifies on
+  the mounted library. WebGUI owns those entries until normal reconciliation
+  establishes a Windows association. Other refreshes retain the established
+  synchronized-catalog behavior.
+- Existing verified SQLite publications can supply protected move, change and
+  retirement evidence with Windows closed. The artwork-coordination outboxes
+  continue to carry verified artwork-writer events.
 
 ## Intentional exceptions
 

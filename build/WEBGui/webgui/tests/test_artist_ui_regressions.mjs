@@ -666,9 +666,9 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   assert.equal(progressStyle.get("--index-progress"), "99%");
 
   state.jobs[0].progress = {...state.jobs[0].progress,
-    phase: "windows-snapshot", message: "Local indexing completed · waiting for Windows evidence"};
+    phase: "windows-reconciliation", message: "Applying published catalog evidence"};
   context.renderIndexProgress();
-  assert.equal(statuses.at(-1).message, "Local indexing completed · waiting for Windows evidence");
+  assert.equal(statuses.at(-1).message, "Applying published catalog evidence");
   assert.equal(progressStyle.has("--index-progress"), false);
 
   state.jobs[0].state = "paused";
@@ -2593,7 +2593,7 @@ test("PostgreSQL refresh cancellation reports preserved published catalog", asyn
 test("PostgreSQL full refresh announces work before closing Settings", () => {
   assert.match(operationsSource, /PostgreSQL full refresh started · scanning the music library/);
   assert.match(operationsSource, /setStatus\("PostgreSQL full refresh started[^\n]+"busy"\);\s*\$\("workspaceDialog"\)\.close\(\)/);
-  assert.match(operationsSource, /windows-snapshot.*windows-index.*windows-reconciliation/);
+  assert.match(operationsSource, /phase === "windows-reconciliation"/);
   assert.match(operationsSource, /Library reconciliation partially completed/);
   assert.doesNotMatch(operationsSource, /PostgreSQL refresh complete · updating the library view/);
 });

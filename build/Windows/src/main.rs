@@ -1,7 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod biography_layout;
-mod library_reconciliation;
 #[cfg(test)]
 mod single_album_launch_tests;
 
@@ -6026,7 +6025,6 @@ fn shared_comp_album_scope(
 fn start_album_coordination_worker(
     ui: &AppWindow,
     state: Arc<Mutex<ApplicationState>>,
-    controller: Arc<ScanController>,
 ) -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let Some((database, coordination_root, config)) = state.lock().ok().map(|app| {
@@ -6058,23 +6056,6 @@ fn start_album_coordination_worker(
                 return;
             }
         };
-        let mut known_states = HashMap::new();
-        let mut known_track_states = HashMap::new();
-        let mut observed_track_states = HashMap::new();
-        let mut observed_inventory_revision = None;
-        let mut pending_comp_albums = HashMap::new();
-        let mut next_comp_refresh = Instant::now();
-        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
-        runtime.spawn(library_reconciliation::poll(
-            database_url.clone(), Arc::clone(&worker_state),
-            Arc::clone(&controller), weak.clone(), Arc::clone(&worker_stop),
-        ));
         match backfill_windows_comp_track_coordination(&config) {
             Ok(count) if count > 0 => {
                 if let Ok(mut app) = worker_state.lock() {
@@ -6093,6 +6074,18 @@ fn start_album_coordination_worker(
                 }
             }
         }
+        let mut known_states = HashMap::new();
+        let mut known_track_states = HashMap::new();
+        let mut observed_track_states = HashMap::new();
+        let mut observed_inventory_revision = None;
+        let mut pending_comp_albums = HashMap::new();
+        let mut next_comp_refresh = Instant::now();
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
         runtime.block_on(async move {
             let mut pool = None;
             let mut connection_warning = false;
@@ -6963,7 +6956,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     };
-    let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state), Arc::clone(&controller));
+    let album_coordination_stop = start_album_coordination_worker(&ui, Arc::clone(&state));
     if !setup_required {
         let check_config = state.lock().ok().map(|app| app.config.clone());
         if let Some(check_config) = check_config {

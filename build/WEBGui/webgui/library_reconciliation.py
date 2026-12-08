@@ -1,13 +1,11 @@
-"""Windows SNAP handoff for the existing Apply Library Changes index job."""
+"""Offline Windows evidence for the existing Apply Library Changes index job."""
 
 from contextlib import closing
 from datetime import datetime, timezone
-from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
-from time import monotonic, sleep, time
-from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
@@ -33,81 +31,51 @@ def _anchors(raw, root):
     ]
 
 
-def _request_snapshot(reconciler, adapter, anchors, *, background=False):
-    target = sha256(reconciler.database.target().encode()).hexdigest()[:24]
-    name = f"SPLINED-catalog-{target}.sqlite"
-
-    def reply(raw):
-        row = raw.execute(
-            "SELECT progress->'catalog_snapshot' AS snapshot FROM web_jobs WHERE id=%s AND state='running'",
-            (adapter.id,),
-        ).fetchone()
-        return (row or {}).get("snapshot") or {}
-
-    now = int(time())
+def _published_source(reconciler, anchors):
+    """Use the configured reconciliation source or a verified existing native publication."""
     with closing(reconciler.database.connect()) as db:
-        previous = reply(db.raw)
-    if previous.get("name") == name and (
-        previous.get("state") == "ready"
-        or (previous.get("state") == "requested" and previous.get("claim_until", 0) >= now)
-        or (previous.get("state") == "claimed" and previous.get("heartbeat_until", 0) >= now)
-    ):
-        token = previous["token"]
-    else:
-        token = uuid4().hex
-        adapter.progress({
-            "phase": "windows-snapshot",
-            "message": "Local indexing completed · waiting for Windows evidence",
-            "catalog_snapshot": {
-                "token": token, "state": "requested", "anchors": anchors,
-                "name": name, "claim_until": now + (25 if background else 60),
-            },
-        })
-    claimed = False
-    deadline = monotonic() + 1200
-    while monotonic() < deadline:
-        if adapter.cancelled():
-            return None, "The catalog synchronization was stopped"
-        with closing(reconciler.database.connect()) as db:
-            if background and not claimed and db.raw.execute(
-                "SELECT 1 FROM web_jobs WHERE id<>%s AND state IN ('queued','staged') "
-                "AND kind<>'index-probe' AND payload->>'deferred_library_review' IS DISTINCT FROM 'true' LIMIT 1",
-                (adapter.id,),
-            ).fetchone():
-                return None, "Saved reviews will retry after queued foreground work"
-            response = reply(db.raw)
-        if response.get("token") != token:
-            return None, "The active Windows snapshot request changed"
-        state = response.get("state")
-        if state == "ready":
-            digest = response.get("sha256")
-            if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
-                return (name, digest), ""
-            return None, "Windows did not provide a valid snapshot digest"
-        if state == "failed":
-            return None, "Windows could not publish this library snapshot. Check the Windows log"
-        now = int(time())
-        if state == "requested" and response.get("claim_until", 0) < now:
-            return None, "Windows did not claim the request. It may be offline or busy"
-        if state == "claimed":
-            if not claimed:
-                claimed = True
-                adapter.progress({
-                    "phase": "windows-index",
-                    "message": "Windows is applying its incremental index and publishing the snapshot",
-                })
-            # Old candidates omit a heartbeat. Retain their earlier grace
-            # period while the installation's two clients are being updated.
-            if response.get("heartbeat_until", now + 1) < now or (
-                "heartbeat_until" not in response and now > response.get("claim_until", now) + 300
-            ):
-                return None, "Windows stopped responding before publishing the library snapshot"
-        sleep(1)
-    return None, "Windows did not publish the library snapshot in time"
+        configured = db.raw.execute(
+            "SELECT source_path,source_root FROM sqlite_reconciliation_settings WHERE singleton=TRUE"
+        ).fetchone()
+    configured = configured or {}
+    preferred = configured.get("source_path")
+    if preferred:
+        try:
+            source = reconciler._source(preferred)
+            root = reconciler.library_anchor_root(source, anchors, configured.get("source_root"))
+            if root:
+                return source, root, None
+        except (OSError, ValueError):
+            # Scheduled reconciliation keeps its saved source. A moved or
+            # unavailable file can still fall back to a verified publication.
+            pass
+
+    sources = sorted(reconciler.sources(), key=lambda entry: entry["modified_at"], reverse=True)
+    for entry in sources[:8]:
+        try:
+            source = reconciler._source(entry["path"])
+            sidecar = source.with_name(source.name + ".snapshot.json")
+            if sidecar.is_symlink() or sidecar.stat().st_size > 16 * 1024:
+                continue
+            metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+            if not isinstance(metadata, dict):
+                continue
+            digest = metadata.get("sha256")
+            if (metadata.get("format") != "SPLINED-WINDOWS-SQLITE-SNAPSHOT"
+                    or metadata.get("version") != 1 or metadata.get("snapshot_filename") != source.name
+                    or metadata.get("size_bytes") != entry["bytes"] or metadata.get("quick_check") != "ok"
+                    or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
+                continue
+            root = reconciler.library_anchor_root(source, anchors)
+            if root:
+                return source, root, digest
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=False, background=False):
-    """Continue the same index job with a fresh native snapshot, if needed."""
+    """Continue the same index job using durable evidence already available to WebGUI."""
     root = reconciler.target_root
     with closing(reconciler.database.connect()) as db, db:
         if saved_only:
@@ -140,30 +108,22 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
     )
     if not healthy:
         return outcome("pending", "The shared music inventory is unavailable or cannot be verified")
-    snapshot, pending = _request_snapshot(reconciler, adapter, anchors, background=background)
-    if pending:
-        if not adapter.cancelled() and not background:
-            _record_reviews(reconciler, paths["removed"], set(), ignored)
-        return outcome("pending", pending)
-    name, digest = snapshot
-    adapter.progress({"phase": "windows-reconciliation", "message": "Reconciling authoritative Windows library changes"})
-    # Until comparison completes, a published snapshot may prove any of these
-    # paths. A database or comparison failure is not absence of Windows evidence.
     known = set(paths["removed"])
     identity_mismatches = ()
     try:
-        if not any((root / anchor["path"]).is_dir() for anchor in anchors):
-            raise ValueError("The shared music inventory became unavailable")
-        source = next(
-            (directory / name for directory in reconciler.allowed_roots[1:]
-             if (directory / name).is_file()),
-            None,
-        )
-        if source is None:
-            raise ValueError("The published Windows snapshot is unavailable at the configured snapshot mount")
+        publication = _published_source(reconciler, anchors)
+        if publication is None:
+            if not adapter.cancelled() and not background:
+                _record_reviews(reconciler, paths["removed"], set(), ignored)
+            return outcome("pending", "Published Windows evidence is unavailable for these protected changes")
+        source, source_root, digest = publication
+        if adapter.cancelled():
+            return outcome("cancelled", "The catalog synchronization was stopped")
+        adapter.progress({"phase": "windows-reconciliation", "message": "Applying published catalog evidence"})
         compared = reconciler.compare(
-            source, trigger="library-changes", library_job=adapter.id, library_paths=paths,
-            snapshot_digest=digest, ignored=ignored, follow_saved_moves=saved_only,
+            source, source_root=source_root, trigger="library-changes", library_job=adapter.id,
+            library_paths=paths, snapshot_digest=digest, ignored=ignored,
+            follow_saved_moves=saved_only, library_anchors=anchors,
         )
         known = set(compared["known_removals"])
         identity_mismatches = compared["identity_mismatches"]

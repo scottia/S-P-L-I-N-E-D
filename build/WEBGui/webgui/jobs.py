@@ -177,7 +177,7 @@ class JobQueue:
                 "OR (kind='scan' AND state='queued'))"
             )
             db.execute(
-                "UPDATE web_jobs SET state='queued',decision=NULL,"
+                "UPDATE web_jobs SET state='queued',decision=NULL,progress=progress - 'catalog_snapshot',"
                 "error='Recovering interrupted catalog generation',updated_at=now() "
                 "WHERE kind='index' AND state IN ('running','waiting')"
             )
@@ -893,7 +893,12 @@ class JobQueue:
                             elif isinstance(local_result, dict) and local_result.get("mode") == mode:
                                 result = dict(local_result)
                             else:
-                                result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
+                                if mode == "incremental":
+                                    result = self.services.refresh_index(
+                                        adapter.progress, adapter.cancelled, mode, allow_new_unowned=True,
+                                    )
+                                else:
+                                    result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
                                 if mode == "incremental" and not adapter.cancelled():
                                     adapter.progress({"local_index_result": result})
 
@@ -902,8 +907,12 @@ class JobQueue:
                                     self.reconciliation, adapter, self.services.runtime.cfg["library"].get("ignored_subs", []),
                                     saved_only=saved_only, background=background,
                                 )
-                                result["library_sync"] = outcome or {"state": "completed", "outstanding": 0}
+                                result["library_sync"] = outcome or {"state": "local-complete", "outstanding": 0}
                                 if outcome:
+                                    if outcome["state"] in {"pending", "review"} and any(
+                                        result.get(field) for field in ("changed_albums", "removed_albums", "moved_albums")
+                                    ):
+                                        outcome["state"] = "partial"
                                     result["deferred_albums"] = outcome["outstanding"]
                                     if outcome.get("applied") or outcome.get("changed_albums"):
                                         self.services.catalog.invalidate_artist_projection()

@@ -226,17 +226,19 @@ pub fn export_reconciliation_snapshot(
 
     let (_temporary, staged_path) = create_sqlite_snapshot(&source_path)?;
     let staged_validation = validate_reconciliation_snapshot(&staged_path)?;
-    // The SQLite page walk is local. Verify the bytes at the staged and
-    // final SMB paths sequentially instead of running quick_check over SMB.
-    let verify = |file: &Path| {
-        if sha256_file(file)? != staged_validation.sha256 {
-            return Err("The published SQLite snapshot differs from the validated staged artifact.".into());
-        }
-        Ok(())
-    };
-    replace_file_from(&path, &staged_path, "authoritative SQLite snapshot", verify)?;
-    verify(&path)?;
-    let published_validation = staged_validation;
+    replace_file_from(
+        &path,
+        &staged_path,
+        "authoritative SQLite snapshot",
+        |candidate| validate_reconciliation_snapshot(candidate).map(|_| ()),
+    )?;
+    let published_validation = validate_reconciliation_snapshot(&path)?;
+    if staged_validation.sha256 != published_validation.sha256 {
+        return Err(
+            "The published SQLite snapshot digest differs from the validated staged artifact."
+                .to_string(),
+        );
+    }
 
     let provenance_path = snapshot_provenance_path(&path);
     let provenance = json!({

@@ -15,7 +15,6 @@ import re
 import shutil
 import sqlite3
 import socket
-import subprocess
 import tempfile
 import threading
 import time
@@ -56,7 +55,7 @@ from webgui.coordination import (
     save_comp_report_track_swaps,
 )
 from webgui.credentials import Credentials
-from webgui import comp_report_policy, media_state_policy as media_policy
+from webgui import comp_report_policy, index_coordinator, media_state_policy as media_policy
 from webgui.media_classification_settings import shared_snapshot
 from webgui.settings_archive import CONTRACTS, unseal
 from webgui.storage import Storage
@@ -5529,10 +5528,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.queue = JobQueue(self.services, reconciler)
         return root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler
 
-    def _publish_library_sync_fixture(self, job, root, snapshots, artists, albums, tracks, retired):
-        request = self.wait_for_job(job, lambda row: row["progress"].get("catalog_snapshot", {}).get("state") == "requested", timeout=20)
-        exchange = request["progress"]["catalog_snapshot"]
-        path = snapshots / exchange["name"]
+    def _publish_library_sync_fixture(self, root, snapshots, artists, albums, tracks, retired):
+        path = snapshots / "windows-existing.sqlite"
         windows_root = "N:/Music"
         schema = (Path(__file__).parents[4] / "schema" / "media.sql").read_text(encoding="utf-8")
         def insert(db, table, rows):
@@ -5555,136 +5552,82 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             insert(native, "tracks", tracks)
             insert(native, "retired_album_paths", retired)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        with closing(self.db.connect()) as db, db:
-            db.raw.execute("UPDATE web_jobs SET progress=progress||%s WHERE id=%s",
-                           (Jsonb({"catalog_snapshot": {**exchange, "state": "ready", "sha256": digest}}), job))
+        path.with_name(path.name + ".snapshot.json").write_text(json.dumps({
+            "format": "SPLINED-WINDOWS-SQLITE-SNAPSHOT", "version": 1,
+            "snapshot_filename": path.name, "library_root": windows_root,
+            "size_bytes": path.stat().st_size, "sha256": digest, "quick_check": "ok",
+        }), encoding="utf-8")
         return path, digest
 
-    @unittest.skipUnless(os.environ.get("SPLINED_TEST_WINDOWS_EXECUTABLE"), "Requires the Windows GUI build")
-    def test_browser_apply_with_running_windows_application(self):
-        """Both production clients share a disposable native SQLite / PostgreSQL catalog."""
+    def test_browser_applies_new_media_with_windows_offline_and_no_snapshot(self):
         from playwright.sync_api import expect, sync_playwright
 
-        root, anchor, moved, removed, _, _, _, _, _ = self._library_sync_fixture()
+        root, anchor, _, _, _, _, _, _, _ = self._library_sync_fixture()
         self.queue.close()
         self.queue = None
-        storage = self.root / "windows-storage"
-        config_dir = storage / "_config/windows"
-        config_dir.mkdir(parents=True)
-        snapshots = storage / "_backups/db_backups/sqlite/snapshots"
-        snapshots.mkdir(parents=True)
-        native_cfg = tomllib.loads(
-            (Path(__file__).parents[4] / "build/Windows/config.example.toml").read_text(encoding="utf-8")
-        )
-        native_cfg.update(storage_root=str(storage), mode="write", verbosity="debug")
-        native_cfg["library"]["music_library"] = str(root)
-        native_cfg["scan"].update(postgres_coordination=True, sqlite_shared=False)
-        native_cfg["sources"]["exclude_cover_sources"] = native_cfg["sources"]["cover_sources"]
-        native_config = config_dir / "config.toml"
-        native_config.write_text(tomlkit.dumps(native_cfg), encoding="utf-8")
-        env = {**os.environ, "SPLINED_STORAGE_ROOT": str(storage), "SPLINED_COORDINATION_DATABASE_URL": self.url}
-        binary = os.environ["SPLINED_TEST_WINDOWS_EXECUTABLE"]
-        report = self.root / "native-catalog.txt"
-        subprocess.run([binary, "--library-diagnostics", str(report)], cwd=self.root, env=env, check=True, timeout=90)
-        self.assertTrue(report.is_file())
-        # Seed an existing network-mode catalog with the native indexer.
-        with closing(sqlite3.connect(storage / "_db/sqlite/splined.db")) as db:
-            db.execute("PRAGMA journal_mode=DELETE")
-        native_cfg["scan"]["sqlite_shared"] = True
-        native_config.write_text(tomlkit.dumps(native_cfg), encoding="utf-8")
-        native = subprocess.Popen([binary], cwd=self.root, env=env)
-        try:
-            for _ in range(150):
-                self.assertIsNone(native.poll())
-                logs = list((storage / "_logs/sqlite/run").glob("*.debug.log"))
-                if logs and any("main-created" in log.read_text(encoding="utf-8") for log in logs):
-                    break
-                time.sleep(0.1)
-            else:
-                self.fail("Windows did not create the main workspace")
-            native.terminate()
-            native.wait(timeout=15)
-            with closing(self.db.connect()) as db:
-                self.assertEqual(db.execute("SELECT count(*) FROM web_jobs WHERE kind='index'").fetchone()[0], 0)
-            destination = moved.with_name("Moved Album")
-            moved.rename(destination)
-            shutil.rmtree(removed)
-            (anchor / "2.flac").unlink()
-            added = anchor.with_name("New Verified Album")
-            added.mkdir()
-            new_track = added / "1.flac"
-            shutil.copy2(self.files[0], new_track)
-            audio = FLAC(new_track)
-            audio["album"] = added.name
-            audio["musicbrainz_albumid"] = str(uuid4())
-            audio["musicbrainz_trackid"] = str(uuid4())
-            audio.save()
-            self.enterContext(patch.dict(os.environ, {"SPLINED_SQLITE_SNAPSHOT_ROOT": str(snapshots)}))
-            with socket.socket() as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
-                config = uvicorn.Config(create_app(self.config, self.url, token="native-library-test", start_worker=True),
-                                        host="127.0.0.1", port=port, log_level="warning")
-                server = uvicorn.Server(config)
-                thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
-                thread.start()
-                try:
-                    for _ in range(100):
-                        if server.started:
-                            break
-                        time.sleep(0.05)
-                    self.assertTrue(server.started)
-                    with sync_playwright() as playwright:
-                        executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
-                        options = {"executable_path": executable} if executable else {"channel": "chrome"}
-                        browser = playwright.chromium.launch(args=["--no-sandbox"], **options)
-                        page = browser.new_page()
-                        page.goto(f"http://127.0.0.1:{port}")
-                        page.locator("#setupUsername").fill("library-admin")
-                        page.locator("#setupPassword").fill("LibraryBrowser123")
-                        page.locator("#setupConfirmation").fill("LibraryBrowser123")
-                        page.locator("#setupToken").fill("native-library-test")
-                        page.locator("#adminSetupForm button[type=submit]").click()
-                        apply = page.get_by_role("button", name="Apply Library Changes (4)")
-                        expect(apply).to_be_visible(timeout=30000)
-                        apply.click()
-                        expect(page.get_by_text("Local indexing completed · waiting for Windows evidence")).to_be_visible(timeout=30000)
-                        expect(apply).to_be_disabled()
-                        native = subprocess.Popen([binary], cwd=self.root, env=env)
-                        completion = page.get_by_role("dialog")
-                        try:
-                            expect(completion.get_by_text("Library reconciliation completed successfully")).to_be_visible(timeout=90000)
-                            expect(page.locator("#applyLibraryChanges")).to_be_hidden()
-                        except AssertionError:
-                            with closing(self.db.connect()) as db:
-                                rows = db.raw.execute(
-                                    "SELECT state,error,result FROM web_jobs WHERE kind='index' ORDER BY created_at"
-                                ).fetchall()
-                            logs = [line.split("stage=", 1)[-1] for path in (storage / "_logs/sqlite/run").glob("*.debug.log")
-                                    for line in path.read_text(encoding="utf-8").splitlines() if "catalog-snapshot stage=" in line]
-                            self.fail(f"Native library job did not finish successfully: {rows!r}; Windows stages: {logs!r}")
-                        browser.close()
-                finally:
-                    server.should_exit = True
-                    thread.join(timeout=10)
-            with closing(self.db.connect()) as db:
-                self.assertEqual({row[0] for row in db.execute("SELECT path FROM albums")},
-                                 {str(anchor), str(added), str(destination)})
-                self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 3)
-                self.assertEqual(db.execute("SELECT count(*) FROM web_jobs WHERE kind='index'").fetchone()[0], 1)
-                self.assertEqual(db.execute("SELECT count(*) FROM retired_album_paths").fetchone()[0], 1)
-            self.assertEqual(len(list(snapshots.glob("SPLINED-catalog-*.sqlite"))), 1)
-        finally:
-            if native.poll() is None:
-                native.terminate()
-            native.wait(timeout=15)
+        added = anchor.with_name("Offline Addition")
+        added.mkdir()
+        track = added / "1.flac"
+        shutil.copy2(self.files[0], track)
+        audio = FLAC(track)
+        audio["album"] = added.name
+        audio["musicbrainz_albumid"] = str(uuid4())
+        audio["musicbrainz_trackid"] = str(uuid4())
+        audio.save()
 
-    def test_apply_library_changes_uses_native_publication_for_add_move_and_remove(self):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            config = uvicorn.Config(create_app(self.config, self.url, token="offline-library-test", start_worker=True),
+                                    host="127.0.0.1", port=port, log_level="warning")
+            server = uvicorn.Server(config)
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {"channel": "chrome"}
+                    browser = playwright.chromium.launch(args=["--no-sandbox"], **options)
+                    page = browser.new_page()
+                    page.goto(f"http://127.0.0.1:{port}")
+                    page.locator("#setupUsername").fill("library-admin")
+                    page.locator("#setupPassword").fill("LibraryBrowser123")
+                    page.locator("#setupConfirmation").fill("LibraryBrowser123")
+                    page.locator("#setupToken").fill("offline-library-test")
+                    page.locator("#adminSetupForm button[type=submit]").click()
+                    apply = page.get_by_role("button", name="Apply Library Changes (1)")
+                    expect(apply).to_be_visible(timeout=30000)
+                    apply.click()
+                    expect(page.get_by_role("dialog").get_by_text("WebGUI library changes applied")).to_be_visible(timeout=15000)
+                    expect(page.locator("#applyLibraryChanges")).to_be_hidden()
+                    browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+        with closing(self.db.connect()) as db:
+            job, = db.raw.execute("SELECT state,progress,result FROM web_jobs WHERE kind='index'").fetchall()
+            self.assertEqual(job["state"], "done")
+            self.assertEqual(job["result"]["deferred_albums"], 0)
+            self.assertNotIn("catalog_snapshot", job["progress"])
+            self.assertEqual(db.execute("SELECT album_name FROM albums WHERE path=?", (str(added),)).fetchone()[0], added.name)
+            self.assertEqual(db.execute("SELECT count(*) FROM tracks WHERE path=?", (str(track),)).fetchone()[0], 1)
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM catalog_sync_authority authority JOIN albums a ON a.album_key=authority.entity_key "
+                "WHERE authority.entity_table='albums' AND a.path=?", (str(added),),
+            ).fetchone())
+
+    def test_apply_library_changes_uses_existing_publication_for_add_move_and_remove(self):
         root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
         destination = moved.with_name("Moved Album")
         added = anchor.with_name("New Album")
         moved.rename(destination)
         shutil.rmtree(removed)
+        self.files[1].unlink()
         added.mkdir()
         shutil.copy2(self.files[0], added / "1.flac")
         base, moving, retiring = (albums[str(path)] for path in (anchor, moved, removed))
@@ -5693,21 +5636,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                      {**moving, "album_key": added_id, "album_name": added.name, "path": str(added),
                       "representative_file": str(added / "1.flac"), "musicbrainz_albumid": added_id[5:]}]
         prior_track = tracks[moving["album_key"]][0]
-        new_tracks = tracks[base["album_key"]] + [
+        new_tracks = tracks[base["album_key"]][:1] + [
             {**prior_track, "track_key": str(folder / "1.flac"), "path": str(folder / "1.flac"), "album_key": key}
             for folder, key in ((destination, moving["album_key"]), (added, added_id))
         ]
         retired = [{"album_key": row["album_key"], "album_path": row["path"], "reason": reason,
                     "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}
                    for row, reason in ((moving, "moved"), (retiring, "removed"))]
+        audio = FLAC(added / "1.flac")
+        audio["album"] = added.name
+        audio["musicbrainz_albumid"] = added_id[5:]
+        audio["musicbrainz_trackid"] = str(uuid4())
+        audio.save()
+        path, digest = self._publish_library_sync_fixture(root, snapshots, artists, published, new_tracks, retired)
         fixture = self.queue.enqueue("index", {"mode": "incremental"})
-        path, digest = self._publish_library_sync_fixture(fixture["id"], root, snapshots, artists, published, new_tracks, retired)
         result = self.wait_for_job(fixture["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
         self.assertEqual(result["state"], "done", result["error"])
         sync = result["result"]["library_sync"]
         self.assertNotIn("pending", sync)
         self.assertEqual(sync["retired_albums"], [str(removed)])
         self.assertEqual(sync["moved_albums"], [str(moved)])
+        self.assertEqual(sync["removed_tracks"], 1)
+        self.assertEqual(sync["changed_albums"], [str(anchor)])
         self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), digest)
         with closing(self.db.connect()) as db:
             self.assertEqual({row[0] for row in db.execute("SELECT path FROM albums")}, {str(anchor), str(added), str(destination)})
@@ -5718,26 +5668,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 0)
         self.assertEqual(library_reviews(reconciler, []), [])
 
+    def test_library_changes_reject_stale_published_track_membership(self):
+        root, anchor, _, _, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
+        old_track = self.files[1]
+        new_track = old_track.with_name("Replacement.flac")
+        old_track.rename(new_track)
+        # The verified artifact predates this visible filesystem change.
+        # A signature by itself cannot make its Track membership current.
+        self._publish_library_sync_fixture(
+            root, snapshots, artists, list(albums.values()),
+            [track for album_tracks in tracks.values() for track in album_tracks], [],
+        )
+        job = self.queue.enqueue("index", {"mode": "incremental"})
+        completed = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
+        self.assertEqual(completed["state"], "done", completed["error"])
+        self.assertEqual(completed["result"]["library_sync"]["outstanding"], 1)
+        self.assertEqual(completed["result"]["library_sync"]["applied"], 0)
+        with closing(self.db.connect()) as db:
+            paths = {row[0] for row in db.execute("SELECT path FROM tracks WHERE album_key=?",
+                                                  (albums[str(anchor)]["album_key"],))}
+        self.assertIn(str(old_track), paths)
+        self.assertNotIn(str(new_track), paths)
+
     def test_library_sync_recovers_only_the_pending_phase_after_server_restart(self):
         root, anchor, _, removed, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
         shutil.rmtree(removed)
-        first = self.queue.enqueue("index", {"mode": "incremental"})
-        self.wait_for_job(first["id"], lambda row: row["progress"].get("catalog_snapshot", {}).get("state") == "requested")
-        duplicate = self.queue.enqueue("index", {"mode": "incremental"})
-        self.assertEqual(duplicate["id"], first["id"])
-        self.queue.close()
-        # The published local result survives a restart, including the fact
-        # that this application already received operator authorization.
+        record = albums[str(removed)]
+        retained = [album for album in albums.values() if album["album_key"] != record["album_key"]]
+        self._publish_library_sync_fixture(
+            root, snapshots, artists, retained,
+            [track for album in retained for track in tracks[album["album_key"]]],
+            [{"album_key": record["album_key"], "album_path": str(removed), "reason": "removed",
+              "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
+        )
+        with patch("webgui.jobs.apply_windows_library_changes", side_effect=index_coordinator.GenerationInterrupted):
+            first = self.queue.enqueue("index", {"mode": "incremental"})
+            self.wait_for_job(first["id"], lambda row: row["progress"].get("local_index_result"))
+            duplicate = self.queue.enqueue("index", {"mode": "incremental"})
+            self.assertEqual(duplicate["id"], first["id"])
+            self.queue.close()
         with patch.object(self.services, "refresh_index", side_effect=AssertionError("local index was already published")):
             self.queue = JobQueue(self.services, reconciler)
-            record = albums[str(removed)]
-            retained = [album for album in albums.values() if album["album_key"] != record["album_key"]]
-            self._publish_library_sync_fixture(
-                first["id"], root, snapshots, artists, retained,
-                [track for album in retained for track in tracks[album["album_key"]]],
-                [{"album_key": record["album_key"], "album_path": str(removed), "reason": "removed",
-                  "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
-            )
             completed = self.wait_for_job(first["id"], lambda row: row["state"] in {"done", "failed"})
         self.assertEqual(completed["state"], "done", completed["error"])
         self.assertEqual(completed["result"]["library_sync"]["retired_albums"], [str(removed)])
@@ -5749,9 +5720,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         retained = [album for album in albums.values() if album["album_key"] != current["album_key"]]
         tombstone = {"album_key": "mbid:" + str(uuid4()), "album_path": str(removed),
                      "reason": "removed", "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}
-        job = self.queue.enqueue("index", {"mode": "incremental"})
-        self._publish_library_sync_fixture(job["id"], root, snapshots, artists, retained,
+        self._publish_library_sync_fixture(root, snapshots, artists, retained,
                                            [track for album in retained for track in tracks[album["album_key"]]], [tombstone])
+        job = self.queue.enqueue("index", {"mode": "incremental"})
         completed = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
         self.assertEqual(completed["state"], "done", completed["error"])
         self.assertEqual(completed["result"]["library_sync"]["retired_albums"], [])
@@ -5768,10 +5739,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         destination = deferred.with_name("Deferred Album at Its New Path")
         deferred.rename(destination)
         shutil.rmtree(removed)
-        with patch("webgui.library_reconciliation._request_snapshot", return_value=(None, "Windows unavailable")):
-            first = self.queue.enqueue("index", {"mode": "incremental"})
-            result = self.wait_for_job(first["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
-        self.assertEqual(result["result"]["library_sync"]["pending"], "Windows unavailable")
+        first = self.queue.enqueue("index", {"mode": "incremental"})
+        result = self.wait_for_job(first["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
+        self.assertIn("Published Windows evidence is unavailable", result["result"]["library_sync"]["pending"])
         pending = {item["path"]: item for item in library_reviews(reconciler, [])}
         self.assertEqual(set(pending), {str(deferred), str(removed)})
         for path, action in ((deferred, "save"), (removed, "remove")):
@@ -5781,6 +5751,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertTrue(library_reviews(reconciler, [])[0]["review"]["saved"])
         self.queue.close()
         self.queue = JobQueue(self.services, reconciler)
+        stay = albums[str(anchor)]
+        old = albums[str(deferred)]
+        self._publish_library_sync_fixture(
+            root, snapshots, artists,
+            [stay, {**old, "path": str(destination), "representative_file": str(destination / "1.flac")}],
+            tracks[stay["album_key"]] + [{**tracks[old["album_key"]][0], "track_key": str(destination / "1.flac"),
+                                          "path": str(destination / "1.flac")}],
+            [{"album_key": old["album_key"], "album_path": old["path"], "reason": "moved",
+              "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
+        )
         self.queue.enqueue("index-probe", {})
         job = None
         for _ in range(100):
@@ -5790,16 +5770,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertIsNotNone(job)
-        stay = albums[str(anchor)]
-        old = albums[str(deferred)]
-        self._publish_library_sync_fixture(
-            job["id"], root, snapshots, artists,
-            [stay, {**old, "path": str(destination), "representative_file": str(destination / "1.flac")}],
-            tracks[stay["album_key"]] + [{**tracks[old["album_key"]][0], "track_key": str(destination / "1.flac"),
-                                          "path": str(destination / "1.flac")}],
-            [{"album_key": old["album_key"], "album_path": old["path"], "reason": "moved",
-              "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
-        )
         result = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
         self.assertEqual(result["result"]["library_sync"]["moved_albums"], [str(deferred)])
         self.assertEqual(library_reviews(reconciler, []), [])
@@ -5808,7 +5778,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         root, _, _, _, albums, _, _, _, reconciler = self._library_sync_fixture()
         root.rename(self.root / "offline-media")
         root.mkdir()
-        with patch("webgui.library_reconciliation._request_snapshot", side_effect=AssertionError("unverified inventory")):
+        with patch("webgui.library_reconciliation._published_source", side_effect=AssertionError("unverified inventory")):
             job = self.queue.enqueue("index", {"mode": "incremental"})
             result = self.wait_for_job(job["id"], lambda row: row["state"] in {"done", "failed"}, timeout=20)
         self.assertEqual(result["state"], "done", result["error"])
