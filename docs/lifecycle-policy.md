@@ -127,15 +127,28 @@ and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) are merged
 historical reviews. The [validation ledger](SCHEMA-VALIDATION.md) records
 current loader tests, the historical assessment of merged PR #413 against
 `LIFE-002/003/006/008/009`, and what remains to verify on installed clients.
-It also identifies protected metadata that still describes historical gate and
-PR states. Current repository validation uses the automated canonical review
-gate.
+Merged [#443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) aligned four
+descriptive metadata values with the automated canonical review gate and
+historical activation status. The approved shared LIFE rules and
+WebGUI refinements retain their existing scope.
 
 The [merged remediation ledger](SCHEMA-VALIDATION.md#merged-engineering-audit-remediations)
 records the exact reviewed heads for single-Album LAUNCH, biography revision
 guards, Artist selection, terminal audits, catalog publication and job
 diagnostics. Evidence from native, browser, database and installed checks
 is recorded separately.
+
+The [#448/#449 production source map](POLICY-INDEX.md#storage-v2-and-settings-source-map)
+connects `LIFE-001..003/008/009` to current startup, selection and library
+reconciliation paths. Startup defers inventory and snapshot checks so the
+first workspace render can proceed. Both clients reuse the same materialized
+Artist Overview Card and give verified local artwork priority. Provider
+refresh stays bounded and preserves verified cached values during outages.
+The native catalog still supplies current membership, classification and
+processing evidence. WebGUI's incremental Apply may consult Windows SQLite
+read-only and reconcile verified changes into PostgreSQL. Existing path,
+identity and authority checks also govern retirement. See the
+[exact-head and installed evidence](SCHEMA-VALIDATION.md#storage-v2-and-materialized-artist-overview).
 
 ## Future implementation and review
 

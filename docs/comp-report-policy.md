@@ -52,7 +52,7 @@ COMP track embedding remains in the individual EMBED Comp workflow.
 - Windows compiles the repository default into the executable. Standalone
   Windows uses the default when no validated local policy is present.
 - Shared-SQLite-only Windows creates or adopts an editable policy in the
-  selected Provider Credential Directory.
+  resolved Windows Credentials Path.
 - Windows may opt into PostgreSQL artwork coordination with either local or
   shared SQLite. Coordinated Windows adopts the COMP policy mirror only after
   the WebGUI PostgreSQL connection and both policy snapshots validate. The

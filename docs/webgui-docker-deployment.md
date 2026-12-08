@@ -41,8 +41,30 @@ separate mount. See the [storage layout](storage-architecture-v2.md).
 On first launch, **Save Setup** creates `_config/webgui/config.toml` on the
 WebGUI configuration mount. Setup accepts an optional portable `.SPL` from
 either client.
-The supplied `splined-dev` fragment keeps the existing service, ports,
-environment, PostgreSQL connection and build wrapper.
+The supplied `splined-dev` fragment keeps the service, ports, environment,
+PostgreSQL connection and build wrapper. Its 14 shipped bind mappings cover
+music, the WebGUI settings, credentials and backups, shared resources, logs,
+and the PostgreSQL coordination retry files. The read-only SQLite snapshot
+bind is one of those 14. A read-only tmpfs masks the physical PostgreSQL data
+path inside the WebGUI service.
+
+## Optional live SQLite evidence
+
+If both clients use the same Storage v2 filesystem, the operator can append
+this separate directory bind to the existing **WebGUI** service to let
+**Apply Library Changes** use the Windows catalog while Windows is closed.
+For the standard Compose file substitute its host storage root variable for
+the example host prefix.
+
+```yaml
+- ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/sqlite:/splined/v2_common/_db/sqlite:ro
+```
+
+Bind the directory so SQLite can see its rollback journal. The live reader
+requires a shared SQLite catalog using DELETE journaling on storage with
+reliable file locking. The separate snapshot bind remains available for
+published evidence and explicit reconciliation. PostgreSQL remains the live
+WebGUI catalog. [Apply Library Changes and review](browser-workspace-guide.md#index-maintenance)
 
 The Dockerfile copies the shared schema contracts without introducing
 a Docker-specific media-state/COMP policy. Its example configuration

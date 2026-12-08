@@ -4,12 +4,15 @@
 >
 > **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [credentials and providers](credentials-providers.md), `LIFE-005`, `LIFE-007`, and `LIFE-008`; provider connection evidence is not catalog ownership or installed-client parity.
 
-WebGUI exposes **Settings → Provider Credentials → Test Connection** for each saved provider. Configuration and credential editing take place in the browser. Connection tests load credentials from the configured directory, mask saved secrets, and report success or failure. MusicBrainz tests can refresh saved OAuth tokens automatically.
+WebGUI exposes **Settings → Connections → Source Provider Credentials → Test Connection** for each saved provider. Configuration and credential editing take place in the browser. Connection tests load credentials from the configured directory, mask saved secrets, and report success or failure. MusicBrainz tests can refresh saved OAuth tokens automatically.
 
-`/credentials` is the existing Docker Config v5 default, not a validator
-override. Relative `credential_dir` values are resolved from the directory
-containing `config.toml` through the same `runtime_credential_dir()` and
-`credential_file()` path used by normal WebGUI operation.
+The shipped v2 Compose deployment resolves credentials in
+`/splined/v2_common/_credentials/webgui`. Older deployments can retain
+their configured credential path, including `/credentials`. Relative legacy
+`credential_dir` values are resolved from the directory containing
+`config.toml`. The validator uses the normal WebGUI
+`runtime_credential_dir()` and `credential_file()` functions.
+[Credentials and Provider Setup](credentials-providers.md)
 
 ## What is tested
 
