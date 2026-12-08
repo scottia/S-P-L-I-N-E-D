@@ -6,7 +6,9 @@ on:
 permissions:
   actions: read
   contents: write
-  packages: read
+  # The reusable graph requests packages: write for its separately gated GHCR job.
+  # Windows-only targets skip that job and never publish a container.
+  packages: write
 
 jobs:
   release:

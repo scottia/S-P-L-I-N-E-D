@@ -5,7 +5,7 @@ on:
   workflow_call:
     inputs:
       release_target:
-        description: Fixed target supplied by Workflow 02 or 03.
+        description: Fixed target supplied by Workflows 02, 03, 10, 11 or 12.
         required: true
         type: string
       release_channel:
@@ -58,7 +58,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
-      - name: Resolve official target, main source, and unused numeric version
+      - name: Resolve target, exact branch source, and unused release tag
         id: plan
         shell: bash
         env:
@@ -183,7 +183,7 @@ jobs:
             echo "- Repository-wide release tag: $release_tag"
             echo "- GHCR rolling tag: $rolling_tag"
             echo "- Committed version: $SOURCE_VERSION"
-            echo "- Next available release tag: $release_version"
+            echo "- Numeric application version: $release_version"
             echo "- Candidate ID: $candidate_id"
             echo "- Workflow 20 /dev candidate references (metadata only):"
             cat "$reference_file"
@@ -304,7 +304,7 @@ jobs:
           if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG" ||
              git show-ref --verify --quiet "refs/tags/v$RELEASE_TAG" ||
              gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error title=Release version became occupied::Rerun the official release workflow."
+            echo "::error title=Release version became occupied::Rerun the selected release workflow."
             exit 1
           fi
           git config user.name "github-actions[bot]"
@@ -510,7 +510,7 @@ jobs:
           $manifest | ConvertTo-Json | Set-Content -Encoding utf8 release-assets/windows-update.json
 
       - name: Install pinned upstream WinAppCli for Store packaging
-        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' }}
+        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' && inputs.release_channel != 'dev' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -526,7 +526,7 @@ jobs:
 
       - name: Build and strictly validate unsigned production Store MSIX from release binaries
         id: store-package
-        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' }}
+        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' && inputs.release_channel != 'dev' }}
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
@@ -549,7 +549,7 @@ jobs:
           "path=$storePackage" | Add-Content $env:GITHUB_OUTPUT
 
       - name: Development-sign, install, activate, native-smoke, and uninstall isolated Store QA package
-        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' }}
+        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' && inputs.release_channel != 'dev' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -571,7 +571,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload unsigned Store draft MSIX artifact
-        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' }}
+        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' && inputs.release_channel != 'dev' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: splined-windows-store-package
@@ -1193,7 +1193,7 @@ jobs:
           path: store-package
 
       - name: Download generated release context for local review
-        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' }}
+        if: ${{ needs.resolve-plan.outputs.store_draft == 'true' && inputs.release_channel != 'dev' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: splined-release-notes
@@ -1288,7 +1288,7 @@ jobs:
           expect "Candidate preparation" "$PREPARE_RESULT" success
           expect "Validated Build Report" "$REPORT_RESULT" success
           expect "Release tag" "$TAG_RESULT" success
-          expect "git-cliff release notes" "$NOTES_RESULT" success
+          expect "Release notes" "$NOTES_RESULT" success
           expect "GitHub Release" "$RELEASE_RESULT" success
           if [ "$BUILD_WINDOWS" = true ]; then
             expect "Windows build" "$WINDOWS_RESULT" success

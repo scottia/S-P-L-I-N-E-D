@@ -1,4 +1,4 @@
-# Official release automation
+# Production and DEV release automation
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
@@ -64,3 +64,49 @@ required for its Build Report.
 
 Release and Store notes share
 [`release/cliff.toml`](../release/cliff.toml) and the checked-in templates.
+
+## Development distribution — Workflows 10–12
+
+The DEV entries use the same release graph, source-version allocator, portable
+Windows build, WebGUI Docker build, smoke checks and validated Build Report.
+Dispatch the numbered workflow from **dev** (not from main or a topic branch).
+New workflow definitions must first be present on the GitHub default branch
+for manual dispatch; promotion of workflow definitions is distinct from
+promoting future DEV application builds.
+
+| DEV workflow | Selected distribution |
+| --- | --- |
+| `10./dev Build ALL [DEV]` | Windows portable and WebGUI source archive, DEV pre-release and GHCR |
+| `11./dev Build Windows [DEV]` | Windows portable and DEV pre-release; no GHCR |
+| `12./dev Build WebGUI [DEV]` | WebGUI source archive, DEV pre-release and GHCR |
+
+DEV pins the exact dev dispatch SHA, and aborts before tagging if the branch
+changes during the build. The existing numeric application version allocator
+is shared; both selected clients receive the same numeric version and built
+commit in Workflow 10. A separate repository-wide distribution tag
+`X.Y.Z-dev.RUN_ID.ATTEMPT` identifies the precise DEV run without consuming
+an official numeric tag. DEV builds may therefore share a numeric version
+but differ in tagged revision. Workflows 11 and 12 are independent runs; use
+Workflow 10 to guarantee one paired build and publication.
+
+DEV releases are GitHub pre-releases, never GitHub Latest. DEV Windows
+metadata is published as `windows-dev-update.json`, not stable updater
+metadata. DEV release notes record exact source, built revision and recent
+commits; official git-cliff notes and Store review remain unchanged.
+DEV never creates an MSIX or Store review bundle. GHCR publishes the exact
+smoke-tested image to `vX.Y.Z-dev.RUN_ID.ATTEMPT` and `dev`; it never updates
+`latest` or a production numeric image tag. All release tags are repository-wide;
+a DEV tag does not move either protected branch.
+
+The DEV Compose example at
+[compose.splined-dev.yaml](../build/WEBGui/docker/compose.splined-dev.yaml)
+pulls `ghcr.io/scottia/splined:dev`. Existing Storage v2 mounts and credentials
+remain unchanged. Stop the conflicting instance before deploying DEV against
+shared production data, or use an isolated test data/configuration set.
+A DEV release is not installed-client acceptance or authorization to promote
+to main. Workflow 20 remains evaluation-only and unchanged.
+
+If publication fails after tagging, inspect the existing tag, release and
+image before attempting a new complete dispatch. The DEV run attempt is part
+of the tag, so partial-job reruns cannot silently publish under another
+attempt's identity. Do not manually overwrite immutable version tags.
