@@ -11181,9 +11181,11 @@ mod tests {
 
         // Simulate artwork embedding performed by SPLINED itself.
         fs::write(&first, b"first-with-embedded-artwork").unwrap();
-        assert_eq!(find_media_index_changes(&config).unwrap().count, 1);
+        let before_publication = find_media_index_changes(&config).unwrap();
+        assert_eq!((before_publication.count, before_publication.changed), (0, 1));
         record_album_outcome(&config, &album, "installed", Some("embed-queue")).unwrap();
-        assert_eq!(find_media_index_changes(&config).unwrap().count, 0);
+        let after_publication = find_media_index_changes(&config).unwrap();
+        assert_eq!((after_publication.count, after_publication.changed), (0, 0));
 
         let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
         let saved_size: i64 = connection
@@ -11196,11 +11198,11 @@ mod tests {
         assert_eq!(saved_size, fs::metadata(&first).unwrap().len() as i64);
         drop(connection);
 
-        // A later change outside SPLINED must still produce the notice.
+        // A later external write changes internal evidence, but still leaves
+        // the physical membership untouched.
         fs::write(&second, b"external-change-after-completion").unwrap();
         let changes = find_media_index_changes(&config).unwrap();
-        assert_eq!(changes.count, 1);
-        assert_eq!(changes.changed, 1);
+        assert_eq!((changes.count, changes.changed), (0, 1));
     }
 
     #[test]

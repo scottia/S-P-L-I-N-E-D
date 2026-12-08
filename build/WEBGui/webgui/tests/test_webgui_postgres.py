@@ -2059,16 +2059,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(projected["embedded_validation"], "retry")
         self.assertEqual(projected["embedded"], 1)
 
-        # WebGUI-owned writes advance the saved inventory baseline, while a
-        # later external change to the same Album still requires review.
+        # A timestamp-only change still invalidates internal inventory
+        # evidence without changing the physical library notice.
         stat = self.files[0].stat()
         os.utime(
             self.files[0],
             ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000),
         )
         changes = self.services.index_changes()
-        self.assertEqual(changes["count"], 1)
         self.assertEqual(changes["changed"], 1)
+        self.assertEqual((changes["count"], changes["outstanding"]), (0, 0))
 
     def test_album_embedding_validation_requires_preferred_size_on_every_track(self):
         album_id = self.row["album_key"]
