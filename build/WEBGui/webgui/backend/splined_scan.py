@@ -21,7 +21,12 @@ from PIL import Image
 import splined as core
 import splined_strict_source_policy as strict_policy
 from interaction.aispline import validated_enhanced_results
-from webgui.comp_report_policy import comp_report_policy, pinned_comp_report_batch
+from webgui.comp_report_policy import (
+    artist_names_compatible,
+    comp_report_policy,
+    focused_artist_name,
+    pinned_comp_report_batch,
+)
 
 
 APP_NAME = core.APP_NAME
@@ -588,12 +593,10 @@ def _write_sample_if_enabled(
     summary: core.Summary,
 ) -> Path:
     if not samples_enabled:
-        return (
-            sample_dir
-            / core.sanitize(sample_release.artist_credit)
-            / core.sanitize(sample_release.title)
-            / f"{core.sanitize(candidate.source)}.sample.{core.EXTENSIONS[candidate.format]}"
-        )
+        from webgui.storage import sample_path
+
+        return sample_path(sample_dir, sample_release.artist_credit, sample_release.title,
+                           candidate.source, core.EXTENSIONS[candidate.format])
     sample_path, unchanged = core.write_sample(sample_dir, sample_release, candidate, preserve)
     summary.samples_unchanged += int(unchanged)
     summary.samples_written += int(not unchanged)
@@ -1393,10 +1396,11 @@ def _manual_track_authority(
     selected_artist: str = "",
 ) -> core.Track:
     """Build a session-only authority view; never alter the file's tags."""
+    artist = str(track.artist or "")
     return core.Track(
         track.path,
         str(track.title or ""),
-        str(selected_artist or track.artist or ""),
+        focused_artist_name(artist, selected_artist) if selected_artist else artist,
         getattr(track, "album", None),
         getattr(track, "album_artist", None),
         getattr(track, "album_mbid", None),
@@ -1483,6 +1487,7 @@ def run_manual_compilation_album(
     publish_verified_write: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
+    selected_artist_id: str = "",
 ) -> bool:
     """Resolve and approve embedded artwork independently for every track."""
     if not core.compilation_manual_album_eligible(tracks):
@@ -1567,14 +1572,32 @@ def run_manual_compilation_album(
         artist_ids = sorted(
             core.compilation_mbids(getattr(track, "artist_mbid", None))
         )
+        selected_artist_ids = sorted(core.compilation_mbids(selected_artist_id))
+        selected_artist_authority = (
+            selected_artist_ids[0]
+            if (
+                len(selected_artist_ids) == 1
+                and selected_artist_name
+                and comp_report_policy()["artist_identity"][
+                    "selected_artist_precedence"
+                ]
+                and artist_names_compatible(track.artist, selected_artist_name)
+            )
+            else ""
+        )
         recording_ids = sorted(
             core.compilation_mbids(getattr(track, "recording_mbid", None))
         )
         authority = {
-            "artist_id": artist_ids[0] if artist_ids else "",
+            "artist_id": selected_artist_authority
+            or (artist_ids[0] if artist_ids else ""),
             "release_id": "",
             "recording_id": recording_ids[0] if recording_ids else "",
         }
+        indexed_artist_ids = set(artist_ids)
+        if selected_artist_authority:
+            indexed_artist_ids.add(selected_artist_authority)
+        artist_discovery_ids = "; ".join(sorted(indexed_artist_ids))
         friendly = {
             "artist": str(track.artist or ""),
             "album": "",
@@ -1619,10 +1642,12 @@ def run_manual_compilation_album(
                 release_artwork_error = str(
                     state.pop("mb_release_artwork_error", "") or ""
                 )
+                discovery_artist_ids = artist_discovery_ids or authority["artist_id"]
                 cache_key = (
                     str(track.artist or "").strip().casefold(),
                     str(track.title or "").strip().casefold(),
-                    authority["artist_id"],
+                    selected_artist_name.casefold(),
+                    discovery_artist_ids,
                     authority["recording_id"],
                 )
                 discovery_cache = state.setdefault("mb_discovery_results", {})
@@ -1651,12 +1676,17 @@ def run_manual_compilation_album(
                 )
                 if not discovery_results and options is not None:
                     if musicbrainz_results_first:
+                        discovery_track = _manual_track_authority(
+                            authority_track,
+                            artist_id=discovery_artist_ids,
+                            recording_id=authority["recording_id"],
+                        )
                         discovery_identity = (
                             core.compilation_resolve_interactive_identity(
                                 http,
                                 config_file,
                                 cfg,
-                                authority_track,
+                                discovery_track,
                                 options,
                             )
                         )
@@ -1682,6 +1712,26 @@ def run_manual_compilation_album(
                         state.get("mb_options_error")
                         or "Invalid MusicBrainz options"
                     )
+                if not discovery_existing_rows and discovery_results and discovery_identity:
+                    resolved_artist = discovery_identity.focused_artist_mbid
+                    best = discovery_results[0]
+                    if resolved_artist and (
+                        resolved_artist != authority["artist_id"]
+                        or best.recording_mbid != authority["recording_id"]
+                    ):
+                        resolved_track = _manual_track_authority(
+                            authority_track,
+                            artist_id=resolved_artist,
+                            recording_id=best.recording_mbid,
+                            selected_artist=selected_artist_name,
+                        )
+                        discovery_existing_rows = _manual_emit_existing_artwork(
+                            core.compilation_local_artwork_rows(
+                                config_file, cfg, resolved_track,
+                                current_album_path=album.path, release_mbid="",
+                            ),
+                            cache,
+                        )
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
@@ -1805,6 +1855,7 @@ def run_manual_compilation_album(
                             key: changes.get(key, authority[key])
                             for key in ("artist_id", "release_id", "recording_id")
                         }
+                        artist_discovery_ids = ""
                         if any(
                             len(core.compilation_mbids(value)) != 1
                             for value in (
@@ -1879,6 +1930,8 @@ def run_manual_compilation_album(
                         )
                     )
                     focused_artist_id = authority["artist_id"]
+                    if discovery_identity and discovery_identity.focused_artist_mbid:
+                        focused_artist_id = discovery_identity.focused_artist_mbid
                     authority.update(
                         artist_id=(
                             focused_artist_id
@@ -1888,7 +1941,48 @@ def run_manual_compilation_album(
                         recording_id=discovered_item.recording_mbid,
                         release_id=discovered_item.release_mbid,
                     )
+                    artist_discovery_ids = ""
                     authority_edit_pending = True
+                    candidate_recording_ids = core.compilation_mbids(
+                        discovered_item.recording_mbid
+                    )
+                    candidate_release_ids = core.compilation_mbids(
+                        discovered_item.release_mbid
+                    )
+                    if (
+                        selected_artist_authority
+                        and selected_artist_authority in artist_ids
+                        and len(candidate_recording_ids) == 1
+                        and len(candidate_release_ids) == 1
+                        and persist_track_authority is not None
+                    ):
+                        # The operator selected an Official MusicBrainz result
+                        # already returned for the focused local Artist.  That
+                        # result supplies the validated Recording/Artist tuple;
+                        # requiring a second network lookup for the identical
+                        # release can leave a verified artwork write Blue when
+                        # MusicBrainz is transiently busy.  Retain these IDs in
+                        # this operation only and never save them to audio tags.
+                        persist_track_authority(
+                            track,
+                            authority["recording_id"],
+                            selected_artist_authority,
+                        )
+                        track.recording_mbid = authority["recording_id"]
+                        track.artist_mbid = selected_artist_authority
+                        authority["artist_id"] = selected_artist_authority
+                        authority_edit_pending = False
+                        authority_completion_validated = True
+                        core.emit_ui(
+                            "authority_saved",
+                            recording_mbid=authority["recording_id"],
+                            artist_mbids=selected_artist_authority,
+                            message=(
+                                "Validated the selected MusicBrainz result "
+                                "against the focused Artist; audio tags were "
+                                "not changed."
+                            ),
+                        )
                     friendly.update(
                         artist=discovered_item.recording_artist,
                         track=discovered_item.recording_title,
@@ -2033,6 +2127,57 @@ def run_manual_compilation_album(
                 # supplied its Cover Art Archive image. Do not run the normal
                 # provider candidate search (or wait for a second picker) just
                 # to obtain metadata for the same write.
+                #
+                # When discovery recovered a stale/missing Recording or Artist
+                # ID, however, the selected result is still pending authority.
+                # Revalidate that exact Recording/Artist/Release tuple before
+                # completing the write. The callback validates only this
+                # operation's authority; it never saves audio tags.
+                if (
+                    authority_edit_pending
+                    and not authority_completion_validated
+                    and persist_track_authority is not None
+                ):
+                    options = _manual_musicbrainz_options(
+                        config_file, cfg, state
+                    )
+                    validation = (
+                        core.compilation_resolve_release_id(
+                            http,
+                            config_file,
+                            cfg,
+                            authority_track,
+                            authority["release_id"],
+                            options,
+                        )
+                        if options is not None
+                        else None
+                    )
+                    if validation is not None and validation.candidates:
+                        persist_track_authority(
+                            track,
+                            authority["recording_id"],
+                            authority["artist_id"],
+                        )
+                        track.recording_mbid = authority["recording_id"]
+                        track.artist_mbid = authority["artist_id"]
+                        authority_edit_pending = False
+                        authority_completion_validated = True
+                        core.emit_ui(
+                            "authority_saved",
+                            recording_mbid=authority["recording_id"],
+                            artist_mbids=authority["artist_id"],
+                            message=(
+                                "Validated the selected MusicBrainz release "
+                                "for this Recording and Artist; audio tags "
+                                "were not changed."
+                            ),
+                        )
+                    elif validation is not None and validation.error:
+                        core.emit_ui(
+                            "diagnostics",
+                            items=[("musicbrainz", validation.error)],
+                        )
                 artwork_url = str(
                     (selected_artwork_request or {}).get("image") or ""
                 )
@@ -2051,7 +2196,10 @@ def run_manual_compilation_album(
                 )
                 break
 
-            if release is not None and not remote:
+            # An explicit existing-art embed already has its selected source.
+            if release is not None and not remote and not (
+                direct_existing_embed and local_candidates
+            ):
                 remote, remote_diagnostics = _manual_remote_candidates(
                     http,
                     config_file,

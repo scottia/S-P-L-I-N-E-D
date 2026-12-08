@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://splined.app/schema/media-classification-settings.json",
+  "title": "SPLINED Media Classification Settings",
+  "version": 1,
+  "config_version": 5,
+  "non_rankable_kinds": ["banner", "dot", "override"],
+  "status_key": {
+    "color_names": {
+      "#21D8FF": "Cyan", "#6B737B": "Dark Grey", "#EFA54E": "Orange", "#7C4DFF": "Purple",
+      "#32DDA0": "Green", "#3478FF": "Blue", "#FF5268": "Red", "#454B52": "Neutral", "#5F6670": "Neutral"
+    },
+    "groups": {
+      "album_dot": [
+        ["dot_default", "No Cover Art present"], ["dot_override", "Opposing override"],
+        ["dot_in_process_thumbnail", "In process / thumbnail check · blinking"],
+        ["dot_comp_embedding", "COMP embedding track check · blinking"],
+        ["dot_mismatched", "Mismatched thumbnails"], ["dot_cover_present", "In process / cover present"],
+        ["dot_animated_webp", "Animated WebP present"], ["dot_error", "Incomplete / Error"],
+        ["dot_complete_webp", "Complete / WebP present · blinking"], ["dot_complete", "Embedded / no errors"]
+      ],
+      "album_frame": [
+        ["frame_default", "No Cover Art present"], ["frame_override", "Opposing override"],
+        ["frame_in_process_thumbnail", "In process / thumbnail check"],
+        ["frame_comp_embedding", "COMP embedding track check"], ["frame_mismatched", "Mismatched thumbnails"],
+        ["frame_cover_present", "In process / Album Cover.*"], ["frame_error", "Incomplete / Error"],
+        ["frame_complete", "Complete / no embedded errors"]
+      ],
+      "banner": [
+        ["compiled", "Compilation album"], ["featured_on", "Secondary track credit"],
+        ["soundtrack", "Soundtrack release"], ["various", "Various Artists release"],
+        ["artist", "Artist Album"], ["override", "Opposing application write"]
+      ],
+      "comp_track": [
+        ["comp_default", "No Embedded Art / Unprocessed"], ["comp_cover_present", "Processed Album Cover.* present"],
+        ["comp_mismatched", "Embedded issues / REPAIR COMP"], ["comp_complete", "Complete or verified overridden"],
+        ["comp_override", "Opposing override / sharing enabled"], ["comp_error", "Incomplete / Error"]
+      ]
+    }
+  },
+  "groups": [
+    {
+      "id": "banner",
+      "label": "Album Card Banner Customization",
+      "rankable": false,
+      "disable_key": "",
+      "rows": [
+        {"key": "compiled", "label": "COMPILED", "kind": "banner"},
+        {"key": "featured_on", "label": "FEATURED ON", "kind": "banner"},
+        {"key": "soundtrack", "label": "SOUNDTRACK", "kind": "banner"},
+        {"key": "various", "label": "VARIOUS", "kind": "banner"},
+        {"key": "artist", "label": "ARTIST", "kind": "banner"},
+        {"key": "override", "label": "OVERRIDE", "kind": "override", "sharing_only": true}
+      ]
+    },
+    {
+      "id": "artist_name",
+      "label": "Artist File-List Colored Ranking Classification",
+      "definition_label": "Artist Name Definition",
+      "disable_label": "Disable Artist Name Color",
+      "rankable": true,
+      "disable_key": "artist_name",
+      "rows": [
+        {"key": "artist_default", "label": "DEFAULT: NO Artist Art, No Albums processed", "kind": "classification"},
+        {"key": "artist_missing_art", "label": "Missing Artist or Album Art", "kind": "classification"},
+        {"key": "artist_mismatched", "label": "Mismatched Embedded Album Thumbnails", "kind": "classification"},
+        {"key": "artist_complete", "label": "All Artist Albums processed", "kind": "classification"}
+      ]
+    },
+    {
+      "id": "album_name",
+      "label": "Album Name Status Definition",
+      "definition_label": "Album Name Status Definition",
+      "disable_label": "Disable Album Name Color",
+      "rankable": true,
+      "disable_key": "album_name",
+      "rows": [
+        {"key": "album_name_default", "label": "DEFAULT: No Album Cover Art", "kind": "classification"},
+        {"key": "album_name_comp_pending", "label": "DEFAULT COMP: No Embedded Art / Unprocessed", "kind": "classification"},
+        {"key": "album_name_missing_art", "label": "Missing Artist/Album Art or optional WebP", "kind": "classification", "webp_key": "album_name_missing_art"},
+        {"key": "album_name_cover_present", "label": "Album Cover.* or optional WebP present", "kind": "classification", "webp_key": "album_name_cover_present"},
+        {"key": "album_name_mismatched", "label": "Mismatched Embedded Album Thumbnails", "kind": "classification"},
+        {"key": "album_name_complete", "label": "All Artist Albums processed", "kind": "classification"},
+        {"key": "album_name_override", "label": "OVERRIDE in opposing app", "kind": "override", "sharing_only": true},
+        {"key": "album_name_error", "label": "Incomplete / Error", "kind": "classification"}
+      ]
+    },
+    {
+      "id": "album_frame",
+      "label": "Album Card FRAME Definition",
+      "definition_label": "Album Card FRAME Definition",
+      "disable_label": "Disable Album Frame Color",
+      "rankable": true,
+      "disable_key": "album_frame",
+      "rows": [
+        {"key": "frame_default", "label": "DEFAULT: No cover art", "kind": "classification"},
+        {"key": "frame_override", "label": "Overridden in opposing app", "kind": "override", "sharing_only": true},
+        {"key": "frame_in_process_thumbnail", "label": "In Process / Thumbnail Check", "kind": "classification"},
+        {"key": "frame_comp_embedding", "label": "COMP Embedding Track Check", "kind": "classification"},
+        {"key": "frame_mismatched", "label": "Thumbnail Check: Mismatched Thumbnails", "kind": "classification"},
+        {"key": "frame_cover_present", "label": "In Process: Album Cover.*", "kind": "classification"},
+        {"key": "frame_error", "label": "ERROR: Incomplete, error, or not embeddable", "kind": "classification"},
+        {"key": "frame_complete", "label": "COMPLETE: Processed, no embedded errors", "kind": "classification"}
+      ]
+    },
+    {
+      "id": "album_dot",
+      "label": "Album Card Status DOT Definition",
+      "definition_label": "Album Card Status DOT Definition",
+      "disable_label": "Disable Album Status Dot Color",
+      "rankable": false,
+      "disable_key": "album_dot",
+      "rows": [
+        {"key": "dot_default", "label": "DEFAULT: No cover art", "kind": "dot"},
+        {"key": "dot_override", "label": "Overridden in opposing app", "kind": "override", "sharing_only": true},
+        {"key": "dot_in_process_thumbnail", "label": "In Process / Thumbnail Check", "kind": "dot", "blinking": true},
+        {"key": "dot_comp_embedding", "label": "COMP Embedding Track Check", "kind": "dot", "blinking": true},
+        {"key": "dot_mismatched", "label": "Mismatched Embedded Thumbnails", "kind": "dot"},
+        {"key": "dot_cover_present", "label": "In Process: Album Cover.* or optional WebP", "kind": "dot", "webp_key": "dot_cover_present"},
+        {"key": "dot_animated_webp", "label": "Animated cover.webp", "kind": "dot"},
+        {"key": "dot_error", "label": "Error: Incomplete, error, or not embeddable", "kind": "dot"},
+        {"key": "dot_complete_webp", "label": "COMPLETE: Processed WebP", "kind": "dot", "blinking": true},
+        {"key": "dot_complete", "label": "COMPLETE: Embedded, no errors", "kind": "dot"}
+      ]
+    },
+    {
+      "id": "comp_track",
+      "label": "Curated Compilations COMP Report Track Ranking Classification",
+      "definition_label": "COMP Report Track Definition",
+      "disable_label": "Disable COMP Track Color",
+      "rankable": true,
+      "disable_key": "comp_track",
+      "rows": [
+        {"key": "comp_default", "label": "DEFAULT: No Embedded Art / Unprocessed", "kind": "classification"},
+        {"key": "comp_cover_present", "label": "Processed: Album Cover.* present", "kind": "classification"},
+        {"key": "comp_mismatched", "label": "Mismatched Embedded Album Thumbnails", "kind": "classification"},
+        {"key": "comp_complete", "label": "All applicable covers/tracks complete or overridden", "kind": "classification"},
+        {"key": "comp_override", "label": "Overridden in opposing app", "kind": "override", "sharing_only": true},
+        {"key": "comp_error", "label": "Incomplete / Error", "kind": "classification"}
+      ]
+    }
+  ],
+  "defaults": {
+    "version": 1,
+    "sharing_enabled": false,
+    "banner_sync_frame_letters": true,
+    "banner_random_harmony": false,
+    "disabled": {"artist_name": false, "album_name": false, "album_frame": false, "album_dot": false, "comp_track": false},
+    "enabled": {
+      "artist_default": true, "artist_missing_art": true, "artist_mismatched": true, "artist_complete": true,
+      "album_name_default": true, "album_name_comp_pending": true, "album_name_missing_art": true, "album_name_cover_present": true, "album_name_mismatched": true, "album_name_complete": true, "album_name_override": true, "album_name_error": true,
+      "frame_default": true, "frame_override": true, "frame_in_process_thumbnail": true, "frame_comp_embedding": true, "frame_mismatched": true, "frame_cover_present": true, "frame_error": true, "frame_complete": true,
+      "dot_default": true, "dot_override": true, "dot_in_process_thumbnail": true, "dot_comp_embedding": true, "dot_mismatched": true, "dot_cover_present": true, "dot_animated_webp": true, "dot_error": true, "dot_complete_webp": true, "dot_complete": true,
+      "comp_default": true, "comp_cover_present": true, "comp_mismatched": true, "comp_complete": true, "comp_override": true, "comp_error": true
+    },
+    "ranks": {
+      "artist_default": 1, "artist_missing_art": 2, "artist_mismatched": 3, "artist_complete": 4,
+      "album_name_default": 1, "album_name_comp_pending": 2, "album_name_missing_art": 3, "album_name_cover_present": 4, "album_name_mismatched": 5, "album_name_complete": 6, "album_name_error": 7,
+      "frame_default": 1, "frame_in_process_thumbnail": 2, "frame_comp_embedding": 3, "frame_mismatched": 4, "frame_cover_present": 5, "frame_error": 6, "frame_complete": 7,
+      "comp_default": 1, "comp_cover_present": 2, "comp_mismatched": 3, "comp_complete": 4, "comp_error": 5
+    },
+    "colors": {
+      "artist_default": ["#21D8FF"], "artist_missing_art": ["#F4CC4D"], "artist_mismatched": ["#7C4DFF"], "artist_complete": ["#32DDA0"],
+      "album_name_default": ["#21D8FF"], "album_name_comp_pending": ["#FB46EC"], "album_name_missing_art": ["#F4CC4D"], "album_name_cover_present": ["#EFA54E"], "album_name_mismatched": ["#7C4DFF"], "album_name_complete": ["#32DDA0"], "album_name_override": ["#6B737B"], "album_name_error": ["#FF5268"],
+      "frame_default": ["#21D8FF"], "frame_override": ["#6B737B", "#EFA54E"], "frame_in_process_thumbnail": ["#EFA54E", "#7C4DFF"], "frame_comp_embedding": ["#32DDA0", "#7C4DFF"], "frame_mismatched": ["#7C4DFF"], "frame_cover_present": ["#EFA54E", "#3478FF"], "frame_error": ["#FF5268"], "frame_complete": ["#32DDA0"],
+      "dot_default": ["#21D8FF"], "dot_override": ["#6B737B"], "dot_in_process_thumbnail": ["#EFA54E", "#7C4DFF"], "dot_comp_embedding": ["#32DDA0", "#7C4DFF"], "dot_mismatched": ["#7C4DFF"], "dot_cover_present": ["#EFA54E"], "dot_animated_webp": ["#3478FF"], "dot_error": ["#FF5268"], "dot_complete_webp": ["#32DDA0", "#3478FF"], "dot_complete": ["#32DDA0"],
+      "comp_default": ["#21D8FF"], "comp_cover_present": ["#EFA54E"], "comp_mismatched": ["#7C4DFF"], "comp_complete": ["#32DDA0"], "comp_override": ["#6B737B"], "comp_error": ["#FF5268"]
+    },
+    "webp": {"album_name_missing_art": false, "album_name_cover_present": false, "dot_cover_present": false},
+    "banners": {
+      "compiled": {"name": "COMPILED", "background": "#3478FF", "frame": "#D9AD43", "letters": "#D9AD43"},
+      "featured_on": {"name": "FEATURED ON", "background": "#B8875D", "frame": "#008B8B", "letters": "#008B8B"},
+      "soundtrack": {"name": "SOUNDTRACK", "background": "#4B0082", "frame": "#B49B00", "letters": "#B49B00"},
+      "various": {"name": "VARIOUS", "background": "#654321", "frame": "#32DDA0", "letters": "#32DDA0"},
+      "artist": {"name": "ARTIST", "background": "#006B3C", "frame": "#D9AD43", "letters": "#D9AD43"},
+      "override": {"name": "OVERRIDE", "background": "#D3D3D3", "frame": "#FFFFFF", "letters": "#FF344F"}
+    }
+  }
+}

@@ -1,23 +1,25 @@
 //! In-process Rust scan orchestration for the Windows application.
 
 use crate::application::{ApplicationState, RunPhase, ScanTarget};
-use crate::config::resolve_sources;
+use crate::config::{Config, resolve_sources};
 use crate::gui_events::{self, ScanContext};
 use crate::media_database::{
-    DatabaseResetResult, MediaSnapshot, SCHEMA_VERSION, media_snapshot,
-    media_snapshot_with_progress, reset_media_database,
+    CatalogPublicationError, CatalogSnapshotSource, DatabaseResetResult, MediaSnapshot,
+    SCHEMA_VERSION, media_snapshot_with_progress, reset_media_database,
 };
 use crate::scan_runtime::run_scan_library_read_report;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, TryLockError, mpsc};
+use std::time::{Duration, Instant};
 
 pub type ProcessingDebugSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControllerNotice {
     StateChanged,
+    AlbumEvidenceChanged(String),
     RunFinished,
 }
 
@@ -104,15 +106,220 @@ struct TargetRunRequest<'a> {
     auto_ideal: bool,
 }
 
+fn same_catalog_config(left: &Config, right: &Config) -> bool {
+    left.library == right.library
+        && left.scan.cache_dir == right.scan.cache_dir
+        && left.scan.sqlite_shared == right.scan.sqlite_shared
+        && left.scan.windows_client_lock == right.scan.windows_client_lock
+        && left.scan.artist_separator_regex == right.scan.artist_separator_regex
+        && left.scan.postgres_coordination == right.scan.postgres_coordination
+        && left.output.file_name == right.output.file_name
+}
+
+#[derive(PartialEq, Eq)]
+struct ResidentCatalog {
+    database: String,
+    canonical_root: String,
+    local_root: String,
+}
+
+impl ResidentCatalog {
+    fn capture(app: &ApplicationState) -> Self {
+        Self {
+            database: app.library.database_path.clone(),
+            canonical_root: app.library.canonical_root.clone(),
+            local_root: app.library.local_root.clone(),
+        }
+    }
+
+    fn accepts(&self, snapshot: &MediaSnapshot) -> bool {
+        self.database == snapshot.database_path
+            && self.canonical_root == snapshot.canonical_root
+            && self.local_root == snapshot.local_root
+    }
+
+    fn is_current(&self, app: &ApplicationState) -> bool {
+        self.database == app.library.database_path
+            && self.canonical_root == app.library.canonical_root
+            && self.local_root == app.library.local_root
+    }
+}
+
+const CATALOG_PUBLICATION_WINDOW: Duration = Duration::from_secs(4);
+const CATALOG_PUBLICATION_RETRY: Duration = Duration::from_millis(15);
+const CATALOG_PUBLICATION_MAX_READS: usize = 3;
+
+#[cfg(test)]
+#[path = "catalog_publication_tests.rs"]
+mod catalog_publication_tests;
+
+/// A successful target has already committed and emitted its runtime evidence.
+/// Reconcile its indexed view without transferring that evidence to a newer
+/// catalog or confusing the current UI selection with the processing target.
+fn publish_completed_target(
+    state: &Mutex<ApplicationState>,
+    refreshing: &AtomicBool,
+    config: &Config,
+    target: &ScanTarget,
+) -> Result<(), String> {
+    let (resident, mut revision, mut projection_settings) = {
+        let mut app = state
+            .lock()
+            .map_err(|_| "Application state is unavailable.")?;
+        if !same_catalog_config(config, &app.config) {
+            return Ok(());
+        }
+        app.library.mark_target_completed(target);
+        (
+            ResidentCatalog::capture(&app),
+            app.library.catalog_publication_revision(),
+            app.library.catalog_projection_settings(),
+        )
+    };
+    let started = Instant::now();
+    let mut reads = 0;
+    let mut pending = None;
+    let mut retried_read_error = false;
+    let mut retried = false;
+    let mut waiting_for_app = false;
+    loop {
+        if retried && (gui_events::cancelled() || started.elapsed() >= CATALOG_PUBLICATION_WINDOW) {
+            break;
+        }
+        if waiting_for_app {
+            // UI synchronization can hold state for much longer than a
+            // retry interval. Poll state alone after a miss to give other
+            // SQLite clients access while the UI finishes.
+            match state.try_lock() {
+                Ok(_) => waiting_for_app = false,
+                Err(TryLockError::WouldBlock) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::WaitingForApp,
+                    );
+                    std::thread::sleep(CATALOG_PUBLICATION_RETRY);
+                    continue;
+                }
+                Err(TryLockError::Poisoned(_)) => {
+                    return Err("Application state is unavailable.".into());
+                }
+            }
+        }
+        if pending.is_none() {
+            #[cfg(test)]
+            catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Reading);
+            match CatalogSnapshotSource::read(config) {
+                Ok((source, snapshot)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Read);
+                    if !resident.accepts(&snapshot) {
+                        return Err("The SQLite catalog or its path mapping changed.".into());
+                    }
+                    // The pinned read and optional shared-client lock have already
+                    // ended. Prepare from that evidence before acquiring the guard.
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Preparing,
+                    );
+                    let projection = projection_settings.prepare_publication(snapshot)?;
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Prepared,
+                    );
+                    pending = Some((source, Some(projection)));
+                    reads += 1;
+                }
+                Err(CatalogPublicationError::Busy) => {}
+                // A failure during the pinned bulk read can surface through
+                // the existing loader's diagnostic string. Allow one fresh
+                // connection for recovery, without rebuilding the index.
+                Err(CatalogPublicationError::Unavailable(reason)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::ReadFailed,
+                    );
+                    if retried_read_error || gui_events::cancelled() {
+                        return Err(reason);
+                    }
+                    retried_read_error = true;
+                }
+            }
+        }
+        let mut superseded = false;
+        if let Some((source, projection)) = &mut pending {
+            match source.guard() {
+                Ok(Some(guard)) => {
+                    #[cfg(test)]
+                    catalog_publication_tests::checkpoint(
+                        catalog_publication_tests::Stage::Guarded,
+                    );
+                    // Several UI/catalog paths take application state before
+                    // SQLite. Never wait in the opposite order. Move only
+                    // the guarded installation under both locks.
+                    match state.try_lock() {
+                        Err(TryLockError::WouldBlock) => waiting_for_app = true,
+                        Err(TryLockError::Poisoned(_)) => {
+                            return Err("Application state is unavailable.".into());
+                        }
+                        Ok(mut app) => {
+                            if !same_catalog_config(config, &app.config)
+                                || !resident.is_current(&app)
+                            {
+                                return Ok(());
+                            }
+                            let current = app.library.catalog_publication_revision();
+                            if current != revision || !projection_settings.matches(&app.library) {
+                                superseded = true;
+                                revision = current;
+                                projection_settings = app.library.catalog_projection_settings();
+                            } else if !refreshing.load(Ordering::SeqCst) {
+                                let projection = projection
+                                    .take()
+                                    .expect("guarded publication has a prepared projection");
+                                app.library.install_prepared_catalog(projection);
+                                drop(app);
+                                drop(guard);
+                                return Ok(());
+                            }
+                        }
+                    }
+                    drop(guard);
+                }
+                Ok(None) => superseded = true,
+                Err(CatalogPublicationError::Busy) => {}
+                Err(CatalogPublicationError::Unavailable(reason)) => return Err(reason),
+            }
+        }
+        if superseded {
+            pending = None;
+            #[cfg(test)]
+            catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Rejected);
+        }
+        // STOP can arrive after a verified commit. Allow the current
+        // nonblocking publication attempt, then yield without further work.
+        if gui_events::cancelled() || (superseded && reads >= CATALOG_PUBLICATION_MAX_READS) {
+            break;
+        }
+        retried = true;
+        #[cfg(test)]
+        catalog_publication_tests::checkpoint(catalog_publication_tests::Stage::Retry);
+        std::thread::sleep(CATALOG_PUBLICATION_RETRY);
+    }
+    Err("A current SQLite snapshot could not be published after the target committed.".into())
+}
+
 struct CompilationQueueGuard {
     selection_epoch: u64,
     artist_report: Option<(String, u64)>,
+    direct_musicbrainz: bool,
 }
 
 impl CompilationQueueGuard {
-    fn capture(app: &ApplicationState) -> Self {
+    fn capture(app: &ApplicationState, direct_musicbrainz: bool) -> Self {
         let artist_report =
-            (app.library.view == crate::application::LibraryView::Artists
+            (!direct_musicbrainz
+                && app.library.focused_album_key.is_none()
+                && app.library.view == crate::application::LibraryView::Artists
                 && !app.library.show_tracks
                 && !app.compilation_report_artist.is_empty()
                 && app.library.focused_artist.as_deref().is_some_and(|artist| {
@@ -127,6 +334,7 @@ impl CompilationQueueGuard {
         Self {
             selection_epoch: app.library.selection_epoch,
             artist_report,
+            direct_musicbrainz,
         }
     }
 
@@ -135,10 +343,11 @@ impl CompilationQueueGuard {
             return true;
         };
         if app.library.selection_epoch != self.selection_epoch
-            || !app
-                .library
-                .selected_compilation_track_paths
-                .contains(&track.to_ascii_lowercase())
+            || (!self.direct_musicbrainz
+                && !app
+                    .library
+                    .selected_compilation_track_paths
+                    .contains(&track.to_ascii_lowercase()))
         {
             return false;
         }
@@ -368,7 +577,7 @@ impl ScanController {
                 queue,
                 state.launch_mode,
                 !open_musicbrainz && state.auto_scan_enabled,
-                CompilationQueueGuard::capture(&state),
+                CompilationQueueGuard::capture(&state, open_musicbrainz),
             )
         };
         self.musicbrainz_requested
@@ -388,6 +597,7 @@ impl ScanController {
 
         let state = Arc::clone(&self.state);
         let running = Arc::clone(&self.running);
+        let refreshing = Arc::clone(&self.refreshing);
         let musicbrainz_requested = Arc::clone(&self.musicbrainz_requested);
         let notices = self.notices.clone();
         let debug = self.debug.clone();
@@ -409,6 +619,8 @@ impl ScanController {
                 }
             };
 
+            let mut selection_changed = false;
+            let mut catalog_publication_error = None;
             for target in queue {
                 if gui_events::cancelled() {
                     break;
@@ -429,6 +641,7 @@ impl ScanController {
                         if let Ok(mut app) = state.lock() {
                             app.push_log("COMP track list stopped because the selection changed; completed tracks remain green.".to_string());
                         }
+                        selection_changed = true;
                         break;
                     }
                 }
@@ -497,12 +710,8 @@ impl ScanController {
                     ),
                 );
 
-                if let Ok(mut app) = state.lock() {
-                    app.library.mark_target_completed(&target);
-                    if let Ok(snapshot) = media_snapshot(&base_config, false) {
-                        let _ = app.library.replace_snapshot(snapshot);
-                    }
-                }
+                catalog_publication_error =
+                    publish_completed_target(&state, &refreshing, &base_config, &target).err();
                 let _ = notices.send(ControllerNotice::StateChanged);
             }
 
@@ -515,12 +724,17 @@ impl ScanController {
                 app.selected_candidate = None;
                 if cancelled {
                     app.push_log("SPLINED run stopped by the operator.".to_string());
-                } else if app.last_error.is_none() {
+                } else if !selection_changed && app.last_error.is_none() {
                     app.push_log("SPLINED run completed.".to_string());
                 }
                 app.service_status = if cancelled {
                     format!(
                         "Stopped · {} of {} completed",
+                        app.run_completed, app.run_total
+                    )
+                } else if selection_changed {
+                    format!(
+                        "Selection changed · {} of {} completed",
                         app.run_completed, app.run_total
                     )
                 } else if app.run_failed > 0 || app.last_error.is_some() {
@@ -533,9 +747,18 @@ impl ScanController {
                     format!("Run complete · {} completed", app.run_completed)
                 };
                 app.operation_busy = false;
-                app.operation_status = app.service_status.clone();
+                app.operation_status = if let Some(error) = catalog_publication_error {
+                    app.push_log(format!(
+                        "Catalog view retained: {error} Reopen SPLINED or use Refresh DB when the catalog is available."
+                    ));
+                    format!("{} · Catalog view needs reload", app.service_status)
+                } else {
+                    app.service_status.clone()
+                };
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
+                } else if selection_changed || app.operation_status != app.service_status {
+                    "orange".to_string()
                 } else {
                     "green".to_string()
                 };
@@ -543,7 +766,7 @@ impl ScanController {
                 // completed run. Keep the focused Artist/Album and current
                 // cover visible so the user can retry or choose another
                 // action instead of landing on an empty Artist Overview.
-                if app.last_error.is_none() && app.run_failed == 0 {
+                if !selection_changed && app.last_error.is_none() && app.run_failed == 0 {
                     app.clear_completed_workspace(cancelled);
                 } else {
                     app.completion_message.clear();
@@ -557,7 +780,7 @@ impl ScanController {
             debug_record(
                 &debug,
                 format!(
-                    "processing-finished cancelled={cancelled} completed={completed} failed={failed}"
+                    "processing-finished cancelled={cancelled} selection_changed={selection_changed} completed={completed} failed={failed}"
                 ),
             );
             running.store(false, Ordering::SeqCst);
@@ -847,7 +1070,17 @@ fn run_target(
                 }
                 _ => {}
             }
-            let _ = relay_notices.send(ControllerNotice::StateChanged);
+            let album_completed_in_write_mode = event.get("event").and_then(Value::as_str)
+                == Some("album_completed")
+                && event.get("mode").and_then(Value::as_str) == Some("write")
+                && event.get("action").and_then(Value::as_str) != Some("Bypassed");
+            let path = album_completed_in_write_mode
+                .then(|| event.get("album_path").and_then(Value::as_str))
+                .flatten();
+            let notice = path.map_or(ControllerNotice::StateChanged, |path| {
+                ControllerNotice::AlbumEvidenceChanged(path.to_owned())
+            });
+            let _ = relay_notices.send(notice);
         }
     });
 
@@ -1120,7 +1353,7 @@ mod tests {
                     .to_ascii_lowercase(),
             );
         }
-        let guard = CompilationQueueGuard::capture(&app);
+        let guard = CompilationQueueGuard::capture(&app, false);
         assert!(guard.allows(&app, &first));
         app.library.mark_target_completed(&first);
         assert!(guard.allows(&app, &second));
@@ -1132,12 +1365,61 @@ mod tests {
         app.compilation_report_generation -= 1;
         app.library.focused_artist = Some("Aerosmith".into());
         assert!(!guard.allows(&app, &second));
-        app.compilation_report_artist.clear();
         app.library.focused_album_key = Some("first".into());
-        let single_album = CompilationQueueGuard::capture(&app);
+        app.compilation_report_artist = "Aerosmith".into();
+        let single_album = CompilationQueueGuard::capture(&app, false);
+        assert!(single_album.artist_report.is_none());
         assert!(!single_album.allows(&app, &second));
         app.library.focused_album_key = Some("second".into());
+        app.compilation_report_generation += 1;
         assert!(single_album.allows(&app, &second));
+    }
+
+    #[test]
+    fn direct_musicbrainz_reaches_the_pinned_comp_track_from_album_focus() {
+        let mut app = state_without_selection();
+        let track = "C:/missing/album/one.mp3";
+        app.library.albums[0].snapshot.album_mbid.clear();
+        app.library.albums[0].snapshot.compilation_tracks = vec![MediaTrackSnapshot {
+            path: track.into(),
+            title: "One".into(),
+            artist: "Artist".into(),
+            embedded_artwork_recorded: false,
+        }];
+        app.library.focused_album_key = Some("album".into());
+        assert!(app.library.selected_compilation_track_paths.is_empty());
+        let pinned = musicbrainz_review_target(&app).unwrap();
+        assert_eq!(pinned.compilation_track_path.as_deref(), Some(track));
+        assert!(!CompilationQueueGuard::capture(&app, false).allows(&app, &pinned));
+        let direct = CompilationQueueGuard::capture(&app, true);
+        app.library.selection_epoch += 1;
+        assert!(!direct.allows(&app, &pinned));
+        app.library.selection_epoch -= 1;
+
+        let state = Arc::new(Mutex::new(app));
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let captured = Arc::clone(&events);
+        let (controller, notices) = ScanController::new_with_debug(
+            state,
+            Some(Arc::new(move |event| captured.lock().unwrap().push(event))),
+        );
+        controller.open_musicbrainz().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while controller.is_running() && std::time::Instant::now() < deadline {
+            let _ = notices.recv_timeout(Duration::from_millis(100));
+        }
+        assert!(!controller.is_running());
+        let events = events.lock().unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.contains("processing-target-start") && event.contains(track))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.contains("processing-comp-queue-aborted"))
+        );
     }
 
     #[test]

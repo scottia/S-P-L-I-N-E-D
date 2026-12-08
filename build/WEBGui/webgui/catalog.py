@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import base64
-from contextlib import closing
+from collections import Counter, OrderedDict
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 import hashlib
 import hmac
@@ -30,17 +31,28 @@ from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.flac import Picture
 import requests
 
+from splined import atomic_write
 from splined_artist_art import ArtistAlbum, ArtistArtTarget, artist_targets, local_candidates, saved_package
 import splined_artist_unicode as artist_unicode
 from splined_artist_separator import ArtistSeparator, parse as parse_artist_separator
 from splined_compilation_authority_policy import replace_embedded_artwork
 from splined_media_tags import first_artist_value
 from interaction.artist_search import discover_artist_images, discover_artist_profile
+from webgui.artist_overview import (
+    Store as OverviewStore, file_stamp, observation, overview, portable_reference,
+    provider_key, resolve_reference,
+)
+from webgui.storage import artist_art_name_key, navidrome_artwork_filename
 from webgui.database import Database
 from webgui import imaging
-from webgui.comp_report_policy import artist_names_compatible, normalize_artist_name
+from webgui.comp_report_policy import (
+    artist_names_compatible,
+    comp_report_policy,
+    normalize_artist_name,
+)
 from webgui.media_state_policy import classify_media_state
 from webgui.coordination import (
+    canonical_track_identity,
     catalog_relative_album_path,
     normalized_coordination_relative,
     relative_album_path,
@@ -53,6 +65,7 @@ AUDIO_EXTENSIONS = {".mp3", ".flac", ".m4a", ".mp4", ".ogg", ".opus", ".wav", ".
 LOGGER = logging.getLogger("uvicorn.error")
 DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"
 ARTIST_CREDIT_SEPARATOR = "\x1f"
+FALLBACK_LIBRARY_GROUPS = frozenset({"fallback", "misc-curated"})
 ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 12
 
@@ -170,6 +183,21 @@ def indexed_track_credit_values(
         if match:
             values.append(match.group(1).strip())
     return tuple(dict.fromkeys(value for value in values if value))
+
+
+def indexed_comp_track_matches_artist(credits: tuple[str, ...], artist: str) -> bool:
+    """Match an already selected Artist using Windows' indexed COMP credit rules."""
+    selected = artist.strip().casefold()
+    if not selected:
+        return False
+    for credit in credits:
+        tagged = credit.replace(ARTIST_CREDIT_SEPARATOR, "\0")
+        if artist_names_compatible(tagged, artist):
+            return True
+        readable = re.split(r" & | feat\. | featuring | ft\. | with |[\0;]", tagged, flags=re.I)
+        if any(part.strip().casefold() == selected for part in readable):
+            return True
+    return False
 
 
 _CATALOG_OWNER_SEPARATOR = re.compile(r" (?:feat\.?|ft\.?|featuring|&) ", re.IGNORECASE | re.ASCII)
@@ -309,7 +337,7 @@ def provider_artist_genres(detail: object) -> list[str]:
             value = str(value or "").strip()
             if value:
                 genres.add(value)
-    return sorted(genres, key=str.casefold)
+    return sorted(genres, key=lambda name: (name.casefold(), name))
 
 
 def artist_search_literal(value: object) -> str:
@@ -441,19 +469,33 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def embedded_track_image(path: Path) -> bytes | None:
+def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
     artwork = embedded_track_artwork_bytes(path)
     if not artwork:
         return None
     try:
         with Image.open(BytesIO(artwork)) as opened:
+            extension = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}.get(opened.format)
+            if extension is None or opened.width * opened.height > 64 * 1024 * 1024:
+                return None
             image = ImageOps.exif_transpose(opened)
             image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
             output = BytesIO()
             image.convert("RGB").save(output, format="PNG")
-            return output.getvalue()
-    except (OSError, ValueError):
+    except (OSError, ValueError, Image.DecompressionBombError):
         return None
+
+    # Cache the verified front picture itself. The browser's rendered PNG
+    # is a response variant, and never creates another persistent file.
+    if cache is not None:
+        path = cache / f"front-{sha256(artwork).hexdigest()}.{extension}"
+        try:
+            if not path.is_file() or path.is_symlink() or path.read_bytes() != artwork:
+                cache.mkdir(parents=True, exist_ok=True)
+                atomic_write(path, artwork)
+        except OSError:
+            pass
+    return output.getvalue()
 
 
 def embedded_album_artwork_summary(
@@ -537,6 +579,7 @@ class Catalog:
     cache: Path | None = None
     temporary_cache: Path | None = None
     preview_cache: Path | None = None
+    storage: object | None = None
     artist_separator_regex: str = DEFAULT_ARTIST_SEPARATOR_REGEX
     artist_separator_blocked: bool = False
     artist_sources: tuple[str, ...] = (
@@ -545,8 +588,13 @@ class Catalog:
     images: dict[str, Path | bytes] = field(default_factory=dict)
     metadata_cache: dict[str, dict[str, object]] = field(default_factory=dict)
     metadata_locks: dict[str, Lock] = field(default_factory=dict, repr=False)
+    overview_provider_slots: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(2), repr=False)
     appearance_cache: dict[str, tuple[str, dict[str, object]]] = field(default_factory=dict)
+    overview_identities: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    overview_tracks: OrderedDict = field(default_factory=OrderedDict, repr=False)
+    overview_comp_ids: OrderedDict = field(default_factory=OrderedDict, repr=False)
     artist_projection_cache: dict[str, dict[str, object]] | None = None
+    eligible_artist_ids: dict[str, str] = field(default_factory=dict, repr=False)
     artist_projection_generation: str = ""
     artist_projection_pending: bool = False
     artist_projection_build_lock: Lock = field(default_factory=Lock, repr=False)
@@ -574,7 +622,11 @@ class Catalog:
         """
         with self.lock:
             self.artist_projection_cache = None
+            self.eligible_artist_ids = {}
             self.artist_projection_generation = ""
+            self.overview_identities.clear()
+            self.overview_tracks.clear()
+            self.overview_comp_ids.clear()
         if not discard_persisted or not isinstance(self.database, Database):
             return
         try:
@@ -623,6 +675,7 @@ class Catalog:
             {
                 "generation": generation,
                 "credit_evidence": ARTIST_CREDIT_EVIDENCE_VERSION,
+                "fallback_groups": sorted(FALLBACK_LIBRARY_GROUPS),
                 "separator": self.artist_separator_regex,
                 "separator_blocked": self.artist_separator_blocked,
                 "categories": sorted(categories),
@@ -808,6 +861,9 @@ class Catalog:
         # are handled above by the durable per-Album override.
         return "artist"
 
+    def is_fallback_album(self, row) -> bool:
+        return self.album_library_group(row) in FALLBACK_LIBRARY_GROUPS
+
     def reload_category_overrides(self) -> dict[str, str]:
         """Load the small operator exception map once, outside Album list loops."""
         try:
@@ -895,7 +951,7 @@ class Catalog:
         except (OSError, ValueError):
             return False
 
-    def album_cover_path(self, row) -> Path | None:
+    def album_cover_path(self, row, *, static_only: bool = False) -> Path | None:
         """Resolve readable canonical cover art instead of trusting a stale path."""
         raw = str(row["cover_path"] or "").strip()
         indexed = Path(raw) if raw else None
@@ -906,6 +962,7 @@ class Catalog:
             return None
         indexed_valid = bool(
             indexed is not None
+            and (not static_only or indexed.suffix.casefold() != ".webp")
             and self.readable_image_path(indexed)
             and inside(indexed, self.music)
             and indexed.resolve(strict=False).parent == folder.resolve(strict=False)
@@ -918,7 +975,8 @@ class Catalog:
                 [
                     candidate
                     for candidate in folder.iterdir()
-                    if self.readable_image_path(candidate)
+                    if (not static_only or candidate.suffix.casefold() != ".webp")
+                    and self.readable_image_path(candidate)
                 ],
                 key=lambda candidate: candidate.name.casefold(),
             )
@@ -1075,6 +1133,13 @@ class Catalog:
             or inside(source, self.artist_art)
             or self.cache is not None and inside(source, self.cache)
             or self.temporary_cache is not None and inside(source, self.temporary_cache)
+            or self.storage is not None and (
+                any(source.parent == root and inside(source, root) for root in (
+                    self.storage.path("navidrome"), self.storage.path("default_thumb_cache"),
+                ))
+                or any(inside(source, self.storage.path(purpose))
+                       for purpose in ("active_thumbs", "inactive_thumbs"))
+            )
         )
 
     @staticmethod
@@ -1099,7 +1164,9 @@ class Catalog:
                 raise
         return db
 
-    def image(self, source: Path | bytes | None) -> str | None:
+    def image(
+        self, source: Path | bytes | None, *, snapshot_temporary: bool = True
+    ) -> str | None:
         if source is None:
             return None
         if isinstance(source, Path):
@@ -1111,9 +1178,13 @@ class Catalog:
             # Publish immutable bytes into the session preview cache before
             # returning a browser handle so active previews do not pin workdirs.
             if (
-                self.temporary_cache is not None
-                and inside(source, self.temporary_cache)
-                and not inside(source, self.temporary_cache / "web-images")
+                snapshot_temporary
+                and (
+                    self.storage is not None and inside(source, self.storage.path("comp_work"))
+                    or self.temporary_cache is not None
+                    and inside(source, self.temporary_cache)
+                    and not inside(source, self.preview_cache or self.temporary_cache / "web-images")
+                )
             ):
                 try:
                     return self.image(source.read_bytes())
@@ -1258,7 +1329,7 @@ class Catalog:
                 if status == "partial":
                     conditions.add("embedding_issues")
                 if status in {"incomplete", "timeout", "error"}:
-                    conditions.add("incomplete_or_error")
+                    conditions.add("albums_remaining")
                 if status == "overridden":
                     conditions.add("opposing_override")
                 if status in {"complete", "processed", "overridden"}:
@@ -1312,15 +1383,15 @@ class Catalog:
             track_count = int(row["track_count"] or 0)
             validation = str(row["embedded_validation_status"] or "").casefold()
             embedded = int(row["embedded_tracks"] or 0)
-            if validation in {"retry", "error"} or (
-                validation == "verified" and track_count > 0 and embedded < track_count
-            ):
+            if validation == "verified" and track_count > 0 and embedded < track_count:
                 conditions.add("embedding_issues")
             complete = validation == "verified" and track_count > 0 and embedded >= track_count
             if complete and status not in {"bypassed", "timeout", "partial", "error"}:
                 conditions.add("complete_or_overridden")
         if status in {"timeout", "error"} or (status == "incomplete" and not complete):
-            conditions.add("incomplete_or_error")
+            conditions.add("albums_remaining")
+        if status == "unprocessed" and "track_count" in keys and int(row["track_count"] or 0) > 0 and not complete:
+            conditions.add("albums_remaining")
         return conditions
 
     @staticmethod
@@ -1392,7 +1463,7 @@ class Catalog:
         if not overridden and (raw_status in {"timeout", "error"}
                                or (raw_status == "incomplete" and not complete)):
             conditions.add("incomplete_tracks")
-        attention = raw_status == "partial" or validation in {"retry", "error"} or (
+        attention = raw_status == "partial" or (
             validation == "verified" and track_count > 0 and embedded < track_count
         )
         if attention:
@@ -1459,13 +1530,33 @@ class Catalog:
                 parents[right_root] = left_root
 
         by_name: dict[str, int] = {}
+        by_selected_artist_name: dict[str, int] = {}
         ids_by_name: dict[str, set[str]] = {}
+        selected_artist_precedence = comp_report_policy()["artist_identity"][
+            "selected_artist_precedence"
+        ]
         for index, row in enumerate(rows):
             identity = normalized_artist_identity(row["artist_name"])
             if identity in by_name:
                 union(index, by_name[identity])
             else:
                 by_name[identity] = index
+            # A local owner and its COMP-compatible spelling are one visible
+            # selected-Artist presentation.  This is only an alias edge: the
+            # underlying Artist keys, MBIDs, Album ownership, and track credit
+            # remain independent.  In particular, ``Alan Parsons Project``
+            # must not become a second row beside ``The Alan Parsons Project``
+            # merely because a local tag carries a conflicting Artist MBID.
+            selected_identity = normalize_artist_name(row["artist_name"])
+            if (
+                selected_artist_precedence
+                and selected_identity
+                and not synthetic_album_artist(identity)
+            ):
+                if selected_identity in by_selected_artist_name:
+                    union(index, by_selected_artist_name[selected_identity])
+                else:
+                    by_selected_artist_name[selected_identity] = index
             keys = set(row.keys()) if hasattr(row, "keys") else set(row)
             mbid_field = (
                 "alias_musicbrainz_artistid"
@@ -1617,12 +1708,17 @@ class Catalog:
                 LOGGER.warning("Invalid cached original Artist credit for an indexed track")
         return None
 
-    def _artist_owner_inputs(self, db):
+    def _artist_owner_inputs(self, db, album_keys=None):
         if not isinstance(self.database, Database):
             return [dict(row) for row in db.execute(
                 "SELECT albums.*,owners.artist_name,owners.musicbrainz_artistid AS art004_owner_ids "
                 "FROM albums JOIN artists owners ON owners.artist_key=albums.artist_key"
             ).fetchall()]
+        if album_keys is not None and not album_keys:
+            return []
+        scope = "" if album_keys is None else " WHERE albums.album_key IN (" + ",".join(
+            "?" for _ in album_keys
+        ) + ")"
         rows = db.execute(
             "SELECT albums.*,owners.artist_name,owners.musicbrainz_artistid AS art004_owner_ids,"
             "chosen.category AS art004_category_override,"
@@ -1634,6 +1730,8 @@ class Catalog:
             "LEFT JOIN tracks representative ON representative.album_key=albums.album_key "
             "AND representative.path=albums.representative_file "
             "LEFT JOIN cache_entries evidence ON evidence.cache_key='art004:track:'||representative.track_key"
+            + scope,
+            tuple(album_keys or ()),
         ).fetchall()
         result = []
         for raw in rows:
@@ -1928,7 +2026,7 @@ class Catalog:
                 projection["track_credits"].setdefault(album_key, {}).setdefault(
                     track_path, []
                 ).append([credit, position, paired_mbid, explicit])
-                if group == "fallback":
+                if group in FALLBACK_LIBRARY_GROUPS:
                     if identity not in recorded:
                         projection["comp_track_states"].setdefault(album_key, []).append(
                             bool(row["comp_complete"])
@@ -2129,10 +2227,130 @@ class Catalog:
             + normalized_artist_identity(artist["artist_name"])
         )
 
+    def _artist_portrait_directory(self) -> Path | None:
+        if self.storage is not None:
+            return self.storage.thumbnail_cache()
+        return self.cache / "navidrome-thumbnails" / "artists" if self.cache is not None else None
+
+    def _shared_navidrome_path(self, credential, remote_artist, size):
+        cover_id = str(remote_artist.get("coverArt") or "").strip()
+        server = str(credential.get("server_url") or "").strip()
+        if not server or not cover_id:
+            return None
+        return self.storage.path("navidrome") / navidrome_artwork_filename(server, cover_id, size)
+
+    @staticmethod
+    def _valid_shared_navidrome_png(path):
+        if path is None or path.is_symlink() or not path.is_file():
+            return False
+        try:
+            with Image.open(path) as opened:
+                if (opened.format != "PNG" or opened.mode != "RGBA" or opened.get_format_mimetype() == "image/apng"
+                        or opened.width * opened.height > 64 * 1024 * 1024):
+                    return False
+                opened.load()
+                return True
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+
+    def _existing_shared_navidrome_path(self, path):
+        return path if self._valid_shared_navidrome_png(path) else None
+
+    def _read_thumbnail_credential(self):
+        try:
+            value = json.loads((self.credentials / "navidrome.json").read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError, TypeError):
+            return {}
+
+    def _cache_shared_navidrome_thumbnail(self, credential, remote_artist, size):
+        path = self._shared_navidrome_path(credential, remote_artist, size)
+        if path is None:
+            return None
+        def download():
+            base = str(credential["server_url"]).strip().rstrip("/")
+            return requests.get(
+                base + "/rest/getCoverArt.view",
+                params={**self._navidrome_auth_query(credential),
+                        "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
+                timeout=10, allow_redirects=False,
+            )
+        return self._publish_navidrome_thumbnail(path, download)
+
+    def _cache_navidrome_image_url(self, url, size):
+        url = str(url or "").strip()
+        if urlsplit(url).scheme not in {"http", "https"}:
+            return None
+        digest = sha256(f"artist\n{url}\n{size}".encode()).hexdigest()
+        path = self.storage.path("navidrome") / f"navidrome-url-{size}-{digest}.png"
+        return self._publish_navidrome_thumbnail(
+            path, lambda: requests.get(url, timeout=10, allow_redirects=False),
+        )
+
+    def _publish_navidrome_thumbnail(self, path, download):
+        if self._valid_shared_navidrome_png(path):
+            return path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        claim = path.with_name(f".{path.name}.pending")
+        deadline = time.monotonic() + 45
+        while True:
+            try:
+                with claim.open("xb"):
+                    pass
+            except FileExistsError:
+                if self._valid_shared_navidrome_png(path):
+                    return path
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Navidrome artwork cache publication is still claimed")
+                time.sleep(0.05)
+            else:
+                break
+        temporary = None
+        try:
+            if self._valid_shared_navidrome_png(path):
+                return path
+            response = download()
+            response.raise_for_status()
+            if len(response.content) > 8 * 1024 * 1024:
+                raise ValueError("Navidrome thumbnail exceeds 8 MB")
+            with Image.open(BytesIO(response.content)) as opened:
+                if opened.width * opened.height > 64 * 1024 * 1024:
+                    raise ValueError("Navidrome thumbnail exceeds the pixel limit")
+                artwork = opened.convert("RGBA")
+                artwork.info.clear()
+            with tempfile.NamedTemporaryFile(
+                prefix=".navidrome-", suffix=".png", dir=path.parent, delete=False,
+            ) as staged:
+                temporary = Path(staged.name)
+                artwork.save(staged, format="PNG")
+            os.replace(temporary, path)
+            return path
+        finally:
+            try:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            finally:
+                claim.unlink(missing_ok=True)
+
     def _navidrome_thumbnail_path(self, artist, variant: str = "web-v1") -> Path | None:
-        directory = self.cache / "navidrome-thumbnails" if self.cache is not None else None
+        directory = self._artist_portrait_directory()
         if directory is None:
             return None
+        if self.storage is not None:
+            credential = self._read_thumbnail_credential()
+            if variant == "web-v1":
+                store = OverviewStore(self.storage, str(artist["artist_name"]))
+                if document := store.read():
+                    provider = store.provider_for(document, provider_key(str(credential.get("server_url") or "")))
+                    cached = store.artwork(document["local"]["portrait"]) or store.artwork(provider["portrait"])
+                    if cached is not None:
+                        return cached
+            remote = self.navidrome_artist_directory.get(normalized_artist_identity(artist["artist_name"]))
+            if remote is None:
+                return None
+            size = 1500 if variant == "web-artist-search-v1" else 192
+            path = self._shared_navidrome_path(credential, remote, size)
+            return self._existing_shared_navidrome_path(path)
         # Bind persistent provider pixels to both the durable row and visible
         # Artist identity. A catalog refresh may legitimately reuse a
         # transport key; an old Bette Midler cache entry must never become an
@@ -2140,7 +2358,7 @@ class Catalog:
         identity = sha256(
             self._artist_portrait_identity(artist).encode("utf-8")
         ).hexdigest()[:32]
-        path = directory / "artists" / (variant + "-" + identity + ".png")
+        path = directory / (variant + "-" + identity + ".png")
         return path if path.is_file() else None
 
     def _cache_navidrome_thumbnail(
@@ -2152,11 +2370,17 @@ class Catalog:
         size: int = 192,
         variant: str = "web-v1",
     ) -> Path | None:
+        if self.storage is not None:
+            with self.thumbnail_download_slots:
+                path = self._cache_shared_navidrome_thumbnail(credential, remote_artist, size)
+            if path is not None:
+                self.portrait_cache.pop(str(artist["artist_key"]), None)
+            return path
         cached = self._navidrome_thumbnail_path(artist, variant)
         if cached is not None:
             return cached
         cover_id = str(remote_artist.get("coverArt") or "").strip()
-        directory = self.cache / "navidrome-thumbnails" if self.cache is not None else None
+        directory = self._artist_portrait_directory()
         if not cover_id or directory is None:
             return None
         base = str(credential.get("server_url") or "").rstrip("/")
@@ -2175,7 +2399,6 @@ class Catalog:
                 raise ValueError("Navidrome artist thumbnail exceeds 8 MB")
             with Image.open(BytesIO(response.content)) as opened:
                 opened.verify()
-            directory = directory / "artists"
             directory.mkdir(parents=True, exist_ok=True)
             identity = sha256(
                 self._artist_portrait_identity(artist).encode("utf-8")
@@ -2196,7 +2419,9 @@ class Catalog:
         self, remote_artist: dict[str, object], credential: dict[str, object]
     ) -> Path | None:
         """Cache provider-authorized Similar Artist imagery behind a local URL."""
-        directory = self.cache / "navidrome-thumbnails" / "similar" if self.cache is not None else None
+        if self.storage is not None:
+            return self._cache_shared_navidrome_thumbnail(credential, remote_artist, 192)
+        directory = self._similar_thumbnail_directory()
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2229,12 +2454,17 @@ class Catalog:
             Path(temporary).unlink(missing_ok=True)
         return path
 
+    def _similar_thumbnail_directory(self):
+        return self.cache / "navidrome-thumbnails" / "similar" if self.cache is not None else None
+
     def _navidrome_similar_thumbnail_path(
         self, remote_artist: dict[str, object]
     ) -> Path | None:
         """Return an already cached Similar Artist image without blocking metadata."""
-        cache = getattr(self, "cache", None)
-        directory = cache / "navidrome-thumbnails" / "similar" if cache is not None else None
+        if self.storage is not None:
+            path = self._shared_navidrome_path(self._read_thumbnail_credential(), remote_artist, 192)
+            return self._existing_shared_navidrome_path(path)
+        directory = self._similar_thumbnail_directory()
         cover_id = str(remote_artist.get("coverArt") or "").strip()
         if directory is None or not cover_id:
             return None
@@ -2422,11 +2652,11 @@ class Catalog:
             "song_paths": {key: sorted(values) for key, values in paths.items()},
         }
 
-    def _artist_appearance_context(self, artist, aliases, db, *, refresh=False) -> dict[str, object]:
+    def _artist_appearance_context(self, artist, aliases, db, *, refresh=False, token=None, indexed=None) -> dict[str, object]:
         canonical_id = str(artist["artist_key"])
         selection_id = str(artist.get("selection_id") or canonical_id)
-        generation = self._artist_projection_generation(db)
-        token = self._artist_projection_token(generation, db)
+        if token is None:
+            token = self._artist_projection_token(self._artist_projection_generation(db), db)
         with self.lock:
             cached_entry = self.appearance_cache.get(selection_id)
             cached = cached_entry[1] if cached_entry is not None and cached_entry[0] == token else None
@@ -2434,7 +2664,8 @@ class Catalog:
         # local IDs conflict. The durable provider cache has no way to
         # distinguish those presentations, so use their selection-scoped data.
         stored = self._stored_artist_appearances(db, canonical_id) if selection_id == canonical_id else {}
-        indexed = self._indexed_artist_appearances(db, artist, aliases)
+        if indexed is None:
+            indexed = self._indexed_artist_appearances(db, artist, aliases)
         baseline = self._merge_artist_appearances(stored, indexed)
         if not refresh:
             return self._merge_artist_appearances(baseline, cached)
@@ -2512,7 +2743,7 @@ class Catalog:
                             if parent.endswith("/" + path) or path.endswith("/" + parent)
                         ]
                         row = matches_by_path[0] if len(matches_by_path) == 1 else None
-                    if row is None:
+                    if row is None or self.is_fallback_album(row):
                         title = normalized_album_identity(song.get("album", ""))
                         album_artist = normalized_artist_identity(song.get("albumArtist", ""))
                         year = str(song.get("year") or "").strip()
@@ -2524,7 +2755,7 @@ class Catalog:
                                  or str(candidate["release_year"]).strip() == year)
                         ]
                         row = candidates[0] if len(candidates) == 1 else None
-                    if row is None:
+                    if row is None or self.is_fallback_album(row):
                         continue
                     key = str(row["album_key"])
                     song_paths.setdefault(key, set()).add(raw_path)
@@ -2704,6 +2935,7 @@ class Catalog:
             )
             owned_album_keys.setdefault(str(row["artist_key"]), set()).add(album_key)
         result = []
+        membership = {}
         artist_total = 0
         for selection_id, canonical, group in self._artist_selection_groups(rows, projected):
             if synthetic_album_artist(canonical["artist_name"]):
@@ -2738,6 +2970,10 @@ class Catalog:
             for row in group:
                 evidence = projected.get(normalized_artist_identity(row["artist_name"]), {})
                 alias_names.update(evidence.get("credit_labels", ()))
+            identities = {normalized_artist_identity(name) for name in {*alias_names, display_name}}
+            for identity in identities:
+                if identity:
+                    membership.setdefault(identity, str(selection_id))
             if query and not any(artist_search_matches(query, alias) for alias in alias_names):
                 continue
             status_group = [
@@ -2768,19 +3004,17 @@ class Catalog:
                         "conditions": (
                             {"complete_or_overridden"}
                             if status == "complete"
-                            else {"incomplete_or_error"}
+                            else {"albums_remaining"}
                         ),
                     }
                     for status in appearance.get("comp_statuses", {}).values()
                 )
-            # Keep explicit Red/error evidence distinct from a default-Red
-            # name, so lazy missing Artist Art cannot hide a genuine error.
-            has_incomplete_error = any(
-                "incomplete_or_error" in item.get("conditions", ())
+            has_albums_remaining = any(
+                "albums_remaining" in item.get("conditions", ())
                 for item in status_group
             )
             if not projected_statuses:
-                has_incomplete_error = any(
+                has_albums_remaining = any(
                     str(row["status"] or "").casefold() in {"incomplete", "timeout", "error"}
                     for row in group
                 )
@@ -2794,6 +3028,8 @@ class Catalog:
             result.append({
                 "id": selection_id,
                 "name": display_name,
+                "identity": normalized_artist_identity(display_name),
+                "identity_aliases": sorted(identities),
                 "albums": effective_album_count,
                 "status": (
                     self._aggregate_album_status(status_group)
@@ -2801,7 +3037,7 @@ class Catalog:
                     else self._aggregate_stored_artist_status(group)
                 ),
                 "portrait": portrait_url,
-                "has_incomplete_error": has_incomplete_error,
+                "has_albums_remaining": has_albums_remaining,
                 "projection_pending": False,
             })
         result.sort(
@@ -2811,6 +3047,8 @@ class Catalog:
                 str(item["id"]).casefold(),
             ),
         )
+        with self.lock:
+            self.eligible_artist_ids = membership
         return result, artist_total
 
     def artist_thumbnails(self) -> list[dict[str, object]]:
@@ -2874,15 +3112,15 @@ class Catalog:
             })
         return result
 
-    def artist_thumbnail_path(self, artist) -> Path | None:
+    def artist_thumbnail_path(self, artist, *, local_only=False) -> Path | None:
         artist_id = str(artist["artist_key"])
         portrait_identity = self._artist_portrait_identity(artist)
         raw_id = str(artist["musicbrainz_artistid"] or "").strip()
-        name_identity = (
-            "name-"
-            + sha256(str(artist["artist_name"]).strip().casefold().encode("utf-8"))
-            .digest()[:16]
-            .hex()
+        name = str(artist["artist_name"])
+        name_identity = artist_art_name_key(name)
+        legacy_names = (
+            "name-" + sha256(name.strip().lower().encode()).hexdigest()[:32],
+            "name-" + sha256(name.strip().casefold().encode()).hexdigest()[:32],
         )
         try:
             identity = "mbid-" + str(UUID(raw_id))
@@ -2920,7 +3158,13 @@ class Catalog:
         targets.append(managed)
         if managed_name != managed:
             targets.append(managed_name)
+        targets.extend(
+            ArtistArtTarget(self.artist_art, "artist-" + key, True)
+            for key in dict.fromkeys(legacy_names) if key != name_identity
+        )
         portrait = saved_package(targets).portrait
+        if local_only:
+            return portrait if portrait is not None and self.allowed_image_path(portrait) else None
         # Re-resolve local Artist Art before consulting the session cache. A
         # Windows write or external artist.* creation must replace an older
         # provider portrait without requiring a WebGUI restart.
@@ -3029,8 +3273,12 @@ class Catalog:
         for name in names:
             if not name:
                 continue
-            identity = sha256(name.casefold().encode("utf-8")).digest()[:16].hex()
-            append(ArtistArtTarget(self.artist_art, "artist-name-" + identity, True))
+            append(ArtistArtTarget(self.artist_art, "artist-" + artist_art_name_key(name), True))
+
+        for name in filter(None, names):
+            for legacy in (name.lower(), name.casefold()):
+                identity = sha256(legacy.encode()).hexdigest()[:32]
+                append(ArtistArtTarget(self.artist_art, "artist-name-" + identity, True))
 
         for target in base:
             append(target)
@@ -3039,14 +3287,19 @@ class Catalog:
     def artist_thumbnail(self, artist_id: str) -> Path:
         """Resolve saved Artist Art without emitting speculative 404 requests."""
         with closing(self._connect_artist_catalog()) as db:
-            album_inputs = self._artist_owner_inputs(db)
-            artist, aliases = self._artist_identity_rows(
-                db, artist_id, require_eligible=True, album_inputs=album_inputs,
-            )
+            if self.storage is None:
+                album_inputs = self._artist_owner_inputs(db)
+                artist, aliases = self._artist_identity_rows(
+                    db, artist_id, require_eligible=True, album_inputs=album_inputs,
+                )
+            else:
+                artist, aliases, _, album_inputs = self._overview_identity(db, artist_id)
             primary_keys = {
                 str(row["art004_album_key"])
                 for row in aliases if "art004_album_key" in row
             }
+            if album_inputs is None:
+                album_inputs = self._artist_owner_inputs(db, sorted(primary_keys))
             primary_rows = [
                 row for row in album_inputs
                 if str(row["album_key"]) in primary_keys and self.artist_album_allowed(row)
@@ -3055,9 +3308,33 @@ class Catalog:
             artist, aliases, primary_rows,
             allow_managed_without_owned_album=True,
         )
-        portrait = saved_package(targets).portrait
+        candidates = [artist, *(row for row in aliases if row is not artist)]
+        portrait = None
+        if self.storage is not None:
+            store = OverviewStore(self.storage, str(artist["artist_name"]))
+            document = store.read()
+            prior = (document or {}).get("card") or {}
+            images, art = self._overview_artwork(targets, prior.get("art"), reuse_only=True)
+            if art is None:
+                package = saved_package(targets)
+                portrait = package.portrait or package.banner
+            else:
+                portrait = next((path for role, path, _ in images if role == "artist"), None)
+                if portrait is None:
+                    portrait = next((path for role, path, _ in images if role == "banner"), None)
+            if portrait is None:
+                portrait = next((path for row in candidates
+                                 if (path := self.artist_thumbnail_path(row, local_only=True))), None)
+            if portrait is None and document is not None:
+                local = document["local"]
+                portrait = store.artwork(local["portrait"]) or store.artwork(local["banner"])
+                if portrait is None:
+                    key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
+                    portrait = store.artwork(store.provider_for(document, key)["portrait"])
+        else:
+            portrait = saved_package(targets).portrait
         if portrait is None:
-            for candidate in [artist, *(row for row in aliases if row is not artist)]:
+            for candidate in candidates:
                 portrait = self.artist_thumbnail_path(candidate)
                 if portrait is not None:
                     break
@@ -3237,7 +3514,7 @@ class Catalog:
         result = []
         for album_id in requested:
             row = by_id.get(album_id)
-            if row is None:
+            if row is None or self.is_fallback_album(row):
                 continue
             group_key = group_key_by_artist.get(str(row["artist_key"]), ())
             applicable = self._album_artist_art_applicable(
@@ -3279,24 +3556,25 @@ class Catalog:
         items = []
         for row in rows:
             group = self.album_library_group(row)
-            if requested_view == "fallback" and group != "fallback":
+            if requested_view == "fallback" and group not in FALLBACK_LIBRARY_GROUPS:
                 continue
             if requested_view == "legacy-albums" and not str(
                 row["musicbrainz_albumid"] or ""
             ).strip():
                 continue
             if requested_view in {"albums", "va-ost"} and group not in {
-                "various-artists", "soundtracks", "misc-curated", "misc-undefined"
+                "various-artists", "soundtracks", "misc-undefined"
             }:
                 continue
             album_key = str(row["album_key"])
             row_keys = set(row.keys())
-            indexed_cover = bool(row["cover_found"]) if "cover_found" in row_keys else bool(row["cover_path"])
+            fallback = group in FALLBACK_LIBRARY_GROUPS
+            indexed_cover = not fallback and (
+                bool(row["cover_found"]) if "cover_found" in row_keys else bool(row["cover_path"])
+            )
             cover_url = self.album_thumbnail_url(album_key) if indexed_cover else None
-            if requested_view == "fallback":
-                cover_url = self.image(self.album_cover_path(row))
             album_coordination = coordination.get(album_key, {})
-            cover_path = str(row["cover_path"] or "")
+            cover_path = "" if fallback else str(row["cover_path"] or "")
             artist_art_applicable = self._album_artist_art_applicable(str(row["artist_name"] or ""), group)
             items.append({
                 "id": row["album_key"], "name": row["album_name"],
@@ -3306,6 +3584,7 @@ class Catalog:
                 # empty for minutes.  Native lazy-loading fetches only visible
                 # thumbnails through the authenticated per-album endpoint.
                 "cover": cover_url,
+                "comp_thumbnail": self.album_thumbnail_url(album_key) if fallback else None,
                 "tracks": row["track_count"],
                 "status": row["status"], "compilation": bool(row["compilation"]),
                 "embedded": int(row["embedded_tracks"] or 0)
@@ -3318,7 +3597,7 @@ class Catalog:
                     indexed_cover and Path(cover_path).suffix.casefold() != ".webp"
                 ),
                 "webp_found": bool(row["webp_found"])
-                    if "webp_found" in row_keys else False,
+                    if not fallback and "webp_found" in row_keys else False,
                 # Artist Art is deliberately hydrated after first paint. An
                 # unknown transient is not missing-art evidence: retain the
                 # indexed Album classification until the bounded resolver
@@ -3347,7 +3626,7 @@ class Catalog:
                     "misc-undefined": "Miscellaneous Undefined",
                     "fallback": "Curated Compilations",
                 }.get(group, "Artist"),
-                "fallback": group == "fallback",
+                "fallback": group in FALLBACK_LIBRARY_GROUPS,
                 "override_writer": album_coordination.get("writer", ""),
                 "override_operation": album_coordination.get("operation", ""),
                 "override_revision": int(album_coordination.get("revision", 0) or 0),
@@ -3357,46 +3636,184 @@ class Catalog:
     def album_thumbnail(self, album_id: str) -> Path:
         with closing(self.connect()) as db:
             row = db.execute(
-                "SELECT album_key,path,cover_path FROM albums WHERE album_key=?",
+                "SELECT album_key,path,cover_path,musicbrainz_albumid FROM albums WHERE album_key=?",
                 (album_id,),
             ).fetchone()
         if row is None:
             raise KeyError("Album not found")
-        cover = self.album_cover_path(row)
+        cover = self.album_cover_path(row, static_only=self.is_fallback_album(row))
         if cover is None:
             raise KeyError("Saved album artwork is unavailable")
         return cover
 
-    def artist(self, artist_id: str, *, require_eligible: bool = False) -> dict[str, object]:
+    def _overview_identity(self, db, artist_id, *, require_eligible=True):
+        """Reuse structure only within the catalog's published generation."""
+        generation = self._artist_projection_generation(db)
+        token = self._artist_projection_token(generation, db)
+        cacheable = bool(generation and not generation.startswith("unversioned/") and require_eligible)
+        key = (artist_id, token)
+        with self.lock:
+            cached = self.overview_identities.get(key)
+            if cached is not None:
+                self.overview_identities.move_to_end(key)
+                return (*cached, token, None)
+        album_inputs = self._artist_owner_inputs(db)
+        artist, aliases = self._artist_identity_rows(
+            db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
+        )
+        if cacheable:
+            with self.lock:
+                self.overview_identities[key] = (artist, aliases)
+                self.overview_identities.move_to_end(key)
+                if len(self.overview_identities) > 64:
+                    self.overview_identities.popitem(last=False)
+        return artist, aliases, token if cacheable else None, album_inputs
+
+    def _overview_artwork(self, targets, prior, *, refresh=False, reuse_only=False):
+        """Use file identity and the ordered target folders to validate local art."""
+        if reuse_only and not prior:
+            return [], None
+
+        def stamps():
+            result = []
+            for target in targets:
+                stamp = file_stamp(target.directory, directory=True)
+                if stamp is None:
+                    if not target.managed or target.directory.exists():
+                        return None
+                    continue
+                reference = portable_reference(target.directory, self.music, self.storage)
+                if not reference:
+                    return None
+                result.append(dict(directory=reference, stem=target.stem, stamp=stamp))
+            return result
+
+        before = stamps()
+        images = []
+        if not refresh and before is not None and prior and before == prior["targets"]:
+            for image in prior["images"]:
+                path = resolve_reference(image["reference"], self.music, self.storage, artwork=True)
+                directory, _, _ = image["reference"].rpartition("/")
+                if path is None or file_stamp(path) != image["stamp"] or not any(
+                    portable_reference(target.directory, self.music, self.storage) == directory
+                    and (path.stem.casefold() == selected.stem.casefold()
+                         or path.stem.casefold().startswith(selected.stem.casefold() + "-(")
+                         and path.stem.endswith(")"))
+                    for target in targets
+                    for selected in (target.for_banner() if image["role"] == "banner" else target,)
+                ):
+                    break
+                images.append((image["role"], path, {
+                    "name": path.name, "width": image["width"], "height": image["height"],
+                    "bytes": image["stamp"][1], "format": image["format"], "frames": image["frames"],
+                    "animated": image["format"] == "WEBP" and image["frames"] > 1,
+                }))
+            else:
+                return images, prior
+
+        if reuse_only:
+            return [], None
+
+        captured = []
+        images.clear()
+        complete = before is not None
+        for label, path in local_candidates(targets):
+            if not inside(path, self.music) and not inside(path, self.artist_art):
+                complete = False
+                continue
+            stamp = file_stamp(path)
+            reference = portable_reference(path, self.music, self.storage)
+            try:
+                metadata = image_metadata(path)
+            except (OSError, ValueError, Image.DecompressionBombError):
+                complete = False
+                continue
+            role = label.lower()
+            images.append((role, path, metadata))
+            if not reference or not stamp or file_stamp(path) != stamp:
+                complete = False
+                continue
+            captured.append({
+                "role": role, "reference": reference, "stamp": stamp,
+                **{key: metadata[key] for key in ("width", "height", "frames", "format")},
+            })
+        return images, {"targets": before, "images": captured} if complete and stamps() == before else None
+
+    def _overview_album_cover(self, row, category, prior):
+        folder = Path(row["path"])
+        raw = str(row["cover_path"] or "")
+        indexed = portable_reference(Path(raw), self.music, self.storage) if raw else ""
+        stem = (self.cover_stem or "cover").strip().casefold()
+        stamp = file_stamp(folder, directory=True)
+        reference = None
+        cover = None
+        if category not in FALLBACK_LIBRARY_GROUPS:
+            reused = False
+            if stamp is not None and prior and prior["directory_stamp"] == stamp and (
+                prior["cover_stem"], prior["category"], prior["indexed_cover"]
+            ) == (stem, category, indexed):
+                reference = prior["cover"]
+                if reference:
+                    cover = resolve_reference(reference["reference"], self.music, self.storage, artwork=True)
+                    reused = (cover is not None and cover.parent == folder and file_stamp(cover) == reference["stamp"]
+                              and (reference["reference"] == indexed or cover.stem.casefold() in (stem, "cover")))
+                else:
+                    reused = not indexed
+            if not reused:
+                cover = self.album_cover_path(row)
+                relative = portable_reference(cover, self.music, self.storage) if cover else ""
+                evidence = file_stamp(cover) if relative else None
+                reference = {"reference": relative, "stamp": evidence} if evidence else None
+                if file_stamp(folder, directory=True) != stamp or cover and not reference:
+                    stamp = None
+        else:
+            stamp = None
+        return cover, {"cover": reference, "directory_stamp": stamp, "indexed_cover": indexed, "cover_stem": stem}
+
+    def artist(self, artist_id: str, *, require_eligible: bool = False,
+               materialize=False, refresh_card=False) -> dict[str, object]:
+        materialize = materialize and self.storage is not None
+        seen = time.time_ns()
         with closing(self._connect_artist_catalog()) as db:
-            album_inputs = self._artist_owner_inputs(db)
-            artist, aliases = self._artist_identity_rows(
-                db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
-            )
+            if materialize:
+                artist, aliases, token, album_inputs = self._overview_identity(db, artist_id, require_eligible=require_eligible)
+            else:
+                album_inputs = self._artist_owner_inputs(db)
+                artist, aliases = self._artist_identity_rows(
+                    db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
+                )
             primary_keys = {
                 str(row["art004_album_key"]) for row in aliases if "art004_album_key" in row
             }
+            indexed = self._indexed_artist_appearances(db, artist, aliases)
+            appearance = self._artist_appearance_context(
+                artist, aliases, db, token=token if materialize else None, indexed=indexed,
+            )
+            appearance_keys = set(appearance.get("album_keys", set()))
+            if album_inputs is None:
+                album_inputs = self._artist_owner_inputs(db, sorted(primary_keys | appearance_keys))
             primary_rows = [
                 {**row, "album_artist": row["artist_name"]}
                 for row in album_inputs
                 if str(row["album_key"]) in primary_keys and self.artist_album_allowed(row)
             ]
-            appearance = self._artist_appearance_context(artist, aliases, db)
-            appearance_keys = set(appearance.get("album_keys", set()))
             appearance_rows = [
                 {**row, "album_artist": row["artist_name"]}
                 for row in album_inputs if str(row["album_key"]) in appearance_keys
             ]
             primary_album_keys = {str(row["album_key"]) for row in primary_rows}
-            indexed_tracks = self._indexed_artist_appearances(db, artist, aliases)["song_paths"]
+            indexed_tracks = indexed["song_paths"]
             credited_tracks = {key: set(paths) for key, paths in indexed_tracks.items()}
             track_album_keys = sorted(primary_album_keys | set(credited_tracks))
+            top_track_cache_key = (artist_id, token, tuple(track_album_keys)) if materialize and token else None
+            with self.lock:
+                cached_tracks = self.overview_tracks.get(top_track_cache_key)
             top_track_rows = db.execute(
                 "SELECT album_key,title,path FROM tracks WHERE album_key IN ("
                 + ",".join("?" for _ in track_album_keys)
                 + ") ORDER BY title COLLATE NOCASE",
                 tuple(track_album_keys),
-            ).fetchall() if track_album_keys else []
+            ).fetchall() if track_album_keys and cached_tracks is None else []
             top_tracks = []
             for item in top_track_rows:
                 key = str(item["album_key"])
@@ -3406,6 +3823,14 @@ class Catalog:
                     top_tracks.append(str(item["title"]))
                 if len(top_tracks) == 10:
                     break
+            if cached_tracks is not None:
+                top_tracks = list(cached_tracks)
+            elif top_track_cache_key is not None:
+                with self.lock:
+                    self.overview_tracks[top_track_cache_key] = tuple(top_tracks)
+                    self.overview_tracks.move_to_end(top_track_cache_key)
+                    if len(self.overview_tracks) > 64:
+                        self.overview_tracks.popitem(last=False)
             coordination = self._album_write_coordination(
                 db, [*primary_rows, *appearance_rows]
             )
@@ -3422,28 +3847,63 @@ class Catalog:
             artist, aliases, primary_rows,
             allow_managed_without_owned_album=bool(appearance_rows),
         )
-        package = saved_package(targets)
-        portrait = package.portrait
+        store = OverviewStore(self.storage, str(artist["artist_name"])) if materialize else None
+        document = store.read() if store else None
+        prior_card = (document or {}).get("card") or {}
+        candidate_meta = {}
+        if materialize:
+            artist_images, card_art = self._overview_artwork(targets, prior_card.get("art"), refresh=refresh_card)
+            portrait = next((path for role, path, _ in artist_images if role == "artist"), None)
+            banner = next((path for role, path, _ in artist_images if role == "banner"), None)
+            portrait = portrait or banner
+            candidate_meta = {path: meta for _, path, meta in artist_images}
+            choices = ((role, path) for role, path, _ in artist_images)
+        else:
+            package = saved_package(targets)
+            portrait, banner = package.portrait, package.banner
+            choices = local_candidates(targets)
         if portrait is None:
             for candidate in [artist, *(row for row in aliases if row is not artist)]:
                 portrait = self.artist_thumbnail_path(candidate)
                 if portrait is not None:
                     break
         candidates = []
-        for label, path in local_candidates(targets):
+        candidate_handles = {}
+        for label, path in choices:
             if inside(path, self.music) or inside(path, self.artist_art):
+                handle = self.image(path)
+                candidate_handles[path] = handle
                 candidates.append({"source": "Local", "kind": label.lower(), "acceptable": True,
-                                   "image": self.image(path), **image_metadata(path)})
+                                   "image": handle, **(candidate_meta.get(path) or image_metadata(path))})
         albums = []
+        card_albums = {}
         for row in rows:
             folder = Path(row["path"])
             if not inside(folder, self.music):
                 continue
-            cover = self.album_cover_path(row)
             override = coordination.get(str(row["album_key"]), {})
             library_group = self.album_library_group(row, artist_catalog=True)
+            fallback = library_group in FALLBACK_LIBRARY_GROUPS
+            title, year = str(row["album_name"]), str(row["release_year"] or "")
+            mbid = str(row["musicbrainz_albumid"] or "")
+            if materialize:
+                folder_ref = portable_reference(folder, self.music, self.storage)
+                prior = prior_card.get("albums", {}).get(folder_ref)
+                cover, art = self._overview_album_cover(row, library_group, None if refresh_card else prior)
+                compatible = bool(mbid and prior and prior["mbid"] == mbid)
+                if compatible and not year:
+                    year = prior["year"]
+                if folder_ref:
+                    card_albums[folder_ref] = {
+                        **art, "title": title, "year": year, "mbid": mbid, "category": library_group,
+                        "display_title": title if len(title) <= 12 else title[:10].rstrip() + "..",
+                        "featured": str(row["album_key"]) in featured_keys,
+                        "rating": prior.get("rating") if compatible else None,
+                    }
+            else:
+                cover = None if fallback else self.album_cover_path(row)
             albums.append({
-                "id": row["album_key"], "name": row["album_name"],
+                "id": row["album_key"], "name": title,
                 "tracks": row["track_count"], "status": row["status"],
                 "compilation": bool(row["compilation"]),
                 "featured": str(row["album_key"]) in featured_keys,
@@ -3458,8 +3918,8 @@ class Catalog:
                 "category_override": row.get(
                     "art004_category_override", self.category_overrides.get(str(row["album_key"]), "")
                 ) or "",
-                "fallback": library_group == "fallback",
-                "year": row["release_year"] or "",
+                "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
+                "year": year,
                 "soundtrack": bool(row["musicbrainz_albumid"]) and (
                     any(part.casefold() in {"[soundtracks]", "soundtracks"} for part in folder.parts)
                     or "soundtrack" in row["album_name"].casefold()
@@ -3467,12 +3927,13 @@ class Catalog:
                     or "music from the motion picture" in row["album_name"].casefold()
                     or row["album_name"].casefold().endswith(" ost")
                 ),
-                "webp_found": bool(row["webp_found"]),
+                "webp_found": not fallback and bool(row["webp_found"]),
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
                 "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
                 "cover": self.image(cover),
+                "comp_thumbnail": self.album_thumbnail_url(str(row["album_key"])) if fallback else None,
                 "override_writer": override.get("writer", ""),
                 "override_operation": override.get("operation", ""),
                 "override_revision": int(override.get("revision", 0) or 0),
@@ -3483,6 +3944,12 @@ class Catalog:
                 str(album["id"] or "").casefold(),
             )
         )
+        if store:
+            card = dict(version=1, mbid=str(artist["musicbrainz_artistid"] or ""),
+                        roles=list(appearance.get("roles", [])), genres=list(appearance.get("genres", [])),
+                        indexed_tracks=top_tracks, albums=card_albums, art=card_art or prior_card.get("art"))
+            if card != prior_card:
+                store.save_card((document or {}).get("card_revision", 0), card, seen=seen)
         return {
             "id": artist["selection_id"], "name": artist["artist_name"],
             "mbid": artist["musicbrainz_artistid"] or "",
@@ -3500,10 +3967,10 @@ class Catalog:
             "top_tracks": top_tracks,
             "genres": list(appearance.get("genres", [])),
             "roles": list(appearance.get("roles", [])),
-            "portrait": self.image(portrait),
-            "banner": self.image(package.banner),
-            "portrait_meta": image_metadata(portrait) if portrait and portrait.is_file() else None,
-            "banner_meta": image_metadata(package.banner) if package.banner and package.banner.is_file() else None,
+            "portrait": candidate_handles[portrait] if portrait in candidate_handles else self.image(portrait),
+            "banner": candidate_handles[banner] if banner in candidate_handles else self.image(banner),
+            "portrait_meta": (candidate_meta.get(portrait) or image_metadata(portrait)) if portrait and portrait.is_file() else None,
+            "banner_meta": (candidate_meta.get(banner) or image_metadata(banner)) if banner and banner.is_file() else None,
             "local_candidates": candidates,
         }
 
@@ -3515,25 +3982,28 @@ class Catalog:
                 "WHERE albums.album_key=?", (album_id,),
             ).fetchone()
             track_rows = db.execute(
-                "SELECT title,path FROM tracks WHERE album_key=? ORDER BY path", (album_id,),
+                "SELECT title,path FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE", (album_id,),
             ).fetchall()
             track_titles = [item["title"] for item in track_rows[:12]]
         if row is None:
             raise KeyError("Album not found")
+        library_group = self.album_library_group(row)
+        fallback = library_group in FALLBACK_LIBRARY_GROUPS
         with closing(self.connect()) as db:
             override = self._album_write_coordination(db, [row]).get(album_id, {})
         folder = Path(row["path"])
         if not inside(folder, self.music):
             raise KeyError("Album is outside the configured library")
         candidates = []
-        for file in sorted(folder.iterdir(), key=lambda path: path.name.casefold()):
-            if file.is_file() and not file.is_symlink() and file.suffix.casefold() in IMAGE_EXTENSIONS:
-                try:
-                    candidates.append({"source": "Album folder", "kind": "cover",
-                                       "image": self.image(file), **image_metadata(file)})
-                except (OSError, ValueError):
-                    pass
-        cover = self.album_cover_path(row)
+        if not fallback:
+            for file in sorted(folder.iterdir(), key=lambda path: path.name.casefold()):
+                if file.is_file() and not file.is_symlink() and file.suffix.casefold() in IMAGE_EXTENSIONS:
+                    try:
+                        candidates.append({"source": "Album folder", "kind": "cover",
+                                           "image": self.image(file), **image_metadata(file)})
+                    except (OSError, ValueError):
+                        pass
+        cover = None if fallback else self.album_cover_path(row)
         static_cover = (
             cover if cover is not None and cover.suffix.casefold() != ".webp" else None
         )
@@ -3542,7 +4012,6 @@ class Catalog:
             for item in track_rows
             if inside(Path(item["path"]), folder)
         ]
-        library_group = self.album_library_group(row)
         hydrated_status = self.album_artist_art_status([album_id])
         artist_art = hydrated_status[0] if hydrated_status else {
             "applicable_artist_art": False,
@@ -3566,15 +4035,16 @@ class Catalog:
             "album_mbid": row["musicbrainz_albumid"] or "", "year": row["release_year"] or "",
             "library_group": library_group,
             "category_override": self.category_overrides.get(album_id, ""),
-            "fallback": library_group == "fallback",
+            "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
             "embedded": int(row["embedded_tracks"] or 0) if "embedded_tracks" in row.keys() else 0,
             "embedded_validation": str(row["embedded_validation_status"] or "unknown")
                 if "embedded_validation_status" in row else "unknown",
             "cover_found": cover is not None,
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
-            "webp_found": bool(row["webp_found"]),
+            "webp_found": not fallback and bool(row["webp_found"]),
             **artist_art,
             "cover": self.image(cover),
+            "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,
             # V/A OST Album Overview backgrounds are intentionally static.
             # Keep cover.webp available to the animation workflow without
             # presenting it as this Album's requested cover.* background.
@@ -3599,8 +4069,8 @@ class Catalog:
             ).fetchone()
             if album is None:
                 raise KeyError("Album not found")
-            if self.album_library_group(album) != "fallback":
-                raise ValueError("This Album is not inside the Curated Compilations path")
+            if not self.is_fallback_album(album):
+                raise ValueError("This Album is not in a Fallback compilation category")
             folder = Path(album["path"])
             if not inside(folder, self.music):
                 raise ValueError("Fallback Album is outside the configured music library")
@@ -3656,7 +4126,8 @@ class Catalog:
         track = next((item for item in self.fallback_tracks(album_id) if item["key"] == track_key), None)
         if track is None:
             raise KeyError("COMP track not found")
-        artwork = embedded_track_image(Path(track["path"]))
+        folder = self.storage.path("comp_report") if self.storage else None
+        artwork = embedded_track_image(Path(track["path"]), cache=folder)
         metadata: dict[str, object] = {"image": None, "width": 0, "height": 0, "bytes": 0}
         if artwork:
             with Image.open(BytesIO(artwork)) as opened:
@@ -3675,7 +4146,7 @@ class Catalog:
                 "WHERE albums.album_key=? AND tracks.track_key=?",
                 (album_id, track_key),
             ).fetchone()
-            if row is None or self.album_library_group(row) != "fallback":
+            if row is None or not self.is_fallback_album(row):
                 raise KeyError("Recorded COMP thumbnail not found")
             recorded = db.execute(
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
@@ -3685,19 +4156,20 @@ class Catalog:
         folder, path = Path(row["album_path"]), Path(row["track_path"])
         if not recorded or not inside(folder, self.music) or not inside(path, folder):
             raise KeyError("Recorded COMP thumbnail not found")
-        artwork = embedded_track_image(path)
+        folder = self.storage.path("comp_report") if self.storage else None
+        artwork = embedded_track_image(path, cache=folder)
         if not artwork:
             raise KeyError("Recorded COMP thumbnail is unavailable")
         return artwork
 
-    def artist_comp_albums(self, artist_id: str) -> list[dict[str, object]]:
+    def artist_comp_albums(self, artist_id: str, *, overview=False) -> list[dict[str, object]]:
         """Return indexed COMP cards without touching every track on disk."""
-        album_ids = self.artist_comp_album_ids(artist_id)
+        album_ids = self.artist_comp_album_ids(artist_id, overview=overview)
         return self._artist_comp_groups(
-            artist_id, verify_tracks=False, album_ids=album_ids
+            artist_id, verify_tracks=False, album_ids=album_ids, overview=overview
         )
 
-    def artist_comp_album_ids(self, artist_id: str) -> list[str]:
+    def artist_comp_album_ids(self, artist_id: str, *, overview=False) -> list[str]:
         """Return only fallback albums that can belong to the selected Artist.
 
         Owned albums are included before their tracks are indexed. Albums owned
@@ -3706,12 +4178,21 @@ class Catalog:
         fallback directory in the library.
         """
         with closing(self.connect()) as db:
-            artist, aliases = self._artist_identity_rows(db, artist_id)
+            if overview:
+                artist, aliases, token, _ = self._overview_identity(db, artist_id)
+            else:
+                artist, aliases = self._artist_identity_rows(db, artist_id)
             name = str(artist["artist_name"]).strip()
             alias_ids = [str(row["artist_key"]) for row in aliases]
             placeholders = ",".join("?" for _ in alias_ids)
             appearance = self._artist_appearance_context(artist, aliases, db)
             appearance_ids = sorted(set(appearance.get("album_keys", set())))
+            scope = (artist_id, token, tuple(appearance_ids)) if overview and token else None
+            if scope is not None:
+                with self.lock:
+                    if scope in self.overview_comp_ids:
+                        self.overview_comp_ids.move_to_end(scope)
+                        return list(self.overview_comp_ids[scope])
             appearance_clause = ""
             if appearance_ids:
                 appearance_clause = (
@@ -3755,23 +4236,30 @@ class Catalog:
             ).fetchall()
         matching = set()
         for row in rows:
-            if self.album_library_group(row) != "fallback":
+            if not self.is_fallback_album(row):
                 continue
             if (
                 str(row["album_key"]) in appearance_ids
                 or str(row["artist_key"]) in alias_ids
-                or any(
-                    artist_names_compatible(credit, name)
-                    for credit in indexed_track_credit_values(
+                or indexed_comp_track_matches_artist(
+                    indexed_track_credit_values(
                         str(row["artist_name"] or ""),
                         str(row["title"] or ""),
                         str(row["track_path"] or ""),
                         self.artist_separator_regex,
-                    )
+                    ),
+                    name,
                 )
             ):
                 matching.add(str(row["album_key"]))
-        return sorted(matching)
+        result = sorted(matching)
+        if scope is not None:
+            with self.lock:
+                self.overview_comp_ids[scope] = tuple(result)
+                self.overview_comp_ids.move_to_end(scope)
+                if len(self.overview_comp_ids) > 64:
+                    self.overview_comp_ids.popitem(last=False)
+        return result
 
     def artist_comp_report(
         self, artist_id: str, album_ids: list[str] | None = None
@@ -3792,11 +4280,15 @@ class Catalog:
         *,
         verify_tracks: bool,
         album_ids: list[str],
+        overview=False,
     ) -> list[dict[str, object]]:
         if not album_ids:
             return []
         with closing(self.connect()) as db:
-            artist, aliases = self._artist_identity_rows(db, artist_id)
+            if overview:
+                artist, aliases, _, _ = self._overview_identity(db, artist_id)
+            else:
+                artist, aliases = self._artist_identity_rows(db, artist_id)
             name = str(artist["artist_name"]).strip()
             alias_ids = [str(row["artist_key"]) for row in aliases]
             appearance = self._artist_appearance_context(artist, aliases, db)
@@ -3823,7 +4315,7 @@ class Catalog:
         seen: set[str] = set()
         appearance_paths = appearance.get("song_paths", {})
         for row in rows:
-            if self.album_library_group(row) != "fallback":
+            if not self.is_fallback_album(row):
                 continue
             credits = indexed_track_credit_values(
                 str(row["artist_name"] or ""),
@@ -3841,12 +4333,11 @@ class Catalog:
                 or expected.endswith("/" + row_path)
                 for expected in expected_paths if expected
             )
-            if not (any(
-                    artist_names_compatible(credit, name)
-                    for credit in credits
-                )
-                    or not credits and row["artist_key"] in alias_ids
-                    or appearance_match):
+            if not (
+                appearance_match
+                or (not credits and row["artist_key"] in alias_ids)
+                or indexed_comp_track_matches_artist(credits, name)
+            ):
                 continue
             folder, track_path = Path(row["album_path"]), Path(row["track_path"])
             if verify_tracks and (
@@ -3863,10 +4354,8 @@ class Catalog:
             if key not in groups:
                 groups[key] = {
                     "id": key, "name": row["album_name"], "year": row["release_year"] or "",
-                    # Selected Artist COMP cards lazily load the folder's
-                    # cover.* through the standard Album thumbnail endpoint.
-                    # Embedded track art remains exclusive to COMP Report.
-                    "cover": self.album_thumbnail_url(key),
+                    "cover": None,
+                    "comp_thumbnail": self.album_thumbnail_url(key),
                     "compilation": True,
                     "album_mbid": row["musicbrainz_albumid"] or "",
                     "tracks": [],
@@ -3882,17 +4371,23 @@ class Catalog:
         return list(groups.values())
 
     def comp_track_status(
-        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = ""
+        self, album_id: str, track_key: str, *, expected_artwork_sha256: str = "",
+        include_coordination: bool = False,
     ) -> dict[str, object]:
-        """Check one COMP thumbnail lazily so a large Artist report opens quickly."""
-        with closing(self.connect()) as db:
+        """Check one COMP thumbnail and its current presentation evidence."""
+        states = {
+            rule["condition"]: key
+            for key, rule in comp_report_policy()["classification"]["track_rows"].items()
+        }
+        read_coordination = include_coordination and isinstance(self.database, Database)
+        with closing(self._connect_artist_catalog() if read_coordination else self.connect()) as db:
             row = db.execute(
                 "SELECT albums.album_key,albums.path AS album_path,albums.path,"
                 "albums.musicbrainz_albumid,tracks.path AS track_path "
                 "FROM albums JOIN tracks ON tracks.album_key=albums.album_key "
                 "WHERE albums.album_key=? AND tracks.track_key=?", (album_id, track_key),
             ).fetchone()
-            if row is None or self.album_library_group(row) != "fallback":
+            if row is None or not self.is_fallback_album(row):
                 raise KeyError("COMP track not found")
             path, folder = Path(row["track_path"]), Path(row["album_path"])
             if not inside(folder, self.music) or not inside(path, folder) or not path.is_file():
@@ -3904,29 +4399,53 @@ class Catalog:
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
                 "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
             ).fetchone() is not None
+            event = None
+            if read_coordination:
+                relative = relative_coordination_path(path, self.music)
+                event = db.execute(
+                    "SELECT writer,relative_track_path,event_id,revision,artwork_sha256,report_swap_event_id "
+                    "FROM comp_track_write_coordination WHERE track_identity=?",
+                    (canonical_track_identity(album_id, relative),),
+                ).fetchone()
+        artwork = embedded_track_artwork_bytes(path, strict=True) if recorded or event else None
+        verified_event = {}
+        if event and artwork and hashlib.sha256(artwork).hexdigest() == event["artwork_sha256"]:
+            verified_event["coordination"] = {
+                key: event[key] for key in (
+                    "writer", "relative_track_path", "event_id", "revision", "report_swap_event_id",
+                )
+            }
+            verified_event["coordination"]["readable"] = True
         if not recorded:
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+            if verified_event.get("coordination", {}).get("writer") == "webgui":
+                verified_event["unresolved_write"] = True
+            return {"status": states["pending_artwork"], "repairable": False, "width": 0, "height": 0,
+                    "side": self.comp_thumbnail_side, **verified_event}
+        if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
+            return {"status": "checking", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
-        artwork = embedded_track_artwork_bytes(path)
-        if not artwork or (expected_artwork_sha256 and hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+        if not artwork:
+            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
         try:
             with Image.open(BytesIO(artwork)) as opened:
                 width, height = opened.size
         except (OSError, ValueError):
-            return {"status": "blue", "repairable": False, "width": 0, "height": 0,
+            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
-        return {"status": "green" if width == height == self.comp_thumbnail_side else "purple",
+        condition = "verified_complete_at_preferred_size" if width == height == self.comp_thumbnail_side else "embedding_issues"
+        return {"status": states[condition],
                 "repairable": width != self.comp_thumbnail_side or height != self.comp_thumbnail_side,
                 "width": width, "height": height, "side": self.comp_thumbnail_side,
-                "thumbnail": self.fallback_thumbnail_url(album_id, track_key)}
+                "thumbnail": self.fallback_thumbnail_url(album_id, track_key), **verified_event}
 
     def repair_comp_track(
         self,
         album_id: str,
         track_key: str,
         artist_id: str = "",
+        *,
+        on_verified=None,
     ) -> dict[str, object]:
         """Repair one recorded, readable purple thumbnail in the isolated music copy."""
         if not self.allow_comp_repairs:
@@ -3947,8 +4466,9 @@ class Catalog:
                 if artist_id
                 else "Track is not in this full Fallback COMP report"
             )
+        repair_rule = comp_report_policy()["classification"]["actions"]["repair_comp"]
         current = self.comp_track_status(album_id, track_key)
-        if current["status"] != "purple" or not current["repairable"]:
+        if current["status"] != repair_rule["from"] or not current["repairable"]:
             raise ValueError("Only readable purple COMP thumbnails can be repaired")
         with closing(self.connect()) as db:
             row = db.execute("SELECT path FROM tracks WHERE album_key=? AND track_key=?",
@@ -3969,18 +4489,22 @@ class Catalog:
             output = BytesIO()
             thumbnail.save(output, format=image_format.upper(), **({"quality": 92, "optimize": True} if image_format == "jpeg" else {"optimize": True}))
         state_directory = self.cache or (self.database.parent if isinstance(self.database, Path) else self.artist_art.parent)
-        backup_dir = state_directory / "comp-repair-backups"
+        backup_dir = self.storage.path("comp_repair") if self.storage else state_directory / "comp-repair-backups"
         backup_dir.mkdir(parents=True, exist_ok=True)
         backup_id = sha256(str(path).casefold().encode("utf-8")).hexdigest()[:20]
         backup = backup_dir / f"{backup_id}.original-image"
         if not backup.exists():
             backup.write_bytes(artwork)
-        replace_embedded_artwork(path, output.getvalue(), image_format,
+        body = output.getvalue()
+        digest = sha256(body).hexdigest()
+        replace_embedded_artwork(path, body, image_format,
                                  {"width": self.comp_thumbnail_side, "height": self.comp_thumbnail_side})
-        verified = self.comp_track_status(album_id, track_key)
-        if verified["status"] != "green":
+        verified = self.comp_track_status(album_id, track_key, expected_artwork_sha256=digest)
+        if verified["status"] != repair_rule["current"]:
             raise ValueError("Repaired COMP thumbnail did not verify at the requested size")
-        log = state_directory / "comp-repair.log"
+        coordination = on_verified(path, digest) if on_verified else None
+        log = (self.storage.path("postgres_run") if self.storage else state_directory) / "comp-repair.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"artist_id": artist_id, "album_id": album_id,
                                      "track_key": track_key, "path": str(path),
@@ -3988,8 +4512,7 @@ class Catalog:
                                      "original_height": current["height"],
                                      "repaired_side": self.comp_thumbnail_side,
                                      "original_image_backup": str(backup)}) + "\n")
-        return {"status": "green", "width": self.comp_thumbnail_side,
-                "height": self.comp_thumbnail_side, "backup": str(backup)}
+        return {**verified, "backup": str(backup), "coordination": coordination}
 
     def repair_artist_comp_track(
         self,
@@ -4010,10 +4533,14 @@ class Catalog:
             ).fetchone()
         return dict(row) if row is not None else None
 
-    def _save_artist_profile(self, artist_id: str, profile: dict[str, str]) -> None:
+    def _save_artist_profile(self, artist_id: str, profile: dict[str, str], *, connection=None) -> None:
         if not isinstance(self.database, Database):
             return
-        with closing(self.database.connect()) as db, db:
+        if connection is None:
+            with closing(self.database.connect()) as db, db:
+                self._save_artist_profile(artist_id, profile, connection=db)
+            return
+        with nullcontext(connection) as db:
             if db.execute(
                 "SELECT 1 FROM artists WHERE artist_key=?", (artist_id,)
             ).fetchone() is None:
@@ -4036,22 +4563,240 @@ class Catalog:
                 ),
             )
 
-    def artist_metadata_seed(self, artist_id: str) -> dict[str, object] | None:
+    def _unknown_artist_biography(self, artist_id: str, artist_name: str = "", *, connection=None):
+        if not isinstance(getattr(self, "database", None), Database):
+            return None
+        shared_key = "biography:" + normalized_artist_identity(artist_name) if artist_name else artist_id
+        with (nullcontext(connection) if connection is not None else closing(self.database.connect())) as db:
+            return db.execute(
+                "SELECT *,xmin::text AS revision FROM unknown_artist_biographies WHERE selection_id IN (?,?) "
+                "ORDER BY CASE WHEN selection_id=? THEN 0 ELSE 1 END LIMIT 1"
+                + (" FOR UPDATE" if connection is not None else ""),
+                (shared_key, artist_id, shared_key),
+            ).fetchone()
+
+    @staticmethod
+    def _lock_unknown_biography(db, artist_name):
+        # Windows uses the same transaction-scoped lock. No provider work
+        # runs under it, including for Artists whose biography row is absent.
+        key = "biography:" + normalized_artist_identity(artist_name)
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(?,0))", (key,))
+        return key
+
+    @staticmethod
+    def _biography_revision(profile):
+        return (profile["selection_id"], profile["revision"]) if profile else None
+
+    @contextmanager
+    def _artist_metadata_commit(self, artist_name):
+        if not isinstance(getattr(self, "database", None), Database):
+            yield None
+            return
+        with closing(self.database.connect()) as db, db:
+            self._lock_unknown_biography(db, artist_name)
+            yield db
+
+    @staticmethod
+    def _with_unknown_biography(metadata, profile):
+        if not profile:
+            return metadata
+        if not profile["active"]:
+            return {**(metadata or {}), "biography": profile["original"] or (metadata or {}).get("biography", "")}
+        return {
+            **(metadata or {}),
+            "biography": profile["generated"],
+            "biography_related_id": profile["related_artist_id"],
+            "biography_related_name": profile["related_artist_name"],
+        }
+
+    def _unknown_biography_evidence(self, artist_id: str):
+        with closing(self._connect_artist_catalog()) as db:
+            albums = self._artist_owner_inputs(db)
+            artist, aliases = self._artist_identity_rows(
+                db, artist_id, require_eligible=True, album_inputs=albums,
+            )
+            owned = {str(row["art004_album_key"]) for row in aliases if "art004_album_key" in row}
+            credited = self._indexed_artist_appearances(db, artist, aliases)
+            own_releases = [row for row in albums if str(row["album_key"]) in owned and self.artist_album_allowed(row)]
+            appearances = [row for row in albums if str(row["album_key"]) in credited["album_keys"] - owned]
+            related = {}
+            if not own_releases:
+                owners = Counter(
+                    str(row["artist_key"]) for row in appearances
+                    if str(row["album_key"]) in credited["featured_album_keys"]
+                )
+                for owner, _ in sorted(owners.items(), key=lambda item: (-item[1], item[0])):
+                    try:
+                        match, _ = self._artist_identity_rows(db, owner, require_eligible=True, album_inputs=albums)
+                    except (KeyError, ValueError):
+                        continue
+                    if match["selection_id"] != artist["selection_id"]:
+                        related = {
+                            "id": match["selection_id"], "name": match["artist_name"], "owner_key": owner,
+                        }
+                        break
+        return str(artist["artist_name"]), own_releases, appearances, related
+
+    @staticmethod
+    def _compose_unknown_biography(name, owned, appearances, related):
+        def titles(releases):
+            labels = {}
+            for row in sorted(releases, key=lambda item: (str(item["release_year"] or ""), str(item["album_name"]).casefold())):
+                title = str(row["album_name"] or "").strip()
+                year = str(row["release_year"] or "").strip()
+                if title and title.casefold() not in labels:
+                    labels[title.casefold()] = f"{title} ({year})" if re.fullmatch(r"[0-9]{4}", year) else title
+            return ", ".join(list(labels.values())[:6])
+
+        own_titles, credits = titles(owned), titles(appearances)
+        intro = []
+        if own_titles:
+            intro.append(f"{name}'s Artist Albums include {own_titles}.")
+        if credits:
+            if related and all(str(row["artist_key"]) == related["owner_key"] for row in appearances):
+                intro.append(f"{name} is a credited Artist with appearances on releases associated with {related['name']}, including {credits}.")
+            else:
+                intro.append(f"{name} is a credited Artist with appearances on {credits}.")
+        intro.append(f"Biographical information for {name} is currently limited.")
+        if credits and not own_titles:
+            intro[-1] += " Additional information may be available from music databases, artist websites and other reference sources."
+        return "\n\n".join(intro)
+
+    def unknown_artist_profile(self, artist_id: str, *, replace: bool):
+        artist = self.artist(artist_id, require_eligible=True)
+        artist_id = str(artist["id"])
+        artist_name = str(artist["name"])
+        before = self._unknown_artist_biography(artist_id, artist_name)
+        seed = self.artist_metadata_seed(artist_id, artist_name)
+        if seed is None:
+            seed = self.artist_metadata(artist_id)
+        existing = str(seed.get("biography") or "")
+        if existing.strip() and not replace:
+            return {"review_required": True}
+        name, owned, appearances, related = self._unknown_biography_evidence(artist_id)
+        original = before["original"] if before and before["active"] else existing
+        generated = self._compose_unknown_biography(name, owned, appearances, related)
+        with closing(self.database.connect()) as db, db:
+            key = self._lock_unknown_biography(db, artist_name)
+            current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+            if self._biography_revision(current) == self._biography_revision(before):
+                if before:
+                    db.execute(
+                        "UPDATE unknown_artist_biographies SET generated=?,original=?,related_artist_id=?,"
+                        "related_artist_name=?,active=TRUE WHERE selection_id=? AND xmin::text=?",
+                        (generated, original, related.get("id", ""), related.get("name", ""),
+                         before["selection_id"], before["revision"]),
+                    )
+                else:
+                    db.execute(
+                        "INSERT INTO unknown_artist_biographies "
+                        "(selection_id,generated,original,related_artist_id,related_artist_name) VALUES(?,?,?,?,?) "
+                        "ON CONFLICT(selection_id) DO NOTHING",
+                        (key, generated, original, related.get("id", ""), related.get("name", "")),
+                    )
+            elif not replace and current:
+                return {"review_required": True}
+        return {"review_required": False, "metadata": self.artist_metadata_seed(artist_id, artist_name)}
+
+    def _overview_projection(self, store, profile, key, artist_id, artist=None, *, stored=None):
+        provider = store.provider_for(profile, key)
+        local = profile["local"] if profile else overview()
+        original = stored or {}
+        similar = []
+        with self.lock:
+            membership = self.eligible_artist_ids
+        provider_online = bool(profile and profile["provider_key"] == key and
+                               profile["provider_revision"] == profile["attempt_revision"] and not profile["refreshing"])
+        for item in provider["similar"]:
+            remote = {"coverArt": item.get("cover_id", ""), "name": item["name"],
+                      "id": item.get("provider_id", "")}
+            portrait = store.artwork(item.get("artwork", ""))
+            if portrait is None and remote["coverArt"]:
+                portrait = self._navidrome_similar_thumbnail_path(remote)
+            identity = normalized_artist_identity(item["name"])
+            local_id = membership.get(identity, "")
+            provider_image = self.image(portrait) if portrait is not None else (
+                self._navidrome_similar_thumbnail_url(remote) if provider_online else None
+            )
+            similar.append({
+                "name": item["name"], "identity": identity, "local_id": local_id,
+                "image": self.artist_thumbnail_url(local_id) if local_id else provider_image,
+                "image_fallback": provider_image if local_id else None, "provider_id": remote["id"],
+            })
+        result = {
+            "source": "Navidrome" if provider != overview() else original.get("source") or "Local",
+            "biography": original.get("biography") or local["biography"] or provider["biography"],
+            "external_url": original.get("external_url") or local["external_url"] or provider["external_url"],
+            "similar": similar, "genres": provider["genres"],
+            "top_songs": provider["top_songs"],
+            "top_songs_source": "Navidrome" if provider["top_songs"] else "",
+            "pending": not store.delay(profile, key) if key else not (profile or original),
+            "overview_retry_seconds": max(3, store.delay(profile, key)) if key else 0,
+        }
+        if artist is not None:
+            for role in ("portrait", "banner"):
+                if not artist.get(role):
+                    path = store.artwork(local[role]) or store.artwork(provider[role])
+                    if path is not None:
+                        artist[role] = self.image(path)
+                        artist[role + "_meta"] = image_metadata(path)
+            artist["genres"] = sorted(set(artist.get("genres", [])) | set(provider["genres"]))
+            result["artist"] = artist
+        return result
+
+    def artist_overview_seed(self, artist, *, seen=None):
+        name, artist_id = str(artist["name"]), str(artist["id"])
+        return self.artist_metadata_seed(artist_id, name, artist=artist, seen=seen)
+
+    def artist_metadata_seed(self, artist_id: str, artist_name: str = "", *, artist=None, seen=None) -> dict[str, object] | None:
         """Return immediately displayable cached biography data for Artist Overview."""
+        if self.storage is not None and artist_name:
+            store = OverviewStore(self.storage, artist_name)
+            document = store.read()
+            key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
+            stored = self._stored_artist_profile(artist_id)
+            if stored or artist is not None:
+                self._remember_local_overview(store, artist, stored, seen or observation(), document)
+            result = self._overview_projection(store, document, key, artist_id, artist, stored=stored)
+            return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
         with self.lock:
             cached = self.metadata_cache.get(artist_id)
         if cached is not None:
-            return {**cached, "pending": False}
+            return self._with_unknown_biography({**cached, "pending": False}, self._unknown_artist_biography(artist_id, artist_name))
         stored = self._stored_artist_profile(artist_id)
-        if not stored:
+        profile = self._unknown_artist_biography(artist_id, artist_name)
+        if not stored and not profile:
             return None
-        return {
-            **stored,
+        return self._with_unknown_biography({
+            **(stored or {}),
             "similar": [],
             "top_songs": [],
             "similar_reason": "Loading genuine Similar Artists from the configured provider",
             "pending": True,
-        }
+        }, profile)
+
+    def _remember_local_overview(self, store, artist, stored, seen, prior):
+        stored = stored or {}
+        fields = {}
+        for role in ("portrait", "banner"):
+            if artist and artist.get(role):
+                try:
+                    reference = store.reference(self.image_source(artist[role]))
+                    # The apparent Artist portrait can already be a provider image.
+                    if reference and not reference.startswith("_shared/navidrome/"):
+                        fields[role] = reference
+                except (KeyError, OSError, ValueError):
+                    pass
+        saved = prior["local"] if prior else overview()
+        candidate = overview(**{
+            **saved, **fields, **({"biography": stored["biography"],
+                                  "biography_source": stored.get("source") or "",
+                                  "external_url": stored.get("external_url") or ""}
+                                 if stored.get("biography") else {}),
+            **({"genres": list(artist.get("genres", []))} if artist and artist.get("genres") else {}),
+        })
+        if candidate != saved:
+            store.save_local(seen, candidate)
 
     def _artist_metadata_lock(self, artist_id: str) -> Lock:
         """Return the selected Artist's single-flight metadata lock.
@@ -4070,31 +4815,112 @@ class Catalog:
             return locks.setdefault(artist_id, Lock())
 
     def artist_metadata(self, artist_id: str, *, refresh: bool = False) -> dict[str, object]:
-        if refresh:
-            with self.lock:
-                self.metadata_cache.pop(artist_id, None)
-                self.appearance_cache.pop(artist_id, None)
         # Recheck the cache after acquiring the per-Artist lock. A concurrent
         # request may have completed the same expensive provider refresh while
         # this caller was waiting.
+        seen = observation()
+        artist = self.artist(artist_id, require_eligible=True, materialize=True, refresh_card=refresh)
+        artist_name = str(artist["name"])
+        before = self._unknown_artist_biography(artist_id, artist_name)
         with self._artist_metadata_lock(artist_id):
             with self.lock:
+                if refresh:
+                    self.appearance_cache.pop(artist_id, None)
                 cached = self.metadata_cache.get(artist_id)
-            if cached is not None:
-                return {
-                    **cached,
-                    "artist": self.artist(artist_id, require_eligible=True),
-                }
-            return self._load_artist_metadata(artist_id)
+            store = OverviewStore(self.storage, artist_name) if self.storage is not None else None
+            key = provider_key(str(self._read_thumbnail_credential().get("server_url") or "")) if store else ""
+            slot = bool(key and self.overview_provider_slots.acquire(blocking=False))
+            revision = store.begin(key, force=refresh) if slot else None
+            if slot and revision is None:
+                self.overview_provider_slots.release()
+            if store and key and revision is None and not refresh:
+                stored = self._stored_artist_profile(artist_id)
+                result = self._overview_projection(store, store.read(), key, artist_id, artist, stored=stored)
+                return self._with_unknown_biography(result, self._unknown_artist_biography(artist_id, artist_name))
+            if not refresh and cached is not None and store is None:
+                current = self._unknown_artist_biography(artist_id, artist_name)
+                return self._with_unknown_biography({**cached, "artist": artist}, current)
 
-    def _load_artist_metadata(self, artist_id: str) -> dict[str, object]:
-        artist = self.artist(artist_id, require_eligible=True)
+            needs_provider_biography = refresh and before and (
+                not before["active"] or not before["original"].strip()
+            )
+            if store:
+                try:
+                    result = self._load_artist_metadata(
+                        artist_id, prefer_provider=bool(needs_provider_biography),
+                        selected_artist=artist, allow_navidrome=revision is not None,
+                    )
+                except Exception:
+                    if revision is not None:
+                        store.finish(key, revision, None)
+                    raise
+                finally:
+                    if revision is not None:
+                        self.overview_provider_slots.release()
+                evidence = result.pop("_overview_provider", None)
+                if revision is not None:
+                    store.finish(key, revision, evidence)
+                if evidence is None and not result.get("biography"):
+                    old_provider = store.provider_for(store.read(), key)
+                    result["biography"] = old_provider["biography"]
+            elif needs_provider_biography:
+                result = self._load_artist_metadata(artist_id, prefer_provider=True)
+            else:
+                result = self._load_artist_metadata(artist_id)
+            provider_biography = result.pop("_provider_biography", "")
+            with self._artist_metadata_commit(artist_name) as db:
+                current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+                if self._biography_revision(current) != self._biography_revision(before):
+                    # Keep non-biography metadata in the response while using
+                    # the newer decision for biography and leaving caches alone.
+                    if store:
+                        result = self._overview_projection(store, store.read(), key, artist_id, artist)
+                    return self._with_unknown_biography({**result, "biography": ""}, current)
+                if refresh and current:
+                    original = current["original"] if current["active"] else ""
+                    restored = original if original.strip() else provider_biography
+                    if restored:
+                        updated = db.execute(
+                            "UPDATE unknown_artist_biographies SET active=FALSE,original=? "
+                            "WHERE selection_id=? AND xmin::text=?",
+                            (restored, current["selection_id"], current["revision"]),
+                        ).rowcount
+                        current = self._unknown_artist_biography(artist_id, artist_name, connection=db)
+                        if not updated:
+                            return self._with_unknown_biography({**result, "biography": ""}, current)
+                        provider_biography = restored
+                        result["biography"] = restored
+                if db is not None and provider_biography and not (current and current["active"]):
+                    self._save_artist_profile(artist_id, {
+                        **result, "biography": provider_biography,
+                        "musicbrainz_id": str(result.get("musicbrainz_id") or artist.get("mbid") or ""),
+                        "lookup_name": str(result.get("lookup_name") or artist_name),
+                    }, connection=db)
+            if store:
+                current_profile = self._stored_artist_profile(artist_id)
+                document = store.read()
+                self._remember_local_overview(store, artist, current_profile, seen, document)
+                projected = self._overview_projection(store, document, key, artist_id, artist, stored=current_profile)
+                if not projected["biography"]:
+                    projected["biography"] = result.get("biography", "")
+                if not projected["similar"]:
+                    projected["similar_reason"] = result.get("similar_reason", "")
+                return self._with_unknown_biography(projected, current)
+            with self.lock:
+                self.metadata_cache[artist_id] = result
+            return self._with_unknown_biography(result, current)
+
+    def _load_artist_metadata(
+        self, artist_id: str, *, prefer_provider: bool = False, selected_artist=None, allow_navidrome=True,
+    ) -> dict[str, object]:
+        artist = dict(selected_artist) if selected_artist is not None else self.artist(artist_id, require_eligible=True)
+        store = OverviewStore(self.storage, str(artist["name"])) if self.storage is not None else None
         stored_profile = self._stored_artist_profile(artist_id)
         result: dict[str, object] = {"source": "unavailable", "biography": "", "similar": [], "top_songs": []}
         credential_path = self.credentials / "navidrome.json"
         if not credential_path.is_file():
-            result["reason"] = "Navidrome credentials are not present in this test bed"
-        else:
+            result["reason"] = "Navidrome credentials are unavailable"
+        elif allow_navidrome:
             try:
                 credential = json.loads(credential_path.read_text(encoding="utf-8"))
                 base = str(credential.get("server_url") or "").rstrip("/")
@@ -4110,7 +4936,7 @@ class Catalog:
                         query.update({"u": credential["username"], "s": salt,
                                       "t": hashlib.md5((credential["password"] + salt).encode(), usedforsecurity=False).hexdigest()})
                     response = requests.get(base + "/rest/" + method + ".view", params=query,
-                                            timeout=10, allow_redirects=False)
+                                            timeout=5, allow_redirects=False)
                     if response.status_code != 200:
                         raise ValueError("Navidrome did not return artist metadata")
                     envelope = response.json().get("subsonic-response", {})
@@ -4150,61 +4976,59 @@ class Catalog:
                     similar = info.get("similarArtist", [])
                     if isinstance(similar, dict):
                         similar = [similar]
-                    local_rows = {}
-                    with closing(self.connect()) as db:
-                        for row in db.execute(
-                            "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path FROM artists"
-                        ):
-                            local_rows.setdefault(normalized_artist_identity(row["artist_name"]), row)
-                    projected = []
-                    for item in similar:
-                        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
-                            continue
-                        name = str(item["name"]).strip()
-                        local = local_rows.get(normalized_artist_identity(name))
-                        portrait = self.artist_thumbnail_path(local) if local is not None else None
-                        if portrait is None:
-                            # Similar names must not wait behind as many as ten
-                            # sequential 20-second artwork downloads.  Reuse an
-                            # authorized cached provider image when one exists;
-                            # the browser supplies an initial-letter fallback.
-                            portrait = self._navidrome_similar_thumbnail_path(item)
-                        portrait_url = self.image(portrait) if portrait is not None else self._navidrome_similar_thumbnail_url(item)
-                        projected.append(
-                            {
-                                "name": name,
-                                "local_id": str(local["artist_key"]) if local is not None else "",
-                                "image": portrait_url,
-                                "provider_id": str(item.get("id") or ""),
-                            }
+                    if store is not None:
+                        result["_overview_provider"] = self._navidrome_overview_resources(
+                            store, credential, call, match, info, similar, result,
                         )
-                        if len(projected) >= 10:
-                            break
+                        projected = result["_overview_provider"]["similar"]
+                    else:
+                        local_rows = {}
+                        with closing(self.connect()) as db:
+                            for row in db.execute(
+                                "SELECT artist_key,artist_name,musicbrainz_artistid,primary_path FROM artists"
+                            ):
+                                local_rows.setdefault(normalized_artist_identity(row["artist_name"]), row)
+                        projected = []
+                        for item in similar:
+                            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                                continue
+                            name = str(item["name"]).strip()
+                            local = local_rows.get(normalized_artist_identity(name))
+                            portrait = self.artist_thumbnail_path(local) if local is not None else None
+                            if portrait is None:
+                                # Similar names must not wait behind as many as ten
+                                # sequential 20-second artwork downloads.  Reuse an
+                                # authorized cached provider image when one exists;
+                                # the browser supplies an initial-letter fallback.
+                                portrait = self._navidrome_similar_thumbnail_path(item)
+                            portrait_url = self.image(portrait) if portrait is not None else self._navidrome_similar_thumbnail_url(item)
+                            projected.append(
+                                {
+                                    "name": name,
+                                    "local_id": str(local["artist_key"]) if local is not None else "",
+                                    "image": portrait_url,
+                                    "provider_id": str(item.get("id") or ""),
+                                }
+                            )
+                            if len(projected) >= 10:
+                                break
+                        result["similar"] = projected
                     result["similar"] = projected
                     if not projected:
                         result["similar_reason"] = "Navidrome returned no Similar Artists for this Artist"
                     result["source"] = "Navidrome"
-                    if str(result.get("biography") or "").strip():
-                        self._save_artist_profile(
-                            artist_id,
-                            {
-                                "lookup_name": str(artist["name"]),
-                                "musicbrainz_id": str(artist.get("mbid") or ""),
-                                "biography": str(result["biography"]),
-                                "external_url": str(info.get("lastFmUrl") or ""),
-                                "source": "Navidrome",
-                            },
-                        )
+                    result["_provider_biography"] = result["biography"]
+                    result["external_url"] = str(info.get("lastFmUrl") or "")
                 else:
                     result["reason"] = "Artist was not found in Navidrome"
             except (OSError, ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
                 result["reason"] = "Navidrome metadata is unavailable for this artist"
         if not result["similar"] and not result.get("similar_reason"):
             result["similar_reason"] = result.get("reason") or "Similar Artists are unavailable"
-        if not str(result.get("biography") or "").strip() and stored_profile:
+        if not prefer_provider and not str(result.get("biography") or "").strip() and stored_profile:
             result.update(stored_profile)
             result.pop("reason", None)
-        if not str(result.get("biography") or "").strip():
+        if (allow_navidrome or not credential_path.is_file()) and not str(result.get("biography") or "").strip():
             try:
                 profile = discover_artist_profile(
                     str(artist["name"]),
@@ -4216,13 +5040,14 @@ class Catalog:
             if profile:
                 result.update(profile)
                 result.pop("reason", None)
-                self._save_artist_profile(artist_id, profile)
+                result["_provider_biography"] = str(profile.get("biography") or "").strip()
+        if prefer_provider and not str(result.get("biography") or "").strip() and stored_profile:
+            result.update(stored_profile)
+            result.pop("reason", None)
         # Biography presentation must not wait behind the optional provider
         # song/appearance traversal. Indexed/stored appearances already feed
         # the Overview; a deliberate appearance refresh remains independent
         # instead of holding this response for as many as twenty song pages.
-        with self.lock:
-            self.metadata_cache[artist_id] = result
         projected_artist = artist
         if result.get("genres"):
             projected_artist["genres"] = sorted(set(projected_artist.get("genres", [])) | set(result["genres"]))
@@ -4230,6 +5055,44 @@ class Catalog:
             **result,
             "artist": projected_artist,
         }
+
+    def _navidrome_overview_resources(self, store, credential, call, match, info, similar, result):
+        def optional_artwork(fetch):
+            try:
+                return store.reference(fetch())
+            except (OSError, ValueError, KeyError, requests.RequestException):
+                return ""
+        title = str(match["name"])
+        try:
+            songs = call("getTopSongs", {"artist": title, "count": "12"}).get("topSongs", {}).get("song") or []
+            if isinstance(songs, dict):
+                songs = [songs]
+            top_songs = list(dict.fromkeys(
+                str(song["title"]).strip() for song in songs if isinstance(song, dict) and song.get("title")
+                and (not any(field in song for field in ("artistId", "artist", "artists"))
+                     or self._navidrome_song_has_artist(song, str(match["id"]), title))
+            ))[:12]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
+            top_songs = []
+        portrait = optional_artwork(lambda: self._cache_shared_navidrome_thumbnail(credential, match, 192)
+                                   if match.get("coverArt") else self._cache_navidrome_image_url(
+                                       match.get("artistImageUrl"), 192,
+                                   ))
+        banner = optional_artwork(lambda: self._cache_navidrome_image_url(
+            info.get("largeImageUrl") or info.get("mediumImageUrl") or info.get("smallImageUrl"), 1500,
+        ))
+        entries = [
+            {"name": str(item["name"]).strip(), "provider_id": str(item.get("id") or ""),
+             "cover_id": str(item.get("coverArt") or ""),
+             "artwork": store.reference(self._navidrome_similar_thumbnail_path(item))}
+            for item in similar if isinstance(item, dict) and str(item.get("name") or "").strip()
+            and normalized_artist_identity(item["name"]) != normalized_artist_identity(title)
+        ][:10]
+        return overview(
+            portrait=portrait, banner=banner, biography=result.get("biography", ""),
+            biography_source="Navidrome", external_url=str(info.get("lastFmUrl") or info.get("externalUrl") or ""),
+            similar=entries, genres=result.get("genres", []), top_songs=top_songs,
+        )
 
     def search_artist(self, artist_id: str) -> dict[str, object]:
         artist = self.artist(artist_id, require_eligible=True)

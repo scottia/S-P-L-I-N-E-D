@@ -315,6 +315,11 @@ pub fn cleanup_stale_artwork_on_startup(cache_dir: &Path) -> Result<(usize, u64)
     if !cache_dir.exists() {
         return Ok((0, 0));
     }
+    // A remote machine's PID cannot be checked from this Windows host.
+    // End-of-operation cleanup still removes the current process's files.
+    if crate::safe_write::is_remote_path(cache_dir) {
+        return Ok((0, 0));
+    }
     if !cache_dir.is_dir()
         || fs::symlink_metadata(cache_dir).is_ok_and(|meta| meta.file_type().is_symlink())
     {

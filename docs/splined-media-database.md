@@ -14,14 +14,14 @@ the live PostgreSQL store.
 The native Windows implementation stores its persistent Select Media model in:
 
 ```text
-<scan.cache_dir>/splined.db
+<storage root>/_db/sqlite/splined.db
 ```
 
 For a new portable Windows configuration the default separation is:
 
 ```text
 _db/splined.db       persistent SQLite
-_cache/...           disposable previews and candidates
+_cache/tmp/...       disposable previews and candidates
 ```
 
 This database is persistent. Candidate downloads and optional samples belong
@@ -43,7 +43,7 @@ implementation or maintain a separate JSON-derived Select Media authority.
 
 On startup Windows discovers Config v5 from the portable or packaged state
 root, resolves relative paths against that root, and derives the database only
-as `<scan.cache_dir>\splined.db`. It does not probe legacy default folders or
+as `<storage root>\_db\sqlite\splined.db`. It does not probe legacy default folders or
 fall back to a second database. Startup diagnostics report the active state,
 Config, and SQLite paths plus loaded Album, Artist, and Folder counts without
 including credentials. If Config v5 is missing, invalid, or operationally
@@ -73,7 +73,7 @@ can explicitly refresh its Artist, Album, and complete track inventory. Each
 client maps saved canonical paths onto its own `library.music_library` and
 uses the published ignored-folder and cover-name policy instead of silently
 substituting its local settings. The Windows runtime configurations resolve
-`scan.cache_dir` to the same physical `splined.db` and enable `sqlite_shared`.
+`SPLINED_STORAGE_ROOT` to the same shared storage root and enable `sqlite_shared`.
 
 ### Before enabling shared mode
 
@@ -342,6 +342,32 @@ LOADING ALBUM STATUS         = warm read of an existing usable database
 The only normal color changes during a session are the result of visible
 SPLINED actions, such as processing an Album or adding/removing a bypass.
 
+### Established catalog publication after processing
+
+After a verified target commits, Windows reads the established SQLite
+snapshot in a pinned transaction outside the application state mutex.
+It ends that read and any optional shared-client lock before preparing the
+Artist projection. A short publication guard then validates the prepared
+candidate before installation. Local WAL uses a genuine writer reservation
+without writing through the guard. Shared DELETE uses a pinned read guard
+that prevents a concurrent writer from committing through final publication.
+
+The guarded check uses catalog and maintenance generation, same-connection
+`PRAGMA data_version`, catalog/path configuration, and current application
+publication/projection inputs. Same-generation writes can supersede the
+candidate. Installation takes the application mutex only if immediately
+available. It releases the SQLite guard when application state is occupied
+and uses bounded retries. Changed or unreadable evidence retains the last
+valid resident catalog and verified completion. Read-only WAL cannot
+provide that writer guard and uses the existing reload-required path.
+STOP allows a verified commit to remain counted without starting more work.
+
+These paths apply to publication after processing of an established catalog.
+They do not change explicit Refresh, first-run Setup, schema, storage mode,
+or Windows ownership. See [#439](https://github.com/scottia/S-P-L-I-N-E-D/pull/439),
+[#440](https://github.com/scottia/S-P-L-I-N-E-D/pull/440), and the
+[dated benchmark evidence](SCHEMA-VALIDATION.md#merged-engineering-audit-remediations).
+
 ## Explicit Refresh
 
 **Refresh DB** is the Windows external-library reconciliation boundary. Windows
@@ -532,6 +558,11 @@ inventory fields so a stale or unreadable path does not produce a blank card.
 An opposing COMP event updates only the matching indexed track authority and
 thumbnail. Neither path performs a full library scan or converts a track event
 into Album-level OVERRIDE state.
+
+The [catalog authority guide](catalog-authority.md#shared-unknown-biographies)
+describes separate shared UNKNOWN biography decisions and revision-checked
+restoration. The PostgreSQL biography and WebGUI queue tables do not replace
+the Windows-owned synchronized catalog fields.
 
 ## Runtime state
 

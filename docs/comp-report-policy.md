@@ -12,16 +12,45 @@ completion, and cross-client publication. WebGUI stores the authoritative
 revision in PostgreSQL. Coordinated Windows starts from a validated local
 mirror so an unavailable PostgreSQL server cannot delay application startup.
 
-The policy contains workflow rules only. Track identity, artwork digests,
+The policy contains workflow and functional state rules. Track identity, artwork digests,
 completion evidence, and opposing-writer state remain database records.
 Passwords and database URLs belong in `album-coordination.json`, never this
 policy.
 
+## Track and Album presentation
+
+`VISUAL-003` and `LIFE-006` use `classification.track_rows` as functional
+definitions. Config v5 Media Classification Settings owns their enabled
+presentation, colors, and rank. The Rev. 3 baseline is Cyan rank 1, Orange
+rank 2, Purple rank 3, Green rank 4, and Red rank 5. Moving Green to rank 5
+changes the priority of applicable conditions without recompilation. The
+pending COMP Album NAME starts at Vivid Magenta rank 2 in the Album NAME
+group. It is separate from the Cyan pending Track condition and the ordinary
+Album NAME Cyan default. See [Media Classification Settings](media-classification-settings.md).
+OVERRIDE
+is sharing-only and non-rankable.
+
+Windows evaluates track status in `compilation_report_track_status` and
+`comp_report_policy::resolve_track_state`. WebGUI uses `Catalog.comp_track_status`
+and `displayedCompTrackStatus`. Temporary pending data retains verified
+functional evidence. Mismatch/repair evidence remains independent of opposing overrides. Successful
+REPAIR COMP uses the verified repair result and the existing coordination
+record. SWAP COMP previews transfer and SAVE COMP commits it against the
+verified event revision.
+
+COMP Album Cards consume functional frame evidence and Config v5 frame/banner
+presentation. OVERRIDE is shown only when sharing is enabled and verified
+opposing-client evidence applies; sharing alone does not create it.
+COMP track embedding remains in the individual EMBED Comp workflow.
+
 ## Supported installations
 
-- WebGUI seeds the singleton PostgreSQL policy from
-  `schema/comp-report-policy.json` during migration.
-- Standalone Windows SQLite uses the repository default.
+- WebGUI packages the exact [canonical JSON](../schema/comp-report-policy.json)
+  under `/app/schema/`. After migrations it loads the singleton PostgreSQL
+  row. If missing, it seeds revision 1 from the validated configured policy
+  or the packaged default.
+- Windows compiles the repository default into the executable. Standalone
+  Windows uses the default when no validated local policy is present.
 - Shared-SQLite-only Windows creates or adopts an editable policy in the
   selected Provider Credential Directory.
 - Windows may opt into PostgreSQL artwork coordination with either local or
@@ -35,14 +64,33 @@ Connections → Artist COMP Report Policy · JSON**. A coordinated Windows save
 writes PostgreSQL first and mirrors the returned revision locally. WebGUI saves
 the same revisioned PostgreSQL authority.
 
+## Stored and effective COMP policy
+
+The [WebGUI validator](../build/WEBGui/webgui/comp_report_policy.py) recognizes
+an absent legacy `classification` section or the known predecessor lacking the
+Blue-current/Green-opposing transition. It takes the current classification
+from the packaged JSON and rejects unfamiliar incompatible definitions. The
+PostgreSQL loader activates that validated effective document and keeps the
+stored row's revision. A Settings GET can therefore show the canonical
+classification while the raw PostgreSQL JSON still has the predecessor form.
+A load or reload does not rewrite the COMP row or advance its revision.
+An explicit validated save persists the policy and advances the counter.
+
+The Windows reader likewise validates and normalizes compatible COMP input
+with its embedded contract. The local mirror, effective snapshot and raw
+PostgreSQL row must be inspected separately when auditing compatibility.
+The observed match on current COMP data and the disposable older-row
+normalization test are recorded in the
+[validation ledger](SCHEMA-VALIDATION.md#verified-source-and-regression-evidence).
+
 ## Deterministic synchronization and batch pinning
 
 Windows never contacts PostgreSQL on its blocking startup path. It:
 
-1. loads its last validated local COMP mirror and validated local media-state
-   fallback (or the applicable embedded defaults), and opens normally;
+1. loads its last validated local policy mirror and opens normally;
 2. checks PostgreSQL for both shared policy revisions on a background thread;
-3. continues using those validated local policies if that bounded check fails;
+3. continues with the validated local COMP policy or embedded default if that
+   bounded check fails;
 4. waits until no scan, artwork write, or COMP operation is active before
    activating a newer validated revision; and
 5. captures one immutable policy snapshot when a COMP batch starts.
@@ -53,11 +101,8 @@ therefore use the same rules even if an administrator saves a new policy while
 the queue is still running. A direct single-track action pins the active
 revision for that action.
 
-No client should replace a pinned policy between tracks in one batch. A subsequent
-operation uses the applicable activated revision. Media-state activation is
-separate and uses the validated PostgreSQL snapshot in Windows memory, not a
-media-state mirror. Actual saved, active and pinned policy revisions are
-independent evidence; see the [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map).
+Each batch keeps its pinned revision through its last track. A later
+operation can use the revision that the client has since activated.
 
 ## Artist identity and aliases
 
@@ -90,36 +135,6 @@ An exact tagged Recording remains authoritative. Same-Artist title and related
 Work results remain visibly lower-ranked alternatives and do not silently
 replace the tagged Recording identity.
 
-The JSON defines matching thresholds and result-grouping values. It does not
-select a particular common fuzzy similarity algorithm. The inspected clients
-use different similarity and case-folding implementations, and some ranking
-paths retain fixed scores and section/family ordering. These are documented
-consumption findings, not alternate approved rules or permission to revise
-COMP behavior. See the [consumption map](POLICY-INDEX.md#comp-policy-identity-ranking-completion-and-revision-boundaries).
-
-## Selected Artist authority and retained artwork
-
-Under the approved Artist presentation and artwork-only requirements, locally
-evidenced leading-article presentation aliases can share a visible Artist
-without merging durable identities, conflicting MBIDs, Album ownership or
-track credits. The catalog and COMP matching namespaces remain distinct.
-For an explicit selected Artist COMP scope, retain the validated compatible
-catalog Artist identity through the selected Official MusicBrainz result.
-An already validated matching Artist/Recording/Release tuple is session or
-operation evidence; do not require a redundant identical lookup to establish
-that same selected result. If focused identity or selected-result authority
-is absent, keep the existing resolver/fallback and unresolved completion
-boundary. Generic provider/fuzzy artwork alone is not authoritative. No
-MusicBrainz or other non-artwork tag may be changed.
-
-The selected Album-local retained WebP is immutable, including case-variant
-filenames; explicit cover/embedding operations derive an independent JPEG
-still rather than re-encoding or replacing its source bytes. This is an
-artwork-only acceptance boundary, not a new COMP coordination state.
-The [consumption map](POLICY-INDEX.md#selected-artist-authority-and-retained-webp-acceptance-paths)
-records inspected candidate sources and relevant tests; installed and accepted
-source parity are separate.
-
 ## Existing artwork, completion, and publication
 
 Existing embedded artwork is displayed before remote candidates and remains a
@@ -133,51 +148,10 @@ Each requested track ends as exactly one batch classification:
   is still incomplete; or
 - `failed` — the requested write or verification did not complete.
 
-After every track, the visible report must refresh from durable state under
-the existing batch contract. A verified artwork write publishes its coordination
-event immediately, including an unresolved-identity write when the policy
-permits it. Only authoritative completion evidence, together with verified
-artwork, qualifies a track for completion; a writer event or artwork digest
-alone is not that evidence.
-
-Observed receiving paths in both clients can record `embedded-existing` after
-matching an opposing artwork digest and locally indexed identifiers. A verified
-but unresolved originating write can therefore be confused with completion.
-This source-level concern remains open for focused cross-client reproduction;
-it does not authorize a change to the event schema, status transport, completion
-ledger, catalog authority or runtime policy. See [catalog authority](catalog-authority.md)
-and the [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment).
-
-## COMP Track ROW and Album Card states
-
-The owner-directed [independent COMP rules](POLICY-REGISTER.md#comp-report-track-and-album-card-states)
-apply to both Artist COMP Report and full Curated/Fallback Track Report:
-Blue pending, Green authoritative complete at preferred size, Purple embedding
-issues (missing/below/above preference), Dark Grey opposing override. Track
-names never use Red, Yellow or Orange, and are never ranked. Use the selected
-COMP action and evidenced opposing-state transitions; do not add COMP tracks
-to Album Track Embedding. Green/Purple do not fall back to Blue on report load
-or opposing-state projection. Purple stays Purple in both clients until repair;
-verified REPAIR COMP produces Green locally and applicable Dark Grey opposite.
-SWAP COMP/SAVE COMP transfers verified scoped presentation, not writer/digest
-or catalog ownership. The full transition table is in the Policy Register.
-
-Album Card Frames are independent: Blue Pending Artwork replaces Cyan;
-Green for verified applicable completion, Green/Purple for applicable COMP
-embedding attention without opposing override, Dark Grey with OVERRIDE banner
-for applicable opposing state. **Never use a Red Album Card Frame.** Actual
-Album/COMP report error evidence remains separate. Preserve all independent
-dots and underlying completion. The specific missing-thumbnail/mixed-frame
-and explicit-error treatment boundaries are recorded for acceptance in the
-Policy Register; no substitute default is invented here.
-
-The inspected COMP JSON contains matching, search, batch and coordination
-rules, not the complete row/color-transition and COMP frame definition. The
-media-state JSON presently contains the old name defaults and standalone
-override presentation block. The owner-directed corrections require exact
-protected source, consumer and validator alignment. Preserve a single
-applicable frame authority; do not define a new status transport, infer an
-artwork operation or change field ownership through this documentation.
+After every track, the visible report refreshes from durable state. A verified
+artwork write publishes its coordination event immediately, including an
+unresolved-identity write when the policy permits it. Only authoritative IDs
+publish the completion record that makes a COMP track green.
 
 ## Editing and backup
 
@@ -185,6 +159,7 @@ Keep `schema_version` and `policy_id` unchanged. Invalid thresholds, missing
 completion states, incomplete release-family ordering, disabled batch pinning,
 or unsafe synchronization rules are rejected without activation.
 
-WebGUI **Back Up Safe Settings JSON** and **Download Shared Settings Contract**
-include both `media-state-classification.json` and `comp-report-policy.json`.
-Provider credentials and PostgreSQL data remain excluded.
+WebGUI loads the validated `media-state-classification.json` and
+`comp-report-policy.json` policies through its internal Settings contract.
+The portable `.SPL` carries compatible user preferences. The active policy
+revisions remain in their established policy stores.

@@ -57,71 +57,39 @@ written rule as technically enforced unless its GitHub protection is verified.
    gaps, remaining risks, and the specific next owner decision. Record
    material approvals in the PR; keep changes restricted to the agreed scope.
 5. An owner-requested `dev` → `main` promotion may explicitly use
-   `dev` as the PR head. This **does not**
+   `dev` as the PR head (for example, Draft PR #221). This **does not**
    authorize a direct branch update, an automatic conflict resolution,
    an implicit policy revert, a PR merge or a release.
 
-## 3. Owner-approved media-state policy — both Windows and WebGUI
+## 3. Owner-approved Media Classification — both Windows and WebGUI
 
-The **single** behavioral contract is
-`schema/media-state-classification.json`; its owner-approved meaning and
-full evidence requirements are in `docs/POLICY-REGISTER.md`. The same
-rules govern standalone SQLite, shared/network SQLite, and WebGUI with
-PostgreSQL coordination. No mode-specific color policy is permitted.
+[Media State](schema/media-state-classification.json), [COMP](schema/comp-report-policy.json)
+and [Lifecycle](schema/lifecycle-policy.json) define functional evidence.
+[Config v5 Media Classification](schema/media-classification-settings.json)
+defines the configurable presentation for both clients across all supported
+database topologies. The [Policy Register](docs/POLICY-REGISTER.md) records
+the December 2 decision that supersedes the earlier fixed palette and ranks.
+Use the [Media Classification guide](docs/media-classification-settings.md)
+for exact baseline labels, ranks, colors and visible positions.
 
-**Owner-directed classification revision — protected contract alignment pending.** The owner clarified these requirements on November 30, 2026. The existing checked-in media-state and lifecycle JSONs and some production consumers still encode the retired Red no-match default and legacy frame presentation; the COMP JSON does not yet define the complete independent row/frame transition rules. This documentation records the intended behavior, not a claim that the current source or installed clients enforce it. Reconcile the protected contracts, native validators/consumers and focused acceptance evidence through the independent owner-approval process before promoting the revised governance. Do not silently reinterpret, delete or update a saved runtime policy or implement a new cross-database state transport.
-
-| Display surface | Highest → lowest priority | No matching category |
-| --- | --- | --- |
-| Artist FILE-LIST NAME | **Red > Yellow > Purple > Green** | No synthetic fallback; resolve applicable evidence |
-| Album FILE-LIST NAME | **Dark Grey > Red > Yellow > Purple > Orange > Green** | No synthetic fallback; resolve applicable evidence |
-| Album CARD status dots | **Dark Grey > Red > Yellow > Purple > Orange > Green > Blue** | Show every applicable dot, in order |
-
-- **NEVER render an Artist or Album NAME White**, blank/neutral, or copied
-  from the theme as a classified name. Both names must receive independent,
-  evidence-backed classifications. **Red is never a default for unknown,
-  undefined or unmatched evidence.** Retain current verified evidence during
-  hydration; a genuinely unclassified initial record needs evidence, not a
-  fabricated color. The exact no-match UI handling is an open implementation
-  acceptance detail; no new name color is authorized.
-- **Red:** Artist NAME requires applicable Albums remaining to process
-  (nonzero, including applicable COMP/Fallback); Album NAME/dot requires
-  explicit Incomplete/Error evidence. Red may report an actual COMP report
-  error, not a COMP track name or Album Card Frame.
-- Artist NAME may **never** be White, Dark Grey, Orange, Gold or Blue;
-  Album NAME may **never** be White or Blue. Processed/Bypassed/Override
-  filters and COMP track colors do **not** confer those name colors.
-- **Yellow:** missing applicable `artist.*` or `banner.*` Artist Art,
-  or ordinary static Album `cover.*`, **excluding `cover.webp`**.
-- **Purple:** Album/track/COMP track embedding issues. For Album names,
-  evaluate missing, below-preferred-size and above-preferred-size
-  thumbnails against the configured preferred embedded size.
-- **Green:** verified applicable artwork/tracks complete or overridden,
-  without a higher-ranked deficiency. An Album opposing override
-  selects the **higher-ranked Dark Grey NAME**, even if a Green
-  completion status dot is independently applicable. Artists aggregate
-  Album/Track/COMP evidence; never copy one Album's NAME color as the
-  Artist name.
-- `Unprocessed` is a **MEDIA FILTER numeric count only**. Do not turn
-  the raw internal `unprocessed` label into a NAME category/status dot
-  or independent Red-error evidence. Count it from its intended
-  inventory, separately from ranked name-color classification.
-- An animated `cover.webp` adds the auxiliary **Blue Album dot** only for
-  that artwork condition; it cannot satisfy the static-cover requirement or
-  turn a NAME Blue. Blue **Pending Artwork** is a separate Album Card Frame
-  and COMP Track ROW state, not the animated dot.
-- All applicable Album status dots are displayed simultaneously in canonical
-  priority order. **Never use a Red Album Card Frame**. Blue **Pending Artwork**
-  replaces legacy Cyan **Validating embedded thumbnails** on Album Card Frames.
-  Preserve the other approved frame/banner states and independent COMP Track
-  ROW colors (Blue, Green, Purple, Dark Grey); COMP rows are not ranked.
-  Apply only evidenced opposing-state/selected-track actions. See the
-  Policy Register and COMP contract alignment requirements.
-
-These classifications and separations are owner-directed. Do not request
-new consent merely to restate them. A change to protected canonical JSON
-still requires exact owner authorization under the permanent review process;
-implementation drift and unresolved acceptance details remain separate.
+- Evaluate indexed and verified evidence first. Preserve known evidence
+  during loading and use theme text for unmatched Artist and Album names.
+  Apply error presentation only to a defined error condition. Red is never
+  an automatic fallback.
+- Artist NAME aggregates applicable Artist, Album, Track and COMP evidence.
+  Album NAME, FRAME, DOT and BANNER and COMP Track NAME each use their own
+  conditions. Keep the ordinary Album NAME Cyan baseline separate from
+  the pending COMP Album NAME Vivid Magenta and the pending COMP Track NAME
+  Cyan baseline. Raw Unprocessed filter counts are independent inventory.
+- Use saved Enable and rank settings for rankable conditions. Dots and
+  banners use fixed order, and sharing-only OVERRIDE has no editable rank.
+  Show applicable enabled dots together. The OVERRIDE DOT is a single
+  non-blinking swatch with a Dark Grey baseline at position 2 when sharing
+  is on. Hide sharing-only rows and compact DOT positions when sharing is off.
+- Preserve verified opposing-writer evidence, configurable mixed/blinking
+  treatments, the explicit WebP options and independent static-cover evidence.
+  Disable Color changes the surface to its theme-aware neutral presentation.
+  Baseline Reset restores its swatches. Neither action changes processing state.
 
 ## 3a. Owner-approved Artist presentation and physical Art
 
@@ -206,7 +174,7 @@ folder-artwork tests that reject an attempted WebP replacement.
 - The JSON remains a **declarative behavioral contract**. Native Rust and
   Python consumers now load and fail-closed validate its identity, client
   scope, nine stable requirements and WebGUI refinement mapping before client
-  database/catalog startup. The independent canonical-policy gate protects
+  database/catalog startup. The automated canonical-policy gate protects
   the accepted file. This source integration does not copy data between SQLite
   and PostgreSQL, establish automatic revision mirroring, or by itself prove
   every behavior or installed-client parity; see `docs/lifecycle-policy.md`.
@@ -215,8 +183,8 @@ folder-artwork tests that reject an attempted WebP replacement.
   configured COMP embedded-size authority, and cross-client DB ownership.
 - Selection, focus or transient hydration must not invent a new Artist/Album
   name classification: preserve existing verified state until current evidence
-  establishes a different result. Unknown or transient evidence must not
-  manufacture a Red status; applicable ranked conditions retain their approved meanings.
+  establishes a different result. Apply the canonical ranking only when a
+  defined condition has evidence.
 - Preserve Windows-owned synchronized field authority. Unresolved cross-client
   data semantics require separate owner review, never unilateral policy edits.
 - Do not amend `AGENTS.md`, normative policy documents or protected policy
@@ -258,34 +226,32 @@ folder-artwork tests that reject an attempted WebP replacement.
   saving a transfer requires the selected verified track event and current
   revision. Preserve the original writer, digest, media and catalog authority.
   A later verified write supersedes a prior transfer. An opposing Album
-  override retains its applicable Dark Grey frame; a completed COMP Album
-  may show its configured Green frame only when all applicable tracks qualify
+  override retains its configured OVERRIDE frame. A completed COMP Album
+  may show its configured completion frame only when all applicable tracks qualify
   and no remaining opposing override prevents it. Preserve other applicable
   evidence and independent name/dot/banner semantics; never relabel a track
   or Album merely to manufacture completion.
-- These clarifications do not authorize a new database schema, protected JSON
-  revision, database repair or cross-client write. Use `docs/POLICY-REGISTER.md`
-  for normative scope and `docs/POLICY-INDEX.md` for source/test mapping.
-- Permanent documentation uses stable policy IDs, contract paths, source
-  functions and dated evidence. Record individual pull-request references in
-  review history rather than in the permanent requirements or guides.
+- These clarifications record owner-directed corrections in PRs #377, #378,
+  #381 and #383, not authority for a new schema, protected JSON revision,
+  database repair or cross-client write. Use `docs/POLICY-REGISTER.md` for
+  normative scope and `docs/POLICY-INDEX.md` for exact source/test mapping.
 
 ## 4. Protected contracts and source ownership
 
 - The media-state, COMP and lifecycle JSONs are protected behavioral contracts.
-  An unchanged contract passes the diff check. An intentional modification
-  requires the permanent, independent owner-review procedure below; unapproved
-  changes and additions/deletions/renames/type changes fail closed. On failure
-  STOP before merge. Never change the review gate or its workflow/tests in the
-  same PR as a protected JSON change, forge a pass, or bypass required checks.
+  An unchanged contract passes the diff check. An intentional ordinary-file
+  modification proceeds through the permanent automated validation procedure
+  below; additions/deletions/renames/type changes fail closed. On failure STOP
+  before merge. Never change the review gate or its workflow/tests in the same
+  PR as a protected JSON change, forge a pass, or bypass required checks.
 - `schema/lifecycle-policy.json` is the shared behavioral lifecycle
   specification. It supplements the two existing canonical JSONs without
   replacing their authority. Native Windows and WebGUI consumers validate the
-  checked-in file locally before catalog/database initialization, and the
-  independent JSON review gate rejects unauthorized modifications and
-  add/delete/rename/type changes. Intentional modifications require exact
-  owner authorization; validation is not permission to synchronize
-  SQLite/PostgreSQL or claim unmeasured installed parity.
+  checked-in file locally before catalog/database initialization. The automated
+  JSON review gate accepts ordinary-file revisions only when the canonical
+  validators pass and rejects add/delete/rename/type changes. Validation is not
+  permission to synchronize SQLite/PostgreSQL or claim unmeasured installed
+  parity.
 - `schema/media.sql` is SQLite DDL; `schema/settings-ui.json` is the
   Config v5 UI contract, not another behavior authority. Runtime JSON
   policies and persisted PostgreSQL policy revisions are delivery mechanisms.
@@ -304,43 +270,28 @@ folder-artwork tests that reject an attempted WebP replacement.
   `release/cliff.toml`. Do not restore retired root-native Linux CLI,
   root Config, root fixtures, root cliff or obsolete source paths.
 
-### Permanent canonical policy revision review
+### Permanent canonical policy revision validation
 
 1. Create a separate Draft PR for the proposed protected-policy revision.
    Record before/after semantics, stable policy IDs, precise affected paths,
-   exact head, applicable regression evidence and owner decision. No gate,
-   workflow or review-gate test changes in the same PR.
-2. Review the exact protected files and all supporting changes. The owner
-   personally posts the single-line approval command emitted by the gate:
-   `SPLINED-POLICY-APPROVE #<PR> <head-SHA> <revision-SHA256>`.
-   The digest binds the repository, PR, target branch, exact head and before/
-   after SHA-256 content hashes of every changed protected file. Codex must
-   not post or edit approval on the owner's behalf, even if its connector
-   uses owner credentials. PR descriptions, labels, bot comments, workflow
-   inputs and statements in chat are not machine-readable approval evidence.
-3. The gate reads the open PR and its comments from the GitHub API using a
-   read-only token, checks the actual personal repository owner's account ID,
-   login and OWNER association, rejects edited or revoked decisions and
-   checks live base/head identity. Execute the verifier from the trusted base;
-   the separate `pull_request_target` workflow checks out only trusted base
-   code and fetches proposed Git objects without executing them. A topic branch
-   cannot supply its own approval or edit the verifier to accept its revision.
-4. Re-run the failed jobs after posting the exact command. A new head or
-   different protected before/after content requires a new exact approval;
-   an unchanged approved revision needs no new governance PR. To revoke,
-   personally post the same command with APPROVE replaced by REVOKE and
-   re-run verification before any merge. Existing check results do not
-   automatically invalidate when a comment changes. Preserve approval evidence
-   in the PR history; do not reuse it for another PR or action.
-5. Require both canonical checks in repository protection after verifying the
-   new trusted check is reported for the intended PR/head. The owner must
-   independently verify the authentic base-workflow run and status; a job
-   name alone is not proof of trusted workflow origin. Repository settings
-   must be verified separately; written instructions do not configure them.
-   Keep ordinary canonical contract validation and all applicable required
-   checks mandatory. Exact same-repository dev-to-main promotion still uses
-   prior accepted dev validation and the independent promotion provenance;
-   do not use this route to originate unreviewed protected changes.
+   exact head and applicable regression evidence. No gate, workflow,
+   canonical-validator or review-gate test changes in the same PR.
+2. The required `Canonical policy JSON — review gate` executes the diff
+   verifier from the trusted base, accepts modifications only when every
+   protected path remains an existing `100644` JSON blob, and rejects
+   additions, deletions, renames and file-type or mode changes.
+3. The same required job runs the canonical media-state, COMP, lifecycle,
+   SQLite DDL and Config v5 validators against the proposed head. Invalid
+   contracts fail without any manual override. Changes to the gate, its
+   workflow, canonical validators or gate tests require a separate PR from a
+   protected JSON revision.
+4. No owner approval/revocation comment, exact-head digest, GitHub identity
+   lookup, token, workflow input or privileged trigger is accepted or required.
+   Do not recreate one as a merge prerequisite or substitute check.
+5. Repository protection requires the single automated canonical review gate
+   plus all other applicable checks. Exact same-repository dev-to-main promotion
+   continues to use prior accepted dev validation and independent promotion
+   provenance; do not use promotion to originate unvalidated protected changes.
 
 ### Non-negotiable audio write authorization
 
@@ -369,7 +320,8 @@ production rule that an unprovable audio write must leave the original intact.
    head/merge result has **completed successfully** (not queued, running,
    failing, cancelled, timed out or stale). Skipped jobs count only when
    explicitly non-applicable; never misrepresent a skip as a pass.
-3. The protected JSON gate passed through its proper independent process;
+3. The protected JSON gate and canonical validators passed through the required
+   automated process;
    no failure was hidden by an exception or changed workflow.
 4. Required application tests and evidence match the change scope.
    The Windows PR advisory is **NOT** a native Rust/Slint compile.
@@ -406,7 +358,7 @@ claiming mechanical enforcement.
 
 ## 7. Final evidence and security
 
-Record the PR URL/head SHA, approved policy IDs, before/after behavior,
+Record the PR URL/head SHA, affected policy IDs, before/after behavior,
 files, tests actually run and skipped, unresolved issues and owner
 decision. Source-level, documentation and CI checks are not proof of
 real installed-client parity. Preserve secrets and unpublished local

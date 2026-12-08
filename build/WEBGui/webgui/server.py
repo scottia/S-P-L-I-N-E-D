@@ -24,8 +24,9 @@ from fastapi.staticfiles import StaticFiles
 import splined as core
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
 from webgui.catalog import ASSETS, ArtistProjectionPending
-from webgui.database import Database
+from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
+from webgui.settings_archive import export_archive, reset_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
 from webgui.jobs import JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
@@ -34,11 +35,15 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
+from webgui.library_reconciliation import library_reviews, review_library_removal
+from webgui.storage import configured_storage, installation_storage
+from webgui import imaging
 from webgui import index_coordinator as indexer
 from webgui.media_state_policy import (
     database_media_state_policy,
     database_monitor_presentation,
     media_state_policy,
+    media_state_policy_editor_text,
     save_database_media_state_policy,
 )
 from webgui.comp_report_policy import (
@@ -46,17 +51,31 @@ from webgui.comp_report_policy import (
     database_comp_report_policy,
     save_database_comp_report_policy,
 )
+from webgui.media_classification_settings import (
+    contract as media_classification_contract,
+    status_key as album_status_key,
+    apply_import as apply_portable_settings_import,
+    export_spl as export_media_classification_spl,
+    import_spl as import_media_classification_spl,
+    from_config as media_classification_from_config,
+    normalize as normalize_media_classification,
+    shared_snapshot as shared_media_snapshot,
+)
 
 
 SETTINGS_UI = source_root() / "schema/settings-ui.json"
 
 
-def _sqlite_snapshot_roots() -> tuple[Path, ...]:
+def _sqlite_snapshot_roots(storage=None) -> tuple[Path, ...]:
     configured = os.environ.get("SPLINED_SQLITE_SNAPSHOT_ROOT", "").strip()
     if configured:
         return (Path(configured),)
-    conventional = Path("/sqlite_snap")
-    return (conventional,) if conventional.is_dir() else ()
+    conventional = (storage or installation_storage()).path("snapshots")
+    return (conventional,)
+
+
+def _shared_sqlite_catalog(storage):
+    return storage.path("sqlite") / "splined.db" if storage else None
 
 
 class Context:
@@ -69,11 +88,7 @@ class Context:
         image_signing_key=None,
     ):
         self.config_file = Path(config_file).resolve()
-        self.explicit_url = (
-            database_url
-            or os.environ.get("SPLINED_DATABASE_URL", "")
-            or ("postgresql://" if os.environ.get("PGHOST") else "")
-        )
+        self.explicit_url = database_url or deployment_database_url()
         self.start_worker = start_worker
         self.image_signing_key = image_signing_key
         self.runtime = None
@@ -85,6 +100,11 @@ class Context:
         self.database_migration = {"current": 0, "applied": [], "automatic": True}
         self.media_state_policy_revision = 0
         self.comp_report_policy_revision = 0
+        self._shared_media = None
+        self._shared_media_poll_at = 0.0
+        self._shared_media_polling = False
+        self._shared_media_generation = 0
+        self._shared_media_lock = threading.Lock()
         self._database_monitor_lock = threading.Lock()
         self._database_monitor_checked_at = 0.0
         self._database_monitor_result: dict[str, object] | None = None
@@ -127,12 +147,13 @@ class Context:
             self.runtime.cache,
             self.runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
         if self.start_worker:
-            self.jobs = JobQueue(self.services)
+            self.jobs = JobQueue(self.services, self.reconciliation)
             self._start_artist_projection_warmup()
         self.url = url
         self.error = ""
@@ -183,6 +204,50 @@ class Context:
             raise ValueError("Complete database and library setup in Settings")
         return self.services
 
+    def classification_settings(self, cfg=None):
+        runtime = self.runtime
+        local = media_classification_from_config(cfg if cfg is not None else runtime.cfg if runtime else {})
+        if not runtime or not local["sharing_enabled"]:
+            return local, None
+        with self._shared_media_lock:
+            snapshot = self._shared_media
+            now = time.monotonic()
+            if not self._shared_media_polling and now >= self._shared_media_poll_at:
+                self._shared_media_poll_at = now + 5
+                self._shared_media_polling = True
+                generation = self._shared_media_generation
+                threading.Thread(
+                    target=self._refresh_classification,
+                    args=(runtime, local, generation),
+                    name="splined-media-classification-settings",
+                    daemon=True,
+                ).start()
+        return (snapshot[1], snapshot[0]) if snapshot is not None else (local, None)
+
+    def _refresh_classification(self, runtime, initial, generation):
+        try:
+            snapshot = shared_media_snapshot(runtime.database)
+            if snapshot is None:
+                # Seed only while this runtime still has sharing enabled.
+                with self.lifecycle_lock:
+                    if (self.runtime is runtime and self._shared_media_generation == generation
+                            and media_classification_from_config(runtime.cfg)["sharing_enabled"]):
+                        snapshot = shared_media_snapshot(runtime.database, initial)
+            with self._shared_media_lock:
+                if (snapshot is not None and self.runtime is runtime
+                        and self._shared_media_generation == generation):
+                    self._shared_media = snapshot
+        except Exception:
+            # The cached validated snapshot remains usable through connection failures.
+            pass
+        finally:
+            with self._shared_media_lock:
+                self._shared_media_polling = False
+
+    def setup_required(self):
+        runtime = self.runtime
+        return not (runtime and self.config_file.is_file() and runtime.music.is_dir())
+
     def settings(self):
         if self.runtime:
             cfg = self.runtime.settings()
@@ -194,13 +259,27 @@ class Context:
                     source_root() / "build/WEBGui/docker/config.example.toml"
                 ).read_text(encoding="utf-8")
             )
+        if storage := configured_storage(self.config_file, cfg):
+            storage.apply_to(cfg)
         cfg.setdefault("output", {}).setdefault("embedded_thumbnail_size", 1200)
+        cfg["media_classification"], shared_revision = self.classification_settings(cfg)
+        cfg.pop("media_classification_local", None)
         cfg.setdefault("database", {})["url"] = ""
         saved_separator = str(cfg.get("scan", {}).get(
             "artist_separator_regex", core.DEFAULT_ARTIST_SEPARATOR_REGEX,
         ))
         return {
             "config": cfg,
+            "artwork_directories": {
+                "artist_art": str(core.runtime_artist_art_dir(self.config_file, cfg).resolve()),
+                "samples": str(core.runtime_sample_dir(self.config_file, cfg).resolve()),
+            },
+            "runtime_directories": {
+                "credentials": str(core.runtime_credential_dir(self.config_file, cfg).resolve()),
+                "logging": str(core.runtime_log_dir(self.config_file, cfg).resolve()),
+            },
+            "setup_required": self.setup_required(),
+            "media_classification_revision": shared_revision,
             "database_configured": bool(self.runtime),
             "database_managed": bool(self.explicit_url),
             "error": self.error,
@@ -209,11 +288,36 @@ class Context:
             ),
         }
 
-    def configure(self, cfg):
-        with self.lifecycle_lock:
-            return self._configure(cfg)
+    def configure_portable(self, cfg, text, shared_revision):
+        if not isinstance(cfg, dict) or not isinstance(text, str):
+            raise ValueError("Choose a valid .SPL Settings file")
+        imported = import_media_classification_spl(text)
+        # Merge only the cross-client allowlist into the selected local configuration.
+        return self.configure(
+            apply_portable_settings_import(cfg, imported),
+            save_classification="media_classification" in imported["config"],
+            shared_revision=shared_revision,
+            importing=True,
+        )
 
-    def _configure(self, cfg):
+    def restore_settings_archive(self, archive, password):
+        with self.lifecycle_lock:
+            self.require()
+            snapshots, browser = restore_archive(self.runtime, archive, password, self.url)
+            self.media_state_policy_revision = snapshots["media"]["revision"]
+            self.comp_report_policy_revision = snapshots["comp"]["revision"]
+            self._update_shared_classification(
+                snapshots.get("shared"), self.runtime.cfg["media_classification"]["sharing_enabled"],
+            )
+            self.invalidate_database_monitor()
+            self._reload_runtime_settings()
+            return {"browser": browser}
+
+    def configure(self, cfg, *, save_classification=True, shared_revision=None, importing=False):
+        with self.lifecycle_lock:
+            return self._configure(cfg, save_classification, shared_revision, importing)
+
+    def _configure(self, cfg, save_classification, shared_revision, importing):
         self.invalidate_database_monitor()
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")
@@ -223,31 +327,54 @@ class Context:
         if not url:
             raise ValueError("Enter a PostgreSQL connection URL")
         cfg = dict(cfg)
+        if storage := configured_storage(self.config_file, cfg):
+            storage.apply_to(cfg)
+        prior_config = self.runtime.cfg if self.runtime else {}
+        prior = media_classification_from_config(prior_config)
+        local = prior_config.get("media_classification_local")
+        cfg.pop("media_classification_local", None)
+        cfg["media_classification"] = (
+            normalize_media_classification(cfg.get("media_classification"))
+            if save_classification and "media_classification" in cfg else prior
+        )
+        if local is not None:
+            cfg["media_classification_local"] = local
         cfg["database"] = {"url": url}
+        snapshot = None
+        same_database = self.runtime is not None and url == self.url
+        if save_classification and same_database:
+            proposed = cfg["media_classification"]
+            if proposed["sharing_enabled"]:
+                if not prior["sharing_enabled"]:
+                    cfg["media_classification_local"] = prior
+                with self._shared_media_lock:
+                    active = self._shared_media
+                if prior["sharing_enabled"] and active is not None and shared_revision is None:
+                    raise ValueError("Shared Media Classification changed. Reopen Settings and try again.")
+                # Validate local Settings and acquire the runtime save locks before PostgreSQL publishes.
+                def publish():
+                    nonlocal snapshot
+                    snapshot = shared_media_snapshot(self.runtime.database, proposed, shared_revision)
+                    cfg["media_classification"] = snapshot[1]
+                    return snapshot[1]
+            elif prior["sharing_enabled"]:
+                if local is not None and not importing:
+                    cfg["media_classification"] = local
+                cfg.pop("media_classification_local", None)
+        if not same_database and cfg["media_classification"]["sharing_enabled"] and local is None:
+            cfg["media_classification_local"] = {**prior, "sharing_enabled": False}
+        publish_shared = same_database and save_classification and cfg["media_classification"]["sharing_enabled"]
         if self.runtime and url == self.url:
-            self.runtime.save_settings(cfg)
-            self.services.reload_settings()
-            if self.reconciliation:
-                self.reconciliation.close()
-            self.reconciliation = SQLiteReconciler(
-                self.runtime.database,
-                self.runtime.cache,
-                self.runtime.music,
-                self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
-                start_scheduler=self.start_worker,
-                album_validator=self.services.validate_album_embedding,
-            )
+            self.runtime.save_settings(cfg, publish_classification=publish if publish_shared else None)
+            self._update_shared_classification(snapshot, cfg["media_classification"]["sharing_enabled"])
+            self._reload_runtime_settings()
         else:
             field = "artist_separator_regex"
             selected = str(cfg.get("scan", {}).get(field, core.DEFAULT_ARTIST_SEPARATOR_REGEX))
             previous = str(self.settings()["config"].get("scan", {}).get(field, core.DEFAULT_ARTIST_SEPARATOR_REGEX))
             if selected != previous:
                 parse_artist_separator(selected)
-            if self.jobs and any(
-                item["state"] not in {"done", "failed", "cancelled"}
-                for item in self.jobs.list()
-            ):
+            if self.jobs and self.jobs.has_unfinished_jobs():
                 raise ValueError(
                     "Finish or remove queued work before changing databases"
                 )
@@ -273,24 +400,50 @@ class Context:
             runtime = Runtime(self.config_file, database, cfg)
             runtime.save_settings(cfg)
             self.runtime = runtime
+            self._update_shared_classification(None, False)
             self.services = Services(
                 runtime, image_signing_key=self.image_signing_key
             )
             self.services.start_audit_session()
-            self.jobs = JobQueue(self.services) if self.start_worker else None
             self.reconciliation = SQLiteReconciler(
                 database,
                 runtime.cache,
                 runtime.music,
                 self.services.audit,
-                snapshot_roots=_sqlite_snapshot_roots(),
+                snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+                shared_catalog=_shared_sqlite_catalog(runtime.storage),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
+            self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
             self.url = url
             self.error = ""
         self._start_artist_projection_warmup()
         return self.settings()
+
+    def _reload_runtime_settings(self):
+        self.services.reload_settings()
+        if self.reconciliation:
+            self.reconciliation.close()
+        self.reconciliation = SQLiteReconciler(
+            self.runtime.database,
+            self.runtime.cache,
+            self.runtime.music,
+            self.services.audit,
+            snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
+            start_scheduler=self.start_worker,
+            album_validator=self.services.validate_album_embedding,
+        )
+        if self.jobs:
+            self.jobs.reconciliation = self.reconciliation
+
+    def _update_shared_classification(self, snapshot, enabled):
+        with self._shared_media_lock:
+            if snapshot is not None or not enabled:
+                self._shared_media_generation += 1
+                self._shared_media = snapshot
+                self._shared_media_poll_at = 0.0
 
     def _rebuild_services(self):
         runtime = self.runtime
@@ -304,11 +457,12 @@ class Context:
             runtime.cache,
             runtime.music,
             self.services.audit,
-            snapshot_roots=_sqlite_snapshot_roots(),
+            snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
-        self.jobs = JobQueue(self.services) if self.start_worker else None
+        self.jobs = JobQueue(self.services, self.reconciliation) if self.start_worker else None
         self._start_artist_projection_warmup()
 
     def reset_database(self, target: str, confirmation: str):
@@ -347,7 +501,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     # Validate the local shared contract before database, worker, provider, or
     # catalog initialization. The cached read adds no network/DB coupling.
     lifecycle_policy()
-    config_file = config_file or os.environ.get("SPLINED_CONFIG", "/config/config.toml")
+    config_file = config_file or installation_storage().config_file
     access_token = (
         token if token is not None else os.environ.get("SPLINED_WEB_TOKEN", "")
     )
@@ -667,6 +821,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             context.invalidate_database_monitor()
         session = request.state.session
         r = context.runtime
+        classification, classification_revision = context.classification_settings()
         result = {
             "version": core.VERSION,
             "csrf": session["csrf"],
@@ -674,15 +829,16 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "auth_required": bool(access_token),
             "admin_setup_required": admin_setup_required(),
             "username": session.get("username", "") if session["authenticated"] else "",
-            "setup_required": not bool(
-                r and context.config_file.is_file() and r.music.is_dir()
-            ),
+            "setup_required": context.setup_required(),
             "database": "PostgreSQL",
             "database_ready": bool(context.services),
             "database_monitor": context.database_monitor(),
             "database_migration": context.database_migration,
             "media_state_policy": media_state_policy(),
             "comp_report_policy": comp_report_policy(),
+            "media_classification": classification,
+            "media_classification_revision": classification_revision,
+            "album_status_key": album_status_key(),
         }
         if session["authenticated"]:
             result.update(
@@ -798,6 +954,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         contract = json.loads(SETTINGS_UI.read_text(encoding="utf-8"))
         contract["media_state_policy"] = media_state_policy()
         contract["comp_report_policy"] = comp_report_policy()
+        contract["media_classification"] = media_classification_contract()
         return contract
 
     @app.get("/api/settings")
@@ -806,17 +963,88 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/settings")
     def save_settings(payload: dict):
-        return context.configure((payload).get("config"))
+        if "portable_settings" in payload:
+            if not context.setup_required():
+                raise ValueError("Use Import Settings to load a .SPL after setup")
+            return context.configure_portable(
+                payload.get("config"), payload["portable_settings"],
+                payload.get("media_classification_revision"),
+            )
+        return context.configure(
+            payload.get("config"),
+            save_classification=payload.get("save_media_classification", True) is True,
+            shared_revision=payload.get("media_classification_revision"),
+        )
+
+    @app.post("/api/settings/enhancement-preview")
+    def enhancement_preview(output: dict):
+        with Image.open(ASSETS / "assets/splined-watermark.png") as sample:
+            sample.thumbnail((560, 560), Image.Resampling.LANCZOS)
+            image = imaging.apply_enhancement_defaults(sample, output)
+        preview = BytesIO()
+        image.save(preview, format="PNG")
+        return {"image": "data:image/png;base64," + base64.b64encode(preview.getvalue()).decode("ascii")}
+
+    @app.get("/api/settings/media-classification")
+    def classification_settings():
+        settings, revision = context.classification_settings()
+        return {"media_classification": settings, "media_classification_revision": revision}
+
+    @app.get("/api/settings/export")
+    def export_settings():
+        body = export_media_classification_spl(context.settings()["config"])
+        return Response(
+            content=body,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="SPLINED-Settings-v{core.VERSION}.SPL"'},
+        )
+
+    @app.post("/api/settings/import")
+    async def import_settings(request: Request):
+        raw = await request.body()
+        if len(raw) > 1_000_000:
+            raise ValueError("Portable Settings file is too large")
+        saved = context.settings()
+        return context.configure_portable(
+            saved["config"], raw.decode("utf-8"), saved["media_classification_revision"],
+        )
+
+    @app.post("/api/settings/backup")
+    def backup_settings(payload: dict):
+        with context.lifecycle_lock:
+            context.require()
+            name, archive = export_archive(
+                context.runtime, SETTINGS_UI.parent, payload.get("browser", {}), payload.get("password", ""),
+            )
+        return Response(
+            content=archive, media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'},
+        )
+
+    @app.post("/api/settings/restore")
+    def restore_settings(payload: dict):
+        return context.restore_settings_archive(payload.get("archive"), payload.get("password", ""))
+
+    @app.post("/api/settings/backup/reset")
+    def reset_settings_backup(payload: dict):
+        if payload.get("confirm_delete") is not True:
+            raise ValueError("Confirm deleting the selected backup")
+        with context.lifecycle_lock:
+            context.require()
+            return {"deleted": reset_archive(context.runtime, payload.get("filename"), payload.get("archive"))}
 
     @app.get("/api/settings/media-state-policy")
-    def get_media_state_policy():
+    def get_media_state_policy(editor: bool = False):
         context.require()
         record = database_media_state_policy(context.runtime.database, seed_if_missing=False)
         context.media_state_policy_revision = int(record["revision"])
-        return record["policy"]
+        policy = record["policy"]
+        if editor:
+            return {"policy": policy, "editor_json": media_state_policy_editor_text(policy)}
+        return policy
 
     @app.post("/api/settings/media-state-policy")
-    def update_media_state_policy(payload: dict):
+    def update_media_state_policy(payload: dict, editor: bool = False):
         try:
             context.require()
             record = save_database_media_state_policy(
@@ -830,7 +1058,10 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         context.services and context.services.audit(
             "save-media-state-policy", "postgresql-policy"
         )
-        return record["policy"]
+        policy = record["policy"]
+        if editor:
+            return {"policy": policy, "editor_json": media_state_policy_editor_text(policy)}
+        return policy
 
     @app.get("/api/settings/comp-report-policy")
     def get_comp_report_policy():
@@ -859,15 +1090,27 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return record["policy"]
 
     @app.get("/api/settings/library-directories")
-    def library_directories(path: str = ""):
-        runtime = context.require().runtime
-        root = runtime.music.resolve()
-        requested = Path(path).resolve() if path.strip() else root
+    def library_directories(path: str = "", library: bool = False):
+        if context.runtime:
+            root = context.runtime.music.resolve()
+        else:
+            config = context.settings()["config"]
+            music = str(config.get("library", {}).get("music_library", "")).strip() or "/music"
+            root = core.resolve_path(context.config_file, music).resolve()
+        selection = Path(path) if path.strip() else root
+        music_mount = Path("/music").resolve()
+        if library and music_mount.is_dir() and root.is_relative_to(music_mount):
+            root = music_mount
+            if not path.strip() and not selection.is_dir():
+                selection = root
+        if selection.is_symlink():
+            raise HTTPException(404, "Library directory is unavailable")
+        requested = selection.resolve()
         try:
             requested.relative_to(root)
         except ValueError as error:
             raise HTTPException(400, "Directory must remain inside Music Library") from error
-        if not requested.is_dir() or requested.is_symlink():
+        if not requested.is_dir():
             raise HTTPException(404, "Library directory is unavailable")
         try:
             directories = sorted(
@@ -1019,10 +1262,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/credentials/{provider}")
     def save_credentials(provider: str, payload: dict):
-        context.require()
-        result = Credentials(context.runtime).save(provider, payload)
-        context.services.audit("save-credentials", provider)
-        return result
+        with context.lifecycle_lock:
+            runtime = context.require()
+            result = Credentials(runtime).save(provider, payload)
+            context.services.audit("save-credentials", provider)
+            return result
 
     @app.post("/api/credentials/{provider}/test")
     def test_credentials(provider: str):
@@ -1036,10 +1280,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.post("/api/credentials/musicbrainz/complete")
     def complete_musicbrainz(request: Request, payload: dict):
-        context.require()
-        return Credentials(context.runtime).complete_musicbrainz(
-            request.state.session, payload
-        )
+        with context.lifecycle_lock:
+            return Credentials(context.require()).complete_musicbrainz(request.state.session, payload)
 
     @app.get("/api/artists")
     def artists(q: str = "", include_total: bool = False):
@@ -1074,7 +1316,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         result = services.index_changes(refresh=False)
         probe = context.jobs.index_probe_state() if context.jobs else None
-        result["checking"] = probe is not None
+        result["checking"] = bool(probe and probe["state"] in {"queued", "running", "waiting"})
+        result["probe_incomplete"] = bool(probe and probe["state"] in {"failed", "paused", "cancelled"})
         result["probe_job_id"] = probe.get("id", "") if probe else ""
         return result
 
@@ -1098,12 +1341,13 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     @app.get("/api/artist/overview")
     def artist_overview(id: str):
         catalog = context.require().catalog
-        artist = catalog.artist(id, require_eligible=True)
+        seen = time.time_ns() // 1_000_000
+        artist = catalog.artist(id, require_eligible=True, materialize=True)
         artist_id = str(artist["id"])
         return {
             "artist": artist,
-            "comp_albums": catalog.artist_comp_albums(artist_id),
-            "metadata": catalog.artist_metadata_seed(artist_id),
+            "comp_albums": catalog.artist_comp_albums(artist_id, overview=catalog.storage is not None),
+            "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
 
     @app.get("/api/artist/thumbnail")
@@ -1112,6 +1356,40 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             context.require().catalog.artist_thumbnail(id),
             headers={"Cache-Control": "private, max-age=300"},
         )
+
+    @app.post("/api/artist/unknown-profile")
+    def unknown_artist_profile(payload: dict):
+        catalog = context.require().catalog
+        replace = payload.get("replace") is True
+        artwork = []
+        if not replace:
+            assets = Path(__file__).with_name("static") / "assets"
+            for kind, name, width, height in (
+                ("artist", "Unknown Artist Portrait.png", 1800, 1800),
+                ("banner", "Unknown Artist Banner.png", 1920, 1080),
+            ):
+                original = assets / name
+                if catalog.storage:
+                    destination = catalog.storage.path(
+                        "unknown_portrait" if kind == "artist" else "unknown_banner"
+                    ) / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    if not destination.exists():
+                        try:
+                            with destination.open("xb") as file:
+                                file.write(original.read_bytes())
+                        except FileExistsError:
+                            pass
+                    original = destination
+                content = original.read_bytes()
+                artwork.append({
+                    "kind": kind, "name": name, "source": "Local", "acceptable": True,
+                    "width": width, "height": height, "bytes": len(content), "image": catalog.image(content),
+                })
+        result = catalog.unknown_artist_profile(str(payload.get("artist_id", "")), replace=replace)
+        if not replace:
+            result["artwork"] = artwork
+        return result
 
     @app.get("/api/artist/similar-thumbnail")
     def similar_artist_thumbnail(provider_id: str, name: str, cover_art: str):
@@ -1122,8 +1400,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             headers={"Cache-Control": "private, max-age=86400"},
         )
 
-    @app.get("/api/artist/metadata")
-    def artist_metadata(id: str, refresh: bool = False):
+    def artist_metadata_response(id: str, *, refresh: bool):
         services = context.require()
         result = services.catalog.artist_metadata(id, refresh=refresh)
         if result.get("reason"):
@@ -1145,6 +1422,14 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 request_status="unavailable",
             )
         return result
+
+    @app.get("/api/artist/metadata")
+    def artist_metadata(id: str):
+        return artist_metadata_response(id, refresh=False)
+
+    @app.post("/api/artist/metadata/refresh")
+    def refresh_artist_metadata(payload: dict):
+        return artist_metadata_response(str(payload.get("id", "")), refresh=True)
 
     @app.get("/api/artist/comp-report")
     def comp_report(id: str):
@@ -1209,7 +1494,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.get("/api/fallback/track-status")
     def track_status(id: str, key: str):
-        return context.require().catalog.comp_track_status(id, key)
+        return context.require().catalog.comp_track_status(id, key, include_coordination=True)
 
     @app.get("/api/fallback/thumbnail")
     def fallback_thumbnail(id: str, key: str):
@@ -1327,7 +1612,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if artist_required and not artist_id:
             raise ValueError("Choose the Artist COMP Report before repairing a track")
         with context.runtime.processing:
-            return services.catalog.repair_comp_track(
+            return services.repair_comp_track(
                 str(payload.get("album_id", "")),
                 str(payload.get("track_key", "")),
                 artist_id if artist_required else "",
@@ -1380,6 +1665,17 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "pause_all_albums": False,
         }
 
+    @app.get("/api/jobs/staged-album-diagnostic")
+    def staged_album_diagnostic(id: str, revision: str):
+        context.require()
+        queue = context.jobs
+        result = queue.diagnose_staged_album(id, revision) if queue else None
+        return {
+            "id": id,
+            "revision": revision,
+            "diagnostic": result if context.jobs is queue else None,
+        }
+
     @app.post("/api/jobs")
     def stage_job(request: Request, payload: dict):
         services = context.require()
@@ -1393,16 +1689,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.jobs:
             raise ValueError("The job worker is unavailable")
         if kind == "embed-album":
-            old = next(
-                (
-                    job
-                    for job in context.jobs.list()
-                    if job["kind"] == kind
-                    and job["payload"].get("album_id") == payload.get("album_id")
-                    and job["state"] not in {"done", "failed", "cancelled"}
-                ),
-                None,
-            )
+            old = context.jobs.find_live_album_job(payload.get("album_id"))
             if old:
                 services.audit(
                     "job-deduplicated",
@@ -1513,6 +1800,22 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.reconciliation:
             raise ValueError("SQLite reconciliation is unavailable")
         return context.reconciliation.sources()
+
+    @app.get("/api/reconciliation/library-review")
+    def reconciliation_library_reviews():
+        services = context.require()
+        return library_reviews(context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []))
+
+    @app.post("/api/reconciliation/library-review")
+    def reconciliation_library_review(payload: dict):
+        services = context.require()
+        result = review_library_removal(
+            context.reconciliation, services.runtime.cfg["library"].get("ignored_subs", []),
+            str(payload.get("album_key", "")), str(payload.get("revision", "")), str(payload.get("action", "")),
+        )
+        if result["action"] == "remove":
+            services.catalog.invalidate_artist_projection()
+        return result
 
     @app.get("/api/reconciliation")
     def reconciliation_history(run_id: str = "", resolution: str = "", limit: int = 500):

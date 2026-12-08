@@ -9,26 +9,27 @@ PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
 in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
 and incremental indexing.
 
+In [Storage Architecture v2](storage-architecture-v2.md), the Windows catalog
+lives at `_db/sqlite/splined.db`. WebGUI can query this catalog through a
+read-only bind of `_db/sqlite` when both clients use the same storage.
+PostgreSQL owns its physical storage on the server.
+The independent WebGUI JSON retry files are in `_db/postgres` alongside the
+logical data directory.
+
 ## Field ownership
 
 | Owner | Fields |
 |---|---|
-| Windows | Artist/Album/Track identity keys; paths; names and sort names; MusicBrainz IDs; release metadata; file inventory; cover inventory; processing evidence, bypass and timeout state; created/updated/last-seen timestamps; source SPLINED version |
-| PostgreSQL/WebGUI | Album embedded-art validation count, validation status and validation timestamp; jobs; Audit; authentication; UI/session state; cross-client last-successful artwork-writer coordination |
+| Windows | Artist/Album/Track identity keys; paths; names and sort names; MusicBrainz IDs; release metadata; file inventory; cover inventory; processing, bypass and timeout state; created/updated/last-seen timestamps; source SPLINED version |
+| PostgreSQL/WebGUI | Album embedded-art validation count, validation status and validation timestamp; jobs; audit; authentication; UI/session state; shared UNKNOWN biography decisions; cross-client last-successful artwork-writer coordination |
 | Derived presentation | Artist status and Album counters; Album status derived from authoritative processing/COMP evidence |
 
 The executable field lists live in `build/WEBGui/webgui/catalog_authority.py`. A managed
 indexing UPSERT may update only the PostgreSQL-exclusive and derived sets.
-In particular, `albums.status` is a derived presentation field; the synchronized
-processing evidence includes `processed_at`, `bypassed`, `timeout_until` and
-`selected_source`. PostgreSQL owns its `embedded_tracks`,
-`embedded_validation_status` and `embedded_validated_at` fields. Display
-classification, validation evidence and catalog ownership are separate.
-Artist status and counters use owned Albums plus identified compilations. A
-curated COMP fallback is track-scoped for credited Artists, so unrelated
-folder-wide progress stays on the COMP card/report and does not independently
-classify their Artist aggregate. The applicable Artist-scoped evidence and
-eligibility remain subject to ART-COLOR and ART-004.
+Artist status and counters use owned Albums plus identified compilations. An
+unidentified COMP fallback is per-track presentation for credited Artists, so
+its folder-wide progress remains on the COMP card/report and is excluded from
+their Artist aggregate.
 
 ## Association lifecycle
 
@@ -40,9 +41,14 @@ eligibility remain subject to ART-COLOR and ART-004.
 - Full Refresh anchors a managed Album at its authoritative Artist and Album
   keys, preserves synchronized fields, and never deletes a managed Album or
   Track merely because physical inventory changed.
-- Once Windows ownership is configured, an entirely new physical Album is
-  deferred until a Windows SNAP introduces its synchronized identity. Existing
-  unmanaged WebGUI rows continue to use normal indexing behavior.
+- **Apply Library Changes** indexes new, unowned Albums that WebGUI verifies on
+  the mounted library. WebGUI owns those entries until normal reconciliation
+  establishes a Windows association. Other refreshes retain the established
+  synchronized-catalog behavior.
+- The shared SQLite catalog can supply protected move, change and retirement
+  evidence with Windows closed. Existing verified SQLite publications are
+  available when the live catalog is outside WebGUI's mounts. The artwork-coordination outboxes
+  continue to carry verified artwork-writer events.
 
 ## Intentional exceptions
 
@@ -60,43 +66,56 @@ the existing insert, update, and stale-row cleanup behavior.
 `album_artwork_write_coordination` is a small PostgreSQL coordination surface,
 not a second catalog authority. A verified Windows or WebGUI Album artwork
 write publishes the canonical Album key, writer, operation, event identity and
-completion order. The other client renders that Album's thumbnail in grayscale
-with the canonical Dark Grey override frame, Album name and applicable dot
-until the opposing override no longer applies. This provenance affects
-presentation; it does not itself change underlying authoritative processing or
-completion, block either client, copy media bytes, or permit a WebGUI refresh
-to replace Windows-managed catalog fields.
+completion order. With sharing enabled and verified opposing evidence, the other client can
+render the applicable configured OVERRIDE presentation, including the frame
+and grayscale thumbnail. An override consumes writer evidence until current
+verification supersedes it. This provenance
+does not alter Album status, block either client, copy media bytes, or permit a
+WebGUI refresh to replace Windows-managed catalog fields.
 
 Windows mirrors acknowledged coordination rows in `splined.db` and keeps
 unsent Windows events in a durable SQLite outbox. WebGUI uses a durable cache
-outbox for the same transient-disconnection boundary. The intended replay
-boundary is idempotent; older delayed events must not replace a newer
-successful writer.
+outbox for the same transient-disconnection boundary. Replays are idempotent,
+and older delayed events cannot replace a newer successful writer.
 
-## Current status evidence versus coordination
+COMP-track presentation transfers through SWAP COMP and SAVE COMP are a separate, revision-checked coordination operation. The transfer is tied to the exact verified artwork-write event; it does not change the original writer, artwork digest, provider provenance, media, or synchronized catalog ownership. A later verified write supersedes the prior transfer. See [COMP report policy](comp-report-policy.md) and [migration 027](../build/WEBGui/webgui/migrations/027_comp_report_swap.sql).
 
-The observed Windows path loads Album processing/catalog evidence through
-`media_database.rs::load_snapshot`. Its coordination worker calls
-`override_coordination.rs::synchronize` and `synchronize_tracks` to exchange
-last-writer records; `main.rs::apply_album_coordination_states` updates
-opposing flags and refreshes local artwork inventory, and
-`apply_track_coordination_states` projects track evidence. Windows constructs
-classification conditions using its local catalog, embedded-art cache and
-coordination maps. The ordinary Album coordination query does not fetch the
-PostgreSQL-owned embedded validation fields listed above. WebGUI constructs
-its own conditions from indexed PostgreSQL evidence and coordination records.
-Both use the shared media-state ranking contract. The JSON definitions are not
-a data source or a status transport.
+## Identity, category and path mapping
 
-The observed track-receiving ledger logic is not equivalent to merely displaying
-an opposing status: it can promote a matching artwork event to a completed
-ledger outcome. Verified artwork publication and authoritative COMP completion
-are separate under the existing COMP contract. Record the gap rather than infer
-approval for its implementation. The [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map)
-and [validation ledger](SCHEMA-VALIDATION.md#november-30-2026--independent-canonical-policy-consumption-assessment)
-identify the source and acceptance boundary. The current contracts do not fully
-specify common evidence-read timing or a status-only synchronization mechanism;
-no new field ownership, database query trigger, schema, ledger behavior or
-transport is authorized by this description.
+A visible Artist grouping can include distinct owned Albums and credited
+appearances. SQLite and PostgreSQL retain the durable keys, original evidence
+and ownership links. A saved Album category override takes effect before
+folder-root classification. A supported Windows snapshot supplies its
+canonical root and validated identity evidence. WebGUI reconciliation maps
+that root to its own visible music root without changing the underlying
+Windows keys. Resolve ambiguous records before applying any safe differences.
+See [Windows identity and paths](splined-media-database.md#identity-and-paths).
 
-COMP-track presentation transfers through SWAP COMP and SAVE COMP are a separate, revision-checked coordination operation. The owner-directed COMP row transitions, Blue Pending Artwork frame, absence of default Red and applicable Dark Grey OVERRIDE card presentation are defined in the [Policy Register](POLICY-REGISTER.md#comp-report-track-and-album-card-states); their source alignment is separate from transport and field ownership. The transfer is tied to the exact verified artwork-write event; it does not change the original writer, artwork digest, provider provenance, media, or synchronized catalog ownership. A later verified write supersedes the prior transfer. See [COMP report policy](comp-report-policy.md) and [migration 027](../build/WEBGui/webgui/migrations/027_comp_report_swap.sql).
+## Shared UNKNOWN biographies
+
+Existing `unknown_artist_biographies` storage keeps generated text, original
+text and the active decision. Standalone Windows uses SQLite. With authorized
+PostgreSQL coordination, both clients can read and update the shared record.
+The shared lookup is keyed by locally normalized Artist identity in the
+biography namespace and retains compatibility with older credited-Artist
+records. This profile path does not create catalog identities or transfer
+Album/Track ownership.
+
+[PR #435](https://github.com/scottia/S-P-L-I-N-E-D/pull/435) uses revision checks
+and a shared transaction-scoped lock. Provider work happens outside the lock.
+An explicit WebGUI restoration uses authenticated POST; ordinary GET
+retrieval preserves the active decision. Later saves, including another
+save of the same text, supersede earlier refresh decisions. Artist Art and
+writer provenance are separate.
+
+## PostgreSQL queue, audit and publication
+
+WebGUI publishes PostgreSQL catalog generations through its own indexer and
+retains the last published view while a generation is being prepared.
+Incremental indexing applies the recognized delta. Full Refresh revalidates
+the selected catalog without transferring synchronized field authority.
+Aggregate display evidence, staged Album files, queue state and job
+diagnostics each have their own scope. A terminal worker transition and its
+audit share a transaction when the state actually changes. Job diagnostics
+verify the requested staged revision and leave durable state and errors
+with the queue. See the [remediation ledger](SCHEMA-VALIDATION.md#merged-engineering-audit-remediations).

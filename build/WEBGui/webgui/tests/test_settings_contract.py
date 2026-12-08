@@ -21,8 +21,13 @@ class SettingsContractTests(unittest.TestCase):
         self.assertEqual(self.contract["config_version"], 5)
         section_ids = [section["id"] for section in self.contract["sections"]]
         self.assertEqual(len(section_ids), len(set(section_ids)))
-        self.assertIn("enhancement", section_ids)
-        self.assertIn("catalog", section_ids)
+        self.assertNotIn("artwork", section_ids)
+        self.assertEqual(
+            section_ids[section_ids.index("media-classification"):section_ids.index("connections") + 1],
+            ["media-classification", "sources", "artwork-enhancement", "artwork-embedding", "connections"],
+        )
+        self.assertNotIn("catalog", section_ids)
+        self.assertEqual(self.contract["sections"][section_ids.index("backup")]["label"], "Settings Files (.SPL)")
 
     def test_webgui_exposes_native_upscale_policy_without_sqlite_controls(self) -> None:
         web_paths = {
@@ -100,15 +105,20 @@ class SettingsContractTests(unittest.TestCase):
         self.assertIn("scan.scan_library_dir", library_paths)
         self.assertNotIn("scan.scan_mode", runtime_paths)
         self.assertNotIn("scan.library_scan", runtime_paths)
-        self.assertIn("scan.log_dir", runtime_paths)
+        self.assertNotIn("scan.log_dir", runtime_paths)
         self.assertFalse(fields["scan.scan_library_dir"].get("required", False))
         self.assertEqual(fields["scan.scan_library_dir"]["default"], "")
-        self.assertEqual(fields["scan.shared_artist_art_dir"]["default"], "")
-        self.assertLess(
-            library_paths.index("scan.cache_dir"),
-            library_paths.index("scan.temporary_cache_dir"),
-        )
-        self.assertEqual(sections["enhancement"]["icon"], "✦")
+        for field in ("scan.cache_dir", "scan.temporary_cache_dir", "scan.shared_artist_art_dir",
+                      "credentials.credential_dir", "samples.sample_dir"):
+            self.assertNotIn(field, fields)
+        enhancement = [field["path"] for field in sections["artwork-enhancement"]["fields"]]
+        embedding = [field["path"] for field in sections["artwork-embedding"]["fields"]]
+        self.assertIn("output.upscale_tint_color", enhancement)
+        self.assertEqual(embedding[:2], ["samples.sample_write", "output.file_name"])
+        range_start = embedding.index("range.min")
+        self.assertEqual(embedding[range_start - 1], "output.embedded_thumbnail_size")
+        self.assertEqual(embedding[range_start:range_start + 4], ["range.min", "range.ideal", "range.max", "range.ladder"])
+        self.assertFalse(set(enhancement).intersection(embedding))
         self.assertEqual(
             fields["verbosity"]["choices"],
             ["none", "info", "debug", "warning", "error"],
@@ -118,10 +128,7 @@ class SettingsContractTests(unittest.TestCase):
         )
         self.assertIn('scanDirectory.placeholder = "Optional"', operations)
         self.assertIn('descriptor.path === "scan.log_dir"', operations)
-        self.assertIn(
-            'draft.scan.temporary_cache_dir ??= draft.scan.cache_dir || ""',
-            operations,
-        )
+        self.assertNotIn("draft.scan.temporary_cache_dir", operations)
         entrypoint = (REPOSITORY / "build/WEBGui/webgui/__main__.py").read_text(encoding="utf-8")
         self.assertIn('"none": "critical"', entrypoint)
         self.assertIn('access_log=verbosity != "none"', entrypoint)
@@ -132,6 +139,8 @@ class SettingsContractTests(unittest.TestCase):
             self.assertIn(f'label: "{label}"', slint)
         self.assertIn('["None", "Current", "Verbose", "Debugger", "Error"]', slint)
         self.assertNotIn('label: "Full Library Scan"', slint)
+        self.assertIn('text: "Portable Settings (.SPL)"', slint)
+        self.assertNotIn('"Restore .JSON Diagnostic Summary"', slint)
 
     def test_webgui_settings_workspace_keeps_windows_parity_sections(self) -> None:
         operations = (REPOSITORY / "build/WEBGui/webgui/static/operations.js").read_text(
@@ -143,11 +152,10 @@ class SettingsContractTests(unittest.TestCase):
             "Album Card Frames",
             "Artwork Search Order",
             "Source Provider Credentials",
-            "Restore Selected Settings File",
+            "IMPORT SETTINGS (.SPL)",
             "WebGUI Events",
             "SPLINED File Storage",
             "Update Selected Source Policy",
-            "Catalog Maintenance",
         ):
             self.assertIn(label, operations)
         for key in ("compiled", "featuring", "soundtrack", "various", "artist"):
@@ -250,7 +258,7 @@ class SettingsContractTests(unittest.TestCase):
         with (REPOSITORY / "build/WEBGui/docker/config.example.toml").open("rb") as handle:
             docker = tomllib.load(handle)
         self.assertFalse(docker["samples"]["sample_write"])
-        self.assertEqual(docker["samples"]["sample_dir"], "")
+        self.assertNotIn("sample_dir", docker["samples"])
 
 
 if __name__ == "__main__":

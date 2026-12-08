@@ -4,7 +4,7 @@
 //! complete audio-file copy beside the source, changes only the front picture,
 //! verifies the staged tag, and then uses SPLINED's recoverable replacement.
 
-use crate::safe_write::transform_existing_file_with_trace;
+use crate::safe_write::transform_existing_file_with_finalizer;
 use lofty::config::WriteOptions;
 use lofty::file::TaggedFileExt;
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -85,6 +85,15 @@ pub fn replace_embedded_front_with_trace(
     artwork: &[u8],
     trace: &mut dyn FnMut(&'static str, Duration),
 ) -> Result<(), String> {
+    replace_embedded_front_with_finalizer(track_path, artwork, trace, || Ok(()))
+}
+
+pub(crate) fn replace_embedded_front_with_finalizer(
+    track_path: &Path,
+    artwork: &[u8],
+    trace: &mut dyn FnMut(&'static str, Duration),
+    finalize: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let mut reader = Cursor::new(artwork);
     let mut picture = Picture::from_reader(&mut reader)
         .map_err(|error| format!("Embedded artwork is not a supported image: {error}"))?;
@@ -95,11 +104,15 @@ pub fn replace_embedded_front_with_trace(
     picture.set_pic_type(PictureType::CoverFront);
     let expected_hash = Sha256::digest(artwork).to_vec();
 
-    transform_existing_file_with_trace(
+    transform_existing_file_with_finalizer(
         track_path,
         "compilation embedded artwork",
         move |staged| {
-            if staged.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mp3")) {
+            if staged
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("mp3"))
+            {
                 let mime = match picture.mime_type() {
                     Some(MimeType::Png) => "image/png",
                     _ => "image/jpeg",
@@ -151,6 +164,7 @@ pub fn replace_embedded_front_with_trace(
             }
         },
         trace,
+        finalize,
     )
 }
 
@@ -186,7 +200,8 @@ mod tests {
         tag.extend_from_slice(&frame(b"TPE1", b"\x03Sammy Hagar\x00Taj Mahal"));
         tag.extend_from_slice(&frame(b"TPE2", b"\x03Sammy Hagar\x00Sammy Hagar & Friends"));
         tag.extend_from_slice(&frame(
-            b"TXXX", b"\x03MusicBrainz Artist Id\x00aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
+            b"TXXX",
+            b"\x03MusicBrainz Artist Id\x00aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa",
         ));
         let mut original = b"ID3\x04\x00\x00".to_vec();
         original.extend_from_slice(&encode_synchsafe(tag.len()).unwrap());
@@ -206,7 +221,8 @@ mod tests {
         // merely a mocked or internal byte-stream helper.
         let mut encoded = std::io::Cursor::new(Vec::new());
         image::DynamicImage::new_rgba8(1, 1)
-            .write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
         replace_embedded_front(&path, &encoded.into_inner()).unwrap();
         crate::artwork_integrity::verify_only_front_artwork(&baseline, &path).unwrap();
         assert!(std::fs::read(&path).unwrap().ends_with(&audio));

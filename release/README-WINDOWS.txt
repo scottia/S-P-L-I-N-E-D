@@ -26,10 +26,10 @@ Shared SQLite option affects database storage/coordination only; it does not
 select an alternative default or separately approved name-color/COMP policy.
 Standalone mode does not require an independently managed policy file.
 
-If Shared SQLite is selected, Setup offers optional WebGUI/PostgreSQL
-coordination. Coordinated Setup requires a successful PostgreSQL Test before
-Save, and any persisted Windows policy copies must be validated against the
-same approved contract rather than silently replacing or overriding it.
+Optional WebGUI/PostgreSQL coordination is available with either local or
+shared SQLite. Coordinated Setup requires a successful PostgreSQL Test before
+Save. Windows activates validated PostgreSQL Media State in memory. COMP policy
+mirroring has its own validated path.
 Setup must not create blank JSON or overwrite a conflicting existing credential
 or policy. Any policy revision conflict requires an explicit review.
 
@@ -53,7 +53,11 @@ a separate PostgreSQL database and is not a shared-SQLite publisher.
 
 BACKUP
 
-The Backup screen exports and restores selected .spl categories. Selected
+Portable Settings import/export transfers compatible Config v5 preferences and
+excludes credentials, database connection details and machine-specific paths.
+The suggested filename is SPLINED-Settings-v<running application version>.SPL.
+
+The separate Backup screen exports and restores selected .spl archive categories. Selected
 categories overwrite their destinations. Unselected categories remain
 unchanged. Password protection is optional. Double-clicking an unprotected .spl
 backup automatically imports its Config v5 settings and loads the configured

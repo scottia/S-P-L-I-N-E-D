@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.
+> **Applicable references:** [Config v5 settings contract](../schema/settings-ui.json), [Media Classification Settings](../schema/media-classification-settings.json), [media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json), `ART-001..004`, `SAFE-001`, `UI-001`, `ART-COLOR-001..006`, `ALB-COLOR-001..006`, `VISUAL-001..004`, `STATE-POLICY-001..004`, `LIFE-001..009`, and `AUDIO-INTEGRITY-001..006`.
 
 SPLINED for Windows is one native Rust/Slint application. This guide covers
 installation, everyday artwork work, Settings, backup, updates, and support.
@@ -39,8 +39,8 @@ Windows has two supported distribution channels:
 
 | Channel | Install/update behavior | Writable application state |
 | --- | --- | --- |
-| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED` |
-| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | Folder containing `splined.exe`, or the Configuration Path selected in Setup |
+| [Microsoft Store](https://apps.microsoft.com/detail/9p8g4gmbbvbs?hl=en-US&gl=US) | Windows installs, updates, and removes the package | Package-family `LocalState\SPLINED\v2_common` by default |
+| [Portable ZIP](https://github.com/scottia/S-P-L-I-N-E-D/releases) | Extract to a writable folder; updates are manual | `v2_common` beside `splined.exe` by default |
 
 The Store and Portable channels use the same x64 Rust/Slint application. The
 Store installation directory is read-only; Portable keeps its state with the
@@ -55,37 +55,28 @@ separate PostgreSQL database. See
 
 ### First setup
 
-1. Start `splined.exe`. Missing or invalid Config v5 opens **Welcome to
-   S.P.L.I.N.E.D.** instead of an initialized workspace.
-2. Keep the default Configuration Path beside `splined.exe`, or deliberately
-   choose another persistent directory. No TOML exists yet; the local
-   `splined-setup.tmp` file is only a disposable Setup draft.
-3. Optionally load an existing Settings Archive and enter its password.
-4. Choose the Music Library. This unlocks the remaining Setup paths.
-5. Choose a persistent database directory for `splined.db`. New local
-   configurations use `_db` by default.
-6. Choose a separate Temporary Run Cache. New configurations use `_cache`.
-7. Choose log, credential, sample, and V/A / OST Artist Images directories.
-8. Leave **Shared/Network SQLite** off unless multiple native clients will open
-   the same physical database and you have reviewed the
+1. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
+2. Use **Storage Root → Browse** to select the `v2_common` folder. If you
+   have already placed `_config/windows/config.toml` there, choose
+   **Open Existing Configuration** to open that installation.
+3. For a fresh configuration, optionally use **Load into Setup** with a
+   portable `.SPL` preferences file or a Settings Archive. Choose the Music
+   Library and the applicable scan and category paths separately.
+4. Review the derived catalog and storage paths. Enable **Shared/Network
+   SQLite** for an intentional shared Windows catalog after reviewing the
    [shared-file requirements](splined-media-database.md#before-enabling-shared-mode).
-9. Select **Save & Open Settings**. SPLINED validates the paths, creates
-   `config.toml` and `ui.toml` in the selected Configuration Path, loads the
-   library, and leaves any error visible for correction.
-10. Create the offered first Settings Archive, then review Settings, configure
-   credentials, refresh the library when needed,
-   and begin with a small READ run.
+5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
+   in `_config/windows`, validates the library, and reopens the workspace.
 
 ### Setup path reference
 
-Setup loads the repository's Windows example configuration through a disposable
-`splined-setup.tmp` beside the portable executable until **Save & Open
-Settings**. The draft is deleted after the saved TOMLs and Configuration Path
-are verified. Each path has a separate responsibility:
+The installation root determines application directories. Setup displays the
+derived paths alongside the separately configurable music locations. See
+[Storage Architecture v2](storage-architecture-v2.md) for the full hierarchy.
 
 | Setup path | Purpose |
 | --- | --- |
-| Configuration Path | Owns `config.toml` and `ui.toml`. Portable installs default to the folder containing `splined.exe`; Advanced Settings unlocks later relocation. |
+| Storage Root | Contains the derived Windows TOMLs under `_config/windows`. Select it in Setup. To switch to an existing workspace, enter or browse to its root in **Settings → Library & Files** and select **Use on Next Launch**. Close and reopen SPLINED to apply it. `SPLINED_STORAGE_ROOT` overrides the saved selection for that launch. |
 | Music Library | Collection root and catalog authority. SPLINED reads Album folders below this root. |
 | Various Artist | Optional classification root for Various Artists Albums. It does not create Artist identities. |
 | Soundtracks | Optional, independent classification root for soundtrack Albums. |
@@ -102,9 +93,9 @@ Each **Guide ↗** control in Setup opens the matching explanation below.
 
 #### Configuration Path
 
-This folder owns `config.toml` and `ui.toml`. Portable starts with the folder
-containing `splined.exe`; Setup remains in memory and writes neither TOML until
-**Save & Open Settings** succeeds. Saved Config v5 records this absolute path.
+The Storage Root owns `_config/windows/config.toml` and
+`_config/windows/ui.toml`. Setup holds preferences in memory until **Save &
+Open Settings** succeeds.
 
 #### Music Library
 
@@ -147,8 +138,7 @@ credited on V/A and soundtrack Albums. It is not another music root.
 
 #### Temporary cache
 
-This disposable workspace holds downloads, previews, and candidate work. Local
-storage is recommended even when the library and database are on a network.
+The `_cache/tmp` workspace holds disposable downloads, previews, and candidates.
 
 #### Log directory
 
@@ -168,45 +158,25 @@ This directory holds provider JSON files. Provider secrets remain outside
 This optional directory supplies Artist and Album examples to the Samples
 source. It is never indexed as part of the Music Library.
 
-After Setup succeeds, SPLINED offers to create the first `.spl` Settings
-Archive before opening Settings. The selected archive directory is recorded in
-`ui.toml` and becomes the default Backup / Restore location.
-
-A clean launch does not precreate Config, database, cache, log, credential, or
-backup directories. They are created only by the corresponding saved setup or
-operation.
+After Setup, an optional Settings Archive uses `_backups/config/windows`.
+The manual archive and database restore workflows still let you select a
+source file.
 
 ### Where Windows keeps state
 
-Portable mode discovers current state at the executable folder by default:
-
-```text
-<portable folder>\config.toml              Config v5
-<portable folder>\ui.toml                  interface preferences
-<credential directory>\*.json             provider credentials
-<database directory>\splined.db            media and workflow database
-<temporary cache directory>\...            disposable candidates and previews
-```
-
-Store mode keeps `config.toml` and `ui.toml` below:
-
-```text
-%LOCALAPPDATA%\Packages\<package-family>\LocalState\SPLINED
-```
-
-Configured absolute, mapped-drive, and UNC paths remain unchanged. Relative
-paths resolve from the active Portable or Store state root. A per-install
-Windows bootstrap stores only the selected Configuration Path needed to locate
-relocated TOMLs; it is not configuration authority and stores no credentials.
-Config v5 also records that path. Existing portable `data\config.toml` and
-`data\ui.toml` remain discoverable for compatibility. An older
-`configuration-location.toml` is migrated once and removed.
+The Windows catalog uses `_db/sqlite/splined.db`. The Embedding Center
+queue is under `_shared/embedding_queue/sqlite`. The credentials directory
+is `_credentials/windows`, and disposable artwork uses `_cache/tmp`.
+Relative media paths still use the portable or packaged state directory.
+Existing application data is placed in the new directories by the owner.
 
 ### Move or restore existing settings
 
-Setup can load an unprotected or password-protected `.spl` Settings Archive
-into its fields for review before anything is saved. Correct paths after moving
-a Portable folder, then select **Save & Open Settings**.
+In Setup, **Load into Setup** reads an optional portable `.SPL` exported from
+Windows or WebGUI. Select the Music Library and Storage Root on this PC.
+**Save & Open Settings** creates the local `config.toml` and `ui.toml`.
+Setup can also read existing Windows Settings backups with their original
+passwords if required.
 
 Double-clicking an unprotected associated `.spl` archive imports its Config
 v5 settings before startup. A protected archive, or one that cannot be imported
@@ -223,12 +193,20 @@ The left Media Library is a projection of the resident SQLite catalog:
 | --- | --- |
 | **Artists** | Artists and their non-Curated Album file list; activating an Artist opens its complete overview and appearances |
 | **V/A OST** | Albums classified by the configured Various Artist and Soundtracks roots or per-Album override |
-| **Fallback** | Curated Compilations classified by path or per-Album override, with their indexed tracks |
+| **Fallback** | Miscellaneous Curated and Curated Compilations, with their indexed tracks |
 
-Fallback/Curated membership is a category decision, not an inference from a
-missing MusicBrainz Album ID, Various Artists tag, or compilation flag. An
-indexed folder cover can identify a Curated Album card, but it is never treated
-as embedded artwork for one of its tracks.
+A saved per-Album category takes priority over configured roots. Assign
+**Miscellaneous Curated** from **Move Album** to put an Album in the first
+Fallback group. Both clients use the same numeric-aware Album title ordering in
+**V/A OST** and **Fallback**.
+
+### Artist Overview and credits
+
+The Overview groups locally evidenced Artist aliases into one visible Artist
+row and can show owned Albums, credited appearances and matching COMP Tracks.
+An appearance retains its original Album and Track identities. Saved Artist
+Art and provider details can enrich that overview. Read about [catalog
+ownership and identity](catalog-authority.md).
 
 ### Select work
 
@@ -238,7 +216,7 @@ as embedded artwork for one of its tracks.
 - Use **All**, **Filtered**, and **None** for deliberate bulk selection.
 - Bypassed Albums need an explicit one-run override.
 - Active timeouts remain protected.
-- Fully green Albums are skipped by an Artist-wide launch unless you select an
+- Albums with verified applicable completion are skipped by an Artist-wide launch unless you select an
   Album explicitly.
 
 Artist names use the same stable literal ordering as the browser: a visible
@@ -259,6 +237,10 @@ identity, history, bypass, timeout, provider policy, or queued work. Locked
 Media and Candidate Filter choices persist in interface state; unlocked choices
 retain their normal fresh-run behavior.
 
+In the **Artists** file-list, the status chips filter Artist rows by their
+displayed classification. Expanding a visible Artist shows its Albums.
+**Album Search** filters matching Album rows.
+
 ### Refresh the catalog
 
 The Home notice can apply added, changed, and removed library entries
@@ -276,58 +258,41 @@ external tagger or filesystem operation changes the library.
 Open the circled **?** beside Albums for the complete in-app key. The practical
 summary is:
 
-- Album dots show independently applicable conditions in the canonical order:
-  opposing override, incomplete/error, missing Artist/Album art, embedding
-  issues, processed, complete and auxiliary animated-WebP evidence. Identity
-  or category notices are not independent name/dot categories.
-- Album Card Frames distinguish pending artwork, completion, embedding
-  attention, bypass and opposing override. Blue **Pending Artwork** replaces
-  the old Cyan **Validating embedded thumbnails** frame; Album Card Frames
-  are never Red. A genuine Album error is a separate Red name/dot or report
-  diagnostic. Unknown or transient status never establishes Red.
-- A restored processed Album whose embedded-thumbnail state has not been
-  checked in the current session may remain orange **Processed** when no
-  higher-ranked condition applies. A verified complete check supplies Green
-  evidence; a verified missing or wrong-size thumbnail supplies Purple
-  attention evidence. Preserve independent status dots. See the [media-state
-  policy](media-state-classification-policy.md#album-card-frames) for the
-  owner-directed frame legend and pending protected/runtime alignment.
-- For an ordinary Album, applicable WebGUI opposing-writer evidence selects
-  the Dark Grey Album name, frame and override dot, with the approved grayscale
-  thumbnail and configurable **OVERRIDE** banner. A stale pre-write
-  unprocessed label is not independent Red error evidence. Retain all
-  independently applicable completion/attention dots, text and controls.
-  The independent **Overridden** count reports these cards, and Selected
-  Artwork shows **WebGUI override** without losing its full-color preview.
-- **ARTIST**, **FEATURING**, **SOUNDTRACK**, **VARIOUS**, and **COMPILED**
-  banners describe the Album's relationship to the selected Artist; they are
-  not completion states.
-- **OVERRIDE** is edited directly below ARTIST under Settings → Enhancement.
-  Reset restores its white frame, light-grey background, and red lettering.
-  It does not replace the Album's stored category and disappears when Windows
-  becomes the latest successful writer.
+- Album names, frames, dots, and COMP track rows present indexed/verified
+  functional evidence through the current Config v5 Media Classification
+  colors, enabled rows, and ranks. Colors never establish the evidence.
+- Album dots are non-rankable; all enabled applicable dots remain visible.
+  Configured mixed pairs blink. Frames use their independent ranked Settings
+  and may use configured mixed colors.
+- **ARTIST**, **FEATURED ON**, **SOUNDTRACK**, **VARIOUS**, and **COMPILED**
+  banners describe Album relationships and are non-rankable.
+- With sharing enabled, verified opposing-writer evidence may add the
+  configured **OVERRIDE** presentation. Sharing alone never creates an
+  override. Sharing OFF hides OVERRIDE controls, banners, classifications, and
+  Album Status Key entries without modifying the coordination row.
+- OVERRIDE is edited in **Settings → Media Classification**. Baseline Reset
+  restores its owner baseline; changing presentation never changes Album
+  category, SWAP/SAVE COMP data, or artwork-processing history.
 - Album cards are grouped **ARTIST**, **FEATURING**, **SOUNDTRACK**,
   **VARIOUS**, then **COMPILED**. Each group is newest-to-oldest; processing and
   override state do not change this order.
-- COMP Track ROW names use Blue Pending Artwork, Green Complete, Purple
-  embedding issues and Dark Grey opposing override. No Red/Yellow/Orange row
-  colors, no row ranking and no Album Track Embedding for COMP. See the
-  [independent COMP states](comp-report-policy.md#comp-track-row-and-album-card-states).
+- Fallback Album names and COMP track rows use the current Settings and
+  verified track evidence. The configured **OVERRIDE** name takes precedence
+  when the Album qualifies as complete and opposing ownership is verified.
+  Folder cover and WebP conditions apply to ordinary Albums.
 - Selecting an Artist paints ordinary Album state from the SQLite catalog and
   current cover evidence; it does not reopen a representative audio file from
   every Album. Full embedded-thumbnail validation remains tied to an explicit
   Album or bulk-processing action.
 - Artist Overview projects track-scoped COMP completion over the Album's raw
-  database label. A completed COMP Album may use its configured Green frame
-  when all applicable selected-Artist tracks qualify and no remaining opposing
-  override prevents it, even if unrelated folder-wide tracks are pending.
-  Applicable Dark Grey override frame, OVERRIDE banner and independent
-  completion dots must be preserved under the Policy Register. The native scoped card
-  projection remains an open conformance finding.
+  database label. When every displayed COMP track for the selected Artist is
+  complete, its card and presented status use the configured Complete
+  presentation even if the
+  folder-wide Album row remains `unprocessed` for unrelated tracks.
 
-More than one applicable condition can be visible at once. Category follows
-the configured roots/explicit override, not a missing Album ID alone.
-Completion and opposing presentation are independent.
+More than one condition can be visible at once. For example, a completed COMP
+Album can retain a missing-Album-ID indicator because that missing ID is what
+makes it fallback work.
 
 Cross-client override presentation is a last-successful-writer notice, not a
 lock or error. Browsing, search, preview, enhancement and upscaling do not clear
@@ -373,6 +338,13 @@ The center workspace keeps its tasks separate:
 ## Review and save artwork
 
 ### Regular Album cover
+
+For one ordinary Artist Album, click the Album itself and use **LAUNCH**.
+An absent MusicBrainz Release ID on an ordinary Artist Album does not prevent
+entry to this review or to direct **MusicBrainz** review. Choose the direct
+MusicBrainz control to inspect releases without starting an Artist-wide
+queue. Curated/Fallback COMP selections use the selected Track scope.
+Album Track Embedding has a separate eligibility check.
 
 1. Select an Album and choose **LAUNCH**.
 2. Review the source cards and Candidate Artwork. Source, type, policy, and
@@ -453,6 +425,26 @@ Changing the portrait does not replace a dedicated banner. The Artist match
 editor can save confirmed MusicBrainz identity, biography, and profile URL in
 `splined.db`; it does not rewrite music tags.
 
+#### UNKNOWN Artist package and biography
+
+With an Artist selected, open **Artist Art Enhancements** and choose
+**UNKNOWN**. SPLINED stages the bundled portrait and banner for preview.
+**WRITE Artist Art** saves the selected components separately. UNKNOWN is
+available even for an Artist who already has artwork or a biography.
+
+When biography text is absent, UNKNOWN saves a generated biography based on
+verified Album and credit evidence. When one exists, **REVIEW BIOGRAPHY**
+opens the Overview and keeps the current text and staged art.
+**REPLACE BIOGRAPHY** saves the generated text and preserves the original.
+**Cancel** dismisses the prompt without replacing the text. Windows uses
+its existing biography block and names related Artists in the text.
+
+Use **Refresh Artist Info** to restore the preserved biography or obtain a
+valid provider biography. With neither available, the generated text remains.
+This action leaves the portrait and banner alone. Standalone Windows stores
+UNKNOWN biographies in SQLite. Authorized PostgreSQL coordination can share
+the decision with WebGUI. An older refresh cannot replace a newer decision.
+
 ### Editing and enlargement
 
 Album and Artist enhancement workspaces provide fitment plus Picture, Sharpen,
@@ -501,45 +493,59 @@ still embeds the chosen cover.
 
 ### COMP and fallback Albums
 
-Each track in an Album without a MusicBrainz Album ID is reviewed independently.
-The folder's `cover.*` is display identity only and is never substituted for
-that track's embedded artwork.
+Selecting a Fallback Album opens its COMP Report. The Album's **+ / −**
+control expands or collapses its tracks in the file list. Its card and
+file-list thumbnail show the saved static folder cover when available.
+Selecting a track previews its own embedded artwork in **Selected Artwork**.
+Artist, V/A OST, and Fallback selections show the indexed album immediately
+while Selected Artwork checks embedded track details in the background. The
+footer shows **Checking embedded artwork…** while those details load.
+The file-list Album NAME can use **DEFAULT COMP: No Embedded Art /
+Unprocessed** when an applicable track needs artwork. Its Vivid Magenta
+baseline is separate from the Cyan baseline for pending COMP track rows.
+Folder artwork is independent of both rules.
+A released **V/A OST** Album opens the standard Album Overview. **EMBED Album**
+at the bottom opens the embedding workspace and can use the saved folder cover
+when no prepared artwork is available.
 
 - Select a track to review its own candidates and MusicBrainz result.
-- **LAUNCH COMP** processes pending blue tracks in sequence.
+- Select the needs-artwork count to show only Tracks with that condition. Select
+  **Show all tracks** to restore the full report.
+- **LAUNCH COMP** processes eligible pending Tracks in sequence.
 - **EMBED Comp** writes only the selected track's prepared thumbnail.
 - **REPAIR COMP** resizes readable, completed thumbnails that do not match the
   configured preference. It does not search for new artwork or change the
   folder cover.
-- **COMP Report** groups an Artist's fallback tracks by Album. Green is
-  complete, purple needs repair/attention, and blue still needs artwork.
+- **COMP Report** groups an Artist's matching Fallback tracks by Album.
+  The baseline colors are Green for complete, Purple for thumbnail repair,
+  Cyan for pending artwork, and Dark Grey for verified opposing ownership
+  when sharing is enabled.
 
 Windows prepares the selected Artist's indexed COMP report in the background
 while leaving the report closed. Opening **COMP Report** reuses that prepared
 scope and validates only recorded tracks instead of rereading every Album
-folder. A successful COMP write publishes its already-verified dimensions to
+folder. When artwork state is shared, background refresh checks affected
+Fallback Albums and updates the file list without a selection.
+A successful COMP write publishes its already-verified dimensions to
 the visible report immediately; it does not wait for a complete report reload.
 MusicBrainz alternatives and matching **Existing** artwork remain available
 when one selected release has no usable cover.
 
-Artist COMP behavior is governed by the shared
+Artist COMP behavior is controlled by the shared
 [`comp-report-policy.json`](comp-report-policy.md). Multi-Artist separators,
 selected-Artist precedence, local alias and MusicBrainz thresholds, percentage
 groups, release-family ordering, existing-art reuse, and completion outcomes
-are shared requirements. Identical loaded policy does not establish identical
-execution. The [consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map)
-records differences in normalization, matching, ranking and completion
-projection. One revision is pinned for an entire **LAUNCH COMP** batch; newer
-validated COMP policy activation waits until processing is idle.
+are therefore identical to WebGUI. One revision is pinned for an entire
+**LAUNCH COMP** batch; a newer PostgreSQL revision waits until processing is
+idle.
 
-The existing approved Windows/WebGUI Artist and COMP outcomes include:
+This behavior is the Windows implementation of the approved WebGUI Artist/COMP
+contract from `a922128`:
 
-- restored regular Albums with no higher-ranked applicable evidence may remain
-  orange **Processed** before embedded validation; unknown cached state is not
-  an automatic Red or new color category;
-- Blue **Pending Artwork** is the owner-directed replacement for the legacy
-  Cyan Album frame, not a claim that thumbnail validation is running. A
-  focused Artist Album validates only the applicable Album;
+- restored regular Albums retain processed evidence until verification
+  changes it. Unknown cached state does not establish completion or failure;
+- validation feedback belongs to the actual focused Album or requested bulk
+  validation. A focused Artist Album operation validates only that Album;
 - selected-Artist COMP cards and rows update from track-scoped completion and
   verified dimensions immediately after each successful write;
 - Artist selection prepares the indexed COMP scope without opening the report
@@ -548,10 +554,16 @@ The existing approved Windows/WebGUI Artist and COMP outcomes include:
 - MusicBrainz release alternatives and matching existing embedded artwork stay
   available when one release has no usable cover.
 
-Artist-wide **LAUNCH COMP** repairs eligible purple tracks first, then processes
-remaining non-green tracks; completed green tracks are skipped. Every bulk
+Artist-wide **LAUNCH COMP** repairs eligible size-mismatched Tracks first,
+then processes remaining eligible work. Verified completed Tracks are skipped. Every bulk
 repair or write still requires its confirmation. Track progress remains in
 SQLite so a later session can resume.
+
+**SWAP COMP** previews a reversible presentation transfer for selected Tracks
+with eligible verified opposing evidence. **SAVE COMP** records that decision
+against the current verified write and revision. The original writer and
+digest remain recorded, and the save does not rewrite media. See the
+[COMP policy guide](comp-report-policy.md).
 
 ### Pause or stop work
 
@@ -567,13 +579,29 @@ Settings uses task-based sections:
 
 | Section | Owns |
 | --- | --- |
-| **Library & Files** | Library, SQLite, cache, log, credential, shared Artist Art, ignored folders, and Refresh DB |
-| **Artwork & Embedding** | Output preservation, file formats, square policy, embedded size, WebP preview, and samples |
-| **Enhancement** | Defaults, presets, palette, banner/frame styles, and resolution ranges |
+| **Library & Files** | Library, SQLite, cache, ignored folders, and Refresh DB. Advanced reveals the SQLite catalog reset, Database Access, and Reset Operational Settings. |
+| **Media Classification** | Status colors, Enable, Reset, Disable Color, ranks, mixed frames, blinking dots, WebP options, Album Card banners, sharing, and the Album Status Key |
 | **Artwork Sources** | Provider enablement, exclusion, policy, and search priority |
-| **Connections** | Provider credential files and connection tests |
-| **Backup / Restore** | Independent Settings archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
+| **Artwork Enhancement** | Enhancement Defaults, preset selection, and Filter Customization |
+| **Artwork Embedding** | Image directories, optional samples, file formats, preservation, square artwork, WebP preview, embedded thumbnail size, and Resolution Range |
+| **Connections** | Read-only Credential Path, provider credential files, and connection tests |
+| **Settings Files (.SPL)** | Portable Settings, full Windows archives, restorable SQLite backups, diagnostics, authoritative reconciliation snapshots, and manual restore/load actions |
 | **Processing & Logs** | Read/Write default, history, timeouts, logging, retention, and status bar |
+
+In **Artwork Enhancement**, select Default or Custom A–D. Edit the preset
+name, sliders, and the color swatch beside Tint, then choose **Apply** to
+save that preset and use it for subsequent artwork processing.
+**Reset Custom Sliders** zeros the selected Custom slot. Use **↺** beside
+Default in Settings or Artist Art Enhancements to load the original Default
+values. Choose **Apply** to save the preset.
+
+Use **Browse** or enter an absolute folder for V/A / OST Artist Images and
+Sample Images under **Artwork Embedding**, and for Log Directory under
+**Processing & Logs**. Save the corresponding section. Clearing these fields
+restores their Storage Root defaults. File logging uses the selected folder
+on the next launch. For shared Artist artwork and reconciliation snapshots,
+choose a Windows-visible folder that maps to the corresponding WebGUI mount
+when both clients need the same files.
 
 With **Advanced** enabled, Connections also contains the editable
 [`media-state-classification.json`](media-state-classification-policy.md)
@@ -585,10 +613,16 @@ is no separate Slint configuration authority and raw TOML is not the normal
 workflow. **Advanced** reveals specialist controls without changing their
 defaults merely by showing them.
 
-Enhancement Settings includes global defaults, named Custom A–D presets,
-resolution ranges, banner/frame palettes, the OLED chroma wheel, hue and
-brightness ranges, synchronized frame/lettering, and Random Harmony. These are
-preview/configuration tools; selecting or adjusting them does not write artwork.
+Media Classification includes Album Card Banner Customization, synchronized
+frame/lettering, Random Harmony, the five classification surfaces, and the
+live four-column Album Status Key. Artwork includes global enhancement
+defaults, named Custom A–D presets, and Resolution Range. Media Classification
+uses the relocated OLED Chroma Wheel plus hue/brightness controls for editable
+presentation swatches. These are preview/configuration tools; selecting or
+adjusting them does not write artwork.
+The fixed Status DOT list puts the single Dark Grey Override dot at position 2
+when sharing is on. With sharing off, the nine visible rows are numbered
+consecutively.
 The Help menu opens current help and an About card with version, license,
 project, release, Store, and update links.
 
@@ -621,21 +655,33 @@ to the music library.
 
 ### Back up
 
-Windows keeps four backup types separate. Select **SAVE Backup Preferences**
-to persist only the selected paths, schedules, retention limits, and backup
-options; SAVE does not create an artifact.
+Portable **IMPORT SETTINGS** and **EXPORT SETTINGS** use the new versioned,
+non-JSON `.SPL` TOML format. They transfer compatible Config v5 preferences,
+including Media Classification, banners, themes, artwork, embedding,
+enhancements, and sources. They exclude credentials, authentication secrets,
+connection details, endpoints, configuration locations, and client-specific
+paths. Validation completes before activation.
+
+The suggested filename is `SPLINED-Settings-v<running application version>.SPL`.
+The portable file header identifies its format and Config v5 compatibility.
+Windows keeps four backup types. **Save Backup Preferences** records each
+directory, schedule and retention setting. The Storage Root supplies each
+default directory. Use **Browse** in each backup type to select a folder.
 
 | Type | File | Contents |
 | --- | --- | --- |
-| Settings Archive | `.spl` | Selected Config v5, credentials, and interface categories; optional password |
+| Full Settings Backup | `.spl` | Config v5, interface settings, Windows credentials, local policy JSON, available coordinated PostgreSQL policy snapshots, and applicable JSON contracts. Enter a password to encrypt the file. |
 | SQLite Database Backup | `.sqlite` | Consistent, restorable online backup of `splined.db`; Advanced can optionally include managed V/A / OST Artist images for compatibility |
 | Diagnostic Summary | `.json` | Secret-free support information; not restorable |
 | SQLite Database Snapshot | `.sqlite` | Validated authoritative Windows snapshot for read-only WebGUI reconciliation; never includes backup-only image tables |
 
 Each type has its own directory, Off/Daily/Weekly/Monthly schedule, and maximum
 file count. The default maximum is five; zero keeps all matching files.
-Scheduled work uses the last explicitly saved Backup preferences, runs only
-while SPLINED is open and idle, and does not install a Windows background task.
+Scheduled work uses the last explicitly saved Backup preferences and runs while
+SPLINED is open and idle. Scheduled Settings archives save the selected
+configuration and interface preferences. Use **Back Up Settings (.SPL)** for
+a full backup that includes credentials and policies. Anyone with a
+passwordless full backup can read its credentials.
 Retention removes only older timestamped SPLINED files of that type and current
 Windows producer, never unrelated files or artifacts belonging to another type.
 The four yellow status rows report the configured directory, full schedule,
@@ -644,8 +690,11 @@ matching file count/limit, and total matching artifact size.
 For complete protection:
 
 1. Save pending Settings changes.
-2. Back up both **Config V5 Settings** and **Interface Settings** when you want
-   presets, theme, pane sizes, filter locks, banner/frame styles, and baselines.
+2. Select **Back Up Settings (.SPL)**. To encrypt the file, fill in **Add a
+   password (optional)** before creating it. The file
+   includes both TOMLs, so it preserves presets, theme, pane sizes, filter
+   locks, banner/frame styles, and baselines. If PostgreSQL coordination is
+   enabled, the connected server must be available to capture its policies.
 3. Create a normal **SQLite Database Backup** for Windows recovery.
 4. When WebGUI reconciliation is required, separately choose **Create SQLite
    Snapshot**. Windows uses SQLite's online backup API, validates schema,
@@ -659,22 +708,28 @@ For complete protection:
 
 ### Restore
 
-Restore Type filters the available files to Settings Archive, normal SQLite
-Database Backup, Diagnostic Summary, or authoritative SQLite Database
+Restore Type filters the available files to a Windows Settings Archive, a normal
+SQLite Database Backup, or an authoritative SQLite Database
 Snapshot. Every restore remains explicit and manual. Settings and credentials
-use atomic replacement; SQLite restore validates the selected database, uses
+use atomic replacement. SQLite restore validates the selected database, uses
 the established safe replacement path, and reloads the Media Library.
 
-**Load .JSON Diagnostic Summary** is read-only: it validates the summary and
-shows it in **Processing & Logs → Verbose / Run Details**. It does not restore
-Config v5, SQLite, credentials, media, UI preferences, or processing state.
-Malformed or unsupported JSON remains a visible error.
+For a full Settings archive, finish basic Windows Setup, choose the file
+under **Restore Full Settings (.SPL)**, and enter its password if one was set.
+**Reset forgotten password** confirms permanent deletion of the selected
+backup and offers to create a fresh backup with an optional password.
+**Cancel** preserves the original. The current Storage Root supplies the
+default destination paths. Windows restores local
+policy files and retains the archived PostgreSQL policy snapshots as
+references. Use the WebGUI backup to recover active PostgreSQL policies.
+
+Diagnostic summaries remain available as support exports.
 
 Older `ui.toml` files retain their shared backup directory as the initial
 Settings, normal SQLite, and Diagnostic directories. Existing schedules and
 retention values are preserved. Snapshot directory/schedule/retention fields
-start with safe independent defaults until saved. Existing `.spl`, `.sqlite`,
-and `.json` artifacts remain supported.
+start with safe independent defaults until saved. Existing Windows `.spl`
+backup archives and `.sqlite` backups remain restorable.
 
 After restoring Interface Settings, close and reopen SPLINED before making
 more interface changes so the restored window state wins over the running
@@ -728,7 +783,7 @@ making those logs application authority.
 | Navidrome is unavailable | Test the credential; success requires `ping.view` |
 | Artist portrait/banner is missing after a move | Verify V/A / OST Artist Images Directory and the Artist-specific files |
 | EMBED queue is empty | Stage work with **EMBED Batch**, **EMBED Album**, or **EMBED All Albums**; opening the tab does not stage |
-| COMP track stays blue | Select the track or use **LAUNCH COMP**; a folder cover is not track artwork |
+| COMP track still needs artwork | Select the track or use **LAUNCH COMP**; a folder cover is not track artwork |
 | COMP track is purple | Preview it and use **REPAIR COMP** when the saved image is readable but off-preference |
 | Store state appears empty | Inspect the package family's `LocalState\SPLINED`, not the read-only installation directory |
 | Portable state appears empty | Confirm you launched the intended extracted `splined.exe` beside its `data` folder |

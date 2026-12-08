@@ -17,6 +17,7 @@ import threading
 from typing import Any
 
 import psycopg
+
 from psycopg_pool import ConnectionPool
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
@@ -24,6 +25,10 @@ from psycopg.rows import dict_row
 
 DEFAULT_POOL_MAX_SIZE = 8
 DEFAULT_POOL_TIMEOUT_SECONDS = 5.0
+
+
+def deployment_database_url():
+    return os.environ.get("SPLINED_DATABASE_URL", "") or ("postgresql://" if os.environ.get("PGHOST") else "")
 
 
 class Row(dict):

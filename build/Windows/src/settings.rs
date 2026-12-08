@@ -2,9 +2,10 @@
 
 use crate::config::{Config, load_config_at_path, load_config_text_at_root};
 use crate::portable::{
-    AppLayout, app_layout, configuration_directory_for_root, default_configuration_directory,
-    save_configuration_directory_bootstrap, state_root,
+    app_layout, default_configuration_directory, state_root,
 };
+#[cfg(test)]
+use crate::portable::{AppLayout, configuration_directory_for_root, save_configuration_directory_bootstrap};
 use crate::safe_write::replace_text_file;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -88,7 +89,10 @@ pub fn default_banner_theme_styles() -> Vec<BannerThemeStyle> {
 pub const BANNER_NAME_MAX_CHARS: usize = 12;
 
 pub fn normalized_banner_name(name: &str) -> String {
-    name.to_uppercase().chars().take(BANNER_NAME_MAX_CHARS).collect()
+    name.to_uppercase()
+        .chars()
+        .take(BANNER_NAME_MAX_CHARS)
+        .collect()
 }
 
 pub fn normalize_banner_theme_styles(saved: &[BannerThemeStyle]) -> Vec<BannerThemeStyle> {
@@ -193,7 +197,6 @@ pub struct UiPreferences {
     pub snapshot_backup_directory: String,
     pub settings_restore_path: String,
     pub database_restore_path: String,
-    pub diagnostics_restore_path: String,
     pub snapshot_restore_path: String,
     /// Zero keeps every matching file. Limits apply only to SPLINED's own
     /// timestamped backups in the selected backup directory.
@@ -305,7 +308,6 @@ impl Default for UiPreferences {
             snapshot_backup_directory: String::new(),
             settings_restore_path: String::new(),
             database_restore_path: String::new(),
-            diagnostics_restore_path: String::new(),
             snapshot_restore_path: String::new(),
             max_settings_backup_files: "5".to_string(),
             max_database_backup_files: "5".to_string(),
@@ -436,11 +438,6 @@ impl UiPreferences {
                     self.settings_restore_path = legacy_restore;
                 }
                 self.restore_selected_type = "Restore Saved Settings".to_string();
-            } else if extension.eq_ignore_ascii_case("json") {
-                if self.diagnostics_restore_path.trim().is_empty() {
-                    self.diagnostics_restore_path = legacy_restore;
-                }
-                self.restore_selected_type = "Restore .JSON Diagnostic Summary".to_string();
             } else if extension.eq_ignore_ascii_case("sqlite")
                 || extension.eq_ignore_ascii_case("db")
             {
@@ -822,6 +819,15 @@ pub fn save_config_text_at_root(text: &str, root: &Path) -> Result<Config, Strin
     save_config_text_at_path(text, root, &path)
 }
 
+pub(crate) fn prepare_config_restore(
+    text: &str, root: &Path, path: &Path,
+) -> Result<(String, Config), String> {
+    let text = config_text_with_configuration_path(text, path)?;
+    let config = load_config_text_at_root(&text, root)?;
+    validate_operational_config(&config)?;
+    Ok((text, config))
+}
+
 fn save_config_text_at_path(
     text: &str,
     runtime_root: &Path,
@@ -850,10 +856,29 @@ fn config_text_with_configuration_path(text: &str, path: &Path) -> Result<String
     let table = document
         .as_table_mut()
         .ok_or_else(|| "Config v5 must be a TOML table.".to_string())?;
-    table.insert(
-        "configuration_path".to_string(),
-        toml::Value::String(crate::portable::display_path(directory)),
-    );
+    if let Some(storage) = crate::storage::Storage::for_config_dir(directory) {
+        table.remove("configuration_path");
+        table.insert("storage_root".into(), toml::Value::String(crate::portable::display_path(storage?.root())));
+        for (section, keys) in [
+            ("scan", &["cache_dir", "temporary_cache_dir", "shared_artist_art_dir", "log_dir", "history_dir"][..]),
+            ("credentials", &["credential_dir"][..]),
+            ("samples", &["sample_dir"][..]),
+            ("fanarttv", &["credential_file"][..]),
+            ("lastfm", &["credential_file"][..]),
+            ("musicbrainz", &["token_file"][..]),
+        ] {
+            if let Some(values) = table.get_mut(section).and_then(toml::Value::as_table_mut) {
+                for key in keys {
+                    values.remove(*key);
+                }
+            }
+        }
+    } else {
+        table.insert(
+            "configuration_path".to_string(),
+            toml::Value::String(crate::portable::display_path(directory)),
+        );
+    }
     toml::to_string_pretty(&document)
         .map_err(|error| format!("Unable to serialize Config v5: {error}"))
 }
@@ -892,19 +917,31 @@ fn save_config_at_path(config: &Config, root: &Path, path: &Path) -> Result<Conf
     save_config_text_at_path(&text, root, path)
 }
 
-/// Save Config v5 into an operator-selected directory, move ui.toml beside
-/// it, switch the installation-scoped bootstrap, and only then remove old
-/// copies. Runtime paths continue to resolve against the stable application
-/// root; no locator file is retained beside the executable.
+/// Save to the installation root established before launch.
 pub fn save_config_in_directory(
     config: &Config,
     selected_directory: &Path,
 ) -> Result<Config, String> {
     let root = state_root()?;
     let current = app_layout()?;
-    save_config_in_directory_at(config, &root, &current, selected_directory)
+    let selected = crate::storage::Storage::new(selected_directory)?;
+    let current_storage = crate::portable::installation_storage()?;
+    let same = selected.root() == current_storage.root()
+        || selected.root().canonicalize().ok().zip(current_storage.root().canonicalize().ok())
+            .is_some_and(|(left, right)| left == right);
+    if !same {
+        return Err("Choose the desired SPLINED_STORAGE_ROOT before launching SPLINED.".into());
+    }
+    save_config_at_path(config, &root, &current.config_file)
 }
 
+pub fn save_setup_config(config: &Config, storage: &crate::storage::Storage) -> Result<Config, String> {
+    crate::portable::validate_setup_storage_root(storage)?;
+    let path = storage.path("config_windows").join("config.toml");
+    save_config_at_path(config, &state_root()?, &path)
+}
+
+#[cfg(test)]
 fn save_config_in_directory_at(
     config: &Config,
     root: &Path,
@@ -1105,7 +1142,10 @@ pub fn ui_preferences_path() -> Result<PathBuf, String> {
 }
 
 pub fn load_ui_preferences() -> Result<UiPreferences, String> {
-    let path = ui_preferences_path()?;
+    load_ui_preferences_at_path(&ui_preferences_path()?)
+}
+
+fn load_ui_preferences_at_path(path: &Path) -> Result<UiPreferences, String> {
     if !path.is_file() {
         return Ok(UiPreferences::default());
     }
@@ -1115,19 +1155,51 @@ pub fn load_ui_preferences() -> Result<UiPreferences, String> {
             path.display()
         )
     })?;
-    toml::from_str(&body).map_err(|error| {
+    let mut preferences: UiPreferences = toml::from_str(&body).map_err(|error| {
         format!(
             "Invalid SPLINED interface settings {}: {error}",
             path.display()
         )
-    })
+    })?;
+    preferences.backup_directory.clear();
+    preferences.settings_backup_directory.clear();
+    preferences.database_backup_directory.clear();
+    preferences.diagnostics_backup_directory.clear();
+    preferences.snapshot_backup_directory.clear();
+    Ok(preferences)
 }
 
 pub fn save_ui_preferences(preferences: &UiPreferences) -> Result<(), String> {
-    let path = ui_preferences_path()?;
-    let body = toml::to_string_pretty(preferences)
+    save_ui_preferences_at_path(&ui_preferences_path()?, preferences)
+}
+
+pub fn save_setup_interface(
+    storage: &crate::storage::Storage,
+    imported: Option<&toml::Table>,
+) -> Result<(), String> {
+    let path = storage.path("config_windows").join("ui.toml");
+    if let Some(imported) = imported.filter(|fields| !fields.is_empty()) {
+        let mut preferences = load_ui_preferences_at_path(&path)?;
+        crate::media_classification_settings::apply_interface_import(&mut preferences, imported)?;
+        save_ui_preferences_at_path(&path, &preferences)
+    } else if !path.exists() {
+        save_ui_preferences_at_path(&path, &UiPreferences::default())
+    } else {
+        Ok(())
+    }
+}
+
+fn save_ui_preferences_at_path(path: &Path, preferences: &UiPreferences) -> Result<(), String> {
+    let mut saved = toml::Value::try_from(preferences)
         .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
-    replace_text_file(&path, &body, "SPLINED interface settings", |candidate| {
+    let table = saved.as_table_mut().ok_or("Invalid SPLINED interface settings table")?;
+    for key in ["backup_directory", "settings_backup_directory", "database_backup_directory",
+                "diagnostics_backup_directory", "snapshot_backup_directory"] {
+        table.remove(key);
+    }
+    let body = toml::to_string_pretty(&saved)
+        .map_err(|error| format!("Unable to serialize SPLINED interface settings: {error}"))?;
+    replace_text_file(path, &body, "SPLINED interface settings", |candidate| {
         toml::from_str::<UiPreferences>(candidate)
             .map(|_| ())
             .map_err(|error| format!("Invalid staged interface settings: {error}"))
@@ -1150,6 +1222,31 @@ fn portable_path(root: &Path, value: &str) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn setup_saves_selected_root_without_touching_legacy_or_existing_ui() {
+        let fixture = TempDir::new().unwrap();
+        let selected = crate::storage::Storage::new(fixture.path().join("v2_common")).unwrap();
+        let old = fixture.path().join("_common");
+        std::fs::create_dir_all(&old).unwrap();
+        let old_file = old.join("config.toml");
+        std::fs::write(&old_file, "legacy owner file").unwrap();
+        let mut config = test_config(fixture.path());
+        config.scan.cache_dir = old.display().to_string();
+        config.scan.sqlite_shared = true;
+        let saved = save_setup_config(&config, &selected).unwrap();
+        assert_eq!(saved.storage().unwrap(), selected);
+        assert!(saved.scan.sqlite_shared);
+        assert_eq!(Path::new(&saved.scan.cache_dir), selected.path("sqlite"));
+        let target = selected.path("config_windows");
+        save_setup_interface(&selected, None).unwrap();
+        let path = target.join("ui.toml");
+        std::fs::write(&path, "display_scale_percent = 110\n").unwrap();
+        save_setup_interface(&selected, None).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "display_scale_percent = 110\n");
+        assert_eq!(std::fs::read_to_string(old_file).unwrap(), "legacy owner file");
+        assert!(!selected.path("queue_sqlite").exists());
+    }
 
     fn test_config(root: &Path) -> Config {
         let library = root.join("music");
@@ -1527,7 +1624,6 @@ max_diagnostic_backup_files = '0'
             max_snapshot_backup_files: "4".to_string(),
             settings_restore_path: r"E:\state\settings\one.spl".to_string(),
             database_restore_path: r"E:\state\sqlite\one.sqlite".to_string(),
-            diagnostics_restore_path: r"E:\state\diagnostics\one.json".to_string(),
             snapshot_restore_path: r"E:\state\snapshots\one.sqlite".to_string(),
             ..UiPreferences::default()
         };

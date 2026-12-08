@@ -29,22 +29,24 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         )
 
     def test_webgui_comp_opens_release_results_before_artwork_provider_work(self) -> None:
+        primary_id = "00000000-1241-4162-836f-7b8e79deaa58"
+        featured_id = "b9a06530-1241-4162-836f-7b8e79deaa58"
         track = SimpleNamespace(
             path=Path("Because the Night.flac"),
-            artist="10,000 Maniacs",
+            artist="Primary Artist; 10,000 Maniacs",
             title="Because the Night",
             album="Billboard Hot 100 Singles of 1994",
             album_artist="Various Artists",
-            artist_mbid="b9a06530-1241-4162-836f-7b8e79deaa58",
+            artist_mbid=f"{primary_id}; {featured_id}",
             recording_mbid="2ee5c11c-9e1a-4812-844b-c06530e5e600",
         )
-        release = SimpleNamespace(release_mbid="release-id")
+        release = SimpleNamespace(release_mbid="release-id", recording_mbid=track.recording_mbid)
         identity = SimpleNamespace(
             candidates=(release,), error="", warnings=(),
             identity_status="valid", identity_message="Recording verified",
             recording_status="valid", artist_status="valid",
-            friendly_artist=track.artist, friendly_title=track.title,
-            focused_artist_mbid=track.artist_mbid, used_fuzzy_search=False,
+            friendly_artist="10,000 Maniacs", friendly_title=track.title,
+            focused_artist_mbid=featured_id, used_fuzzy_search=False,
         )
         with (
             mock.patch.object(
@@ -62,7 +64,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             mock.patch.object(
                 scan.core,
                 "compilation_mbids",
-                side_effect=lambda value: {value} if value else set(),
+                side_effect=lambda value: set(value.split("; ")) if value else set(),
                 create=True,
             ),
             mock.patch.object(scan.core, "ui_cancelled", return_value=False),
@@ -78,7 +80,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
                 "compilation_local_artwork_rows",
                 return_value=[],
                 create=True,
-            ),
+            ) as local_artwork,
             mock.patch.object(
                 scan, "_manual_choose_release", return_value=("exit-album", None, {})
             ) as choose_release,
@@ -100,17 +102,22 @@ class ManualCompilationDecisionTests(unittest.TestCase):
                 unresolved_items=[],
                 state={},
                 target_track_paths={str(track.path)},
+                selected_artist_name="10,000 Maniacs",
                 musicbrainz_results_first=True,
             )
 
         self.assertFalse(continued)
         resolve.assert_called_once()
+        self.assertEqual(resolve.call_args.args[3].artist, "10,000 Maniacs")
+        self.assertEqual(resolve.call_args.args[3].artist_mbid, track.artist_mbid)
+        self.assertEqual(local_artwork.call_count, 2)
+        self.assertEqual(local_artwork.call_args.args[2].artist_mbid, featured_id)
         choose_release.assert_called_once_with(
             [release],
             current_release_id="",
             inspected_resolutions={},
             authority={
-                "artist_id": track.artist_mbid,
+                "artist_id": primary_id,
                 "release_id": "",
                 "recording_id": track.recording_mbid,
             },
@@ -137,7 +144,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             artist_mbid="4bd95eea-b9f6-4d70-a36c-cfea77431553",
             recording_mbid="e1efc38f-1f86-4c2c-bd90-df1e0796f789",
         )
-        release = SimpleNamespace(release_mbid="release-id")
+        release = SimpleNamespace(release_mbid="release-id", recording_mbid=track.recording_mbid)
         identity = SimpleNamespace(
             candidates=(release,), error="", warnings=(), identity_status="valid",
             identity_message="Recording verified", recording_status="valid",
@@ -333,6 +340,83 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertIs(selected, existing)
         self.assertEqual(changes["webgui_artwork"], payload["artwork"])
 
+    def test_webgui_existing_embed_reaches_verified_write_without_provider_search(self) -> None:
+        track = SimpleNamespace(
+            path=Path("Good for Me.flac"),
+            artist="Amy Grant",
+            title="Good for Me",
+            album="Curated Compilation",
+            album_artist="Various Artists",
+            artist_mbid="f98711e5-06f7-43ed-8239-da0f61a9c460",
+            recording_mbid="71d5f9b0-3085-4c4b-a7da-e326b9be60aa",
+        )
+        release_id = "5fe5b87d-f84b-4a52-94e5-10f6d6f74d1a"
+        existing = {
+            "album_name": "Heart in Motion",
+            "musicbrainz_albumid": release_id,
+            "cover_path": "Heart in Motion/cover.jpg",
+        }
+        release = scan.core.Release(release_id, "Heart in Motion", "Amy Grant", None, None)
+        candidate = SimpleNamespace(
+            source="local-library", path=Path(existing["cover_path"]), width=1200, height=1200,
+        )
+        identity = SimpleNamespace(
+            candidates=(), warnings=(), error="", identity_status="valid",
+            recording_status="valid", artist_status="valid",
+        )
+        summary = SimpleNamespace(unresolved=0, installed=0, failed=0, selected=0, resolved=0)
+        request = {
+            "image": "/api/image/existing",
+            "adjustments": {"Contrast": 9},
+            "upscale": False,
+            "prepared_id": "a" * 32,
+            "prepared_sha256": "b" * 64,
+        }
+        info = {"width": 1200, "height": 1200}
+        prepare = mock.Mock(return_value=(b"artwork", info, "jpeg"))
+        verify = mock.Mock()
+        with (
+            mock.patch.object(scan.core, "compilation_manual_album_eligible", return_value=True, create=True),
+            mock.patch.object(scan.core, "compilation_manual_track_eligible", return_value=(True, ""), create=True),
+            mock.patch.object(scan.core, "compilation_mbids", side_effect=lambda value: {value} if value else set(), create=True),
+            mock.patch.object(scan.core, "compilation_completed_track_paths", return_value=set(), create=True),
+            mock.patch.object(scan.core, "ui_cancelled", return_value=False),
+            mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True),
+            mock.patch.object(scan.core, "compilation_local_artwork_rows", return_value=[existing], create=True),
+            mock.patch.object(scan.core, "compilation_release_from_local", return_value=release, create=True),
+            mock.patch.object(scan.core, "read_input", return_value=json.dumps({
+                "action": "webgui-embed-existing", "number": 1, "artwork": request,
+            })),
+            mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
+            mock.patch.object(scan, "_manual_emit_existing_artwork", return_value=[existing]),
+            mock.patch.object(scan, "_manual_local_candidates", return_value=[candidate]) as local,
+            mock.patch.object(scan, "_manual_remote_candidates", return_value=([], [])) as remote,
+            mock.patch.object(scan.strict_policy, "apply") as policy,
+            mock.patch.object(scan.core, "compilation_replace_embedded", create=True) as write,
+            mock.patch.object(scan.core, "compilation_record_application", return_value=True, create=True) as record,
+            mock.patch.object(scan.core, "emit_ui"),
+            mock.patch.object(scan.core, "debug_log"),
+            mock.patch.object(scan, "_manual_progress"),
+        ):
+            continued = scan.run_manual_compilation_album(
+                SimpleNamespace(path=Path("Curated Compilation")), [track],
+                http=object(), config_file=Path("config.toml"), cfg={"mode": "write"},
+                sources=[], cache=Path("cache"), format_order=["jpeg"],
+                summary=summary, api_queried=set(), unresolved_items=[], state={},
+                target_track_paths={str(track.path)}, prepare_selected_artwork=prepare,
+                verify_embedded_artwork=verify, musicbrainz_results_first=True,
+            )
+
+        self.assertTrue(continued)
+        local.assert_called_once_with([existing])
+        remote.assert_not_called()
+        self.assertEqual(policy.call_args.args[0], [candidate])
+        prepare.assert_called_once_with(request)
+        write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
+        verify.assert_called_once_with(track, b"artwork", info)
+        self.assertTrue(record.call_args.kwargs["authority_validated"])
+        self.assertEqual(summary.installed, 1)
+
     def test_webgui_release_choice_can_embed_exact_release_artwork(self) -> None:
         release_id = "8f33a714-f8f6-4c8f-b6f3-8183f48c03bb"
         release = SimpleNamespace(
@@ -370,6 +454,180 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertEqual(changes["webgui_artwork"], payload["artwork"] | {
             "prepared_id": "", "prepared_sha256": "",
         })
+
+    def test_selected_artist_result_completes_without_second_release_lookup(self) -> None:
+        selected_artist = "f98711e5-06f7-43ed-8239-da0f61a9c460"
+        recording = "71d5f9b0-3085-4c4b-a7da-e326b9be60aa"
+        release_id = "5fe5b87d-f84b-4a52-94e5-10f6d6f74d1a"
+        track = SimpleNamespace(
+            path=Path("Don't Answer Me.mp3"),
+            artist="Alan Parsons Project",
+            title="Don't Answer Me",
+            album="Jaar Radio Top 2000",
+            album_artist="Various Artists",
+            artist_mbid="a6b68de3-ba6d-4280-b08f-52fb4fa002af",
+            recording_mbid="0feda980-af4a-464c-a1b3-f56d6df612f3",
+        )
+        discovered = SimpleNamespace(
+            release_mbid=release_id,
+            recording_mbid=recording,
+            recording_artist="The Alan Parsons Project",
+            release_artist="The Alan Parsons Project",
+            recording_title="Don't Answer Me",
+            release_title="Ammonia Avenue",
+            release_date="1984",
+            country="US",
+            release_class="album",
+            release_group_mbid="2c786d45-f96a-4c24-b9f2-3c86c2e05492",
+            release_group_title="Ammonia Avenue",
+            artist_mbids_key=selected_artist,
+            score=100,
+            match_basis="same-artist-title",
+        )
+        identity = SimpleNamespace(
+            candidates=(discovered,), error="", warnings=(),
+            identity_status="invalid", identity_message="Tagged IDs conflict",
+            recording_status="invalid", artist_status="invalid",
+            friendly_artist=track.artist, friendly_title=track.title,
+            focused_artist_mbid=selected_artist, used_fuzzy_search=True,
+        )
+        summary = SimpleNamespace(
+            unresolved=0, installed=0, failed=0, selected=0, resolved=0,
+            read_only=0,
+        )
+        persisted = []
+        applications = []
+
+        def record_application(*args, **kwargs):
+            applications.append((args, kwargs))
+            return kwargs["authority_validated"]
+
+        with (
+            mock.patch.object(
+                scan.core,
+                "compilation_manual_album_eligible",
+                return_value=True,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_manual_track_eligible",
+                return_value=(True, ""),
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_mbids",
+                side_effect=lambda value: {
+                    part.strip().casefold()
+                    for part in str(value or "").replace(",", ";").split(";")
+                    if len(part.strip()) == 36 and part.count("-") == 4
+                },
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_completed_track_paths",
+                return_value=set(),
+                create=True,
+            ),
+            mock.patch.object(scan, "_manual_progress"),
+            mock.patch.object(scan.core, "ui_cancelled", return_value=False),
+            mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
+            mock.patch.object(
+                scan.core,
+                "compilation_resolve_interactive_identity",
+                return_value=identity,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_local_artwork_rows",
+                return_value=[],
+                create=True,
+            ),
+            mock.patch.object(
+                scan,
+                "_manual_choose_release",
+                return_value=(
+                    "selected-embed",
+                    discovered,
+                    {"webgui_artwork": {"image": "https://cover.example/front"}},
+                ),
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_release_candidate_from_discovery",
+                return_value=discovered,
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_release_from_candidate",
+                return_value=scan.core.Release(
+                    release_id,
+                    "Ammonia Avenue",
+                    "The Alan Parsons Project",
+                    None,
+                    None,
+                ),
+                create=True,
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_resolve_release_id",
+                side_effect=AssertionError("second release lookup is forbidden"),
+                create=True,
+            ) as exact_lookup,
+            mock.patch.object(
+                scan.core, "compilation_replace_embedded", create=True
+            ),
+            mock.patch.object(
+                scan.core,
+                "compilation_record_application",
+                side_effect=record_application,
+                create=True,
+            ),
+            mock.patch.object(scan.core, "emit_ui"),
+            mock.patch.object(scan.core, "debug_log"),
+        ):
+            continued = scan.run_manual_compilation_album(
+                SimpleNamespace(path=Path("Jaar Radio Top 2000")),
+                [track],
+                http=object(),
+                config_file=Path("config.toml"),
+                cfg={"mode": "write"},
+                sources=[],
+                cache=Path("cache"),
+                format_order=["jpeg"],
+                summary=summary,
+                api_queried=set(),
+                unresolved_items=[],
+                state={},
+                target_track_paths={str(track.path)},
+                prepare_selected_artwork=lambda _request: (
+                    b"artwork",
+                    {"width": 1200, "height": 1200},
+                    "jpeg",
+                ),
+                persist_track_authority=lambda _track, recording_id, artist_id: persisted.append(
+                    (recording_id, artist_id)
+                ),
+                verify_embedded_artwork=lambda *_args: True,
+                musicbrainz_results_first=True,
+                selected_artist_name="The Alan Parsons Project",
+                selected_artist_id=selected_artist,
+            )
+
+        self.assertTrue(continued)
+        exact_lookup.assert_not_called()
+        self.assertEqual(persisted, [(recording, selected_artist)])
+        self.assertTrue(applications[0][1]["authority_validated"])
+        self.assertEqual(track.recording_mbid, recording)
+        self.assertEqual(track.artist_mbid, selected_artist)
+        self.assertEqual(summary.installed, 1)
+        self.assertEqual(summary.resolved, 1)
+        self.assertEqual(summary.unresolved, 0)
 
     def test_musicbrainz_result_selection_preserves_comp_track_identity(self) -> None:
         target = SimpleNamespace(

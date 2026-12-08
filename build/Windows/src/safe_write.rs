@@ -396,20 +396,46 @@ where
     M: FnOnce(&Path) -> Result<(), String>,
     V: Fn(&Path) -> Result<(), String>,
 {
-    transform_existing_file_with_staging(path, label, mutate, validate, is_remote_path(path), trace)
+    transform_existing_file_with_finalizer(path, label, mutate, validate, trace, || Ok(()))
 }
 
-fn transform_existing_file_with_staging<M, V>(
+pub(crate) fn transform_existing_file_with_finalizer<M, V, F>(
+    path: &Path,
+    label: &str,
+    mutate: M,
+    validate: V,
+    trace: &mut dyn FnMut(&'static str, Duration),
+    finalize: F,
+) -> Result<(), String>
+where
+    M: FnOnce(&Path) -> Result<(), String>,
+    V: Fn(&Path) -> Result<(), String>,
+    F: FnOnce() -> Result<(), String>,
+{
+    transform_existing_file_with_staging(
+        path,
+        label,
+        mutate,
+        validate,
+        is_remote_path(path),
+        trace,
+        finalize,
+    )
+}
+
+fn transform_existing_file_with_staging<M, V, F>(
     path: &Path,
     label: &str,
     mutate: M,
     validate: V,
     stage_locally: bool,
     trace: &mut dyn FnMut(&'static str, Duration),
+    finalize: F,
 ) -> Result<(), String>
 where
     M: FnOnce(&Path) -> Result<(), String>,
     V: Fn(&Path) -> Result<(), String>,
+    F: FnOnce() -> Result<(), String>,
 {
     trace(
         if stage_locally {
@@ -502,7 +528,7 @@ where
         trace("validate_share", started.elapsed());
         validated?;
         let started = Instant::now();
-        let installed = install_staged_file(path, staged, label);
+        let installed = install_staged_file_with_finalizer(path, staged, label, finalize);
         trace("replace_share", started.elapsed());
         return installed;
     }
@@ -544,7 +570,7 @@ where
     trace("validate_album_stage", started.elapsed());
     validated?;
     let started = Instant::now();
-    let installed = install_staged_file(path, staged, label);
+    let installed = install_staged_file_with_finalizer(path, staged, label, finalize);
     trace("replace_album_stage", started.elapsed());
     installed
 }
@@ -673,6 +699,15 @@ fn stage_is_exclusively_openable(_path: &Path) -> bool {
 }
 
 fn install_staged_file(path: &Path, staged: NamedTempFile, label: &str) -> Result<(), String> {
+    install_staged_file_with_finalizer(path, staged, label, || Ok(()))
+}
+
+fn install_staged_file_with_finalizer(
+    path: &Path,
+    staged: NamedTempFile,
+    label: &str,
+    finalize: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     let backup = backup_path(path);
     let had_existing = path.exists();
     if had_existing {
@@ -692,7 +727,22 @@ fn install_staged_file(path: &Path, staged: NamedTempFile, label: &str) -> Resul
         })?;
     }
     match staged.persist(path) {
-        Ok(_) => {
+        Ok(file) => {
+            drop(file);
+            if let Err(error) = finalize() {
+                let restored = if had_existing {
+                    fs::rename(&backup, path)
+                } else {
+                    fs::remove_file(path)
+                };
+                return match restored {
+                    Ok(()) => Err(error),
+                    Err(restore_error) => Err(format!(
+                        "{error}. Unable to restore {label} file {}: {restore_error}",
+                        path.display()
+                    )),
+                };
+            }
             if had_existing && backup.exists() {
                 fs::remove_file(&backup).map_err(|error| {
                     format!(
@@ -876,6 +926,7 @@ mod tests {
             },
             true,
             &mut |phase, _| phases.push(phase),
+            || Ok(()),
         )
         .expect("local preparation should install");
         assert_eq!(

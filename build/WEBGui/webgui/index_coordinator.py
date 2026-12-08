@@ -11,10 +11,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
+from pathlib import Path
 from typing import Any, Iterable, Mapping
 from uuid import uuid4
 import json
+import os
 
+from psycopg import sql
 from psycopg.types.json import Jsonb
 
 
@@ -399,6 +402,100 @@ def stage_batch(
                     row.get("error", ""),
                 ),
             )
+
+
+def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False, generation=None):
+    configured = raw.execute(
+        "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
+        "AND entity_table IN ('artists','albums') LIMIT 1"
+    ).fetchone() is not None
+    if not configured:
+        return ()
+    if inventory == "catalog_change_manifest" and generation is None:
+        current = raw.execute("SELECT active_generation_id FROM catalog_index_state WHERE singleton=TRUE").fetchone()
+        generation = (current or {}).get("active_generation_id")
+    if generation:
+        observed = sql.SQL(
+            "SELECT a.* FROM catalog_generation_albums a JOIN catalog_generations g "
+            "ON g.generation_id=a.generation_id AND g.owner_token=a.scan_token "
+            "WHERE a.generation_id={generation}"
+        ).format(
+            generation=sql.Literal(generation),
+        )
+    else:
+        observed = sql.SQL("SELECT * FROM {}").format(sql.Identifier(inventory))
+    return raw.execute(
+        sql.SQL(
+            "WITH observed AS ({observed}), owned AS ("
+            " SELECT a.path,a.album_key,a.track_count FROM albums a JOIN catalog_sync_authority authority "
+            " ON authority.entity_table='albums' AND authority.entity_key=a.album_key AND authority.authority='windows' "
+            " WHERE starts_with(a.path,%s)"
+            "), differences(kind,path,signature) AS ("
+            " SELECT 'added', o.album_path,o.inventory_signature FROM observed o "
+            " WHERE NOT EXISTS (SELECT 1 FROM albums WHERE path=o.album_path) "
+            " UNION ALL SELECT 'changed', a.path,'' FROM owned a JOIN observed o ON o.album_path=a.path "
+            " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
+            " WHERE a.track_count<>o.track_count OR "
+            " (baseline.inventory_signature<>o.inventory_signature OR baseline.artwork_signature<>o.artwork_signature) "
+            " UNION ALL SELECT 'removed', a.path,COALESCE(baseline.inventory_signature,'') FROM owned a "
+            " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
+            " WHERE NOT EXISTS (SELECT 1 FROM observed o WHERE o.album_path=a.path) "
+            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries review "
+            " WHERE review.cache_key='webgui:library-review:'||a.album_key "
+            " AND review.payload_json::jsonb->>'path'=a.path "
+            " AND review.payload_json::jsonb->>'saved'='true'))"
+            ") {projection}"
+        ).format(observed=observed, projection=projection),
+        (str(root).rstrip("/\\") + os.sep, include_saved),
+    )
+
+
+def windows_inventory_changes(raw, inventory: str, root: Path, *, generation=None) -> dict[str, Any]:
+    """Summarize outstanding observations without publishing them as Windows catalog records."""
+    rows = _windows_inventory_difference(raw, inventory, root, sql.SQL(
+        ", moves AS ("
+        " SELECT signature FROM differences WHERE signature<>'' GROUP BY signature "
+        " HAVING count(*) FILTER(WHERE kind='added')=1 AND count(*) FILTER(WHERE kind='removed')=1"
+        "), ranked AS ("
+        " SELECT kind,path,count(*) OVER (PARTITION BY kind) AS total,"
+        " row_number() OVER (PARTITION BY kind ORDER BY path) AS position FROM differences"
+        ") SELECT kind,path,total,(SELECT count(*) FROM moves) AS moves FROM ranked WHERE position<=5 ORDER BY kind,path"
+    ), generation=generation)
+    summary = {"windows_added": 0, "windows_changed": 0, "windows_removed": 0,
+               "windows_move_pairs": 0, "windows_examples": []}
+    for row in rows:
+        summary["windows_" + row["kind"]] = int(row["total"])
+        summary["windows_move_pairs"] = int(row["moves"])
+        summary["windows_examples"].append({"kind": row["kind"], "path": row["path"]})
+    return summary
+
+
+def windows_outstanding(summary: Mapping[str, Any]) -> int:
+    return sum(int(summary.get("windows_" + kind, 0)) for kind in ("added", "changed", "removed")) - int(summary.get("windows_move_pairs", 0))
+
+
+def windows_inventory_paths(raw, root: Path) -> dict[str, set[str]]:
+    paths: dict[str, set[str]] = {"added": set(), "changed": set(), "removed": set()}
+    for row in _windows_inventory_difference(
+        raw, "catalog_change_manifest", root, sql.SQL("SELECT kind,path FROM differences"), include_saved=True,
+    ):
+        paths[row["kind"]].add(str(row["path"]))
+    return paths
+
+
+def accept_windows_inventory(raw, paths):
+    if paths:
+        raw.execute(
+            "UPDATE catalog_change_manifest baseline SET inventory_signature=observed.inventory_signature,"
+            " artwork_signature=observed.artwork_signature,tag_signature=observed.tag_signature,"
+            " track_count=observed.track_count,total_size=observed.total_size,newest_mtime_ns=observed.newest_mtime_ns,"
+            " last_seen_generation=observed.generation_id,updated_at=now() "
+            " FROM catalog_generation_albums observed JOIN catalog_index_state state "
+            " ON state.active_generation_id=observed.generation_id JOIN catalog_generations g "
+            " ON g.generation_id=observed.generation_id AND g.owner_token=observed.scan_token "
+            " WHERE observed.album_path=baseline.album_path AND observed.album_path=ANY(%s)",
+            (sorted(paths),),
+        )
 
 
 def update_change_summary(database, summary: Mapping[str, Any]):

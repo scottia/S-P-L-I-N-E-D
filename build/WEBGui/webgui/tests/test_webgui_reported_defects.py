@@ -31,6 +31,58 @@ class _SqliteDatabase:
 
 
 class ReportedDefectTests(unittest.TestCase):
+    def test_miscellaneous_curated_uses_the_fallback_comp_catalog(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            various = root / "Various Artists"
+            album_folder = various / "Apple Compilation"
+            album_folder.mkdir(parents=True)
+            other_folder = various / "Other"
+            other_folder.mkdir()
+            (other_folder / "02.mp3").touch()
+            (album_folder / "01.mp3").touch()
+            (root / "outside.mp3").touch()
+            database = root / "fixture.sqlite"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.executescript("""
+                    CREATE TABLE artists (artist_key TEXT, artist_name TEXT);
+                    CREATE TABLE albums (album_key TEXT, artist_key TEXT, path TEXT,
+                        album_name TEXT, status TEXT, track_count INTEGER, compilation INTEGER,
+                        musicbrainz_albumid TEXT, release_year TEXT, webp_found INTEGER, cover_path TEXT);
+                    CREATE TABLE tracks (album_key TEXT, track_key TEXT, path TEXT,
+                        title TEXT, artist_name TEXT);
+                    INSERT INTO artists VALUES ('owner', 'Various Artists');
+                """)
+                db.executemany("INSERT INTO albums VALUES (?,?,?,?,?,?,?,?,?,?,?)", [
+                    ("apple", "owner", str(album_folder), "Apple Compilation", "unprocessed", 1, 1, "", "2024", 0, ""),
+                    ("other", "owner", str(various / "Other"), "Other", "unprocessed", 1, 0, "", "", 0, ""),
+                ])
+                db.executemany("INSERT INTO tracks VALUES (?,?,?,?,?)", [
+                    ("apple", "first", str(album_folder / "01.mp3"), "First track", "First artist"),
+                    ("apple", "outside", str(root / "outside.mp3"), "Outside the Album", "Outside"),
+                    ("other", "next", str(other_folder / "02.mp3"), "Second track", "Second artist"),
+                    ("other", "outside-other", str(root / "outside.mp3"), "Outside the Album", "Outside"),
+                ])
+            catalog = Catalog(root, database, root, root, various_artist_path=various)
+            catalog.category_overrides.update({"apple": "misc-curated", "other": "misc-undefined"})
+            with (
+                patch.object(catalog, "_album_write_coordination", return_value={}),
+                patch.object(catalog, "album_artist_art_status", return_value=[]),
+                patch.object(catalog, "album_cover_path", return_value=None),
+                patch("webgui.catalog.embedded_album_artwork_summary", return_value=None),
+            ):
+                self.assertEqual([album["id"] for album in catalog.albums("", "va-ost")], ["other"])
+                fallback = catalog.albums("", "fallback")
+                self.assertEqual([album["id"] for album in fallback], ["apple"])
+                self.assertEqual(fallback[0]["library_group"], "misc-curated")
+                self.assertTrue(catalog.album("apple")["fallback"])
+                other = catalog.album("other")
+                self.assertFalse(other["fallback"])
+                self.assertNotIn("overview_tracks", other)
+                self.assertEqual([track["file"] for track in catalog.fallback_tracks("apple")], ["01.mp3"])
+                with self.assertRaisesRegex(ValueError, "Fallback compilation category"):
+                    catalog.fallback_tracks("other")
+
     def test_artist_genres_include_nested_opensubsonic_album_genres(self):
         self.assertEqual(
             provider_artist_genres(
@@ -107,10 +159,11 @@ class ReportedDefectTests(unittest.TestCase):
         dockerfile = (repository / "build" / "WEBGui" / "Dockerfile").read_text(encoding="utf-8")
 
         self.assertIn(
-            "COPY schema/media.sql schema/settings-ui.json schema/media-state-classification.json schema/comp-report-policy.json schema/lifecycle-policy.json /app/schema/",
+            "COPY schema/media.sql schema/settings-ui.json schema/media-classification-settings.json schema/media-state-classification.json schema/comp-report-policy.json schema/lifecycle-policy.json /app/schema/",
             dockerfile,
         )
         self.assertIn("!schema/settings-ui.json", dockerignore.splitlines())
+        self.assertIn("!schema/media-classification-settings.json", dockerignore.splitlines())
         self.assertIn("!schema/media-state-classification.json", dockerignore.splitlines())
         self.assertIn("!schema/comp-report-policy.json", dockerignore.splitlines())
         self.assertIn("!schema/lifecycle-policy.json", dockerignore.splitlines())
@@ -310,7 +363,6 @@ class ReportedDefectTests(unittest.TestCase):
         styles = (static / "app.css").read_text(encoding="utf-8")
 
         self.assertIn('id="overrideNotice" class="override-notice" hidden', document)
-        self.assertIn('"Overridden by opposing application"', application)
         self.assertIn('"Windows override"', application)
         self.assertIn('"Overridden"', application)
         self.assertIn('albumOverrides: new Map()', application)
@@ -332,38 +384,25 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertNotIn(".opposing-override{filter:grayscale", styles)
-        self.assertIn("const frameOverridden = (overridden && !swappedCompFrame) || reversingCompFrame;", application)
-        self.assertIn(
-            'const frame = frameOverridden ? mediaPolicyColor(activeMediaStatePolicy().override_presentation?.frame_color || "dark_grey")',
-            application,
-        )
-        self.assertIn(
-            'override: {name: "OVERRIDE", background: "#D3D3D3", frame: "#FFFFFF", letters: "#FF344F"}',
-            application,
-        )
-        self.assertIn(
-            'return opposingAlbumOverride(album) ? "override" : albumBannerKind(album, artist)',
-            application,
-        )
-        self.assertNotIn('["Missing", "Missing or incomplete", "#ff5268"]', application)
-        self.assertIn('detail: "Validating embedded thumbnails"', application)
-        self.assertIn('detail: "Processed album; thumbnail check"', application)
-        self.assertIn('detail: "COMP tracks done; thumbnail check"', application)
-        self.assertIn('["COMP track rows", [', application)
+        self.assertIn("const settings = activeMediaClassification();", application)
+        self.assertIn('rankedClassification(frameApplicable, "frame_override")', application)
+        self.assertIn("albumBannerStyle(kind)", application)
+        self.assertIn("frameRule?.grayscale_thumbnail", application)
+        self.assertNotIn("Validating embedded thumbnails", application)
+        self.assertIn('["comp_track", "COMP TRACK ROWS", true]', application)
         self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
-        self.assertIn(": processed ? frames.in_process.color : mediaStatusColor(status)", application)
         self.assertIn(
-            'const stateKey = classifyMediaState("album", conditions).ui_status_key',
+            'const nameRule = classifyMediaState("album", conditions);',
             application,
         )
         self.assertIn('embeddedValidation === "checking"', application)
         self.assertIn('cardState.stateKey === "albumsComplete" ? "complete" : cardState.stateKey', application)
         self.assertIn(
-            '["incomplete_tracks", [incompleteEvidence, fallback ?',
+            'if (incompleteEvidence) conditions.push("incomplete_tracks");',
             application,
         )
         self.assertIn(
-            "for (const rule of activeMediaStatePolicy().album?.status_dots || [])",
+            "for (const [key, [applicable, detail]] of dotEvidence",
             application,
         )
 
@@ -464,8 +503,13 @@ class ReportedDefectTests(unittest.TestCase):
         initialize = operations.split("async function initialize", 1)[1].split(
             "function showAuthentication", 1
         )[0]
-        self.assertIn("scheduleHourlyLibraryChangeProbe", initialize)
-        self.assertNotIn("void requestLibraryChangeProbe().catch", initialize)
+        self.assertRegex(
+            initialize,
+            r"(?s)await loadLibrary\(\);.*scheduleLibraryChangeProbe\(LIBRARY_CHANGE_STARTUP_MS\);",
+        )
+        self.assertNotRegex(initialize, r"\brequestLibraryChangeProbe\s*\(")
+        self.assertEqual(document.count('id="applyLibraryChanges"'), 1)
+        self.assertNotIn('id="reviewWindowsLibraryChanges"', document)
         self.assertIn("async function checkLibraryChanges", operations)
         self.assertIn(
             ".library-row.album-row .library-thumb,.library-row.album-child "
@@ -473,7 +517,7 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertIn(
-            "border-radius: self.width / 2; background: root.item.kind == \"artist\"",
+            "border-radius: self.width / 2; background: root.item.has-artwork || root.item.kind == \"artist\"",
             native,
         )
         self.assertIn("track.thumbnail", application)
@@ -532,7 +576,7 @@ class ReportedDefectTests(unittest.TestCase):
 
         self.assertIn("function normalizedCompTrackStatus(track)", application)
         self.assertIn(
-            'tracks.filter(track => normalizedCompTrackStatus(track) === "purple").length',
+            'const status = displayedCompTrackStatus(track);',
             application,
         )
         self.assertIn("async function refreshVisibleCompTrackStatuses(targets)", operations)
@@ -572,10 +616,10 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertIn('const event = state.albumOverrides.get(albumId);', operations)
         self.assertIn('visible.has(albumId) && (!event || event.writer === "windows")', operations)
         self.assertIn("const groups = state.compReportVisible && state.compGroups.length", operations)
-        self.assertIn("const compTrackOverridden = compTracks.some", application)
-        self.assertIn("card.fullyComplete || card.albumOverridden", application)
+        self.assertIn("const compTrackOverridden = fullyComplete && compTracks.some", application)
+        self.assertIn("card.fullyComplete || card.overridden", application)
         self.assertIn(
-            'button.classList.toggle("opposing-override", cardState.albumOverridden)',
+            'button.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true)',
             application,
         )
 
@@ -597,7 +641,7 @@ class ReportedDefectTests(unittest.TestCase):
                 "musicbrainz_albumid": "11111111-1111-4111-8111-111111111111",
                 "path": str(folder),
             }
-            services.preview = lambda _payload: {
+            services.preview = lambda _payload, **_kwargs: {
                 "image": "/prepared",
                 "format": "png",
                 "width": 30,

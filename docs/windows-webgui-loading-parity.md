@@ -2,18 +2,40 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`. This is a historical diagnostic review, not current implementation or new approval.
+> **Applicable references:** [lifecycle](../schema/lifecycle-policy.json), [catalog authority](catalog-authority.md), `ART-001..004`, `SAFE-001`, `UI-001`, `LIFE-001..009`, and `WEB-LIFE-001..009`, [Media State](../schema/media-state-classification.json), and `STATE-POLICY-001..004`. The historical review below retains its original baseline.
 
 **Historical review basis:** `dev` at
 `7aa8ac9e3e9de9cf6159b2f28da0c75fbc6b304f`, plus operator-provided Windows
 3.0.24 UI diagnostics from installed commit
 `c30489d9a3f91c4ad253e9ee5b19b45d3d16547c`.
 
-**Decision boundary:** This is a source and diagnostic review, not an
-implementation approval. It changes no runtime behavior, database, schema,
-protected policy JSON, renderer, media file or release metadata.
+This is the historical diagnostic record from merged
+[#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307). Its source line
+references and comparative findings below belong to that baseline.
+[#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) is also a merged
+historical record. Closure of those PRs does not certify current installed parity.
 
-## Executive finding
+## Current evaluation boundary
+
+The [Lifecycle guide](lifecycle-policy.md) documents the active native
+startup readers and the production behavior mapping. The
+[validation ledger](SCHEMA-VALIDATION.md) tracks the current version and
+installed acceptance evidence. [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413)
+reconciled the WebGUI policy row and made the Windows Artist status projection
+database-first. Windows uses the existing Artist/Album
+membership index, prepares evidence for affected Albums and publishes a single
+Artist status to both the list and the Artist Complete filter. Initial
+classification reads indexed facts and cached verification. Viewport and
+selected-Artist hydration publish later evidence. Selection alone supplies no
+new classification facts.
+
+For the Workflow 20 evaluation, compare the Windows baseline and candidate on
+the same isolated catalog. Capture policy activation, first usable catalog,
+classification passes and media reads. Verify neutral names when evidence is
+unresolved, genuine Red, and preservation of verified status through selection.
+The historical 3.0.24 measurements apply to that earlier baseline.
+
+## Historical finding
 
 WebGUI does not request one database record per Album during its initial
 Artist load. It obtains the complete Artist **summary projection** from
@@ -35,7 +57,7 @@ viewport artwork later, selected-scope detail** architecture in Windows. The
 browser implementation should not be copied literally because it retains some
 selected-Artist and Fallback filesystem work described below.
 
-## WebGUI loading process
+## WebGUI loading process at the audit baseline
 
 ### 1. Paint the workspace before loading the catalog
 
@@ -125,13 +147,13 @@ Source:
   a general incremental model implementation.
 - A selected Artist overview resolves physical cover and Artist Art paths for
   that Artist's Albums.
-- Fallback Album index construction currently resolves cover paths eagerly,
-  unlike the ordinary Album index's per-Album thumbnail URL.
+- At this audit baseline, the Fallback Album index resolved cover paths
+  eagerly. The ordinary Album index used per-Album thumbnail URLs.
 
 These bounded exceptions are materially different from performing image work
 for the complete library on each Windows refresh.
 
-## Windows loading process
+## Windows loading process at the audit baseline
 
 ### 1. Load the database and application model before the event loop
 
@@ -246,7 +268,7 @@ the behavior. That result is consistent with the timings: database/model load
 is a small bounded part of the session, while repeated presentation and image
 work dominates interaction.
 
-## Shared lifecycle parity mapping
+## Historical lifecycle parity mapping
 
 The accepted `schema/lifecycle-policy.json` supplies equivalent outcome
 requirements for both clients. It does not require identical internals and it
@@ -266,11 +288,11 @@ not Windows implementation instructions.
 | `LIFE-008` database lifecycle authority | Windows SQLite remains synchronized-field authority. No proposed loading correction may merge/rewrite database identities or fields. | The transferred earlier-version reminder requires separate PostgreSQL-owned revalidation evidence; protected Windows fields must not be rewritten. |
 | `LIFE-009` focused regression evidence | Source diagnostics identify the hot path, but native build and installed timing acceptance remain required for a later behavior change. | Existing focused browser evidence is comparative only; implementation and owner acceptance remain separate. |
 
-This mapping records parity evidence and gaps only. Native lifecycle-policy
-loader/protection activation is reviewed separately; its
-presence or eventual acceptance does not make the open behaviors pass.
+This mapping records evidence and gaps at the review baseline. Native
+lifecycle loaders and the automated gate are active today. Current measured
+behavior is tracked separately in the [Lifecycle guide](lifecycle-policy.md).
 
-## Approval-gated Windows recommendation
+## Historical Windows recommendations
 
 ### Phase 1 — match WebGUI's loading boundary
 
@@ -357,7 +379,7 @@ catalog reminder after a successful Full Refresh. This issue is transferred to
 this parity review because the reminder is derived from synchronized catalog
 ownership, not from WebGUI presentation alone.
 
-### Current evidence
+### Evidence at the audit baseline
 
 - WebGUI `upgrade_status` counts Artist, Album and track rows whose
   `splined_version` major differs from the running application and presents the
@@ -393,10 +415,9 @@ revalidation:
 
 ### Approval boundary and acceptance criteria
 
-No implementation is included in this Draft. The current PostgreSQL schema
-does not expose an approved durable marker with this exact ownership contract.
-A new marker or schema change therefore requires explicit owner approval before
-code or migration work begins.
+This section records the audit's proposed acceptance, which is separate from
+the Media State policy reconciliation. No new revalidation schema or marker is
+approved by this review. Any such change requires separately approved scope.
 
 Any later implementation must demonstrate that:
 

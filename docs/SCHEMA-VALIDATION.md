@@ -1,267 +1,231 @@
-# S:P:L:I:N:E:D — current /main source validation ledger
+# S:P:L:I:N:E:D — canonical policy and validation ledger
 
-**Basis:** approved build reconstruction and policy/code corrections reviewed November 20, 2026, supplemented by dated source and governance assessments below. This ledger distinguishes **owner-approved policy**, **source/test evidence**, and **deployed validation still open**. It does not authorize database repair, a policy rewrite, or release publication.
+This ledger separates the supported source, proposed changes, automated evidence
+and installed-client acceptance. [AGENTS.md](../AGENTS.md) governs the work,
+[POLICY-REGISTER.md](POLICY-REGISTER.md) defines the approved requirements, and
+[POLICY-INDEX.md](POLICY-INDEX.md) maps requirements to production code and tests.
 
-The owner-approved requirements live exclusively in [POLICY-REGISTER.md](POLICY-REGISTER.md); cross-runtime source ownership is mapped by [POLICY-INDEX.md](POLICY-INDEX.md). A completed source PR does not automatically certify installed-client parity.
+## Current canonical contracts and delivery
 
-## Two supported indexers and catalog authority
+The three behavioral contracts originate in `schema/`. Windows embeds the
+checked-in JSON at compilation. The WebGUI
+[Dockerfile](../build/WEBGui/Dockerfile) copies the same files into
+`/app/schema/`; the WebGUI evaluation source archive also includes `schema/`.
+A packaged or persisted value has a separate delivery role from the repository
+definition.
 
-| Responsibility | Current source | Validation boundary |
+| Canonical contract | Windows consumer | WebGUI consumer and persistence |
 | --- | --- | --- |
-| Windows catalog and generations | `build/Windows/src/media_database.rs`, `catalog_index_coordinator.rs`, `index_batch_policy.rs`, `schema/media.sql` | SQLite-owned synchronized identities/state; test v2→v3 preservation and interruption recovery in disposable SQLite, plus a real native Windows build |
-| WebGUI PostgreSQL index/generations | `build/WEBGui/webgui/services.py`, `catalog.py`, `index_coordinator.py`, `index_batch_policy.py`, `migrations/021_catalog_index_coordinator.sql` | PostgreSQL catalog/jobs/audit and WebGUI-only embedded validation; test refresh publication and authority with disposable PostgreSQL |
-| Cross-client field ownership | `build/WEBGui/webgui/catalog_authority.py` and Windows SQLite | Windows-owned Artist/Album/Track fields cannot be silently replaced by WebGUI Full Refresh; coordination events are not catalog ownership |
-| Config/settings | `schema/settings-ui.json` plus `build/Windows/config.example.toml` and `build/WEBGui/docker/config.example.toml` | Field/default/range comparisons require real-client confirmation |
+| [Media State](../schema/media-state-classification.json) | [Rust reader](../build/Windows/src/media_state_policy.rs). A validated local policy takes precedence over the embedded default during startup. With coordination, a bounded background check fetches and validates the PostgreSQL snapshot. Windows activates it in memory when idle and creates no PostgreSQL media-state mirror. | [Python reader](../build/WEBGui/webgui/media_state_policy.py). After migrations, application initialization loads the `media_state_classification_policy` singleton, inserting revision 1 if absent from a validated configured policy or otherwise the packaged default. An existing row is validated and remains the runtime authority. Recognized older shape upgrades use the packaged definitions and persist a changed document as one new revision before activation. |
+| [COMP Report](../schema/comp-report-policy.json) | [Rust reader](../build/Windows/src/comp_report_policy.rs). Windows starts from a validated local policy or the embedded default. The coordinated check validates both snapshots, then saves a newer COMP policy locally and activates it when idle. A COMP operation uses a pinned snapshot. | [Python reader](../build/WEBGui/webgui/comp_report_policy.py). Application initialization loads the `comp_report_policy` singleton after migrations. Supported older classifications normalize from the packaged JSON in memory. A load can return corrected effective JSON while retaining the original stored JSON and revision. A deliberate Settings save writes validated policy and advances its revision. Each COMP batch pins the effective policy and revision. |
+| [Lifecycle](../schema/lifecycle-policy.json) | [Rust reader](../build/Windows/src/lifecycle_policy.rs) validates the embedded file once when [Windows starts](../build/Windows/src/main.rs), before catalog and database work. | [Python reader](../build/WEBGui/webgui/lifecycle_policy.py) validates the packaged file before the application [creates its runtime context](../build/WEBGui/webgui/server.py). The result is cached in that process. Lifecycle has no database row, revision, mirror, or network delivery. |
 
-## Media-state and COMP classification
+The other shared contracts include [SQLite DDL](../schema/media.sql),
+[Config v5 settings](../schema/settings-ui.json), and the separate
+[Media Classification presentation inventory](../schema/media-classification-settings.json).
+The [presentation guide](media-classification-settings.md) documents the
+configurable baselines and fixed DOT positions. Structural and renderer tests
+are distinct from installed checks. Windows SQLite retains authority for designated synchronized fields,
+while WebGUI PostgreSQL owns its catalog-specific jobs, audit, validation and
+coordination data. Policy reconciliation updates a policy record within this
+boundary. See [catalog authority](catalog-authority.md).
 
-| Approved requirement | Current implementation evidence | Remaining acceptance boundary |
-| --- | --- | --- |
-| Artist NAME rank: Red > Yellow > Purple > Green | Windows Rust and WebGUI Python policy loaders reject reordered conditions; WebGUI Artist aggregation now includes indexed static Album covers, credit appearances, COMP evidence and explicit error provenance | Check real Artist lists in both themes and runtime modes, without startup-wide filesystem scans |
-| Album NAME rank and all seven independent dots | Both validators enforce Dark Grey > Red > Yellow > Purple > Orange > Green; auxiliary Blue is last; Slint/CSS neutral-name overrides were removed | Confirm actual native and browser card/list views and preserve existing banner/frame/COMP row colors |
-| Static art versus `cover.webp` | WebGUI separates static-cover evidence from animated previews; missing qualifying still art contributes Yellow | Verify fallback/COMP and real media variants |
-| Unprocessed MEDIA FILTER | WebGUI count now comes from raw Album inventory rather than ranked NAME state | Verify shown/count behavior independently of processing/write semantics |
-| Preferred embedded thumbnail | Physical WebGUI readback checks exact square side; summary flags missing, undersized, oversized and nonsquare artwork with `outside_preference` | Verify in installed clients and protect physical `retry` on unreadable tags |
-| COMP rules | Protected `schema/comp-report-policy.json`; Rust and Python policy consumers | Verify actual COMP batches/track-level behavior and saved revisions without rewriting live state |
-| One normalized Artist presentation | Windows already projects by normalized display identity; WebGUI groups same-name PostgreSQL rows independently of MBID/path while preserving their Album keys | Exercise distinct MBIDs, distinct folders, duplicate names, unique Album cards and noncanonical saved Artist Art in disposable catalogs |
+### Identifiers and comparisons
 
-**Historical protected JSON label alignment:** descriptive alignment was replayed after an independently reviewed revert. The canonical seed uses `Missing Artist or Album Art` for Artist Yellow and `Incomplete / Error` for Album Red. At that checkpoint the descriptive meaning was missing Artist **or static Album** art and independent **Incomplete/Error**, respectively. Condition keys, rank, colors, defaults and policy IDs were unchanged at that checkpoint. The later owner-directed no-default-Red revision is recorded below. Source alignment is not deployed parity or authorization to replace saved runtime policy revisions.
+- **Repository revision** identifies a Git source snapshot, including the exact
+  policy JSON packaged from it.
+- **Application version** identifies a release or test build. Workflow 20 can
+  stamp `3.0.38` on the runner from a specific PR head.
+- **Policy ID and JSON schema version** identify the contract and supported
+  document shape. Each of the three current behavioral documents uses
+  `schema_version: 1`, even though the Media State ID ends in `v2`.
+- **PostgreSQL revision** is a per-policy singleton counter for Media State or
+  COMP. It is independent of Git SHA, app version and JSON schema version.
+  Explicit Settings saves advance the counter even for an equivalent document.
+- **Effective content** is the validated policy used by the runtime. Compare
+  the raw PostgreSQL JSON and revision separately from WebGUI Settings GET
+  and any Windows in-memory or local fallback. Ignore object order and
+  equivalent optional serialization defaults, and preserve ranked array order.
 
-## Check evidence and limitations
+## Historical Media State reconciliation and Windows classification — merged PR #413
 
-The owner-reviewed reconstruction/correction series addressed name rendering, WebP/Unprocessed evidence, Artist aggregation/counts, embedded-size reporting and stored rank/dot validation. Exact-head GitHub Actions checks were reported successful at that checkpoint. They **do not** prove a new native Windows Rust/Slint compilation or installed UI acceptance; the ordinary Windows PR job is advisory.
+[PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413) merged to
+`dev` at `c2f62ee3889954fb6d4396aa48a73dc647b4bd92` on December 1, 2026.
+The following measurements and version comparisons belong to the historical
+implementation head, not to the current application release. The demonstrated row
+already had a compatible v2 layout, so the older-shape upgrade passed through
+its outdated Artist and Album descriptions and Green Artist label.
 
-WebGUI PR tests exercise Python, browser JavaScript, Docker image startup and disposable PostgreSQL. A nonmutating pre-release check additionally uses both canonical JSON validators, Config v5 metadata and SQLite DDL against an **in-memory database**; these are not live indexer migration tests.
+The merged WebGUI loader recognizes a reviewed predecessor by the joint
+signature of those three fields. It validates the row, takes the replacements
+from the packaged canonical JSON, revalidates the result, and commits it using
+the existing PostgreSQL revision update before activation. It changes only
+those fields and preserves palettes, monitor settings, other labels and
+status-dot serialization. The row lock also serializes a correction against
+concurrent Windows writers. A current or unfamiliar compatible document
+requires no policy-row update. Unknown compatible metadata remains intact;
+unsupported identity and incompatible or invalid definitions fail validation.
 
-**Operator read-only PostgreSQL evidence (November 20, 2026):** The owner reported one singleton media-state row, revision **3**, updated by `webgui-settings` on November 19, and one COMP report row, revision **1**, updated by `webgui-seed` on November 18. The returned Artist/Album condition/color priorities and seven Album dots match the checked-in canonical order, including auxiliary Blue. The response did **not** include complete palettes, ancillary policy settings or the full COMP JSON; do not call this full stored-policy equality. The effective Windows credential-directory mirrors have not been inspected.
+Future compatible changes to these fields can register a reviewed predecessor
+signature and take replacements from that build's packaged canonical file.
+This mechanism covers recognized predecessors. It provides neither general
+release ordering of installed policies nor comprehensive downgrade protection.
+The reconciliation uses the existing WebGUI policy-row transaction.
+Windows receives the result through its existing in-memory activation.
 
-Full production music-library tests, live network shares, installed policy mirrors, source/DB revision drift and real catalog recovery require separate operator-authorized validation. **No live policy or database was changed by this documentation audit.**
+The Windows follow-up removes a second Artist status calculation from sidebar
+row generation. Its Artist-to-Album index maps an Album evidence update to the
+Artist memberships already in the catalog. The file list and Artist Complete
+filter read the same classified status. Local thumbnail and COMP hydration
+publish verified evidence through their existing paths. Unprocessed inventory
+with unresolved evidence leaves a cold Artist unclassified. A verified
+incomplete Album, timeout, or applicable pending COMP evidence can still
+classify an Artist Red. Selection preserves verified status during temporary
+hydration gaps.
 
-## November 20, 2026 — historical governance checkpoint and remaining checks
+Both Settings editors show the packaged Media State JSON text when the active
+definition matches the default. PostgreSQL can still store a different object
+key order and equivalent optional flags. Active customizations appear in the
+editor and retain their existing save authority.
 
-The two-JSON gate and release-workflow descriptions below record the November 20 checkpoint. The subsequent November 23 source-activation and release-governance sections supersede those historical descriptions.
+## Verified source and regression evidence
 
-- The single checked-in contracts are `schema/media-state-classification.json`, `schema/comp-report-policy.json`, `schema/media.sql`, `schema/settings-ui.json`; no runtime-specific duplicate policies.
-- `AGENTS.md` and [POLICY-REGISTER.md](POLICY-REGISTER.md) require independent protection of both behavioral JSONs. The source adds the separate **Canonical policy JSON — review gate** to `validate.yml` and `.github/scripts/check_protected_policies.py` (fail closed on any protected-file diff), with canonical-contract validation. Workflow 01 checks source contracts and shared regression scripts before version stamping; submitting a Store update requires Extended Windows validation. These implement existing requirements, **not** new authority, and GitHub ruleset enforcement remains a separately verified setting.
-- Source revisions and PostgreSQL/Windows *saved* policy revisions are different objects. A safe installed comparison reads policies without invoking seeding/updating loader functions. Do not silently replace a saved policy.
-- Neither the retired root-native Linux instructions nor old PR acceptance reports belong in active `docs/`. Current supported source roots remain `build/Windows/` and `build/WEBGui/`, with release automation in `release/`.
-- Do not request re-approval of settled Artist/Album colors. Record implementation drift, missing runtime evidence and owner decisions in the appropriate future PR.
-
-## November 23, 2026 — owner-approved lifecycle and release-governance update
-
-This ledger's November 20 references to Workflow 01 describe the *historical*
-validation setup and do not designate today's active release path. The owner
-approved `WEB-LIFE-001..009` in the normative [Policy Register](POLICY-REGISTER.md)
-to govern WebGUI selection, queue/nonce, status, background-resource, search/COMP,
-presentation and validation acceptance. See [Policy Index](POLICY-INDEX.md)
-for source mapping and [AGENTS.md](../AGENTS.md) for the agent compliance boundary.
-
-**Current process:** required PR checks in `.github/workflows/validate.yml`
-perform the ordinary source and protected-policy review. Dedicated real-writer
-CI routines are retired. Official Workflows 01–03 trust the exact dev-to-main
-promotion, confirm the `main` identity, and retain asset Build Reports before
-tagging or publication. Workflow 20 remains evaluation-only.
-
-**Validation status:** documentation/source review only. This policy update
-changes no runtime, workflow file, protected schema JSON, migration, live
-database, media, CI enforcement rules or installed-client evidence. Existing
-deployed validation limitations above remain open; new policy acceptance gates
-must be checked against product implementation separately.
-
-## November 23, 2026 — historical lifecycle proposal (before activation)
-
-This section preserves the pre-activation evidence. The native lifecycle source activation followed; the source-activation section below records that checkpoint.
-
-The owner requested a single new declarative lifecycle JSON under
-`schema/lifecycle-policy.json` for **equivalent Windows and WebGUI behaviors**.
-The [Policy Register](POLICY-REGISTER.md) enumerates the proposed common
-`LIFE-001..009` requirements and retains the previously approved
-`WEB-LIFE-001..009` browser/Python refinements. The
-[Policy Index](POLICY-INDEX.md) and [Lifecycle mapping](lifecycle-policy.md)
-identify each client source surface, without claiming identical implementation.
-
-**Verified at this checkpoint:** the checked-in JSON has nine unique shared
-requirements; the documentation identifies both supported runtimes and
-existing Windows SQLite ownership / WebGUI PostgreSQL-local boundaries.
-Read-only source inspection confirms both clients have distinct indexers,
-queues, UI frameworks and catalog stores. No actual runtime consumer or
-cross-database transport is introduced by this proposed specification.
-
-**Required activation before declaring the lifecycle policy enforced:**
-Windows and WebGUI must load and validate the same canonical JSON via their
-native runtimes, with focused behavior-to-rule mapping, and the independent
-policy-diff gate must protect the new JSON once it is in the accepted base.
-No existing media-state/COMP gate weakening, implicit database write, catalog
-migration, or startup network dependency is permitted. The owner requires
-these prerequisites before downstream parity acceptance.
-
-**Still not verified:** no production or credential-directory lifecycle
-revision is seeded, and the shared semantic requirements have not received
-installed-client parity acceptance. The source consumers and independent gate
-described below do not create a migration or transport. Any future database,
-mirror or installed-runtime change requires separate owner review; existing PR
-validation and artwork-only media-writer safeguards remain in force.
-
-## November 23, 2026 — shared lifecycle source activation evidence
-
-The independently reviewed activation stage adds native local consumers and
-extends protection after establishment of the canonical base:
-
-- Windows embeds and validates the exact checked-in lifecycle JSON once before
-  database/provider/catalog startup. Focused Rust tests reject invalid identity,
-  runtime scope, rule order and WebGUI refinement mapping.
-- WebGUI reads and validates the checked-in/container JSON once before Context,
-  PostgreSQL, workers or providers. Focused Python tests prove fail-closed
-  ordering and the same identity/scope/rule/refinement requirements.
-- The independent canonical-policy diff gate now covers lifecycle policy as
-  well as media-state and COMP. Focused negatives reject add, change, delete
-  and rename while retaining `--no-renames` fail-closed behavior.
-- Release-contract validation invokes the real Python lifecycle validator.
-  Docker packaging includes the same checked-in JSON.
-
-The protected JSON description and enforcement-state metadata were aligned to reflect source activation, temporarily restored without disabling enforcement, and then replayed under the permanent review mechanism. The native loaders and independent review gate remain active. All nine lifecycle rules, activation requirements and safeguards remain unchanged. See the active gate and native loaders in the [Policy Index](POLICY-INDEX.md).
-
-This is source activation, not a database revision or installed parity claim.
-No SQLite/PostgreSQL schema, policy singleton, credentials, catalog row, queue,
-media or production service is changed. Current behavioral evidence and gaps
-are listed in [lifecycle-policy.md](lifecycle-policy.md). Windows loading/revalidation
-and WebGUI lifecycle behavior retain distinct validation boundaries.
-
-## November 29, 2026 — permanent protected-policy revision governance
-
-Historical evidence: a canonical label/lifecycle metadata change entered the
-development branch despite the earlier gate failing on rerun. Owner review
-was recorded separately; a merge does not establish whether GitHub required
-that failed check. A governance bootstrap was merged before implementation.
-The completed, separately owner-authorized governance mechanism removed the
-stray intent marker without altering the then-accepted protected JSON.
-
-The permanent process is specified in
-[AGENTS.md](../AGENTS.md#permanent-canonical-policy-revision-review) and mapped
-in the [Policy Index](POLICY-INDEX.md). Unapproved revisions fail closed; the
-owner personally posts the exact gate-generated command after reviewing the
-diff. Both canonical checks and ordinary applicable required validation must
-pass on the exact reviewed head. Prior free-form approval is historical
-evidence, not the machine-readable command. Verify repository required-check
-settings and trusted workflow origin independently. Exact same-repository
-dev-to-main promotion retains accepted validation and independent provenance.
-No later success retroactively changes a failed historical check.
-
-### Controlled revert and replay of canonical alignment
-
-The owner required a controlled revert and fresh replay of the descriptive
-alignment, preserving the original failure and independent governance. The
-revert restored the six original source/test/schema/guide blobs and relevant
-ledger descriptions without weakening the gates. The exact-head ordinary
-[validation run 46315035095](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095)
-and independent [trusted review run 46315032971](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971)
-passed on attempt 2 after authenticated digest-bound owner approval.
-The intermediate revert entered dev and was promoted to main. The fresh replay
-restored the six aligned non-ledger blobs under the new review process.
-This was source label and lifecycle metadata alignment, not application
-classification or deployed parity. Individual review-specific approval and
-historical sequence evidence remain in the repository review history.
-
-## November 30, 2026 — independent canonical policy consumption assessment
-
-**Baseline:** [dev source](https://github.com/scottia/S-P-L-I-N-E-D/tree/b33f6235af1aa5a61c5e3be1d969d5fe98ee84b5) and [main source](https://github.com/scottia/S-P-L-I-N-E-D/tree/9bede9a4a32e13aa12877485a0268cae8e6c0044) had the identical product tree `6e95f8e3bf0cc47613d6abd802b2f62ef3d02d18` at review. This independent source assessment is not a certification of an unmerged worktree or installed build. The three canonical behavioral JSONs ([media-state](../schema/media-state-classification.json), [COMP](../schema/comp-report-policy.json), [lifecycle](../schema/lifecycle-policy.json)) and normative register remain unchanged. Documentation alignment does not correct the recorded application findings. The subsequent owner-directed classification revision below supersedes the old intended default-Red and Cyan-frame semantics; the inspected source remains a historical baseline.
-
-| Evidence layer | Assessment |
+| Evidence | Result and boundary |
 | --- | --- |
-| Owner authority / normative policy | Established in AGENTS and Policy Register; no alternate authority in observed code or persisted policies |
-| Canonical source protection | Review workflows and source validators exist; actual GitHub branch-protection settings not independently verified in this assessment |
-| Structural native loading | Mapped, including local lifecycle validation and distinct PostgreSQL media-state / COMP revision delivery |
-| Runtime property consumption | Divergent in identified paths; complete call-site and acceptance coverage not established |
-| Installed active policy and evidence equality | Unverified; supplied media-state JSON differs descriptively from canonical source, not in ranked color ordering |
-| Installed Windows/WebGUI parity | Unverified; source inspection and existing test names do not establish it |
+| Version and package inputs | [Windows 3.0.37 release source](https://github.com/scottia/S-P-L-I-N-E-D/tree/42e9321050d3de4222f1cd3db7f69a8cd64bb86d) and the PR source have identical canonical JSON for all three policies across the reconciliation baseline and the reviewed branch. WebGUI Docker and Workflow 20 package from those checked-in sources. The original owner evaluation target was `3.0.38`. |
+| Media State on disposable PostgreSQL | The prior validate-only path reproduced revision 6 remaining unchanged. The PR path corrected both descriptions and the Green label in the raw PostgreSQL row at revision 7, before the first Settings request. The Settings response matched the corrected row. Restart, reload and an already-current row caused no further update. Preference survival and invalid/unknown inputs were checked. |
+| COMP on disposable PostgreSQL | The current COMP row and revision stayed unchanged during Media State reconciliation. A separate older COMP fixture normalized the effective Settings payload while the independently queried stored payload and revision 3 remained unchanged. Focused COMP tests cover canonical validation and batch pinning. |
+| Windows reader compatibility | A native Rust harness compiled the reconciliation-baseline Media State and COMP readers, fetched revision 7 and revision 3 from the disposable database and activated both in memory. The harness checked the corrected text, preserved preferences and unchanged raw rows. This covers the reader and activation code, while full installed Windows startup remains a separate check. |
+| Lifecycle startup validation and production behavior | Two native Rust loader tests and three Python Lifecycle tests passed. They cover embedded/canonical load, invalid identity/scope/order/refinement, and WebGUI's fail-before-Context path. Source checks verify startup order and packaging. The catalog, selection, queue, rendering and authority code implements the production outcomes. Those paths do not interpret the acceptance prose as per-event rules. See the [Lifecycle source map](lifecycle-policy.md). |
+| Focused reconciliation verification | 35 focused Python tests passed for the original reconciliation and documentation review. The policy/Config validator, documentation links, Lifecycle source mapping and Media State rendering checks also passed. |
+| Default editor text | Native Rust verifies embedded source text and customized values. Disposable PostgreSQL tests compare the browser editor response, ordinary effective JSON and raw stored content. Loading the default adds no revision. An explicit customized save advances the revision through the existing path. |
+| Windows Artist evidence | The native regression exercises two Artists, a cold unclassified row, selection without reclassification, genuine Red, verified Green, temporary hydration, and verified Purple. Album hydration revisits the affected Artist once and preserves the other Artist. |
+| Implementation-head CI | [Run 46695211382](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382) passed for `45ac0dda5fcb248e435284a70f06c7b811588d79`. The [canonical review gate](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813176473) and [WebGUI Python/PostgreSQL, JS and Docker smoke job](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46695211382/job/142813635773) passed. The Windows job is advisory. For the documentation head, see the checks on [PR #413](https://github.com/scottia/S-P-L-I-N-E-D/pull/413/checks). |
 
-The [Policy Index consumption map](POLICY-INDEX.md#canonical-policy-consumption-and-evidence-map) records property groups, native consumers, evidence and existing tests. Findings below are source review dispositions, not new approved policy IDs or automatic release/merge stop rules.
+### Historical lifecycle assessment at the PR #413 revision
 
-| Finding / priority | Observed evidence and disposition |
+| Requirement | Verified boundary and remaining evidence |
 | --- | --- |
-| GOV-001 / Critical review priority | COMP receiving completion: W `media_database.rs::persist_opposing_compilation_artwork` and G `services.py::_persist_opposing_comp_track` verify a digest and can record `embedded-existing` from indexed IDs. Sending COMP paths allow unresolved verified-write events. The receiving event does not explicitly establish originating authoritative completion. Source-level risk established; live false completion not reproduced. Application conformance review, no transport/ledger change authorized. |
-| GOV-002 / High | Ordinary and COMP Album evidence: W `media_database.rs::load_snapshot` / `main.rs::album_policy_conditions` use local state/cache; W `override_coordination.rs::synchronize` reads writer coordination, not PostgreSQL embedded validation fields. G `catalog.py::_album_list_status_key` and browser card paths use PostgreSQL validation evidence. Equivalent evidence construction not established. Valid ordinary opposing provenance should already select Dark Grey; missing remote validation alone is not proof of any particular absent override. Common acquisition timing and transport remain owner review boundaries. |
-| GOV-003 / High | W `main.rs::album_has_opposing_override` excludes curated whole-Album provenance; G `static/app.js::albumCardState` separately consumes applicable COMP-track overrides. W scoped card projection differs. Preserve the whole-Album vs track-scoped distinction; no broadened ownership or blanket frame exception. |
-| GOV-004 / High | Documentation inconsistency: obsolete blanket COMP card override exclusions, red opposing Album frame/count wording and obsolete missing-Release-ID category generalization in browser guide, unsupported identical COMP execution claim in Windows guide and outdated lifecycle evidence descriptions. Aligned descriptive text to existing normative requirements; no source fix or new acceptance result. |
-| GOV-005 / High | COMP name normalization and similarity: W `comp_report_policy.rs` lowercases and uses Levenshtein; G `comp_report_policy.py` casefolds and G `backend/splined_compilation_authority_policy.py::_artist_similarity` uses SequenceMatcher. Shared threshold does not imply equivalent result. Common fuzzy algorithm not specified; owner decision required for any new semantics. |
-| GOV-006 / High | COMP score/grouping: W `compilation.rs` literals 100/95, fixed release-class rank and fixed presentation thresholds; G backend exact score literal 100, Work score/family order read from policy; browser fixed section threshold. Property-level behavioral binding remains open. |
-| GOV-007 / Medium | Override rendering: W `ui/app.slint` uses classified status color for overridden border; G `static/app.js::albumCardState` reads `override_presentation.frame_color`. Default values may coincide. Complete banner/thumbnail/dot/preservation field binding not established. |
-| GOV-008 / Medium | Owner-supplied runtime media-state JSON retains older Artist Yellow and Album Red labels; Windows typed serialization omits section descriptions and emits false auxiliary defaults. These differences do not establish a color-ranking defect or permission to replace a saved runtime revision. Read-only comparison of actual active source/revisions remains open. |
-| GOV-009 / Medium | Validator differences: Rust COMP positive local/Recording limits lack Python's upper bound of 100; Python explicitly checks the final auxiliary Blue flag while the Rust parser defaults that field and checks dot order. The examined media-state parsers handle the legacy ID but do not explicitly reject every unknown nonlegacy ID. Accepted-input equivalence remains open. |
-| GOV-010 / High | Property-to-production traceability: general source mapping extended by the consumption map. It is still an initial source map, not exhaustive call-site or tested conformance certification. |
-| GOV-011 / High | Existing source-contract tests and protected JSON review prove narrower conditions than production behavior; normal Windows advisory is not native Rust/Slint behavioral acceptance. Actual installed conformance remains open. |
-| GOV-012 / Medium | W `main.rs::coordination_retry_delay` returns one second on success, separate from the default 180-second database badge interval. Repeated coordination reads/persistence and associated work are a source-level workload concern; actual performance impact not measured. |
+| `LIFE-002` | Windows derives the initial status from resident indexed evidence. Existing viewport and selection hydration continue after catalog presentation. WebGUI uses its existing policy load before catalog readiness. |
+| `LIFE-003` | A local completion invalidates the affected Album check. Hydration affects its Artist dependencies. WebGUI uses the existing singleton transaction. Lock contention and installed workload timing require separate measurement. |
+| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and applied the then-tested Red precedence. Current presentation follows Config v5 ranks. Album names, dots, card frames and COMP tracks retain their independent presentation rules. |
+| `LIFE-008` | Policy persistence is scoped to the existing PostgreSQL Media State row. Windows projects SQLite catalog, local verification and authorized coordination evidence in memory under existing field ownership. |
+| `LIFE-009`, `STATE-POLICY-001..003` | Disposable WebGUI startup and Settings, native Windows policy and Artist projection tests, and canonical validation exercise the clients' native delivery and classification. Installed equivalence remains an owner acceptance item. |
 
-W = `build/Windows/src/` (or Windows UI when specified); G = `build/WEBGui/webgui/`. These findings distinguish approved behavior, source observations, runtime differences and genuinely unspecified evidence/algorithm decisions. No local or live database reads, writes, migrations, policy save, compile, or installed tests were performed for this assessment.
+## Historical PR #413 installed evaluation plan
 
-### Installed acceptance evidence still open
+- A pre-evaluation read-only observation confirmed the deployed WebGUI
+  `3.0.37` effective Media State matched persisted revision 6 semantically.
+  Its two descriptions and Green Artist label differed from the packaged
+  definition. Effective and raw COMP revision 3 matched the canonical JSON.
+  This observation did not certify the Windows startup handoff.
+- On an isolated copy with the known predecessor, install or start the
+  Workflow 20 WebGUI `3.0.38` evaluation candidate from the verified final PR
+  head. Check raw PostgreSQL and effective Settings before and after restart.
+  Confirm exactly one revision increment and COMP isolation. Verify coordinated
+  Windows `3.0.37` authorizes and activates the corrected revision after startup.
+  Record app versions and source/revision identities separately.
+- Compare the installed Windows baseline and the Workflow 20 Windows
+  candidate from the same PR head. Record first usable catalog timing,
+  classification and file reads before and after viewport hydration and
+  selection. Check the originally reported Red Artists, genuinely incomplete
+  Albums, Artist Complete and raw Unprocessed filters, and COMP appearances.
+- Confirm both Settings editors show canonical source text for their default
+  and display active values after an intentional customization. WebGUI and
+  Windows Settings describe the Windows in-memory activation route.
 
-Reuse applicable accepted evidence on the exact reviewed build; do not count prior green CI or an unchanged JSON as installed acceptance. The existing LIFE-009 outcomes and Policy Register govern the following candidate verification matrix. This is an evidence checklist, not new policy or a request to run unrelated writer suites.
+## Merged engineering audit remediations
 
-| Scenario | Evidence to retain / compare | Windows | WebGUI |
-| --- | --- | --- | --- |
-| Ordinary Artist Album, verified local completion | Current validation evidence, name, independent dots/frame/count | Unverified | Unverified |
-| Ordinary Album, applicable opposing override | Current identity/revision/provenance, Dark Grey name/frame/dot and retained underlying completion | Unverified | Unverified |
-| V/A Album and OST Album | Applicable category/Album identity, independent status, no unrelated Artist/COMP authority | Unverified | Unverified |
-| Curated COMP, selected Artist vs full Fallback report | Scoped inventory, authoritative completion and preferred embedded dimensions | Unverified | Unverified |
-| Curated COMP, applicable opposing track | Scoped override and retained completion; frame, dots, banner, preview and counts independently observed | Unverified | Unverified |
-| Verified artwork with unresolved COMP identity | Publication permitted without manufacturing authoritative completion in either receiving client | Unverified | Unverified |
-| SWAP/SAVE COMP, both directions, reversal, stale revision and later write | Exact verified track event/revision, retained original writer/digest and committed presentation | Unverified | Unverified |
-| Navigation, report reopen, refresh and restart | Current evidence retained, stale response rejected; no unapproved ownership transfer | Unverified | Unverified |
-| PostgreSQL unavailable and recovered | Validated local fallback, bounded nonblocking reconciliation, no manufactured completion | Unverified | Unverified |
-| Policy activation and pinned operation | Actual active source/revision, semantic properties, operation snapshot and accepted changes | Unverified | Unverified |
-| COMP matching, nondefault score/group settings | Equivalent admissible identity and result ranking on approved fixtures; no audio tag changes | Unverified | Unverified |
+Source was rechecked at `dev` commit `9909d5bd0c9f31b5111cff7bb565e46ef27f4f77`.
+Numbers below are the observations from each cited revision and fixture.
+A merged implementation, a passing test or a published build alone does
+not record installed acceptance. The linked PRs retain detailed timings,
+native/browser distinctions, local limitations and exact validation heads.
 
-Capture exact source/build identity, active policy source and revision, deployment mode, relevant read-only evidence and observed result. No particular PostgreSQL read trigger, status-only synchronization mechanism, matching algorithm, schema revision, runtime change or release decision is authorized by this checklist. The owner-approved normative requirements remain in the [Policy Register](POLICY-REGISTER.md).
-
-## November 30, 2026 — owner-directed classification revision
-
-The owner supplied independent Artist/Album name and dot rules and COMP
-Report track/opposing-state and COMP Album frame rules, then expressly
-corrected the default-Red and obsolete Cyan card-frame behavior. The
-[Policy Register](POLICY-REGISTER.md#comp-report-track-and-album-card-states)
-records the resulting requirements. This is a documentation alignment
-checkpoint, not a protected JSON revision or accepted runtime result.
-
-| Surface | Revised requirement | Source gap / acceptance boundary |
+| Audit item / merged PR | Source result and evidence | Acceptance boundary |
 | --- | --- | --- |
-| Artist name | Evidence-backed Red only for nonzero applicable remaining-to-process Albums including COMP/Fallback; then Yellow/Purple/Green rank | Current media-state Artist Red condition and final default Red do not fully express the directed semantics; verify count/scope and no-match handling |
-| Album name/dots | Red only explicit Incomplete/Error; Dark Grey > Red > Yellow > Purple > Orange > Green, independent dots; no unknown/default Red | Current ranked default and validators/classifiers still encode Red no-match; preserve all other applicable rules |
-| Album Card Frames | Blue Pending Artwork replaces Cyan; no Red frame; other approved frames and counts independent | Existing native/browser frame/legend/validation paths require exact source alignment |
-| COMP Track ROW | Blue, Green, Purple, Dark Grey; no rank, Red/Yellow/Orange or Album Track Embedding; only applicable opposing state or selected individual COMP action | Current COMP JSON lacks explicit row state and opposing-transition definitions; no new data transport selected |
-| COMP Album frame | Applicable Green, Green/Purple, Dark Grey with OVERRIDE banner and Blue Pending Artwork; independent completion/dots | Exact mixed/pending/error treatment and scoped/full report aggregation require acceptance; explicit no-Red-frame instruction governs conflicting Red frame entry in supplied sheet |
-| Override presentation | Retain applicable Dark Grey, OVERRIDE and independent evidence; owner directed removing the standalone block from intended revision | Existing media-state JSON still contains the block. Exact canonical replacement/property binding pending protected review; do not discard semantics |
-| Lifecycle | Unknown or hydration never manufactures Red; preserve valid current evidence | Existing LIFE-006 acceptance still describes old Red no-match default; reconcile protected lifecycle contract as part of controlled revision |
+| P1-01 · [#433](https://github.com/scottia/S-P-L-I-N-E-D/pull/433) · `24f2d2d` | Native Slint single-Album LAUNCH and direct MusicBrainz fixtures reached review, including ordinary Albums without a Release ID. STOP preserved the expected 24 untouched Track files. 620 core and 164 application tests passed with one optional PostgreSQL fixture ignored. | The portable 3.0.42 build started and indexed the fixture. Interactive installed testing was blocked by a disconnected desktop. Live provider and installed interaction evidence is separate. |
+| P1-03 · [#434](https://github.com/scottia/S-P-L-I-N-E-D/pull/434) · `19746af` | Windows lockfile advances `rustls-webpki` to `0.103.16` for [RUSTSEC-2026-0382](https://rustsec.org/advisories/RUSTSEC-2026-0382.html). Native Windows and loopback valid/invalid certificate fixtures covered the relevant paths. | Local test trust and public provider lookup do not establish that a specific installed deployment is vulnerable or that every authenticated provider was exercised. |
+| P1-02 / P2-06 · [#435](https://github.com/scottia/S-P-L-I-N-E-D/pull/435) · `1c9efba` | Protected the shared UNKNOWN decision with revision checks and made WebGUI restoration explicit POST. Disposable PostgreSQL replay covered identical and different overlapping saves in both client directions. Native Windows, browser and required CI evidence are reported in the PR. | Paired installed-client verification remains separate. The original broad local sweep reported an unrelated catalog interruption error and a rendered case that passed on Edge retry. |
+| P1-04 · [#436](https://github.com/scottia/S-P-L-I-N-E-D/pull/436) · `130a038` | Explicit Artist selection retains eligible Album IDs while passive requests finish. Controlled Edge response order reproduced the old failure. Four final Edge repeats passed. GitHub's Chrome and Docker smoke path passed. | One further repeat passed functional assertions and hit a Windows socket reset in teardown. This is fixture/browser evidence, separate from deployed acceptance. |
+| P2-01 · [#437](https://github.com/scottia/S-P-L-I-N-E-D/pull/437) · `04e3d0b` | Portable Settings download names use the running WebGUI version. Edge checked development and two runner stamps. Native Windows decoded the WebGUI download and WebGUI imported the Windows export on disposable fixtures. | Portable format and machine-local settings were checked separately. The broader local run retained incidental runtime-log and catalog-interruption failures and focused passing reruns in the PR. |
+| P2-04 · [#438](https://github.com/scottia/S-P-L-I-N-E-D/pull/438) · `9be2513` | PostgreSQL commits worker terminal transitions and their audit together when the state actually changes. Deterministic Cancel/Pause races, rendered fixtures and 458 local Python cases supported the correction. | The tests compare actual state and audit. They do not infer an artwork failure from the earlier audit discrepancy. |
+| P2-02 Phase 1 · [#439](https://github.com/scottia/S-P-L-I-N-E-D/pull/439) · `01c2927` | Moved the SQLite read out of the state mutex. The owner-sized local WAL median mutex hold was 425.2 → 201.4 ms, mapped DELETE 431.6 → 203.4 ms. All 80 writer trials completed. The mapped writer-at-read-start median rose 44.4 → 234.9 ms. | Optimized disposable local, mapped and UNC evidence applies only to those configurations. The supplemental multi-Track controller probe ended before its terminal result. Native regressions and publication replays supplied separate evidence. |
+| P2-02 Phase 2 · [#440](https://github.com/scottia/S-P-L-I-N-E-D/pull/440) · `1f23321` | Moved Artist reprojection before the final SQLite guard and outside the application mutex. At accepted head `e1b9ac8`, the owner accepted the measured tradeoff as an **OWNER-ACCEPTED PERFORMANCE EXCEPTION** to the no-material-regression criterion. | Forced concurrent writes and supersession added bounded publication cost. Coupled invalidations can repeat construction, and UI synchronization costs remain. The PR retains adverse distributions and operation counts. Installed behavior and production share performance are independent. |
+| P2-03 · [#441](https://github.com/scottia/S-P-L-I-N-E-D/pull/441) · `9909d5b` | Routine status and on-demand staged diagnostics are separate. In disposable 64-job fixtures, local status median fell 1,024 → 165 ms and mapped 12,685 → 551 ms. The 765 sampled successful status responses had no deep verification. Explicit review and write boundaries still verify. | Native-host WebGUI, Edge and disposable PostgreSQL were exercised. Mapped completion-triggered Album refresh retained a 10.45 s median in that separate phase. These figures do not measure deployed Docker or production NAS workloads. |
 
-The media-state rule sheet includes auxiliary Blue in a Green-name exclusion
-while identifying it as an auxiliary dot only. Do not infer a new Green veto.
-Initial unknown-name handling without a forbidden or fabricated color,
-the missing-thumbnail Purple versus initial Blue boundary, and COMP
-mixed-frame/report scope are unresolved acceptance details. The owner's
-explicit no-Red-frame direction is retained; do not invent an error frame.
+P2-05 is **OWNER ACCEPTED — NO CHANGE REQUIRED**. The existing official release
+responsibilities, independent Store distribution and owner-controlled Workflow
+20 evaluation remain documented in [release automation](release-automation.md).
+Published release material records its own asset and source revision. For a
+specific installed version use About and confirm the actual distribution
+channel.
 
-### Selected Artist and retained artwork — evaluation evidence
+## COMP report terminology follow-up
 
-An evaluated source revision
-[`64e25f520bea5437033bd0b1acb291e18ed31c44`](https://github.com/scottia/S-P-L-I-N-E-D/tree/64e25f520bea5437033bd0b1acb291e18ed31c44)
-adds presentation-only leading-article alias grouping, scoped selected Artist
-MBID propagation and selected Official release completion without a redundant
-lookup, and retained Album-local WebP still derivation including case-variant
-filenames. The owner reported successful refinement of multiple application
-areas. Source inspection identifies the changed functions and focused
-regressions in the [consumption map](POLICY-INDEX.md#selected-artist-authority-and-retained-webp-acceptance-paths).
-The evaluation record reports successful selected-Artist and retained-WebP
-test evidence; [validation run 46468997381](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46468997381)
-is relevant reported evidence. These source changes do not appear in the
-reviewed accepted baseline and are not certified as merged or installed
-cross-client parity. The inspected evaluation revision has not yet changed
-the protected classification JSONs or resolved the newly directed Red/Blue
-and COMP frame/row alignment.
+Draft [PR #444](https://github.com/scottia/S-P-L-I-N-E-D/pull/444) takes the
+merged PR #442 baseline (`6848c6d`) and uses **Needs artwork**,
+**Needs thumbnail repair**, and **Completed** in both clients' Artist and
+Fallback COMP reports. The [Windows view](../build/Windows/ui/app.slint),
+[WebGUI renderer](../build/WEBGui/webgui/static/app.js), and
+[WebGUI Fallback explanation](../build/WEBGui/webgui/static/index.html) show
+the functional conditions while retaining the existing status tokens,
+counts, accessible controls, filter scope and configured presentation
+(`VISUAL-003`, `STATE-POLICY-002/004`, `LIFE-005/006`).
 
-The proposed documentation may not be promoted as a consistent active
-contract while the protected JSONs, validators, runtime consumers and
-revised owner requirements conflict. Recheck the final accepted source and
-reconcile the approved protected revision and evidence before review-ready
-status. No native compile, runtime test execution, database state mutation,
-COMP cross-database status change or merge/release authorization is part of
-this documentation work.
+The canonical validators, 111 repository tests and 169 WebGUI JavaScript
+regressions passed locally. Edge used the actual WebGUI renderer and disposable
+in-memory report data to exercise both reports. It verified all three counts,
+the zero-pending indicator, keyboard activation, show-all restoration, focus
+and selection retention, and a customized pending track color. The draft PR
+records exact-head CI and native Windows evidence. Fixture checks are separate
+from installed-client acceptance.
+
+## Current review gate and historical evidence
+
+The [ordinary PR workflow](../.github/workflows/validate.yml) runs the
+automated **Canonical policy JSON — review gate** using the trusted-base diff
+verifier and the real canonical contract validators. Applicable runtime checks
+and ordinary owner merge authorization remain separate. Workflow 20 is
+evaluation-only. Official Workflows 01–03 use validated promotion provenance.
+
+- The November 20 reconstruction series (#233–#238) covered ranking/rendering,
+  WebP and Unprocessed semantics, Artist aggregation and preferred embedded
+  size. The contemporaneous read-only report sampled Media State r3 and COMP
+  r1 and did not compare all fields.
+- [#318](https://github.com/scottia/S-P-L-I-N-E-D/pull/318) introduced the
+  lifecycle contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320)
+  activated native readers. The merged [#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307)
+  and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) are historical
+  behavior and diagnostic records. See the
+  [Windows 3.0.24 loading review](windows-webgui-loading-parity.md).
+- [#393](https://github.com/scottia/S-P-L-I-N-E-D/pull/393) recorded source
+  alignment, [#397](https://github.com/scottia/S-P-L-I-N-E-D/pull/397) controlled
+  its revert, and [#399](https://github.com/scottia/S-P-L-I-N-E-D/pull/399)
+  replayed it. The [ordinary](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315035095)
+  and [historical policy](https://github.com/scottia/S-P-L-I-N-E-D/actions/runs/46315032971)
+  runs for #397 are historical results.
+- [#411](https://github.com/scottia/S-P-L-I-N-E-D/pull/411) retired the
+  approval-comment mechanism, trusted-owner check and `pull_request_target`
+  workflow. [#412](https://github.com/scottia/S-P-L-I-N-E-D/pull/412) promoted
+  that change to `main`.
+
+### Protected Lifecycle metadata tracked separately
+
+The DOC-01/DOC-02 baseline exposed four outdated descriptions in
+[`schema/lifecycle-policy.json`](../schema/lifecycle-policy.json).
+Draft [PR #443](https://github.com/scottia/S-P-L-I-N-E-D/pull/443) aligns those
+values from the merged PR #442 baseline (`6848c6d`).
+
+| Metadata | Verified alignment |
+| --- | --- |
+| `contract_relationships.media_state` | Canonical Media State defines functional evidence. [Config v5 Media Classification](../schema/media-classification-settings.json) projects it through saved presentation settings and fixed DOT and BANNER order. Verified evidence is preserved during loading, and unmatched Artist and Album NAME uses theme text. |
+| `enforcement_state.independent_json_protection_gate` | The [automated canonical review gate](../.github/workflows/validate.yml) runs the trusted-base diff verifier and canonical validators. It accepts eligible modifications to existing ordinary JSON blobs and rejects additions, deletions, renames, type or mode changes and revisions mixed with changes to the validation boundary. [#411](https://github.com/scottia/S-P-L-I-N-E-D/pull/411) retired independent manual approval and [#412](https://github.com/scottia/S-P-L-I-N-E-D/pull/412) promoted the automated process to `main`. |
+| `activation_requirements.protection_gate` | The original activation added Lifecycle to the protected set alongside Media State and COMP. The current obligation is to use the existing automated gate. [#318](https://github.com/scottia/S-P-L-I-N-E-D/pull/318) introduced the contract and [#320](https://github.com/scottia/S-P-L-I-N-E-D/pull/320) activated the native readers. |
+| `activation_requirements.downstream_prs` | [#307](https://github.com/scottia/S-P-L-I-N-E-D/pull/307) and [#314](https://github.com/scottia/S-P-L-I-N-E-D/pull/314) merged to `dev` on November 24, 2026. Their original activation sequencing is historical. The shared LIFE requirements and WebGUI-specific refinements retain their approved scope. |
+
+A before/after JSON comparison limits the revision to those four string values.
+The canonical validators, 111 repository tests, two native Rust Lifecycle
+loader tests and three WebGUI Python Lifecycle loader tests passed locally.
+These checks cover source structure and load behavior. Installed-client parity
+remains an owner acceptance item.

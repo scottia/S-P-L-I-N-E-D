@@ -236,6 +236,10 @@ DEFAULT_CREDENTIAL_DIR = Path("/credentials")
 
 
 def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("cache")
     configured = str(section(cfg, "scan").get("cache_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -243,13 +247,32 @@ def runtime_cache_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_artist_art_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("artist_art")
     configured = str(section(cfg, "scan").get("shared_artist_art_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
     return runtime_cache_dir(config_file, cfg)
 
 
+def runtime_sample_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("samples")
+    configured = str(section(cfg, "samples").get("sample_dir", "")).strip()
+    if configured:
+        return resolve_path(config_file, configured)
+    return runtime_cache_dir(config_file, cfg) / "samples"
+
+
 def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("credentials_webgui")
     configured = str(section(cfg, "credentials").get("credential_dir", "")).strip()
     if configured:
         return resolve_path(config_file, configured)
@@ -257,6 +280,10 @@ def runtime_credential_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
 
 
 def runtime_log_dir(config_file: Path, cfg: dict[str, Any]) -> Path:
+    from webgui.storage import configured_storage
+
+    if storage := configured_storage(config_file, cfg):
+        return storage.path("postgres_logs")
     env = os.environ.get("SPLINED_LOG_DIR", "").strip()
     if env:
         return Path(env)
@@ -1372,14 +1399,12 @@ def embedded_artwork_preview(path: Path, cache: Path) -> dict[str, Any] | None:
     if cache.exists() and (cache.is_symlink() or not cache.is_dir()):
         return None
     cache.mkdir(parents=True, exist_ok=True)
-    digest = hashlib.sha256(
-        str(path).encode("utf-8", "surrogateescape") + data
-    ).hexdigest()[:24]
-    preview = cache / f"splined-track-preview-{digest}.{EXTENSIONS[fmt]}"
+    digest = hashlib.sha256(data).hexdigest()
+    preview = cache / f"front-{digest}.{EXTENSIONS[fmt]}"
     if preview.is_symlink():
         return None
-    if not preview.is_file():
-        preview.write_bytes(data)
+    if not preview.is_file() or preview.read_bytes() != data:
+        atomic_write(preview, data)
     return {
         "path": str(preview),
         "width": int(width),
@@ -1450,11 +1475,14 @@ def selected_album_statistics(
     parsed_tracks: list[Track] = []
     track_items: list[dict[str, Any]] = []
     if include_tracks:
-        preview_cache = (
-            runtime_cache_dir(config_file, cfg) / "track-preview"
-            if config_file is not None and cfg is not None
-            else None
-        )
+        from webgui.storage import configured_storage
+
+        preview_cache = None
+        if config_file is not None and cfg is not None:
+            storage = configured_storage(config_file, cfg)
+            preview_cache = storage.path("embedded_previews") if storage else (
+                runtime_cache_dir(config_file, cfg) / "track-preview"
+            )
         for number, track_path in enumerate(
             sorted(audio_files, key=lambda value: str(value).casefold()), 1
         ):
@@ -1882,7 +1910,8 @@ def init_debug_log(config_file: Path, cfg: dict[str, Any]) -> Path | None:
             pass
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    unique = f"{time.time_ns() % 1_000_000_000:09d}"
+    # PIDs can repeat across containers and successive runs can share a clock tick.
+    unique = f"{time.time_ns() % 1_000_000_000:09d}-{secrets.token_hex(8)}"
     _RUNTIME_LOG_PATH = (
         run_dir
         / f"splined-{_RUNTIME_VERBOSITY}-{stamp}-{unique}-p{os.getpid()}.log"
@@ -4900,10 +4929,19 @@ def canonical_cover_outputs(
     still_output = (canonical.with_name(f"{file_name}.jpg"), encoded.getvalue())
     # An existing cover.webp is immutable source material, not an output.
     # It can be referenced to create a JPEG still, never replaced or moved.
-    if canonical.is_symlink():
+    name = canonical.name.casefold()
+    retained = (
+        [path for path in canonical.parent.iterdir() if path.name.casefold() == name]
+        if canonical.parent.is_dir() else []
+    )
+    if any(path.is_symlink() for path in retained):
         raise SplinedError("Refusing a symlinked WebP artwork source.")
-    if canonical.exists():
-        if not canonical.is_file() or canonical.read_bytes() != content:
+    if retained:
+        if (
+            len(retained) != 1
+            or not retained[0].is_file()
+            or retained[0].read_bytes() != content
+        ):
             raise SplinedError(
                 "Existing cover.webp is immutable; select the retained local WebP "
                 "to create a JPEG still, or choose a static JPEG candidate."
@@ -4913,9 +4951,10 @@ def canonical_cover_outputs(
 
 
 def write_sample(sample_dir: Path, rel: Release, c: Candidate, preserve: bool) -> tuple[Path,bool]:
-    album_dir = sample_dir / sanitize(rel.artist_credit) / sanitize(rel.title)
-    album_dir.mkdir(parents=True, exist_ok=True)
-    content = c.path.read_bytes(); canonical = album_dir / f"{sanitize(c.source)}.sample.{EXTENSIONS[c.format]}"; dest, unchanged = choose_destination(canonical, content, preserve)
+    from webgui.storage import sample_path
+
+    canonical = sample_path(sample_dir, rel.artist_credit, rel.title, c.source, EXTENSIONS[c.format])
+    content = c.path.read_bytes(); dest, unchanged = choose_destination(canonical, content, preserve)
     if not unchanged: atomic_write(dest,content)
     return dest, unchanged
 
@@ -5399,6 +5438,31 @@ def aisplined_settings(cfg: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def enhancement_output_values(output: dict[str, Any]) -> tuple[list[int], str]:
+    """Read the Config v5 slider values in shared preset order."""
+    ranges = (
+        ("upscale_picture_percent", -20, 20, 2),
+        ("upscale_sharpen_percent", 0, 20, 4),
+        ("upscale_softness_percent", 0, 20, 0),
+        ("upscale_contrast_percent", -20, 20, 10),
+        ("upscale_exposure_percent", -20, 20, -5),
+        ("upscale_brightness_percent", -20, 20, -1),
+        ("upscale_gamma_percent", -20, 20, -6),
+        ("upscale_color_temperature", -100, 100, 0),
+        ("upscale_hue_degrees", -180, 180, 0),
+        ("upscale_darkness_percent", 0, 100, 0),
+        ("upscale_tint_percent", -100, 100, 0),
+    )
+    values = [
+        _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
+        for name, minimum, maximum, default in ranges
+    ]
+    tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):
+        raise SplinedError("[output].upscale_tint_color must be a #RRGGBB color.")
+    return values, tint_color
+
+
 def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separator: bool = False) -> None:
     logging_verbosity(cfg)
     mode = str(cfg.get("mode", "read")).strip().lower()
@@ -5406,7 +5470,8 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
         raise SplinedError("SPLINED mode must be 'read' or 'write'.")
 
     credentials = section(cfg, "credentials")
-    if not str(credentials.get("credential_dir", "")).strip():
+    if ("credential_dir" in credentials and not cfg.get("storage_root")
+            and not str(credentials["credential_dir"]).strip()):
         raise SplinedError("[credentials].credential_dir cannot be empty.")
 
     scan = section(cfg, "scan")
@@ -5515,23 +5580,7 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
         output.get("evaluate_final_image", True),
         "[output].evaluate_final_image",
     )
-    for name, minimum, maximum, default in (
-        ("upscale_picture_percent", -20, 20, 2),
-        ("upscale_sharpen_percent", 0, 20, 4),
-        ("upscale_softness_percent", 0, 20, 0),
-        ("upscale_contrast_percent", -20, 20, 10),
-        ("upscale_exposure_percent", -20, 20, -5),
-        ("upscale_brightness_percent", -20, 20, -1),
-        ("upscale_gamma_percent", -20, 20, -6),
-        ("upscale_color_temperature", -100, 100, 0),
-        ("upscale_hue_degrees", -180, 180, 0),
-        ("upscale_darkness_percent", 0, 100, 0),
-        ("upscale_tint_percent", -100, 100, 0),
-    ):
-        _bounded_int(output.get(name, default), minimum, maximum, f"[output].{name}")
-    tint_color = str(output.get("upscale_tint_color", "#FFB36B")).strip()
-    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", tint_color):
-        raise SplinedError("[output].upscale_tint_color must be a #RRGGBB color.")
+    enhancement_output_values(output)
     scan_timeout_hours(cfg)
 
 

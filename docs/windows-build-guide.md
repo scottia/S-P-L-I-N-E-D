@@ -95,8 +95,9 @@ of the executable produced by the release workflow. The optimization is
 required because the real 3,884-album library makes an unoptimized Windows UI
 too slow for valid testing. This local executable is not a release candidate.
 
-After the local build is approved, open a reviewed topic Draft PR against
-`dev`; the owner separately authorizes each merge and any release. Pull requests do not automatically execute strict Windows Rust/Slint
+For repository changes, open the topic Draft PR against `dev` before
+implementation according to [AGENTS.md](../AGENTS.md). Local build approval,
+owner authorization to merge, and release authorization are distinct steps. Pull requests do not automatically execute strict Windows Rust/Slint
 validation. The retained **Windows Rust/Slint — advisory** compatibility check
 runs on Ubuntu and reports **Not run — permanent PR policy exception** without
 provisioning Rust or a Windows runner. This applies to Windows, Slint,
@@ -145,7 +146,7 @@ authority. The Setup draft is deleted after both TOMLs and Configuration Path
 bootstrap are verified. The active `config.toml`, `ui.toml`, provider credential JSON files,
 and `<scan.cache_dir>\splined.db` keep their established responsibilities.
 Credentials are not written into Config v5, SQLite, logs, or backups unless the
-operator explicitly selects credentials for a protected `.spl` export.
+operator explicitly selects credentials for a protected Windows Settings backup archive. Portable Config v5 `.SPL` excludes credentials.
 
 Cross-client Album artwork coordination is optional. In **Settings →
 Connections**, save and test **Album Coordination** against the same PostgreSQL
@@ -207,4 +208,3 @@ The PR compatibility report is informational and never modifies source. It
 records the tested revision and permanent policy exception without claiming
 that unexecuted diagnostics passed. Release and recovery workflows keep their
 existing build, package, smoke, and strict-validation responsibilities.
-
