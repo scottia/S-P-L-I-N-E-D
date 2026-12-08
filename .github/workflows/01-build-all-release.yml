@@ -8,23 +8,29 @@ on:
         description: Fixed target supplied by Workflow 02 or 03.
         required: true
         type: string
+      release_channel:
+        description: Fixed channel supplied by the numbered entry workflow.
+        required: false
+        type: string
+        default: production
 
 permissions:
   actions: read
   contents: read
 
 concurrency:
-  group: splined-official-main-release
+  group: splined-${{ inputs.release_channel == 'dev' && 'dev' || 'official-main' }}-release
   cancel-in-progress: false
 
 env:
+  RELEASE_CHANNEL: ${{ inputs.release_channel || 'production' }}
   CARGO_TERM_COLOR: always
   RUST_TOOLCHAIN: "1.99.0"
   WINDOWS_TARGET: "x86_64-pc-windows-msvc"
 
 jobs:
   resolve-plan:
-    name: Resolve exact main source and next release tag
+    name: Resolve exact channel source and next release tag
     runs-on: ubuntu-latest
     outputs:
       platform: ${{ steps.plan.outputs.platform }}
@@ -39,6 +45,9 @@ jobs:
       build_windows: ${{ steps.plan.outputs.build_windows }}
       build_webgui: ${{ steps.plan.outputs.build_webgui }}
       source_sha: ${{ steps.plan.outputs.source_sha }}
+      source_branch: ${{ steps.plan.outputs.source_branch }}
+      release_tag: ${{ steps.plan.outputs.release_tag }}
+      rolling_tag: ${{ steps.plan.outputs.rolling_tag }}
       main_sha: ${{ steps.plan.outputs.main_sha }}
       dev_cache_sha: ${{ steps.plan.outputs.dev_cache_sha }}
       dev_candidate_references: ${{ steps.plan.outputs.dev_candidate_references }}
@@ -57,10 +66,21 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error title=Main workflow required::Official releases must be dispatched from main; received '$GITHUB_REF'."
-            exit 1
-          fi
+          case "$RELEASE_CHANNEL" in
+            production)
+              if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+                echo "::error title=Main workflow required::Official releases must be dispatched from main; received '$GITHUB_REF'."
+                exit 1
+              fi
+              source_branch=main ;;
+            dev)
+              if [ "$GITHUB_REF" != "refs/heads/dev" ]; then
+                echo "::error title=Dev workflow required::DEV releases must be dispatched from dev; received '$GITHUB_REF'."
+                exit 1
+              fi
+              source_branch=dev ;;
+            *) echo "::error title=Invalid release channel::$RELEASE_CHANNEL"; exit 1 ;;
+          esac
           case "$REQUESTED_TARGET" in
             ALL) platform="All"; target_label="Windows / WebGUI"; build_windows=true; build_webgui=true ;;
             WINDOWS) platform="Windows"; target_label="Windows"; build_windows=true; build_webgui=false ;;
@@ -73,8 +93,14 @@ jobs:
           git fetch --force --tags origin
           MAIN_SHA=$(git rev-parse origin/main)
           DEV_CACHE_SHA=$(git rev-parse origin/dev)
-          test "$MAIN_SHA" = "$GITHUB_SHA"
-          git checkout --detach "$MAIN_SHA"
+          if [ "$RELEASE_CHANNEL" = production ]; then
+            test "$MAIN_SHA" = "$GITHUB_SHA"
+            SOURCE_SHA="$MAIN_SHA"
+          else
+            test "$DEV_CACHE_SHA" = "$GITHUB_SHA"
+            SOURCE_SHA="$DEV_CACHE_SHA"
+          fi
+          git checkout --detach "$SOURCE_SHA"
           SOURCE_VERSION=$(python3 .github/scripts/source_version.py current)
           read -r release_version auto_stamp < <(SOURCE_VERSION="$SOURCE_VERSION" python3 - <<'PY'
           from pathlib import Path
@@ -96,24 +122,31 @@ jobs:
           print(version, str(stamp).lower())
           PY
           )
-          if git show-ref --verify --quiet "refs/tags/$release_version" ||
-             git show-ref --verify --quiet "refs/tags/v$release_version" ||
-             gh release view "$release_version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error title=Release version occupied::$release_version is no longer available."
+          read -r checked_branch release_tag rolling_tag < <(python3 .github/scripts/release_channel.py "$RELEASE_CHANNEL" "$release_version" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")
+          test "$checked_branch" = "$source_branch"
+          if git show-ref --verify --quiet "refs/tags/$release_tag" ||
+             git show-ref --verify --quiet "refs/tags/v$release_tag" ||
+             gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error title=Release tag occupied::$release_tag is no longer available."
             exit 1
           fi
-          store_draft=$build_windows
+          store_draft=false
+          if [ "$RELEASE_CHANNEL" = production ]; then store_draft=$build_windows; fi
           publish_ghcr=$build_webgui
-          candidate_id="${GITHUB_RUN_ID}-${REQUESTED_TARGET}-${release_version}"
+          candidate_id="${GITHUB_RUN_ID}-${REQUESTED_TARGET}-${release_tag}"
           reference_args=()
           if [ "$build_windows" = true ]; then reference_args+=(--target windows); fi
           if [ "$build_webgui" = true ]; then reference_args+=(--target webgui); fi
           reference_file="$RUNNER_TEMP/dev-candidate-references.json"
-          python3 .github/scripts/workflow20_candidate.py resolve \
-            --release-version "$release_version" \
-            --main-sha "$MAIN_SHA" \
-            "${reference_args[@]}" \
-            --output "$reference_file"
+          if [ "$RELEASE_CHANNEL" = production ]; then
+            python3 .github/scripts/workflow20_candidate.py resolve \
+              --release-version "$release_version" \
+              --main-sha "$MAIN_SHA" \
+              "${reference_args[@]}" \
+              --output "$reference_file"
+          else
+            printf '%s\n' '{"windows":null,"webgui":null}' > "$reference_file"
+          fi
           DEV_CANDIDATE_REFERENCES=$(python3 -c \
             'import json,sys; print(json.dumps(json.load(open(sys.argv[1], encoding="utf-8")), separators=(",", ":"), sort_keys=True))' \
             "$reference_file")
@@ -129,17 +162,26 @@ jobs:
             echo "auto_stamp=$auto_stamp"
             echo "build_windows=$build_windows"
             echo "build_webgui=$build_webgui"
-            echo "source_sha=$MAIN_SHA"
+            echo "source_sha=$SOURCE_SHA"
+            echo "source_branch=$source_branch"
+            echo "release_tag=$release_tag"
+            echo "rolling_tag=$rolling_tag"
             echo "main_sha=$MAIN_SHA"
             echo "dev_cache_sha=$DEV_CACHE_SHA"
             echo "dev_candidate_references=$DEV_CANDIDATE_REFERENCES"
-            echo "source_relation=exact-main"
+            if [ "$RELEASE_CHANNEL" = production ]; then
+              echo "source_relation=exact-main"
+            else
+              echo "source_relation=exact-dev"
+            fi
             echo "candidate_id=$candidate_id"
           } >> "$GITHUB_OUTPUT"
           {
-            echo "## Official main release plan"
+            echo "## $RELEASE_CHANNEL release plan"
             echo "- Target: $REQUESTED_TARGET"
-            echo "- Main source: $MAIN_SHA"
+            echo "- Source: $source_branch at $SOURCE_SHA"
+            echo "- Repository-wide release tag: $release_tag"
+            echo "- GHCR rolling tag: $rolling_tag"
             echo "- Committed version: $SOURCE_VERSION"
             echo "- Next available release tag: $release_version"
             echo "- Candidate ID: $candidate_id"
@@ -148,13 +190,13 @@ jobs:
             echo "- Compilation: FULL SOURCE"
             echo "- Compatible build-cache source: current dev head $DEV_CACHE_SHA"
             echo "- Windows MSIX candidate stage: disabled"
-            echo "- Windows Store result after publication: local draft only"
+            echo "- Windows Store local draft: $store_draft"
             echo "- WebGUI GHCR publication: $publish_ghcr"
             echo "- Workflow 20 artifact reuse: prohibited"
           } >> "$GITHUB_STEP_SUMMARY"
 
   candidate-report:
-    name: Record main candidate Build Report (no source retest, no MSIX)
+    name: Record channel candidate Build Report (no source retest, no MSIX)
     needs: resolve-plan
     runs-on: ubuntu-latest
     permissions:
@@ -164,7 +206,7 @@ jobs:
         with:
           ref: ${{ needs.resolve-plan.outputs.source_sha }}
           fetch-depth: 0
-      - name: Confirm exact official main candidate identity
+      - name: Confirm exact channel candidate identity
         shell: bash
         run: |
           set -euo pipefail
@@ -180,6 +222,8 @@ jobs:
           SOURCE_VERSION: ${{ needs.resolve-plan.outputs.source_version }}
           RELEASE_VERSION: ${{ needs.resolve-plan.outputs.release_version }}
           DEV_CANDIDATE_REFERENCES: ${{ needs.resolve-plan.outputs.dev_candidate_references }}
+          SOURCE_BRANCH: ${{ needs.resolve-plan.outputs.source_branch }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
         run: |
           python3 - <<'PY'
           import json
@@ -208,6 +252,12 @@ jobs:
               "msix_created": False,
               "workflow20_artifact_reused": False,
           }
+          report["release_channel"] = os.environ["RELEASE_CHANNEL"]
+          report["release_tag"] = os.environ["RELEASE_TAG"]
+          report["source_branch"] = os.environ["SOURCE_BRANCH"]
+          if os.environ["RELEASE_CHANNEL"] == "dev":
+              report["schema"] = "splined-dev-candidate-report-v1"
+              report["candidate_validation"] = "exact-dev-source"
           with open("candidate-build-report.json", "w", encoding="utf-8") as handle:
               json.dump(report, handle, indent=2, sort_keys=True)
               handle.write("\n")
@@ -221,7 +271,7 @@ jobs:
           if-no-files-found: error
 
   prepare-release:
-    name: Prepare exact approved main candidate
+    name: Prepare exact channel candidate
     needs: [resolve-plan, candidate-report]
     runs-on: ubuntu-latest
     outputs:
@@ -239,19 +289,21 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.resolve-plan.outputs.release_version }}
           SOURCE_VERSION: ${{ needs.resolve-plan.outputs.source_version }}
-          EXPECTED_MAIN_SHA: ${{ needs.resolve-plan.outputs.source_sha }}
+          EXPECTED_SOURCE_SHA: ${{ needs.resolve-plan.outputs.source_sha }}
+          SOURCE_BRANCH: ${{ needs.resolve-plan.outputs.source_branch }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git fetch --force --tags origin
-          git fetch --force origin main:refs/remotes/origin/main
+          git fetch --force origin "$SOURCE_BRANCH:refs/remotes/origin/$SOURCE_BRANCH"
           SOURCE_SHA=$(git rev-parse HEAD)
-          test "$SOURCE_SHA" = "$EXPECTED_MAIN_SHA"
-          test "$(git rev-parse origin/main)" = "$EXPECTED_MAIN_SHA"
+          test "$SOURCE_SHA" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse "origin/$SOURCE_BRANCH")" = "$EXPECTED_SOURCE_SHA"
           test "$(python3 .github/scripts/source_version.py current)" = "$SOURCE_VERSION"
-          if git show-ref --verify --quiet "refs/tags/$RELEASE_VERSION" ||
-             git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION" ||
-             gh release view "$RELEASE_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG" ||
+             git show-ref --verify --quiet "refs/tags/v$RELEASE_TAG" ||
+             gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "::error title=Release version became occupied::Rerun the official release workflow."
             exit 1
           fi
@@ -388,6 +440,7 @@ jobs:
         env:
           RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
@@ -447,12 +500,12 @@ jobs:
 
           $manifest = [ordered]@{
             schema = 2
-            channel = "stable"
+            channel = $(if ($env:RELEASE_CHANNEL -eq "dev") { "dev" } else { "stable" })
             version = $env:RELEASE_VERSION
             commit = $env:RELEASE_COMMIT
             short_commit = $env:RELEASE_COMMIT.Substring(0, 7)
             published_at = [DateTime]::UtcNow.ToString("o")
-            release_url = "https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/$env:RELEASE_VERSION"
+            release_url = "https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/$env:RELEASE_TAG"
           }
           $manifest | ConvertTo-Json | Set-Content -Encoding utf8 release-assets/windows-update.json
 
@@ -544,7 +597,7 @@ jobs:
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
   build-webgui:
-    name: WebGUI production Docker and source-archive validation
+    name: WebGUI Docker and source-archive validation
     needs: [resolve-plan, prepare-release]
     if: ${{ needs.resolve-plan.outputs.build_webgui == 'true' }}
     runs-on: ubuntu-latest
@@ -609,6 +662,7 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
           RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
           DEV_CACHE_SHA: ${{ needs.resolve-plan.outputs.dev_cache_sha }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
         run: |
           set -euo pipefail
           docker buildx create --driver docker-container --name splined-official-release --use
@@ -618,11 +672,14 @@ jobs:
             --cache-from type=gha,scope=splined-official-release-webgui
             --cache-to type=gha,mode=max,ignore-error=true,scope=splined-official-release-webgui
           )
+          build_channel=release
+          if [ "$RELEASE_CHANNEL" = dev ]; then build_channel=dev; fi
           docker buildx build --progress=plain "${cache_args[@]}" --load \
-            --build-arg SPLINED_BUILD_CHANNEL=release \
+            --build-arg SPLINED_BUILD_CHANNEL="$build_channel" \
             --label "org.opencontainers.image.source=https://github.com/scottia/S-P-L-I-N-E-D" \
             --label "org.opencontainers.image.version=$RELEASE_VERSION" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
+            --label "org.opencontainers.image.ref.name=$RELEASE_TAG" \
             --file build/WEBGui/Dockerfile --tag splined-webgui:release-test .
           docker run -d --name splined-webgui-release-test --network host \
             -e PGHOST=127.0.0.1 -e PGUSER=splined_test -e PGPASSWORD=splined_ci_only \
@@ -707,6 +764,8 @@ jobs:
           SOURCE_SHA: ${{ needs.resolve-plan.outputs.source_sha }}
           RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
+          SOURCE_BRANCH: ${{ needs.resolve-plan.outputs.source_branch }}
         run: |
           set -euo pipefail
           test "$PREPARE_RESULT" = success
@@ -722,6 +781,15 @@ jobs:
           candidate = json.load(open("candidate-report/candidate-build-report.json", encoding="utf-8"))
           if candidate["candidate_id"] != os.environ["CANDIDATE_ID"]:
               raise SystemExit("Candidate ID changed between validation and build")
+          for field, expected in (
+              ("release_channel", os.environ["RELEASE_CHANNEL"]),
+              ("release_tag", os.environ["RELEASE_TAG"]),
+              ("source_branch", os.environ["SOURCE_BRANCH"]),
+              ("source_commit", os.environ["SOURCE_SHA"]),
+              ("release_version", os.environ["RELEASE_VERSION"]),
+          ):
+              if candidate[field] != expected:
+                  raise SystemExit(f"Candidate {field} changed between validation and build")
           report = {
               "schema": "splined-official-build-report-v1",
               "candidate_id": os.environ["CANDIDATE_ID"],
@@ -736,6 +804,11 @@ jobs:
               "webgui_build": os.environ["WEBGUI_RESULT"],
               "valid": True,
           }
+          report["release_channel"] = os.environ["RELEASE_CHANNEL"]
+          report["release_tag"] = os.environ["RELEASE_TAG"]
+          report["source_branch"] = os.environ["SOURCE_BRANCH"]
+          if os.environ["RELEASE_CHANNEL"] == "dev":
+              report["schema"] = "splined-dev-build-report-v1"
           with open("official-build-report.json", "w", encoding="utf-8") as handle:
               json.dump(report, handle, indent=2, sort_keys=True)
               handle.write("\n")
@@ -770,10 +843,10 @@ jobs:
       contents: write
 
     steps:
-      - name: Checkout main before loading exact release source
+      - name: Checkout selected branch before loading exact release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          ref: ${{ needs.resolve-plan.outputs.source_branch }}
           fetch-depth: 0
 
       - name: Download exact release source commit
@@ -782,22 +855,27 @@ jobs:
           name: release-source-commit
           path: .release-source
 
-      - name: Tag the exact built source derived from main
+      - name: Tag the exact built source derived from the selected branch
         shell: bash
         env:
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
           RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
           SOURCE_SHA: ${{ needs.prepare-release.outputs.base }}
+          SOURCE_BRANCH: ${{ needs.resolve-plan.outputs.source_branch }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
         run: |
           set -euo pipefail
-          git fetch --force --tags origin main
-          if [ "$(git rev-parse origin/main)" != "$SOURCE_SHA" ]; then
-            echo "ERROR: main changed while selected builds were running; no tag was created. Run the official release workflow again."
+          read -r checked_branch checked_tag checked_rolling < <(python3 .github/scripts/release_channel.py "$RELEASE_CHANNEL" "$RELEASE_VERSION" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")
+          test "$checked_branch" = "$SOURCE_BRANCH"
+          test "$checked_tag" = "$RELEASE_TAG"
+          git fetch --force --tags origin "$SOURCE_BRANCH:refs/remotes/origin/$SOURCE_BRANCH"
+          if [ "$(git rev-parse "origin/$SOURCE_BRANCH")" != "$SOURCE_SHA" ]; then
+            echo "ERROR: Selected branch changed during build; no tag was created. Rerun the release workflow."
             exit 1
           fi
-          if git show-ref --verify --quiet "refs/tags/$RELEASE_VERSION" ||
-             git show-ref --verify --quiet "refs/tags/v$RELEASE_VERSION"; then
-            echo "ERROR: Release tag already exists: $RELEASE_VERSION"
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG" ||
+             git show-ref --verify --quiet "refs/tags/v$RELEASE_TAG"; then
+            echo "ERROR: Release tag already exists: $RELEASE_TAG"
             exit 1
           fi
           git fetch .release-source/release-source.bundle HEAD
@@ -824,10 +902,11 @@ jobs:
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$RELEASE_VERSION" "$RELEASE_COMMIT" -m "S:P:L:I:N:E:D ${RELEASE_VERSION}"
-          git push origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
-          test "$(git ls-remote origin "refs/tags/$RELEASE_VERSION^{}" | awk '{print $1}')" = "$RELEASE_COMMIT"
-          test "$(git ls-remote origin "refs/heads/main" | awk '{print $1}')" = "$SOURCE_SHA"
+          test "$(git ls-remote origin "refs/heads/$SOURCE_BRANCH" | awk '{print $1}')" = "$SOURCE_SHA"
+          git tag -a "$RELEASE_TAG" "$RELEASE_COMMIT" -m "S:P:L:I:N:E:D ${RELEASE_TAG}"
+          git push origin "refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          test "$(git ls-remote origin "refs/tags/$RELEASE_TAG^{}" | awk '{print $1}')" = "$RELEASE_COMMIT"
+          test "$(git ls-remote origin "refs/heads/$SOURCE_BRANCH" | awk '{print $1}')" = "$SOURCE_SHA"
 
   generate-release-notes:
     name: Generate incremental GitHub release notes
@@ -851,10 +930,11 @@ jobs:
       - name: Checkout exact release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: refs/tags/${{ needs.prepare-release.outputs.version }}
+          ref: refs/tags/${{ needs.resolve-plan.outputs.release_tag }}
           fetch-depth: 0
 
       - name: Install and verify git-cliff 2.14.2
+        if: ${{ inputs.release_channel != 'dev' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -865,10 +945,12 @@ jobs:
           }
 
       - name: Verify WebGUI release-note classification
+        if: ${{ inputs.release_channel != 'dev' }}
         shell: pwsh
         run: ./release/Test-ReleaseNoteClassification.ps1
 
       - name: Render incremental GitHub notes
+        if: ${{ inputs.release_channel != 'dev' }}
         id: notes
         shell: pwsh
         env:
@@ -881,6 +963,26 @@ jobs:
             -ConfigPath release/cliff.toml `
             -GitHubTemplatePath release/templates/github-release.tera `
             -OutputDirectory release-notes
+
+      - name: Render DEV-only provenance and recent changes
+        if: ${{ inputs.release_channel == 'dev' }}
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve-plan.outputs.source_sha }}
+          RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          mkdir -p release-notes
+          {
+            printf '# DEV testing pre-release: %s\n\n' "$RELEASE_TAG"
+            printf 'Application version: %s\n\nSource: dev at %s\n\nBuilt commit: %s\n\n' "$RELEASE_VERSION" "$SOURCE_SHA" "$RELEASE_COMMIT"
+            printf 'For development testing only. No production or Store promotion.\n\n## Recent DEV commits (up to 30)\n\n'
+            git log -n 30 --format='- %h %s' "$SOURCE_SHA"
+          } > release-notes/GITHUB-RELEASE.md
+          python3 -c 'import json,os; print(json.dumps({k.lower():os.environ[k] for k in ("RELEASE_TAG","RELEASE_VERSION","SOURCE_SHA","RELEASE_COMMIT")},indent=2))' > release-notes/release-context.json
 
       - name: Upload generated release-note context and outputs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -939,6 +1041,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+          RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
           BUILD_WINDOWS: ${{ needs.resolve-plan.outputs.build_windows }}
           BUILD_WEBGUI: ${{ needs.resolve-plan.outputs.build_webgui }}
         run: |
@@ -950,16 +1053,28 @@ jobs:
             exit 1
           fi
           release_files=("${archives[@]}")
-          for metadata in windows-update.json; do
-            if [ -f "$metadata" ]; then release_files+=("$metadata"); fi
-          done
+          release_flags=()
+          case "$RELEASE_CHANNEL" in
+            dev)
+              test "$RELEASE_TAG" = "$RELEASE_VERSION-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+              release_flags+=(--prerelease --latest=false)
+              if [ -f windows-update.json ]; then
+                mv windows-update.json windows-dev-update.json
+                release_files+=(windows-dev-update.json)
+              fi ;;
+            production)
+              test "$RELEASE_TAG" = "$RELEASE_VERSION"
+              if [ -f windows-update.json ]; then release_files+=(windows-update.json); fi ;;
+            *) exit 1 ;;
+          esac
           sha256sum "${release_files[@]}" > SHA256SUMS.txt
-          gh release create "$RELEASE_VERSION" \
+          gh release create "$RELEASE_TAG" \
             "${release_files[@]}" \
             SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "S:P:L:I:N:E:D $RELEASE_VERSION" \
+            "${release_flags[@]}" \
+            --title "S:P:L:I:N:E:D $RELEASE_TAG" \
             --notes-file ../release-notes/GITHUB-RELEASE.md
 
   publish-ghcr:
@@ -983,6 +1098,8 @@ jobs:
     env:
       IMAGE_NAME: ghcr.io/scottia/splined
       RELEASE_VERSION: ${{ needs.prepare-release.outputs.version }}
+      RELEASE_TAG: ${{ needs.resolve-plan.outputs.release_tag }}
+      ROLLING_TAG: ${{ needs.resolve-plan.outputs.rolling_tag }}
 
     steps:
       - name: Download exact smoke-tested container image
@@ -998,8 +1115,14 @@ jobs:
           gzip -dc container-image/splined-webgui-container-image.tar.gz | docker load
           test "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' splined-webgui:release-test)" = "$RELEASE_VERSION"
           test "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' splined-webgui:release-test)" = "${{ needs.prepare-release.outputs.commit }}"
-          docker tag splined-webgui:release-test "$IMAGE_NAME:v${RELEASE_VERSION}"
-          docker tag splined-webgui:release-test "$IMAGE_NAME:latest"
+          test "$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.ref.name" }}' splined-webgui:release-test)" = "$RELEASE_TAG"
+          case "$RELEASE_CHANNEL" in
+            dev) test "$ROLLING_TAG" = dev; test "$RELEASE_TAG" = "$RELEASE_VERSION-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" ;;
+            production) test "$ROLLING_TAG" = latest; test "$RELEASE_TAG" = "$RELEASE_VERSION" ;;
+            *) exit 1 ;;
+          esac
+          docker tag splined-webgui:release-test "$IMAGE_NAME:v${RELEASE_TAG}"
+          docker tag splined-webgui:release-test "$IMAGE_NAME:$ROLLING_TAG"
 
       - name: Log in to GHCR
         shell: bash
@@ -1009,23 +1132,28 @@ jobs:
           set -euo pipefail
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Push version and latest image tags
+      - name: Push immutable version and selected rolling image tags
         shell: bash
         env:
           RELEASE_COMMIT: ${{ needs.prepare-release.outputs.commit }}
         run: |
           set -euo pipefail
-          if docker pull "$IMAGE_NAME:v${RELEASE_VERSION}" >/dev/null 2>&1; then
-            existing_revision=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_NAME:v${RELEASE_VERSION}")
+          case "$RELEASE_CHANNEL" in
+            dev) test "$ROLLING_TAG" = dev; test "$RELEASE_TAG" = "$RELEASE_VERSION-dev.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" ;;
+            production) test "$ROLLING_TAG" = latest; test "$RELEASE_TAG" = "$RELEASE_VERSION" ;;
+            *) exit 1 ;;
+          esac
+          if docker pull "$IMAGE_NAME:v${RELEASE_TAG}" >/dev/null 2>&1; then
+            existing_revision=$(docker image inspect -f '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$IMAGE_NAME:v${RELEASE_TAG}")
             if [ "$existing_revision" != "$RELEASE_COMMIT" ]; then
-              echo "::error title=Refusing GHCR overwrite::v${RELEASE_VERSION} already identifies revision $existing_revision, not $RELEASE_COMMIT."
+              echo "::error title=Refusing GHCR overwrite::v${RELEASE_TAG} already identifies revision $existing_revision, not $RELEASE_COMMIT."
               exit 1
             fi
-            echo "GHCR v${RELEASE_VERSION} already contains the exact release revision; no version tag was overwritten."
+            echo "GHCR v${RELEASE_TAG} already contains the exact release revision; no version tag was overwritten."
           else
-            docker push "$IMAGE_NAME:v${RELEASE_VERSION}"
+            docker push "$IMAGE_NAME:v${RELEASE_TAG}"
           fi
-          docker push "$IMAGE_NAME:latest"
+          docker push "$IMAGE_NAME:$ROLLING_TAG"
 
   publish-store:
     name: Prepare local Microsoft Store review bundle
@@ -1038,6 +1166,7 @@ jobs:
     if: >-
       ${{
         always() &&
+        inputs.release_channel != 'dev' &&
         needs.resolve-plan.outputs.store_draft == 'true' &&
         needs.resolve-plan.outputs.build_windows == 'true' &&
         needs.prepare-release.result == 'success' &&
@@ -1115,7 +1244,7 @@ jobs:
           if-no-files-found: error
 
   release-summary:
-    name: Official release summary
+    name: Channel release summary
     needs:
       - resolve-plan
       - candidate-report
@@ -1146,6 +1275,7 @@ jobs:
           RELEASE_RESULT: ${{ needs.publish-release.result }}
           GHCR_RESULT: ${{ needs.publish-ghcr.result }}
           STORE_RESULT: ${{ needs.publish-store.result }}
+          STORE_DRAFT: ${{ needs.resolve-plan.outputs.store_draft }}
         run: |
           set -euo pipefail
           expect() {
@@ -1161,10 +1291,16 @@ jobs:
           expect "git-cliff release notes" "$NOTES_RESULT" success
           expect "GitHub Release" "$RELEASE_RESULT" success
           if [ "$BUILD_WINDOWS" = true ]; then
-            expect "Windows build and MSIX" "$WINDOWS_RESULT" success
-            expect "Microsoft Store draft" "$STORE_RESULT" success
+            expect "Windows build" "$WINDOWS_RESULT" success
           else
             expect "Windows build" "$WINDOWS_RESULT" skipped
+          fi
+          if [ "$RELEASE_CHANNEL" = dev ]; then
+            expect "DEV Store draft disabled" "$STORE_DRAFT" false
+            expect "Microsoft Store draft" "$STORE_RESULT" skipped
+          elif [ "$BUILD_WINDOWS" = true ]; then
+            expect "Microsoft Store draft" "$STORE_RESULT" success
+          else
             expect "Microsoft Store draft" "$STORE_RESULT" skipped
           fi
           if [ "$BUILD_WEBGUI" = true ]; then
@@ -1175,10 +1311,11 @@ jobs:
             expect "GHCR publication" "$GHCR_RESULT" skipped
           fi
           {
-            echo "## Official release complete"
+            echo "## $RELEASE_CHANNEL release complete"
             echo "- Candidate ID: ${{ needs.resolve-plan.outputs.candidate_id }}"
-            echo "- Main source: ${{ needs.resolve-plan.outputs.source_sha }}"
-            echo "- Release tag: ${{ needs.prepare-release.outputs.version }}"
+            echo "- Source: ${{ needs.resolve-plan.outputs.source_branch }} at ${{ needs.resolve-plan.outputs.source_sha }}"
+            echo "- Release tag: ${{ needs.resolve-plan.outputs.release_tag }}"
+            echo "- Application version: ${{ needs.prepare-release.outputs.version }}"
             echo "- Target: ${{ needs.resolve-plan.outputs.target_label }}"
             echo "- GitHub Release: published"
             echo "- GHCR: ${{ needs.resolve-plan.outputs.publish_ghcr }}"

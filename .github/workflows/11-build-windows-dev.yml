@@ -1,0 +1,18 @@
+name: 11./dev Build Windows [DEV]
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  packages: read
+
+jobs:
+  release:
+    name: Build and publish DEV Windows pre-release
+    uses: ./.github/workflows/01-build-all-release.yml
+    with:
+      release_target: WINDOWS
+      release_channel: dev
+    secrets: inherit

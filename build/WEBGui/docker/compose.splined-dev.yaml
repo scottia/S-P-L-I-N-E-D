@@ -3,12 +3,9 @@ services:
   # SPLINED DEV - Artwork Discovery
   # -----------------------------
   splined-dev:
-    image: dev-splined:candidate
-    pull_policy: build
+    image: ghcr.io/scottia/splined:dev
+    pull_policy: always
     container_name: splined-dev
-    build:
-      context: ${DOWNLOADSDIR}/scripts/splined/_splined_dev
-      dockerfile: Dockerfile.splined-dev
     init: true
     security_opt:
       - no-new-privileges:true

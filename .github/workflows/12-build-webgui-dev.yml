@@ -1,0 +1,18 @@
+name: 12./dev Build WebGUI [DEV]
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    name: Build and publish DEV WebGUI pre-release
+    uses: ./.github/workflows/01-build-all-release.yml
+    with:
+      release_target: WEBGUI
+      release_channel: dev
+    secrets: inherit

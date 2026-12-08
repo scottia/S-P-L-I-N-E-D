@@ -22,16 +22,19 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
         cls.windows = source(WINDOWS)
         cls.webgui = source(WEBGUI)
 
-    def test_only_three_official_numbered_release_entries_exist(self) -> None:
+    def test_six_numbered_release_entries_exist(self) -> None:
         expected = {
             "01-build-all-release.yml",
             "02-build-windows-release.yml",
             "03-build-webgui-release.yml",
+            "10-build-all-dev.yml",
+            "11-build-windows-dev.yml",
+            "12-build-webgui-dev.yml",
         }
         actual = {
             path.name
             for path in WORKFLOW_ROOT.glob("*.yml")
-            if path.name[:2] in {"01", "02", "03", "10", "21", "22", "23", "24"}
+            if path.name[:2] in {"01", "02", "03", "10", "11", "12", "21", "22", "23", "24"}
         }
         self.assertEqual(actual, expected)
 
