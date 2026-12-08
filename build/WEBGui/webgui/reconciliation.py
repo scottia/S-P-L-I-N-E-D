@@ -12,7 +12,7 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -218,6 +218,10 @@ def map_library_path(value: Any, source_root: str, target_root: str) -> str:
     return str(Path(target).joinpath(*parts))
 
 
+class SharedCatalogUnavailable(ValueError):
+    """The shared SQLite catalog is present but cannot safely supply evidence."""
+
+
 class SQLiteReconciler:
     """Compare, record, and explicitly apply safe SQLite differences."""
 
@@ -229,6 +233,7 @@ class SQLiteReconciler:
         audit: Callable[..., Any] | None = None,
         *,
         snapshot_roots: tuple[Path, ...] = (),
+        shared_catalog: Path | None = None,
         start_scheduler: bool = True,
         album_validator: Callable[[str], dict[str, Any]] | None = None,
     ):
@@ -241,6 +246,7 @@ class SQLiteReconciler:
         self.allowed_roots = tuple(roots)
         self.allowed_root = self.allowed_roots[0]
         self.target_root = target_root.resolve()
+        self.shared_catalog = shared_catalog
         self.audit = audit
         self.album_validator = album_validator
         self._operation_lock = Lock()
@@ -378,6 +384,62 @@ class SQLiteReconciler:
         except sqlite3.Error:
             return None
         return None
+
+    @contextmanager
+    def open_shared_catalog(self, anchors):
+        """Pin the committed catalog while comparing and applying protected changes."""
+        source = self.shared_catalog
+        if source is None:
+            yield None
+            return
+        try:
+            source.stat()
+        except FileNotFoundError:
+            yield None
+            return
+        except OSError as error:
+            raise SharedCatalogUnavailable("The shared Windows SQLite catalog is unreadable") from error
+
+        database = None
+        try:
+            if source.is_symlink() or source.parent.is_symlink():
+                raise SharedCatalogUnavailable("The shared Windows SQLite catalog must use its configured storage path")
+            with source.open("rb") as file:
+                header = file.read(20)
+            if not header.startswith(b"SQLite format 3\x00") or header[18:20] != b"\x01\x01":
+                raise SharedCatalogUnavailable("The shared Windows SQLite catalog requires rollback journaling")
+            database = sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+            database.row_factory = sqlite3.Row
+            if database.execute("PRAGMA journal_mode").fetchone()[0] != "delete":
+                raise SharedCatalogUnavailable("The shared Windows SQLite catalog requires DELETE journaling")
+            database.execute("BEGIN")
+            available = self._source_tables(database)
+            version = int(database.execute("PRAGMA user_version").fetchone()[0])
+            if version not in SUPPORTED_SQLITE_SCHEMA_VERSIONS or not {"artists", "albums", "tracks"} <= available:
+                raise SharedCatalogUnavailable("The shared Windows SQLite catalog schema is unsupported")
+            root = self._snapshot_library_root(database, available)
+            if not self._matches_library_anchors(database, anchors, root):
+                raise SharedCatalogUnavailable("The shared Windows SQLite catalog could not be matched to this library")
+        except SharedCatalogUnavailable:
+            if database is not None:
+                database.close()
+            raise
+        except (OSError, sqlite3.Error) as error:
+            if database is not None:
+                database.close()
+            raise SharedCatalogUnavailable("The shared Windows SQLite catalog is busy or unavailable for a read-only transaction") from error
+        try:
+            yield database, root
+        finally:
+            database.close()
+
+    def _shared_catalog_revision(self, database, root):
+        generation = None
+        if "catalog_index_state" in self._source_tables(database):
+            generation = database.execute(
+                "SELECT active_generation_id,updated_at FROM catalog_index_state WHERE singleton=1"
+            ).fetchone()
+        return _digest(["shared-sqlite", root, list(generation) if generation else None])
 
     @staticmethod
     def _fingerprint(path: Path, snapshot_digest: str | None = None) -> str:
@@ -1181,9 +1243,14 @@ class SQLiteReconciler:
         selected = [album_paths[path][0] for path in candidates if len(album_paths.get(path, ())) == 1]
         selected_keys = {row["album_key"] for row in selected}
         tracks_by_album = defaultdict(list)
-        for row in SQLiteReconciler._read_source(legacy, "tracks", available):
-            if row["album_key"] in selected_keys:
-                tracks_by_album[row["album_key"]].append(row)
+        if selected_keys and "tracks" in available:
+            ordered_keys = sorted(selected_keys)
+            for pos in range(0, len(ordered_keys), 500):
+                batch = ordered_keys[pos:pos + 500]
+                placeholders = ",".join("?" for _ in batch)
+                for row in legacy.execute(f"SELECT * FROM tracks WHERE album_key IN ({placeholders})", batch):
+                    track = _normalize_sqlite_row(dict(row))
+                    tracks_by_album[track["album_key"]].append(track)
         observed = {row["album_path"]: row["track_count"] for row in raw.execute(
             "SELECT a.album_path,a.track_count FROM catalog_generation_albums a JOIN catalog_index_state s "
             "ON s.active_generation_id=a.generation_id JOIN catalog_generations g "
@@ -1236,16 +1303,20 @@ class SQLiteReconciler:
         ignored=(),
         follow_saved_moves=False,
         library_anchors=(),
+        live_catalog=None,
     ) -> dict[str, Any]:
         with self._operation_lock:
             self._require_idle(library_job)
-            source = self._source(source_path)
+            if live_catalog is not None and (not library_job or library_paths is None):
+                raise ValueError("Shared Windows SQLite is available for scoped library changes")
+            source = self._source(source_path) if live_catalog is None else None
             target = Path(str(target_root or self.target_root)).resolve()
             if target != self.target_root:
                 raise PermissionError("The target mapping must be the configured WebGUI music library")
-            before = self._fingerprint(source, snapshot_digest)
+            before = (self._fingerprint(source, snapshot_digest) if source is not None
+                      else self._shared_catalog_revision(live_catalog, source_root))
             run_id = uuid4().hex
-            label = self._source_label(source)
+            label = self._source_label(source) if source is not None else "Shared Windows SQLite catalog"
             counts = {"differences": 0, "safe": 0, "conflicts": 0, "derived": 0}
             table_counts: dict[str, dict[str, int]] = {}
             retirements = []
@@ -1257,10 +1328,12 @@ class SQLiteReconciler:
                 request_status="running",
             )
             try:
-                uri = source.as_uri() + "?mode=ro&immutable=1"
-                with closing(sqlite3.connect(uri, uri=True)) as legacy, legacy, closing(self.database.connect()) as db, db:
+                source_reader = (closing(sqlite3.connect(source.as_uri() + "?mode=ro&immutable=1", uri=True))
+                                 if source is not None else nullcontext(live_catalog))
+                with source_reader as legacy, closing(self.database.connect()) as db, db:
                     legacy.row_factory = sqlite3.Row
-                    legacy.execute("BEGIN")
+                    if not legacy.in_transaction:
+                        legacy.execute("BEGIN")
                     version = int(legacy.execute("PRAGMA user_version").fetchone()[0])
                     available = self._source_tables(legacy)
                     if version not in SUPPORTED_SQLITE_SCHEMA_VERSIONS:
@@ -1796,8 +1869,7 @@ class SQLiteReconciler:
                                     "key": key, "mapped_path": row["path"], "source_root": str(source_root),
                                     "row_digest": _digest(row), "evidence": retired,
                                 })
-                    after = self._fingerprint(source)
-                    if after != before:
+                    if source is not None and self._fingerprint(source) != before:
                         raise ValueError("SQLite snapshot changed during comparison; retry with a stable snapshot")
                     raw.execute(
                         "UPDATE sqlite_reconciliation_runs SET status='compared',differences=%s,safe_differences=%s,"
@@ -2082,7 +2154,8 @@ class SQLiteReconciler:
             raw.execute("INSERT INTO album_category_overrides(album_key,category) VALUES(%s,%s) "
                         "ON CONFLICT(album_key) DO NOTHING", (album_key, row["category"]))
 
-    def apply(self, run_id: Any, *, library_job="", retirements=(), changed_checks=(), library_paths=None, ignored=()) -> dict[str, Any]:
+    def apply(self, run_id: Any, *, library_job="", retirements=(), changed_checks=(), library_paths=None, ignored=(),
+              live_catalog=None) -> dict[str, Any]:
         run = sanitize_text(run_id, limit=100)
         if not run:
             raise ValueError("Choose a reconciliation run")
@@ -2310,6 +2383,8 @@ class SQLiteReconciler:
                     run,
                 ),
             )
+        if live_catalog is not None:
+            live_catalog.rollback()
         validations: list[dict[str, Any]] = []
         if self.album_validator:
             for album_key in sorted(affected_album_keys, key=str.casefold):

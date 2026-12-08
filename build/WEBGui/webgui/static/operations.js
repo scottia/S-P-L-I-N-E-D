@@ -2022,6 +2022,7 @@ async function renderJob(job) {
       }
       const sync = job.result?.library_sync;
       if (sync?.pending) body.append(node("p", "", sync.pending));
+      if (sync?.evidence) body.append(node("p", "", sync.evidence));
       if (sync && Number.isFinite(sync.outstanding)) {
         body.append(node("p", "", `${sync.outstanding} outstanding library changes`));
       }

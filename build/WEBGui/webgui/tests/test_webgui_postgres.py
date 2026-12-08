@@ -5528,8 +5528,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.queue = JobQueue(self.services, reconciler)
         return root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler
 
-    def _publish_library_sync_fixture(self, root, snapshots, artists, albums, tracks, retired):
-        path = snapshots / "windows-existing.sqlite"
+    def _write_windows_catalog(self, root, path, artists, albums, tracks, retired):
         windows_root = "N:/Music"
         schema = (Path(__file__).parents[4] / "schema" / "media.sql").read_text(encoding="utf-8")
         def insert(db, table, rows):
@@ -5551,6 +5550,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             insert(native, "albums", albums)
             insert(native, "tracks", tracks)
             insert(native, "retired_album_paths", retired)
+        return windows_root
+
+    def _publish_library_sync_fixture(self, root, snapshots, artists, albums, tracks, retired):
+        path = snapshots / "windows-existing.sqlite"
+        windows_root = self._write_windows_catalog(root, path, artists, albums, tracks, retired)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         path.with_name(path.name + ".snapshot.json").write_text(json.dumps({
             "format": "SPLINED-WINDOWS-SQLITE-SNAPSHOT", "version": 1,
@@ -5620,6 +5624,68 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "SELECT 1 FROM catalog_sync_authority authority JOIN albums a ON a.album_key=authority.entity_key "
                 "WHERE authority.entity_table='albums' AND a.path=?", (str(added),),
             ).fetchone())
+
+    def test_apply_reads_the_mounted_sqlite_catalog_and_preserves_busy_records(self):
+        root, _, _, removed, albums, artists, tracks, _, _ = self._library_sync_fixture()
+        self.queue.close()
+        self.queue = None
+        storage = Storage(self.root / "shared-storage")
+        native_path = storage.path("sqlite") / "splined.db"
+        native_path.parent.mkdir(parents=True)
+        shutil.rmtree(removed)
+        record = albums[str(removed)]
+        retained = [album for album in albums.values() if album["album_key"] != record["album_key"]]
+        self._write_windows_catalog(
+            root, native_path, artists, retained,
+            [track for album in retained for track in tracks[album["album_key"]]],
+            [{"album_key": record["album_key"], "album_path": str(removed), "reason": "removed",
+              "retired_at": "2099-01-01T00:00:00Z", "splined_version": "3.0.44"}],
+        )
+        native_digest = hashlib.sha256(native_path.read_bytes()).hexdigest()
+        config = tomlkit.parse(self.config.read_text(encoding="utf-8"))
+        storage.apply_to(config)
+        storage.config_file.parent.mkdir(parents=True)
+        storage.config_file.write_text(tomlkit.dumps(config), encoding="utf-8")
+
+        app = create_app(storage.config_file, self.url, token="", start_worker=True)
+        with TestClient(app) as client:
+            self.queue = app.state.context.jobs
+            self.assertEqual(self.queue.reconciliation.shared_catalog, native_path)
+            auth = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
+
+            def apply():
+                response = client.post("/api/jobs", json={"kind": "index", "payload": {"mode": "incremental"}},
+                                       headers=auth)
+                self.assertEqual(response.status_code, 200, response.text)
+                return self.wait_for_job(response.json()["id"], lambda row: row["state"] in {"done", "failed"})
+
+            with closing(sqlite3.connect(native_path)) as writer:
+                writer.execute("BEGIN EXCLUSIVE")
+                blocked = apply()
+                self.assertEqual(blocked["state"], "done", blocked["error"])
+                sync = blocked["result"]["library_sync"]
+                self.assertEqual((sync["state"], sync["outstanding"]), ("pending", 1))
+                self.assertIn("busy or unavailable", sync["pending"])
+                self.assertEqual(client.get("/api/reconciliation/library-review").json(), [])
+                with closing(self.db.connect()) as db:
+                    self.assertIsNotNone(db.execute("SELECT 1 FROM albums WHERE album_key=?", (record["album_key"],)).fetchone())
+                writer.rollback()
+
+            completed = apply()
+            self.assertEqual(completed["state"], "done", completed["error"])
+            sync = completed["result"]["library_sync"]
+            self.assertEqual(sync["evidence"], "Shared Windows SQLite catalog")
+            self.assertEqual(sync["retired_albums"], [str(removed)])
+            self.assertEqual(client.get("/api/library/changes").json()["outstanding"], 0)
+            self.queue = None
+
+        self.assertEqual(hashlib.sha256(native_path.read_bytes()).hexdigest(), native_digest)
+        self.assertEqual(list(native_path.parent.iterdir()), [native_path])
+        self.assertFalse(storage.path("snapshots").exists())
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tracks WHERE album_key=?", (record["album_key"],)).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM cache_history WHERE cache_type='catalog-retirement' AND album_key=?",
+                                        (record["album_key"],)).fetchone()[0], 1)
 
     def test_apply_library_changes_uses_existing_publication_for_add_move_and_remove(self):
         root, anchor, moved, removed, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()

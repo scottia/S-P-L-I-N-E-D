@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 
 from webgui import index_coordinator
 from webgui.audit import sanitize_text
-from webgui.reconciliation import _canonical, _digest
+from webgui.reconciliation import SharedCatalogUnavailable, _canonical, _digest
 from webgui.runtime import core
 
 
@@ -111,31 +111,42 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
     known = set(paths["removed"])
     identity_mismatches = ()
     try:
-        publication = _published_source(reconciler, anchors)
-        if publication is None:
-            if not adapter.cancelled() and not background:
-                _record_reviews(reconciler, paths["removed"], set(), ignored)
-            return outcome("pending", "Published Windows evidence is unavailable for these protected changes")
-        source, source_root, digest = publication
-        if adapter.cancelled():
-            return outcome("cancelled", "The catalog synchronization was stopped")
-        adapter.progress({"phase": "windows-reconciliation", "message": "Applying published catalog evidence"})
-        compared = reconciler.compare(
-            source, source_root=source_root, trigger="library-changes", library_job=adapter.id,
-            library_paths=paths, snapshot_digest=digest, ignored=ignored,
-            follow_saved_moves=saved_only, library_anchors=anchors,
-        )
-        known = set(compared["known_removals"])
-        identity_mismatches = compared["identity_mismatches"]
-        if not any((root / anchor["path"]).is_dir() for anchor in anchors):
-            raise ValueError("The shared music inventory became unavailable")
-        if adapter.cancelled():
-            return outcome("cancelled", "The catalog synchronization was stopped")
-        applied = reconciler.apply(
-            compared["run_id"], library_job=adapter.id,
-            retirements=compared["retirements"], changed_checks=compared["changed_checks"],
-            library_paths=paths, ignored=ignored,
-        )
+        with reconciler.open_shared_catalog(anchors) as shared:
+            live_catalog = None
+            if shared is not None:
+                live_catalog, source_root = shared
+                source, digest = None, None
+                evidence = "Shared Windows SQLite catalog"
+            else:
+                publication = _published_source(reconciler, anchors)
+                if publication is None:
+                    if not adapter.cancelled() and not background:
+                        _record_reviews(reconciler, paths["removed"], set(), ignored)
+                    return outcome("pending", "Published Windows evidence is unavailable for these protected changes")
+                source, source_root, digest = publication
+                evidence = "Published SQLite snapshot"
+            if adapter.cancelled():
+                return outcome("cancelled", "The catalog synchronization was stopped")
+            adapter.progress({"phase": "windows-reconciliation", "message": f"Checking {evidence}"})
+            compared = reconciler.compare(
+                source, source_root=source_root, trigger="library-changes", library_job=adapter.id,
+                library_paths=paths, snapshot_digest=digest, ignored=ignored,
+                follow_saved_moves=saved_only, library_anchors=anchors, live_catalog=live_catalog,
+            )
+            known = set(compared["known_removals"])
+            identity_mismatches = compared["identity_mismatches"]
+            if not any((root / anchor["path"]).is_dir() for anchor in anchors):
+                raise ValueError("The shared music inventory became unavailable")
+            if adapter.cancelled():
+                return outcome("cancelled", "The catalog synchronization was stopped")
+            applied = reconciler.apply(
+                compared["run_id"], library_job=adapter.id,
+                retirements=compared["retirements"], changed_checks=compared["changed_checks"],
+                library_paths=paths, ignored=ignored, live_catalog=live_catalog,
+            )
+            applied["evidence"] = evidence
+    except SharedCatalogUnavailable as error:
+        return outcome("pending", str(error))
     except index_coordinator.GenerationInterrupted:
         raise
     except (ValueError, OSError, RuntimeError) as error:

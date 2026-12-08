@@ -74,6 +74,10 @@ def _sqlite_snapshot_roots(storage=None) -> tuple[Path, ...]:
     return (conventional,)
 
 
+def _shared_sqlite_catalog(storage):
+    return storage.path("sqlite") / "splined.db" if storage else None
+
+
 class Context:
     def __init__(
         self,
@@ -144,6 +148,7 @@ class Context:
             self.runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
@@ -406,6 +411,7 @@ class Context:
                 runtime.music,
                 self.services.audit,
                 snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+                shared_catalog=_shared_sqlite_catalog(runtime.storage),
                 start_scheduler=self.start_worker,
                 album_validator=self.services.validate_album_embedding,
             )
@@ -425,6 +431,7 @@ class Context:
             self.runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(self.runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(self.runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )
@@ -451,6 +458,7 @@ class Context:
             runtime.music,
             self.services.audit,
             snapshot_roots=_sqlite_snapshot_roots(runtime.storage),
+            shared_catalog=_shared_sqlite_catalog(runtime.storage),
             start_scheduler=self.start_worker,
             album_validator=self.services.validate_album_embedding,
         )

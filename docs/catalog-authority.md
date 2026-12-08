@@ -10,8 +10,9 @@ in `catalog_sync_authority`. This ownership survives later WebGUI Full Refresh
 and incremental indexing.
 
 In [Storage Architecture v2](storage-architecture-v2.md), the Windows catalog
-lives at `_db/sqlite/splined.db` and WebGUI sees only approved read-only
-reconciliation snapshots. PostgreSQL owns its physical storage on the server.
+lives at `_db/sqlite/splined.db`. WebGUI can query this catalog through a
+read-only bind of `_db/sqlite` when both clients use the same storage.
+PostgreSQL owns its physical storage on the server.
 The independent WebGUI JSON retry files are in `_db/postgres` alongside the
 logical data directory.
 
@@ -44,8 +45,9 @@ their Artist aggregate.
   the mounted library. WebGUI owns those entries until normal reconciliation
   establishes a Windows association. Other refreshes retain the established
   synchronized-catalog behavior.
-- Existing verified SQLite publications can supply protected move, change and
-  retirement evidence with Windows closed. The artwork-coordination outboxes
+- The shared SQLite catalog can supply protected move, change and retirement
+  evidence with Windows closed. Existing verified SQLite publications are
+  available when the live catalog is outside WebGUI's mounts. The artwork-coordination outboxes
   continue to carry verified artwork-writer events.
 
 ## Intentional exceptions

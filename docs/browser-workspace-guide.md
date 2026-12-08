@@ -44,13 +44,25 @@ Ten seconds after the workspace loads, WebGUI starts a background library check.
 It checks again hourly. **Apply Library Changes** shows the outstanding count
 and starts one incremental operation for additions, moves, changes and
 removals. WebGUI indexes new Albums from the mounted music library and
-uses existing verified SQLite publications for protected Windows records.
-It can apply those changes while Windows is closed. Previously synchronized
+queries the shared SQLite catalog in a read-only transaction for protected
+Windows records. It can apply those changes while Windows is closed.
+Existing verified SQLite publications supply evidence when the live catalog
+is outside WebGUI's mounts. Previously synchronized
 fields retain Windows authority. The completion dialog distinguishes local
 PostgreSQL updates from reconciliation based on published Windows evidence.
 Subsequent checks retry authorized pending handoffs quietly as evidence
 becomes available.
 Reserve **Full Refresh Library Index** for full catalog revalidation.
+
+The standard Compose mappings expose the snapshot directory. If the live
+catalog is outside the container's mounts, add the following read-only bind
+to the existing WebGUI service. Mount the directory so SQLite can see its
+rollback journal. The shared catalog must use SQLite DELETE journaling on
+storage with reliable cross-client file locking.
+
+```yaml
+- ${DOWNLOADSDIR}/0_backups/splined/v2_common/_db/sqlite:/splined/v2_common/_db/sqlite:ro
+```
 
 Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
 to check on demand. Automatic retirement requires the same authoritative Album
