@@ -165,12 +165,18 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
 
 def _refresh_summary(raw, root):
     summary = index_coordinator.windows_inventory_changes(raw, "catalog_change_manifest", root)
-    outstanding = index_coordinator.windows_outstanding(summary)
-    raw.execute("UPDATE catalog_index_state SET change_summary=change_summary||%s||"
-                "jsonb_build_object('outstanding',%s+COALESCE((change_summary->>'count')::int,0)"
-                "-LEAST(%s,COALESCE((change_summary->>'moved')::int,0))),updated_at=now() "
-                "WHERE singleton=TRUE", (Jsonb(summary), outstanding, summary["windows_added"]))
-    return outstanding
+    row = raw.execute(
+        "SELECT change_summary FROM catalog_index_state WHERE singleton=TRUE FOR UPDATE"
+    ).fetchone()
+    observed = ((row or {}).get("change_summary") or {}).get("membership_observations", {})
+    membership = index_coordinator.media_membership_summary(
+        raw, root, observed, pending_only=True, scoped=True
+    )
+    raw.execute(
+        "UPDATE catalog_index_state SET change_summary=change_summary||%s,updated_at=now() "
+        "WHERE singleton=TRUE", (Jsonb({**summary, **membership}),)
+    )
+    return membership["outstanding"]
 
 
 def _record_reviews(reconciler, paths, known, ignored, *, identity_mismatches=()):

@@ -1226,6 +1226,7 @@ class Services:
         ignored = list(r.cfg.get("library", {}).get("ignored_subs", []))
         discovered = 0
         batch = []
+        observed_membership = {}
         started = time.perf_counter()
 
         with closing(r.database.connect()) as db:
@@ -1265,6 +1266,7 @@ class Services:
                 if cancelled and cancelled():
                     raise core.InteractionCancelled()
                 facts = _album_manifest_facts(album)
+                observed_membership[str(album.path)] = indexer.observed_album_membership(album)
                 batch.append(
                     (
                         str(album.path),
@@ -1341,41 +1343,21 @@ class Services:
             removed = max(0, int(counts["raw_removed"] or 0) - moved)
             changed = int(counts["changed"] or 0)
             protected = int(counts["protected"] or 0) + pending["windows_removed"]
-            examples = [
-                str(row["album_path"])
-                for row in db.raw.execute(
-                    "SELECT album_path FROM ("
-                    " SELECT probe.album_path,0 AS ordering "
-                    " FROM catalog_inventory_probe probe "
-                    " LEFT JOIN catalog_change_manifest saved "
-                    " ON saved.album_path=probe.album_path "
-                    " WHERE saved.album_path IS NULL OR "
-                    "saved.inventory_signature<>probe.inventory_signature OR "
-                    "saved.artwork_signature<>probe.artwork_signature "
-                    " UNION ALL SELECT saved.album_path,1 "
-                    " FROM catalog_change_manifest saved "
-                    " LEFT JOIN catalog_inventory_probe probe "
-                    " ON probe.album_path=saved.album_path "
-                    " WHERE probe.album_path IS NULL) changes "
-                    "ORDER BY ordering,album_path LIMIT 10"
-                )
-            ]
+            membership = indexer.media_membership_summary(db.raw, root, observed_membership)
 
         summary = {
-            "count": added + changed + removed + moved,
-            "outstanding": added + changed + removed + moved + indexer.windows_outstanding(pending)
-            - min(moved, pending["windows_added"]),
             "added": added,
             "changed": changed,
             "removed": removed,
             "moved": moved,
             "protected": protected,
-            "examples": examples,
             "scanned_albums": discovered,
             "scan_seconds": round(time.perf_counter() - started, 3),
             **pending,
+            **membership,
         }
         indexer.update_change_summary(r.database, summary)
+        summary.pop("membership_observations", None)
         return summary
 
     @serialized
@@ -1452,6 +1434,7 @@ class Services:
             indexer.finish(r.database, lease, "failed", message)
             raise ValueError(message)
         windows_authority_configured = bool(managed_artists or managed_albums)
+        observed_membership = {} if windows_authority_configured else None
         lookup_db = r.database.connect()
         # A single autocommit lookup connection avoids opening hundreds of
         # PostgreSQL sessions during an unchanged incremental generation. It
@@ -1739,6 +1722,8 @@ class Services:
                 facts = _album_manifest_facts(album)
                 filesystem_metadata_seconds += time.perf_counter() - filesystem_started
                 facts["inventory_signature"] = str(album.inventory_fingerprint)
+                if observed_membership is not None:
+                    observed_membership[path] = indexer.observed_album_membership(album)
                 if prior_at_path is None:
                     moved_prior = existing_moved_album(path, facts)
                     if moved_prior is not None:
@@ -1935,6 +1920,7 @@ class Services:
                 managed_credit_refresh=managed_credit_refresh,
                 managed_artists=managed_artists,
                 managed_albums=managed_albums,
+                observed_membership=observed_membership,
                 timings={
                     "process_seconds": round(time.perf_counter() - started, 3),
                     "album_tag_reads": tag_reads,
@@ -2010,6 +1996,7 @@ class Services:
         managed_credit_refresh,
         managed_artists,
         managed_albums,
+        observed_membership,
         timings,
     ):
         """Validate and atomically publish one completely enumerated generation."""
@@ -2365,6 +2352,10 @@ class Services:
                     "Catalog publication rejected a stale generation owner"
                 )
             pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music, generation=lease.generation_id)
+            membership = indexer.media_membership_summary(
+                db.raw, r.music, observed_membership or {}, pending_only=True,
+                scoped=observed_membership is None,
+            )
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"
@@ -2381,6 +2372,7 @@ class Services:
                             "removed": 0,
                             "examples": [],
                             **pending,
+                            **membership,
                         }
                     ),
                     lease.generation_id,

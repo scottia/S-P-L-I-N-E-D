@@ -942,11 +942,7 @@ fn parse_media_index_changes(value: &str) -> Result<MediaIndexChanges, String> {
     let moved = number("moved");
     let removed = number("removed");
     Ok(MediaIndexChanges {
-        count: value
-            .get("count")
-            .and_then(Value::as_u64)
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(added + changed + moved + removed),
+        count: added.saturating_add(moved).saturating_add(removed),
         added,
         changed,
         moved,
@@ -962,8 +958,167 @@ fn parse_media_index_changes(value: &str) -> Result<MediaIndexChanges, String> {
     })
 }
 
-/// Probe Album paths plus track path/size/mtime manifests without opening
-/// tags.  The result is persisted for subsequent nonblocking UI reads.
+type MembershipTracks = BTreeMap<String, (u64, i64)>;
+type MediaMembership = BTreeMap<String, MembershipTracks>;
+
+fn unique_membership_moves<T, K: Eq + std::hash::Hash>(
+    added: &mut BTreeMap<String, T>,
+    removed: &mut BTreeMap<String, T>,
+    evidence: impl Fn(&T) -> Option<K>,
+) -> Vec<String> {
+    let mut old_paths = HashMap::new();
+    for (path, facts) in removed.iter() {
+        if let Some(identity) = evidence(facts) {
+            old_paths
+                .entry(identity)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(path.clone()));
+        }
+    }
+    let mut new_paths = HashMap::new();
+    for (path, facts) in added.iter() {
+        if let Some(identity) = evidence(facts) {
+            new_paths
+                .entry(identity)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(path.clone()));
+        }
+    }
+    let mut moves = Vec::new();
+    for (identity, path) in new_paths {
+        if let (Some(path), Some(Some(prior))) = (path, old_paths.get(&identity)) {
+            added.remove(&path);
+            removed.remove(prior);
+            moves.push(path);
+        }
+    }
+    moves.sort_unstable();
+    moves
+}
+
+fn track_move_evidence(facts: &(u64, i64)) -> Option<(u64, i64)> {
+    (facts.0 > 0 && facts.1 > 0).then_some(*facts)
+}
+
+fn album_move_evidence(tracks: &MembershipTracks) -> Option<Vec<(String, u64, i64)>> {
+    if tracks.is_empty()
+        || tracks
+            .values()
+            .any(|(size, mtime)| *size == 0 || *mtime <= 0)
+    {
+        return None;
+    }
+    let mut evidence = tracks
+        .iter()
+        .map(|(path, (size, mtime))| {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            (casefold(name), *size, *mtime)
+        })
+        .collect::<Vec<_>>();
+    evidence.sort_unstable();
+    Some(evidence)
+}
+
+fn compare_media_membership(
+    published: &MediaMembership,
+    observed: &MediaMembership,
+) -> MediaIndexChanges {
+    let missing_albums = published
+        .keys()
+        .filter(|path| !observed.contains_key(*path));
+    let new_albums = observed
+        .keys()
+        .filter(|path| !published.contains_key(*path));
+    let mut album_removed = missing_albums
+        .map(|path| (path.clone(), &published[path]))
+        .collect();
+    let mut album_added = new_albums
+        .map(|path| (path.clone(), &observed[path]))
+        .collect();
+    let mut moved = unique_membership_moves(&mut album_added, &mut album_removed, |tracks| {
+        album_move_evidence(tracks)
+    });
+
+    let mut track_added = BTreeMap::new();
+    let mut track_removed = BTreeMap::new();
+    for (path, current) in observed {
+        if let Some(prior) = published.get(path) {
+            track_added.extend(
+                current
+                    .iter()
+                    .filter(|(path, _)| !prior.contains_key(*path))
+                    .map(|(p, facts)| (p.clone(), *facts)),
+            );
+            track_removed.extend(
+                prior
+                    .iter()
+                    .filter(|(path, _)| !current.contains_key(*path))
+                    .map(|(p, facts)| (p.clone(), *facts)),
+            );
+        }
+    }
+    moved.extend(unique_membership_moves(
+        &mut track_added,
+        &mut track_removed,
+        track_move_evidence,
+    ));
+    let added = album_added.len() + track_added.len();
+    let removed = album_removed.len() + track_removed.len();
+    let move_count = moved.len();
+    MediaIndexChanges {
+        count: added + move_count + removed,
+        added,
+        changed: 0,
+        moved: move_count,
+        removed,
+        examples: moved
+            .into_iter()
+            .chain(album_added.into_keys())
+            .chain(track_added.into_keys())
+            .chain(album_removed.into_keys())
+            .chain(track_removed.into_keys())
+            .take(3)
+            .collect(),
+    }
+}
+
+fn published_media_membership(connection: &Connection) -> Result<MediaMembership, String> {
+    let mut statement = connection
+        .prepare(
+            "SELECT a.path,t.path,t.file_size,t.file_mtime_ns
+         FROM albums a LEFT JOIN tracks t ON t.album_key=a.album_key",
+        )
+        .map_err(db_error("prepare published media membership"))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+            ))
+        })
+        .map_err(db_error("read published media membership"))?;
+    let mut published = MediaMembership::new();
+    for row in rows {
+        let (album, track, size, mtime) =
+            row.map_err(db_error("decode published media membership"))?;
+        let tracks = published.entry(album).or_default();
+        if let Some(track) = track {
+            tracks.insert(
+                track,
+                (
+                    size.unwrap_or_default().max(0) as u64,
+                    mtime.unwrap_or_default(),
+                ),
+            );
+        }
+    }
+    Ok(published)
+}
+
+/// Probe physical paths and retain content diagnostics without opening tags.
+/// Only membership deltas appear in the Apply Library Changes count.
 pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, String> {
     let local_root = config.library.music_library.trim();
     if local_root.is_empty() {
@@ -1022,239 +1177,52 @@ pub fn detect_media_index_changes(config: &Config) -> Result<MediaIndexChanges, 
     } else {
         config.library.ignored_subs.clone()
     };
-    connection
-        .execute_batch(
-            "DROP TABLE IF EXISTS temp.catalog_probe_paths;
-             CREATE TEMP TABLE catalog_probe_paths(
-                 album_path TEXT PRIMARY KEY COLLATE NOCASE,
-                 track_count INTEGER NOT NULL,
-                 total_size INTEGER NOT NULL,
-                 newest_mtime_ns INTEGER NOT NULL,
-                 artwork_signature TEXT NOT NULL
-             ) WITHOUT ROWID;",
-        )
-        .map_err(db_error("prepare bounded catalog change probe"))?;
-    let manifest_count: i64 = connection
-        .query_row("SELECT count(*) FROM catalog_change_manifest", [], |row| {
-            row.get(0)
-        })
-        .map_err(db_error("count catalog change manifest"))?;
-    let mut added = 0_usize;
+    let published = published_media_membership(&connection)?;
+    let mut observed = MediaMembership::new();
     let mut changed = 0_usize;
-    let mut examples = Vec::new();
     walk_album_directories(Path::new(local_root), &ignored, |album| {
         let canonical = mapper.to_canonical(&album.path.to_string_lossy())?;
-        let representative = album.audio_files.first().ok_or_else(|| {
-            format!(
-                "Album has no representative track: {}",
-                album.path.display()
-            )
-        })?;
-        let canonical_representative = mapper.to_canonical(&representative.to_string_lossy())?;
-        let metadata = fs::metadata(representative).ok();
-        let representative_size = metadata
-            .as_ref()
-            .map(|value| i64::try_from(value.len()).unwrap_or(i64::MAX))
-            .unwrap_or(0);
-        let representative_mtime = metadata.as_ref().map(modified_ns).unwrap_or(0);
-        let fingerprint = fallback_album_inventory_fingerprint(&album, &mapper)?;
-        let artwork_signature =
-            album_artwork_inventory_signature(&album.path, manifest_cover_name)?;
-        let (total_size, newest_mtime_ns) =
-            album
-                .audio_files
-                .iter()
-                .try_fold((0_i64, 0_i64), |(total, newest), path| {
-                    let metadata = fs::metadata(path).map_err(|error| {
-                        format!(
-                            "Unable to inspect indexed audio file {}: {error}",
-                            path.display()
-                        )
-                    })?;
-                    let size = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-                    Ok::<_, String>((
-                        total.saturating_add(size),
-                        newest.max(modified_ns(&metadata)),
-                    ))
-                })?;
-        let coordinator_signature = short_hash(&format!(
-            "{}\0{}\0{}\0{}\0{}",
-            fingerprint,
-            artwork_signature,
-            casefold(manifest_cover_name),
-            manifest_artist_separator,
-            TRACK_CREDIT_INDEX_VERSION
-        ));
-        let manifest_signature = (manifest_count > 0)
-            .then(|| {
-                connection
-                    .query_row(
-                        "SELECT inventory_signature FROM catalog_change_manifest
-                         WHERE lower(album_path)=lower(?1)",
-                        [&canonical],
-                        |row| row.get::<_, String>(0),
-                    )
-                    .optional()
-                    .map_err(db_error("read published Album manifest"))
-            })
-            .transpose()?
-            .flatten();
-        let legacy = if manifest_count == 0 {
-            connection
+        let facts = album_track_inventory(&album, &mapper)?;
+        if published.contains_key(&canonical) {
+            let fingerprint = fallback_album_inventory_fingerprint_from_facts(&facts, &mapper);
+            let artwork = album_artwork_inventory_signature(&album.path, manifest_cover_name)?;
+            let signature = short_hash(&format!(
+                "{}\0{}\0{}\0{}\0{}",
+                fingerprint,
+                artwork,
+                casefold(manifest_cover_name),
+                manifest_artist_separator,
+                TRACK_CREDIT_INDEX_VERSION
+            ));
+            let saved = connection
                 .query_row(
-                    "SELECT track_count,COALESCE(inventory_fingerprint,''),
-                            COALESCE(representative_file,''),COALESCE(representative_size,0),
-                            COALESCE(representative_mtime_ns,0)
-                     FROM albums WHERE lower(path)=lower(?1)",
+                    "SELECT inventory_signature FROM catalog_change_manifest
+                 WHERE lower(album_path)=lower(?1)",
                     [&canonical],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, i64>(3)?,
-                            row.get::<_, i64>(4)?,
-                        ))
-                    },
+                    |row| row.get::<_, String>(0),
                 )
                 .optional()
-                .map_err(db_error("read legacy Album manifest"))?
-        } else {
-            None
-        };
-        let existed = manifest_signature.is_some() || legacy.is_some();
-        let unchanged = manifest_signature
-            .as_ref()
-            .is_some_and(|saved| saved == &coordinator_signature)
-            || legacy.as_ref().is_some_and(
-                |(
-                    track_count,
-                    saved_fingerprint,
-                    saved_representative,
-                    saved_size,
-                    saved_mtime,
-                )| {
-                    *track_count == album.audio_files.len() as i64
-                        && saved_representative.eq_ignore_ascii_case(&canonical_representative)
-                        && *saved_size == representative_size
-                        && *saved_mtime == representative_mtime
-                        && (saved_fingerprint == &fingerprint
-                            || (!saved_fingerprint.contains(':')
-                                && fingerprint
-                                    .strip_prefix(TRACK_INVENTORY_PREFIX)
-                                    .is_some_and(|value| value == saved_fingerprint)))
-                },
-            );
-        if !unchanged {
-            if existed {
+                .map_err(db_error("read published Album manifest"))?;
+            if saved.is_some_and(|saved| saved != signature) {
                 changed += 1;
-            } else {
-                added += 1;
-            }
-            if examples.len() < 3 {
-                examples.push(album.path.display().to_string());
             }
         }
-        connection
-            .execute(
-                "INSERT OR REPLACE INTO catalog_probe_paths(
-                     album_path,track_count,total_size,newest_mtime_ns,artwork_signature
-                 ) VALUES(?1,?2,?3,?4,?5)",
-                params![
-                    canonical,
-                    i64::try_from(album.audio_files.len()).unwrap_or(i64::MAX),
-                    total_size,
-                    newest_mtime_ns,
-                    artwork_signature,
-                ],
-            )
-            .map_err(db_error("checkpoint catalog probe path"))?;
+        observed.insert(
+            canonical,
+            facts
+                .into_iter()
+                .map(|fact| (fact.canonical_path, (fact.size, fact.mtime_ns)))
+                .collect(),
+        );
         Ok(())
     })?;
-    let source_table = if manifest_count > 0 {
-        "catalog_change_manifest"
-    } else {
-        "albums"
-    };
-    let source_path = if manifest_count > 0 {
-        "album_path"
-    } else {
-        "path"
-    };
-    let raw_removed: usize = connection
-        .query_row(
-            &format!(
-                "SELECT count(*) FROM {source_table} source
-                 WHERE NOT EXISTS(SELECT 1 FROM catalog_probe_paths probe
-                     WHERE lower(probe.album_path)=lower(source.{source_path}))"
-            ),
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(db_error("count removed Album manifests"))?
-        .try_into()
-        .unwrap_or(usize::MAX);
-    let moved: usize = if manifest_count > 0 {
-        connection
-            .query_row(
-                "WITH added AS (
-                     SELECT track_count,total_size,newest_mtime_ns,artwork_signature,
-                            count(*) AS n
-                     FROM catalog_probe_paths probe
-                     WHERE NOT EXISTS(SELECT 1 FROM catalog_change_manifest saved
-                         WHERE lower(saved.album_path)=lower(probe.album_path))
-                     GROUP BY track_count,total_size,newest_mtime_ns,artwork_signature
-                 ), removed AS (
-                     SELECT track_count,total_size,newest_mtime_ns,artwork_signature,
-                            count(*) AS n
-                     FROM catalog_change_manifest saved
-                     WHERE NOT EXISTS(SELECT 1 FROM catalog_probe_paths probe
-                         WHERE lower(probe.album_path)=lower(saved.album_path))
-                     GROUP BY track_count,total_size,newest_mtime_ns,artwork_signature
-                 )
-                 SELECT COALESCE(sum(min(added.n,removed.n)),0)
-                 FROM added JOIN removed
-                 USING(track_count,total_size,newest_mtime_ns,artwork_signature)",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(db_error("pair moved Album manifests"))?
-            .try_into()
-            .unwrap_or(usize::MAX)
-    } else {
-        0
-    };
-    added = added.saturating_sub(moved);
-    let removed = raw_removed.saturating_sub(moved);
-    if examples.len() < 3 {
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT source.{source_path} FROM {source_table} source
-                 WHERE NOT EXISTS(SELECT 1 FROM catalog_probe_paths probe
-                     WHERE lower(probe.album_path)=lower(source.{source_path}))
-                 ORDER BY source.{source_path} COLLATE NOCASE LIMIT ?1"
-            ))
-            .map_err(db_error("prepare removed Album examples"))?;
-        let limit = i64::try_from(3 - examples.len()).unwrap_or(3);
-        let rows = statement
-            .query_map([limit], |row| row.get::<_, String>(0))
-            .map_err(db_error("read removed Album examples"))?;
-        for path in rows {
-            let canonical = path.map_err(db_error("decode removed Album example"))?;
-            examples.push(mapper.to_local(&canonical).unwrap_or(canonical));
+    let mut changes = compare_media_membership(&published, &observed);
+    changes.changed = changed;
+    for path in &mut changes.examples {
+        if let Ok(local) = mapper.to_local(path) {
+            *path = local;
         }
     }
-    let changes = MediaIndexChanges {
-        count: added
-            .saturating_add(changed)
-            .saturating_add(moved)
-            .saturating_add(removed),
-        added,
-        changed,
-        moved,
-        removed,
-        examples,
-    };
     let summary = json!({
         "count": changes.count,
         "added": changes.added,
@@ -10724,12 +10692,12 @@ mod tests {
             "cached reads must not probe physical files"
         );
         let changed_track = detect_media_index_changes(&config).unwrap();
-        assert_eq!(changed_track.changed, 1);
+        assert_eq!((changed_track.count, changed_track.changed), (0, 1));
         media_snapshot_incremental(&config).unwrap();
 
         fs::write(original.join("cover.jpg"), b"replacement cover bytes").unwrap();
         let changed_artwork = detect_media_index_changes(&config).unwrap();
-        assert_eq!(changed_artwork.changed, 1);
+        assert_eq!((changed_artwork.count, changed_artwork.changed), (0, 1));
         media_snapshot_incremental(&config).unwrap();
 
         let moved = library.join("Artist").join("Moved");
@@ -11147,22 +11115,37 @@ mod tests {
         assert_eq!(find_media_index_changes(&config).unwrap().count, 0);
 
         File::create(album.join("03.mp3")).unwrap();
-        assert_eq!(find_media_index_changes(&config).unwrap().count, 1);
+        let added_change = find_media_index_changes(&config).unwrap();
+        assert_eq!((added_change.count, added_change.added), (1, 1));
         let added = media_snapshot(&config, true).unwrap();
         assert_eq!(added.albums[0].track_count, 3);
         assert_eq!(added.albums[0].compilation_tracks.len(), 3);
         assert_eq!(find_media_index_changes(&config).unwrap().count, 0);
 
         fs::write(album.join("01.mp3"), b"changed in place").unwrap();
-        assert_eq!(find_media_index_changes(&config).unwrap().count, 1);
+        let content_change = find_media_index_changes(&config).unwrap();
+        assert_eq!((content_change.count, content_change.changed), (0, 1));
         assert_eq!(
             media_snapshot(&config, true).unwrap().albums[0].track_count,
             3
         );
         assert_eq!(find_media_index_changes(&config).unwrap().count, 0);
 
+        fs::rename(album.join("01.mp3"), album.join("01 renamed.mp3")).unwrap();
+        let moved = find_media_index_changes(&config).unwrap();
+        assert_eq!(
+            (moved.count, moved.moved, moved.added, moved.removed),
+            (1, 1, 0, 0)
+        );
+        assert_eq!(
+            media_snapshot_incremental(&config).unwrap().albums[0].track_count,
+            3
+        );
+        assert_eq!(find_media_index_changes(&config).unwrap().count, 0);
+
         fs::remove_file(album.join("02.mp3")).unwrap();
-        assert_eq!(find_media_index_changes(&config).unwrap().count, 1);
+        let removed_change = find_media_index_changes(&config).unwrap();
+        assert_eq!((removed_change.count, removed_change.removed), (1, 1));
         let removed = media_snapshot(&config, true).unwrap();
         assert_eq!(removed.albums[0].track_count, 2);
         assert_eq!(removed.albums[0].compilation_tracks.len(), 2);

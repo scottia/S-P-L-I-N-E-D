@@ -404,6 +404,127 @@ def stage_batch(
             )
 
 
+def observed_album_membership(album):
+    return {
+        str(path): tuple(album.audio_metadata.get(str(path), (0, 0)))
+        for path in album.audio_files
+    }
+
+
+def _membership_moves(added, removed, evidence):
+    """Use metadata only to pair uniquely identified paths already added or removed."""
+    def candidates(items):
+        matches = {}
+        for path, facts in items.items():
+            identity = evidence(facts)
+            if identity is not None:
+                matches[identity] = None if identity in matches else path
+        return matches
+
+    prior = candidates(removed)
+    moves = []
+    for identity, path in candidates(added).items():
+        if path is not None and (old_path := prior.get(identity)) is not None:
+            moves.append(path)
+            del added[path]
+            del removed[old_path]
+    return moves
+
+
+def _track_move_evidence(facts):
+    size, modified = facts
+    return (size, modified) if size > 0 and modified > 0 else None
+
+
+def _album_move_evidence(tracks):
+    if not tracks or not all(_track_move_evidence(facts) for facts in tracks.values()):
+        return None
+    return tuple(sorted((Path(path).name.casefold(), *facts) for path, facts in tracks.items()))
+
+
+def _membership_changes(published, observed):
+    album_added = {path: observed[path] for path in observed.keys() - published.keys()}
+    album_removed = {path: published[path] for path in published.keys() - observed.keys()}
+    moved = _membership_moves(album_added, album_removed, _album_move_evidence)
+    track_added, track_removed = {}, {}
+    for path in observed.keys() & published.keys():
+        current, prior = observed[path], published[path]
+        track_added.update((p, current[p]) for p in current.keys() - prior.keys())
+        track_removed.update((p, prior[p]) for p in prior.keys() - current.keys())
+    moved.extend(_membership_moves(track_added, track_removed, _track_move_evidence))
+    added = len(album_added) + len(track_added)
+    removed = len(album_removed) + len(track_removed)
+    return {
+        "count": added + len(moved) + removed,
+        "added": added,
+        "moved": len(moved),
+        "removed": removed,
+        "examples": sorted([*album_added, *track_added, *moved, *album_removed, *track_removed])[:10],
+    }
+
+
+def media_membership_summary(raw, root: Path, observed, *, pending_only=False, scoped=False):
+    # The same inventory walk feeds internal manifest validation and this
+    # path-only projection. Keep only unresolved Album observations for
+    # reconciliation and saved-review updates, including after a restart.
+    published, owned, saved = {}, set(), set()
+    root_path = str(root)
+    prefix = root_path.rstrip(os.sep) + os.sep
+    observed = {
+        path: tracks for path, tracks in observed.items()
+        if path == root_path or path.startswith(prefix)
+    }
+    if scoped and not observed:
+        return {"membership_version": 1, "outstanding": 0, "membership_observations": {},
+                "membership": _membership_changes({}, {})}
+    for row in raw.execute(
+        "SELECT a.path AS album_path,t.path AS track_path,t.file_size,t.file_mtime_ns,"
+        " authority.authority AS owner,review.payload_json::jsonb->>'saved' AS review_saved "
+        "FROM albums a LEFT JOIN tracks t ON t.album_key=a.album_key "
+        "LEFT JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+        " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+        "LEFT JOIN cache_entries review ON review.cache_key='webgui:library-review:'||a.album_key "
+        " AND review.payload_json::jsonb->>'path'=a.path "
+        "WHERE (a.path=%s OR starts_with(a.path,%s)) AND (%s OR a.path=ANY(%s))",
+        (root_path, prefix, not scoped, list(observed) if scoped else []),
+    ):
+        path = row["album_path"]
+        members = published.setdefault(path, {})
+        if row["track_path"] is not None:
+            members[row["track_path"]] = (row["file_size"], row["file_mtime_ns"])
+        if row["owner"] == "windows":
+            owned.add(path)
+        if row["review_saved"] == "true" and observed.get(path) is None:
+            saved.add(path)
+
+    physical = {path: tracks for path, tracks in observed.items() if tracks is not None}
+    unresolved = {
+        path: physical.get(path)
+        for path in published.keys() | physical.keys()
+        if path not in published or path not in physical
+        or published[path].keys() != physical[path].keys()
+    }
+    visible = _membership_changes(
+        {path: tracks for path, tracks in published.items() if path not in saved},
+        physical,
+    )
+    result = {
+        "membership_version": 1,
+        "outstanding": visible["count"],
+        "membership": visible,
+        "membership_observations": unresolved,
+    }
+    if not pending_only:
+        local_published = {path: tracks for path, tracks in published.items() if path not in owned}
+        local_observed = {
+            path: tracks for path, tracks in physical.items()
+            if path not in owned and (not owned or path in published)
+        }
+        result["count"] = _membership_changes(local_published, local_observed)["count"]
+        result["examples"] = visible["examples"]
+    return result
+
+
 def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False, generation=None):
     configured = raw.execute(
         "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
@@ -470,16 +591,26 @@ def windows_inventory_changes(raw, inventory: str, root: Path, *, generation=Non
     return summary
 
 
-def windows_outstanding(summary: Mapping[str, Any]) -> int:
-    return sum(int(summary.get("windows_" + kind, 0)) for kind in ("added", "changed", "removed")) - int(summary.get("windows_move_pairs", 0))
-
-
 def windows_inventory_paths(raw, root: Path) -> dict[str, set[str]]:
     paths: dict[str, set[str]] = {"added": set(), "changed": set(), "removed": set()}
     for row in _windows_inventory_difference(
         raw, "catalog_change_manifest", root, sql.SQL("SELECT kind,path FROM differences"), include_saved=True,
     ):
-        paths[row["kind"]].add(str(row["path"]))
+        if row["kind"] != "changed":
+            paths[row["kind"]].add(str(row["path"]))
+    # Same-count track renames can occur before an imported Album has a
+    # content manifest. The path comparison still supplies its Apply scope.
+    for row in raw.execute(
+        "SELECT a.path FROM catalog_index_state state "
+        "CROSS JOIN LATERAL jsonb_each(state.change_summary->'membership_observations') observed "
+        "JOIN albums a ON a.path=observed.key "
+        "JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+        " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+        "WHERE state.singleton=TRUE AND jsonb_typeof(observed.value)='object' "
+        " AND starts_with(a.path,%s)",
+        (str(root).rstrip(os.sep) + os.sep,),
+    ):
+        paths["changed"].add(row["path"])
     return paths
 
 
@@ -525,6 +656,10 @@ def change_summary(database) -> dict[str, Any]:
             "catalog_state": "initializing",
         }
     summary = dict(row["change_summary"] or {})
+    summary.pop("membership_observations", None)
+    if summary.get("membership_version") != 1:
+        # Previous versions persisted content deltas in the notification.
+        summary["outstanding"] = 0
     summary.update(
         catalog_state=str(row["catalog_state"]),
         active_generation_id=str(row["active_generation_id"] or ""),

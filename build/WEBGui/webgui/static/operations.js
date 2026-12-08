@@ -255,9 +255,7 @@ function scheduleLibraryChangePoll() {
 }
 function renderApplyLibraryChanges() {
   const changes = state.libraryChanges || {};
-  const total = changes.outstanding ?? (Number(changes.count || 0)
-    + Number(changes.windows_added || 0) + Number(changes.windows_changed || 0)
-    + Number(changes.windows_removed || 0));
+  const total = Number(changes.outstanding || 0);
   const button = $("applyLibraryChanges");
   button.hidden = !total;
   button.disabled = Boolean(state.libraryApplyPending || activeIndexJob());

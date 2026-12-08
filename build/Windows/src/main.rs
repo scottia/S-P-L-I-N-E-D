@@ -266,7 +266,7 @@ fn take_deferred_thumbnail_requests() -> Vec<(String, String)> {
 }
 
 fn should_show_media_index_notice(changes: &MediaIndexChanges) -> bool {
-    changes.added > 0 || changes.moved > 0 || changes.removed > 0
+    changes.count > 0
 }
 thread_local! {
     static EMBED_QUEUE_WINDOW: RefCell<Option<slint::Weak<EmbedQueueWindow>>> = const { RefCell::new(None) };
@@ -5340,7 +5340,6 @@ struct CoordinatedCatalogAlbum {
     track_count: i32,
     embedded_tracks: i32,
     validation: String,
-    writer: Option<String>,
 }
 
 async fn read_coordinated_catalog_albums(
@@ -5350,10 +5349,8 @@ async fn read_coordinated_catalog_albums(
 ) -> Result<Vec<CoordinatedCatalogAlbum>, String> {
     // Different indexers can assign different keys to the same physical
     // folder. Match the full relative folder, never just its title or basename.
-    let rows = sqlx::query_as::<_, (String, String, i32, i32, String, Option<String>)>(
-        "SELECT album_key,path,track_count,embedded_tracks,embedded_validation_status, \
-                (SELECT writer FROM album_artwork_write_coordination AS event \
-                 WHERE event.album_key=lower(albums.album_key) ORDER BY revision DESC LIMIT 1) \
+    let rows = sqlx::query_as::<_, (String, String, i32, i32, String)>(
+        "SELECT album_key,path,track_count,embedded_tracks,embedded_validation_status \
          FROM albums WHERE lower(album_key)=ANY($1) OR EXISTS ( \
              SELECT 1 FROM unnest($2::text[]) AS local(relative) \
              WHERE right('/' || lower(replace(albums.path,chr(92),'/')), \
@@ -5368,15 +5365,12 @@ async fn read_coordinated_catalog_albums(
     Ok(rows
         .into_iter()
         .map(
-            |(key, path, track_count, embedded_tracks, validation, writer)| {
-                CoordinatedCatalogAlbum {
-                    key,
-                    path,
-                    track_count,
-                    embedded_tracks,
-                    validation,
-                    writer,
-                }
+            |(key, path, track_count, embedded_tracks, validation)| CoordinatedCatalogAlbum {
+                key,
+                path,
+                track_count,
+                embedded_tracks,
+                validation,
             },
         )
         .collect())
@@ -7065,12 +7059,12 @@ fn open_workspace(
                     };
                     match result {
                         Ok(found) if should_show_media_index_notice(&found) => {
-                            let message = "Music library folders were added or removed. Apply Library Changes to update the local index.".to_string();
-                            ui.set_new_media_warning_text(message.clone().into());
+                            let message = "Music library Albums or Tracks were added, moved, or removed.";
+                            ui.set_new_media_change_count(found.count.min(i32::MAX as usize) as i32);
+                            ui.set_new_media_warning_text(message.into());
                             ui.set_new_media_warning_visible(true);
                             if let Ok(mut app) = check_state.lock() {
-                                // Detailed counts remain diagnostic-only and are
-                                // intentionally omitted from the Home notice.
+                                // Content-only differences remain diagnostic.
                                 app.push_log(format!(
                                     "{message} added={} moved={} changed={} removed={}",
                                     found.added, found.moved, found.changed, found.removed,
@@ -26442,11 +26436,10 @@ fn album_has_opposing_override(state: &ApplicationState, album: &AlbumEntry) -> 
     // Ordinary Album cards must retain their durable SQLite override
     // presentation even while PostgreSQL is temporarily unavailable.
     !state.library.is_curated_fallback(album)
-        && (album.opposing_override
-            || state
-                .album_override_writers
-                .get(&album.snapshot.album_key.to_ascii_lowercase())
-                .is_some_and(|writer| writer.eq_ignore_ascii_case("webgui")))
+        && state
+            .album_override_writers
+            .get(&album.snapshot.album_key.to_ascii_lowercase())
+            .map_or(album.opposing_override, |writer| writer.eq_ignore_ascii_case("webgui"))
 }
 
 fn projected_artist_album_keys(state: &ApplicationState, artist: &str) -> BTreeSet<String> {
@@ -30332,6 +30325,40 @@ fn replace_fallback_tracks_and_invalidate(
     }
 }
 
+fn publish_validated_album_cover(
+    app: &mut ApplicationState,
+    album_key: &str,
+    path: &str,
+    selection_epoch: u64,
+    inventory_revision: u64,
+    (cover, info): (PathBuf, splined_core::inspect::InspectedImage),
+) {
+    if app.library.selection_epoch != selection_epoch
+        || app.library.artist_inventory_revision != inventory_revision
+    {
+        return;
+    }
+    let Some(album) = app.library.albums.iter_mut().find(|album| {
+        album.snapshot.album_key == album_key
+            && album.snapshot.path == path
+            && !album.snapshot.has_local_artwork
+    }) else {
+        return;
+    };
+    let snapshot = &mut album.snapshot;
+    snapshot.cover_path = cover.to_string_lossy().into_owned();
+    snapshot.cover_name = cover
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .into();
+    snapshot.cover_format = format!("{:?}", info.format).to_ascii_uppercase();
+    snapshot.cover_width = i64::from(info.width);
+    snapshot.cover_height = i64::from(info.height);
+    snapshot.has_local_artwork = true;
+    app.library.note_catalog_evidence_changed();
+}
+
 fn schedule_artist_album_embedded_checks(
     weak: &slint::Weak<AppWindow>,
     state: &Arc<Mutex<ApplicationState>>,
@@ -30462,7 +30489,12 @@ fn schedule_artist_album_embedded_checks(
             } else {
                 app.library.local_root.clone()
             };
-            (app.config.clone(), root, app.library.selection_epoch)
+            (
+                app.config.clone(),
+                root,
+                app.library.selection_epoch,
+                app.library.artist_inventory_revision,
+            )
         });
         (targets, authority_scope)
     };
@@ -30492,7 +30524,7 @@ fn schedule_artist_album_embedded_checks(
     let weak = weak.clone();
     let state = Arc::clone(state);
     std::thread::spawn(move || {
-        let remote = authority_scope.as_ref().and_then(|(config, root, _)| {
+        let remote = authority_scope.as_ref().and_then(|(config, root, _, _)| {
             let scoped = pending.iter().filter(|target| target.coordinated);
             let keys = scoped
                 .clone()
@@ -30533,7 +30565,7 @@ fn schedule_artist_album_embedded_checks(
                 .as_ref()
                 .filter(|_| coordinated)
                 .zip(authority_scope.as_ref())
-                .and_then(|(rows, (_, root, _))| {
+                .and_then(|(rows, (_, root, _, _))| {
                     let relative = normalized_track_coordination_path(root, &path);
                     coordinated_catalog_album(rows, &album_key, relative.as_deref()).filter(
                         |album| {
@@ -30545,10 +30577,10 @@ fn schedule_artist_album_embedded_checks(
                 album.validation == "verified"
                     && (0..=album.track_count).contains(&album.embedded_tracks)
             });
-            let cover = authority_scope.as_ref().and_then(|(config, _, _)| {
-                let opposing_cover =
-                    evidence.and_then(|album| album.writer.as_deref()) == Some("webgui");
-                if local_cover_found || !(pg_validated || opposing_cover) {
+            // Only the ordered durable write projection owns OVERRIDE. The
+            // remote validation row describes artwork coverage at one instant.
+            let cover = authority_scope.as_ref().and_then(|(config, _, _, _)| {
+                if local_cover_found || !pg_validated {
                     return None;
                 }
                 let cover = current_local_album_artwork_file(
@@ -30558,45 +30590,11 @@ fn schedule_artist_album_embedded_checks(
                 let info = inspect_image(&cover).ok()?;
                 Some((cover, info))
             });
-            if let Some((_, _, epoch)) = authority_scope.as_ref()
+            if let Some((_, _, epoch, inventory_revision)) = authority_scope.as_ref()
+                && let Some(cover) = cover
                 && let Ok(mut app) = state.lock()
-                && app.library.selection_epoch == *epoch
-                && let Some(album) = app.library.albums.iter_mut().find(|album| {
-                    album.snapshot.album_key == album_key && album.snapshot.path == path
-                })
             {
-                let mut evidence_changed = false;
-                if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    evidence_changed = album.opposing_override != (writer == "webgui");
-                    album.opposing_override = writer == "webgui";
-                }
-                if let Some((cover, info)) = cover {
-                    let snapshot = &mut album.snapshot;
-                    evidence_changed |= !snapshot.has_local_artwork
-                        || Path::new(&snapshot.cover_path) != cover
-                        || snapshot.cover_width != i64::from(info.width)
-                        || snapshot.cover_height != i64::from(info.height);
-                    snapshot.cover_path = cover.to_string_lossy().into_owned();
-                    snapshot.cover_name = cover
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or_default()
-                        .into();
-                    snapshot.cover_format = format!("{:?}", info.format).to_ascii_uppercase();
-                    snapshot.cover_width = i64::from(info.width);
-                    snapshot.cover_height = i64::from(info.height);
-                    snapshot.has_local_artwork = true;
-                }
-                if let Some(writer) = evidence.and_then(|album| album.writer.as_deref()) {
-                    evidence_changed |= app
-                        .album_override_writers
-                        .insert(album_key.to_ascii_lowercase(), writer.into())
-                        .as_deref()
-                        != Some(writer);
-                }
-                if evidence_changed {
-                    app.library.note_catalog_evidence_changed();
-                }
+                publish_validated_album_cover(&mut app, &album_key, &path, *epoch, *inventory_revision, cover);
             }
             // PostgreSQL's count was verified at WebGUI's preferred size.
             // Keep the Windows size check for each selected/visible album.
@@ -31730,7 +31728,7 @@ mod tests {
         use splined_core::media_database::MediaIndexChanges;
 
         let changes = |added, changed, moved, removed| MediaIndexChanges {
-            count: added + changed + moved + removed,
+            count: added + moved + removed,
             added,
             changed,
             moved,
@@ -36254,6 +36252,144 @@ mod tests {
     }
 
     #[test]
+    fn revolution_featured_override_survives_delayed_validation_and_restart() {
+        let fixture = tempfile::tempdir().unwrap();
+        let db_path = fixture.path().join("coordination.sqlite");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        splined_core::override_coordination::ensure_sqlite_schema(&db).unwrap();
+        let local_key = "tag:revolution-windows";
+        let folder = "E:/fixture/music/Beyoncé/Revolution";
+        db.execute_batch("CREATE TABLE albums(album_key TEXT PRIMARY KEY,path TEXT NOT NULL)")
+            .unwrap();
+        db.execute("INSERT INTO albums VALUES(?1,?2)", [local_key, folder])
+            .unwrap();
+        let record =
+            |key: &str, writer: &str, event: &str, observed: i64, revision: i64| {
+                db.execute(
+                "INSERT OR REPLACE INTO album_artwork_write_state VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                rusqlite::params![
+                    format!("key:{key}"), key, "", "beyoncé/revolution", writer, "write-cover",
+                    event, observed, revision, "2026-12-08T00:00:00Z", "2026-12-08T00:00:00Z",
+                ],
+            ).unwrap();
+            };
+        record(local_key, "windows", "older-windows", 100, 1115);
+        record(
+            "mbid:release-revolution",
+            "webgui",
+            "newer-webgui",
+            200,
+            1117,
+        );
+        let project =
+            || super::effective_write_states_for_catalog(&db_path, "E:/fixture/music").unwrap();
+
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "E:/fixture/music".into(),
+            local_root: "E:/fixture/music".into(),
+            albums: vec![MediaAlbumSnapshot {
+                album_key: local_key.into(),
+                artist: "Beyoncé".into(),
+                tagged_artist: "Beyoncé".into(),
+                title: "Revolution".into(),
+                path: folder.into(),
+                representative_file: String::new(),
+                status: "unprocessed".into(),
+                compilation: false,
+                compilation_track_art_eligible: false,
+                compilation_tracks: Vec::new(),
+                track_count: 29,
+                compilation_completed_tracks: 0,
+                release_year: String::new(),
+                artist_mbid: String::new(),
+                album_mbid: String::new(),
+                release_group_mbid: String::new(),
+                has_local_artwork: false,
+                local_artwork_files: Vec::new(),
+                cover_path: String::new(),
+                cover_name: String::new(),
+                cover_format: String::new(),
+                cover_width: 0,
+                cover_height: 0,
+                root_files: 0,
+                cover_files: 0,
+                processed_at: None,
+                timeout_until: None,
+                selected_source: None,
+            }],
+        };
+        let create_workspace = || {
+            let mut config = Config::default();
+            config.media_classification.sharing_enabled = true;
+            config.library.music_library = "E:/fixture/music".into();
+            config.scan.cache_dir = fixture.path().to_string_lossy().into_owned();
+            let mut app = ApplicationState::new(config, snapshot.clone()).unwrap();
+            app.library
+                .apply_album_category_override(local_key, "artist")
+                .unwrap();
+            app.library.focused_artist = Some("50 Cent".into());
+            app.artist_overview_show_all = true;
+            app.artist_overview_album_keys.insert(local_key.into());
+            app.artist_overview_featured_album_keys
+                .insert(local_key.into());
+            Mutex::new(app)
+        };
+        let banner = |app: &Mutex<ApplicationState>| {
+            let app = app.lock().unwrap();
+            let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+            assert!(card.featured);
+            assert_eq!(app.library.albums[0].snapshot.artist, "Beyoncé");
+            card.banner_key
+        };
+        let app = create_workspace();
+        assert_eq!(banner(&app), "featured_on");
+        let read_cover = |_: &Config, _: &std::path::Path| Ok(None);
+        let mut previous = HashMap::new();
+        let states = project();
+        assert_eq!(states[local_key].revision, 1117);
+        assert!(apply_album_coordination_states(&app, &states, &mut previous, read_cover).0);
+        assert_eq!(banner(&app), "override");
+        {
+            let mut workspace = app.lock().unwrap();
+            let epoch = workspace.library.selection_epoch;
+            let inventory = workspace.library.artist_inventory_revision;
+            // A validation request completed after the newer writer event.
+            super::publish_validated_album_cover(
+                &mut workspace,
+                local_key,
+                folder,
+                epoch,
+                inventory,
+                (
+                    PathBuf::from(folder).join("cover.jpg"),
+                    splined_core::inspect::InspectedImage {
+                        width: 1200,
+                        height: 1200,
+                        format: splined_core::candidate::StaticFormat::Jpeg,
+                    },
+                ),
+            );
+            assert!(workspace.library.albums[0].snapshot.has_local_artwork);
+            workspace.library.focused_artist = None;
+            workspace.library.selection_epoch += 1;
+            workspace.library.focused_artist = Some("50 Cent".into());
+        }
+        assert!(!apply_album_coordination_states(&app, &project(), &mut previous, read_cover).0);
+        assert_eq!(banner(&app), "override");
+
+        let restarted = create_workspace();
+        let mut previous = HashMap::new();
+        apply_album_coordination_states(&restarted, &project(), &mut previous, read_cover);
+        assert_eq!(banner(&restarted), "override");
+        record(local_key, "windows", "newer-windows", 300, 1118);
+        apply_album_coordination_states(&restarted, &project(), &mut previous, read_cover);
+        assert_eq!(banner(&restarted), "featured_on");
+    }
+
+    #[test]
     fn coordinated_catalog_album_matches_exact_relative_folder_across_indexers() {
         let row = |key: &str, path: &str| super::CoordinatedCatalogAlbum {
             key: key.into(),
@@ -36261,7 +36397,6 @@ mod tests {
             track_count: 1,
             embedded_tracks: 1,
             validation: "verified".into(),
-            writer: None,
         };
         let relative = super::normalized_track_coordination_path(
             r"N:\Music",

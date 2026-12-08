@@ -1640,6 +1640,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())
+        self.assertEqual(self.services.detect_index_changes()["outstanding"], 0)
         with Image.open(
             BytesIO(self.services.catalog.image_bytes(result["image"]))
         ) as preview:
@@ -1682,7 +1683,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertTrue(projected_album["applicable_artist_art"])
         self.assertFalse(projected_album["missing_artist_art"])
         self.assertEqual(projected_album["list_status_key"], "albumsComplete")
-        self.assertEqual(self.services.index_changes()["count"], 0)
+        changes = self.services.index_changes()
+        self.assertEqual((changes["count"], changes["outstanding"]), (0, 0))
 
     def test_album_refresh_classifies_the_current_static_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -1944,6 +1946,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertIsNone(by_writer["windows"]["report_swap_event_id"])
         self.assertEqual(by_writer["webgui"]["report_swap_event_id"], by_writer["webgui"]["event_id"])
         self.assertEqual(by_writer["webgui"]["artwork_sha256"], "verified-digest")
+        self.assertEqual(self.services.detect_index_changes()["outstanding"], 0)
         newer = new_track_event(self.row, {"path": self.files[1]}, self.services.runtime.music,
             "webgui", "embed-comp-track", "new-digest")
         newer["source_completed_ms"] += 1
@@ -2236,6 +2239,38 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         featured = [album for album in artist["albums"] if album["name"] == "Guest Release"]
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
+
+        local_key = featured[0]["id"]
+        def write_event(key, writer, when):
+            return record_event(self.db, {
+                "album_identity": "key:" + key, "album_key": key, "musicbrainz_albumid": "",
+                "relative_path": "album owner/guest release", "writer": writer,
+                "operation": "write-cover", "event_id": f"{writer}-{when}",
+                "source_completed_ms": when, "completed_at": "2026-12-08T00:00:00Z",
+            })
+
+        write_event(local_key, "webgui", 100)
+        windows = write_event("tag:guest-release-windows", "windows", 200)
+
+        def selected_card(client):
+            result = client.get("/api/artist/overview", params={"id": self.row["artist_key"]})
+            self.assertEqual(result.status_code, 200, result.text)
+            return next(card for card in result.json()["artist"]["albums"] if card["id"] == local_key)
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            for _ in range(2):
+                card = selected_card(client)
+                self.assertEqual((card["featured"], card["override_writer"], card["override_revision"]),
+                                 (True, "windows", windows["revision"]))
+        self.assertEqual(self.services.catalog.album(local_key)["list_status_key"], "overridden")
+
+        restarted = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(restarted) as client:
+            self.assertEqual(selected_card(client)["override_writer"], "windows")
+            write_event(local_key, "webgui", 300)
+            card = selected_card(client)
+            self.assertEqual((card["featured"], card["override_writer"]), (True, "webgui"))
 
     def test_unknown_artist_biographies_and_original_art_survive_reload(self):
         audio = FLAC(self.files[0])
@@ -4810,12 +4845,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             "cached status must not inspect physical files",
         )
         changed_tags = self.services.detect_index_changes()
-        self.assertEqual(changed_tags["changed"], 1)
+        self.assertEqual((changed_tags["changed"], changed_tags["outstanding"]), (1, 0))
         self.services.refresh_index(mode="incremental")
 
         Image.new("RGB", (181, 181), "orange").save(self.cover)
         changed_artwork = self.services.detect_index_changes()
-        self.assertEqual(changed_artwork["changed"], 1)
+        self.assertEqual((changed_artwork["changed"], changed_artwork["outstanding"]), (1, 0))
         self.services.refresh_index(mode="incremental")
 
         original = self.root / "music" / "Test Artist" / "Test Album"
@@ -4825,6 +4860,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(moved_change["moved"], 1)
         self.assertEqual(moved_change["added"], 0)
         self.assertEqual(moved_change["removed"], 0)
+        self.assertEqual(moved_change["outstanding"], 1)
         self.services.refresh_index(mode="incremental")
 
         added = self.root / "music" / "Other Artist" / "Added Album"
@@ -4846,6 +4882,32 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         shutil.rmtree(added)
         removed_change = self.services.detect_index_changes()
         self.assertEqual(removed_change["removed"], 1)
+
+    def test_track_membership_probe_counts_a_rename_once_and_apply_clears_it(self):
+        original = self.files[0]
+        added = original.parent / "added.flac"
+        shutil.copy2(original, added)
+        observed = self.services.detect_index_changes()
+        self.assertEqual(observed["membership"]["added"], 1)
+        self.assertEqual(observed["outstanding"], 1)
+        self.services.refresh_index(mode="incremental", allow_new_unowned=True)
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+        renamed = original.with_name("renamed.flac")
+        original.rename(renamed)
+        observed = self.services.detect_index_changes()
+        self.assertEqual(observed["membership"], {
+            "count": 1, "added": 0, "moved": 1, "removed": 0, "examples": [str(renamed)],
+        })
+        self.services.refresh_index(mode="incremental", allow_new_unowned=True)
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+        renamed.unlink()
+        observed = self.services.detect_index_changes()
+        self.assertEqual(observed["membership"]["removed"], 1)
+        self.assertEqual(observed["outstanding"], 1)
+        self.services.refresh_index(mode="incremental", allow_new_unowned=True)
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
 
     def test_catalog_generation_terminal_states_are_durable_and_owner_scoped(self):
         from webgui import index_coordinator as coordinator
@@ -5483,7 +5545,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#setupConfirmation").fill("LibraryBrowser123")
                     page.locator("#setupToken").fill("library-notice-test")
                     page.locator("#adminSetupForm button[type=submit]").click()
-                    notice = page.get_by_role("button", name="Apply Library Changes (2)")
+                    # The fixture renamed one Album; its two endpoints are one notice.
+                    notice = page.get_by_role("button", name="Apply Library Changes (1)")
                     expect(notice).to_be_visible(timeout=30000)
                     expect(page.get_by_role("button", name="Windows Library Changes", exact=False)).to_have_count(0)
                     notice.click()
@@ -5736,6 +5799,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_library_changes_reject_stale_published_track_membership(self):
         root, anchor, _, _, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
+        with closing(self.db.connect()) as db, db:
+            db.execute("DELETE FROM catalog_change_manifest WHERE album_path=?", (str(anchor),))
         old_track = self.files[1]
         new_track = old_track.with_name("Replacement.flac")
         old_track.rename(new_track)
