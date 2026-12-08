@@ -164,14 +164,18 @@ const SOURCES = [
 
 let statusDismissTimer = null;
 function setStatus(message, type = "ready") {
+  const status = $("status");
+  const statusText = $("statusText");
+  if (type === "busy" && !status.hidden && state.statusType === type && statusText.textContent === message) {
+    return state.statusRevision;
+  }
   state.statusRevision = Number(state.statusRevision || 0) + 1;
   state.statusType = type;
   const revision = state.statusRevision;
-  const status = $("status");
   if (statusDismissTimer !== null) clearTimeout(statusDismissTimer);
   statusDismissTimer = null;
   status.hidden = false;
-  $("statusText").textContent = message;
+  statusText.textContent = message;
   status.className = "status" + (type === "ready" ? "" : " " + type);
   updateStatusBarPreview();
   // Busy work and failures remain visible until the operator or a successful

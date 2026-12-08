@@ -177,7 +177,7 @@ class JobQueue:
                 "OR (kind='scan' AND state='queued'))"
             )
             db.execute(
-                "UPDATE web_jobs SET state='queued',decision=NULL,progress=progress - 'catalog_snapshot',"
+                "UPDATE web_jobs SET state='queued',decision=NULL,"
                 "error='Recovering interrupted catalog generation',updated_at=now() "
                 "WHERE kind='index' AND state IN ('running','waiting')"
             )
@@ -341,6 +341,19 @@ class JobQueue:
             ).fetchone()
         return dict(row) if row is not None else None
 
+    def _authorized_library_retry(self):
+        with closing(self.db.connect()) as db:
+            return db.raw.execute(
+                "SELECT 1 FROM catalog_index_state state JOIN web_jobs job "
+                "ON job.result->>'generation_id'=state.active_generation_id "
+                "WHERE job.kind='index' AND job.state='done' AND job.payload->>'mode'='incremental' "
+                "AND job.payload->>'deferred_library_review' IS DISTINCT FROM 'true' "
+                "AND job.result#>>'{library_sync,state}' IN ('pending','partial','review','failed') "
+                "AND COALESCE((state.change_summary->>'windows_added')::int,0)"
+                "+COALESCE((state.change_summary->>'windows_changed')::int,0)"
+                "+COALESCE((state.change_summary->>'windows_removed')::int,0)>0 LIMIT 1",
+            ).fetchone() is not None
+
     def cancel_requested(self, job_id):
         if self.stopped.is_set():
             return True
@@ -353,13 +366,16 @@ class JobQueue:
         with self.control_lock:
             return row["kind"] == "embed-album" and self.pause_all_albums
 
-    def enqueue(self, kind, payload, *, staged=False, deferred_library_review=False):
+    def enqueue(self, kind, payload, *, staged=False, deferred_library_review=False, authorized_retry=False):
         if kind not in {"embed-album", "comp", "index", "index-probe", "scan"}:
             raise ValueError("Unknown work type")
         if not isinstance(payload, dict):
             raise ValueError("Invalid work request")
         payload = dict(payload)
         payload.pop("deferred_library_review", None)
+        payload.pop("authorized_library_retry", None)
+        if authorized_retry:
+            payload["authorized_library_retry"] = True
         if deferred_library_review:
             payload["deferred_library_review"] = True
         payload.setdefault("library_root", str(self.services.runtime.music))
@@ -869,18 +885,27 @@ class JobQueue:
                             )
                         elif kind == "index":
                             mode = str(payload.get("mode", "full"))
-                            saved_only = bool(payload.get("deferred_library_review"))
-                            result = {"mode": mode} if saved_only else self.services.refresh_index(
-                                adapter.progress, adapter.cancelled, mode,
-                            )
+                            background = bool(payload.get("deferred_library_review"))
+                            saved_only = background and not payload.get("authorized_library_retry")
+                            local_result = job["progress"].get("local_index_result")
+                            if background:
+                                result = {"mode": mode}
+                            elif isinstance(local_result, dict) and local_result.get("mode") == mode:
+                                result = dict(local_result)
+                            else:
+                                result = self.services.refresh_index(adapter.progress, adapter.cancelled, mode)
+                                if mode == "incremental" and not adapter.cancelled():
+                                    adapter.progress({"local_index_result": result})
+
                             if mode == "incremental" and self.reconciliation and not adapter.cancelled():
                                 outcome = apply_windows_library_changes(
                                     self.reconciliation, adapter, self.services.runtime.cfg["library"].get("ignored_subs", []),
-                                    saved_only=saved_only,
+                                    saved_only=saved_only, background=background,
                                 )
+                                result["library_sync"] = outcome or {"state": "completed", "outstanding": 0}
                                 if outcome:
-                                    result["library_sync"] = outcome
-                                    if outcome.get("applied"):
+                                    result["deferred_albums"] = outcome["outstanding"]
+                                    if outcome.get("applied") or outcome.get("changed_albums"):
                                         self.services.catalog.invalidate_artist_projection()
                                         result.update(
                                             artists=len(self.services.catalog.artists("")),
@@ -891,17 +916,16 @@ class JobQueue:
                             result = self.services.detect_index_changes(
                                 adapter.progress, adapter.cancelled
                             )
-                            if self.reconciliation and not adapter.cancelled() and has_saved_library_reviews(self.db):
-                                self.enqueue("index", {"mode": "incremental"}, deferred_library_review=True)
+                            if self.reconciliation and not adapter.cancelled():
+                                retry = self._authorized_library_retry()
+                                if retry or has_saved_library_reviews(self.db):
+                                    self.enqueue("index", {"mode": "incremental"}, deferred_library_review=True,
+                                                 authorized_retry=retry)
                         elif kind == "comp":
                             result = self.services.run_comp(payload, adapter)
                         elif kind == "scan":
                             result = self.services.run_scan(payload, adapter)
                     self._finish_job(job["id"], "done", result=result)
-                    if kind == "index" and payload.get("deferred_library_review") and (
-                        result.get("library_sync") or {}
-                    ).get("moved_albums"):
-                        self.enqueue("index-probe", {})
                 except indexer.GenerationInterrupted:
                     # Preserve the running job and building generation. The
                     # next worker expires the old lease and requeues this exact

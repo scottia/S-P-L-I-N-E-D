@@ -6058,6 +6058,23 @@ fn start_album_coordination_worker(
                 return;
             }
         };
+        let mut known_states = HashMap::new();
+        let mut known_track_states = HashMap::new();
+        let mut observed_track_states = HashMap::new();
+        let mut observed_inventory_revision = None;
+        let mut pending_comp_albums = HashMap::new();
+        let mut next_comp_refresh = Instant::now();
+        let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+        else {
+            return;
+        };
+        runtime.spawn(library_reconciliation::poll(
+            database_url.clone(), Arc::clone(&worker_state),
+            Arc::clone(&controller), weak.clone(), Arc::clone(&worker_stop),
+        ));
         match backfill_windows_comp_track_coordination(&config) {
             Ok(count) if count > 0 => {
                 if let Ok(mut app) = worker_state.lock() {
@@ -6076,24 +6093,10 @@ fn start_album_coordination_worker(
                 }
             }
         }
-        let mut known_states = HashMap::new();
-        let mut known_track_states = HashMap::new();
-        let mut observed_track_states = HashMap::new();
-        let mut observed_inventory_revision = None;
-        let mut pending_comp_albums = HashMap::new();
-        let mut next_comp_refresh = Instant::now();
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        else {
-            return;
-        };
         runtime.block_on(async move {
             let mut pool = None;
             let mut connection_warning = false;
             let mut consecutive_failures = 0_u32;
-            let mut catalog_response: Option<tokio::task::JoinHandle<Result<(), String>>> = None;
-            let mut next_catalog_poll = Instant::now();
             while !worker_stop.load(Ordering::Relaxed) {
                 let mut remote_failed = false;
                 let mut remote_succeeded = false;
@@ -6148,22 +6151,6 @@ fn start_album_coordination_worker(
                     }
                 }
                 if let Some(connected) = pool.as_ref() {
-                    if catalog_response.as_ref().is_some_and(|task| task.is_finished()) {
-                        if let Some(task) = catalog_response.take() {
-                            if let Ok(Err(error)) = task.await {
-                                if let Ok(mut app) = worker_state.lock() {
-                                    app.push_log(format!("Windows library synchronization unavailable: {error}"));
-                                }
-                            }
-                        }
-                    }
-                    if catalog_response.is_none() && Instant::now() >= next_catalog_poll {
-                        next_catalog_poll = Instant::now() + Duration::from_secs(5);
-                        catalog_response = Some(tokio::spawn(library_reconciliation::respond(
-                            connected.clone(), database_url.clone(), Arc::clone(&worker_state),
-                            Arc::clone(&controller), weak.clone(),
-                        )));
-                    }
                     // Album and COMP-track coordination are separate
                     // contracts. Always run both lanes so an unrelated Album
                     // row cannot suppress a verified track-scoped override.

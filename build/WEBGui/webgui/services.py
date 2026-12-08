@@ -1363,6 +1363,8 @@ class Services:
 
         summary = {
             "count": added + changed + removed + moved,
+            "outstanding": added + changed + removed + moved + indexer.windows_outstanding(pending)
+            - min(moved, pending["windows_added"]),
             "added": added,
             "changed": changed,
             "removed": removed,
@@ -2270,7 +2272,10 @@ class Services:
                 "DELETE FROM catalog_change_manifest WHERE NOT EXISTS("
                 "SELECT 1 FROM catalog_generation_albums staged "
                 "WHERE staged.generation_id=%s AND staged.scan_token=%s "
-                "AND staged.album_path=catalog_change_manifest.album_path)",
+                "AND staged.album_path=catalog_change_manifest.album_path) AND NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=catalog_change_manifest.album_path)",
                 (lease.generation_id, lease.owner_token),
             )
             db.raw.execute(
@@ -2289,7 +2294,10 @@ class Services:
                 "track_count=excluded.track_count,total_size=excluded.total_size,"
                 "newest_mtime_ns=excluded.newest_mtime_ns,"
                 "last_seen_generation=excluded.last_seen_generation,"
-                "updated_at=now()",
+                "updated_at=now() WHERE NOT EXISTS ("
+                " SELECT 1 FROM albums a JOIN catalog_sync_authority authority ON authority.entity_table='albums' "
+                " AND authority.entity_key=a.album_key AND authority.authority='windows' "
+                " WHERE a.path=excluded.album_path)",
                 (lease.generation_id, lease.generation_id, lease.owner_token),
             )
             db.execute(
@@ -2351,7 +2359,7 @@ class Services:
                 raise indexer.GenerationLeaseLost(
                     "Catalog publication rejected a stale generation owner"
                 )
-            pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music)
+            pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music, generation=lease.generation_id)
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"

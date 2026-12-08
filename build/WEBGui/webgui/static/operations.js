@@ -237,7 +237,6 @@ function libraryChangeProbeFailed(error) {
   libraryChangePollTimer = null;
   state.libraryChanges = {...(state.libraryChanges || {}), checking: false};
   libraryChangePollAttempt = 0;
-  if (!interactiveLifecycleWorkActive()) setStatus("Unable to check the music library for changes", "error");
   auditEvent("library-change-check", "failed", {severity: "warning", error: error.message});
 }
 function scheduleLibraryChangePoll() {
@@ -254,34 +253,22 @@ function scheduleLibraryChangePoll() {
     try { await checkLibraryChanges(); } catch (error) { libraryChangeProbeFailed(error); }
   }, delay);
 }
-async function checkLibraryChanges({announce = true} = {}) {
+function renderApplyLibraryChanges() {
+  const changes = state.libraryChanges || {};
+  const total = changes.outstanding ?? (Number(changes.count || 0)
+    + Number(changes.windows_added || 0) + Number(changes.windows_changed || 0)
+    + Number(changes.windows_removed || 0));
+  const button = $("applyLibraryChanges");
+  button.hidden = !total;
+  button.disabled = Boolean(state.libraryApplyPending || activeIndexJob());
+  button.textContent = total ? `Apply Library Changes (${total})` : "Apply Library Changes";
+}
+async function checkLibraryChanges() {
   if (libraryChangePolling) return libraryChangePolling;
   const task = (async () => {
     const changes = await api("/api/library/changes");
-    const wasChecking = !!state.libraryChanges?.checking;
     state.libraryChanges = changes;
-    const button = $("applyLibraryChanges");
-    const windowsAdded = changes.windows_added || 0;
-    const windowsRemoved = changes.windows_removed || 0;
-    const windowsTotal = windowsAdded + windowsRemoved;
-    const total = Number(changes.count || 0) + windowsTotal;
-    button.hidden = !total;
-    button.textContent = total ? `Apply Library Changes (${total})` : "Apply Library Changes";
-    const review = $("reviewWindowsLibraryChanges");
-    review.hidden = !windowsTotal;
-    review.textContent = `Windows Library Changes (${windowsTotal})`;
-    const ownsStatus = announce && !interactiveLifecycleWorkActive();
-    if (changes.checking && ownsStatus) {
-      setStatus("Checking the music library for changes…", "busy");
-    } else if (changes.probe_incomplete && ownsStatus) {
-      setStatus("Music library check did not finish · showing the last completed check", "error");
-    } else if (changes.count && ownsStatus) {
-      setStatus(`Music library changes · ${changes.added} added · ${changes.changed} changed · ${changes.moved || 0} moved · ${changes.removed} removed`);
-    } else if (windowsTotal && ownsStatus) {
-      setStatus(`Windows library changes · ${windowsAdded} added · ${windowsRemoved} missing or excluded`);
-    } else if (wasChecking && ownsStatus) {
-      setStatus("Music library is up to date");
-    }
+    renderApplyLibraryChanges();
     if (changes.checking) scheduleLibraryChangePoll();
     else libraryChangePollAttempt = 0;
     return changes;
@@ -301,10 +288,7 @@ document.addEventListener("visibilitychange", () => {
 });
 async function requestLibraryChangeProbe() {
   libraryChangePollAttempt = 0;
-  const probe = await post("/api/library/check-changes");
-  if (["queued", "running", "waiting"].includes(probe.state) && !interactiveLifecycleWorkActive()) {
-    setStatus("Checking the music library for changes…", "busy");
-  }
+  await post("/api/library/check-changes");
   await checkLibraryChanges();
 }
 function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
@@ -326,37 +310,23 @@ function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
 }
 
 async function showWindowsLibraryChanges(savedOnly = false) {
-  const changes = state.libraryChanges || {};
-  const title = savedOnly ? "Saved Library Reviews" : "Windows Library Changes";
+  const title = savedOnly ? "Saved Library Reviews" : "Unresolved Library Removals";
   const body = dialog(title);
-  if (!savedOnly) {
-    body.append(node("p", "", `${changes.windows_added || 0} added · ${changes.windows_removed || 0} missing or excluded`));
-    const examples = node("ul");
-    for (const {kind, path} of changes.windows_examples || []) {
-      examples.append(node("li", "", `${kind === "added" ? "Added" : "Missing or excluded"} · ${path}`));
-    }
-    body.append(examples);
-    if (changes.windows_added || changes.windows_removed) {
-      actionButton("Apply Library Changes", async () => {
-        $("workspaceDialog").close();
-        await applyLibraryChanges();
-      }, body);
-    }
-  }
   const reviews = (await api("/api/reconciliation/library-review")).filter(item => !!item.review.saved === savedOnly);
   if (!$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
   if (savedOnly && !reviews.length) body.append(node("p", "", "No saved library reviews."));
-  if (reviews.length && !savedOnly) body.append(node("h3", "", "Unresolved Removals"));
+  if (!savedOnly && !reviews.length) body.append(node("p", "", "No unresolved removals are available for review."));
   for (const item of reviews) {
     const row = node("section", "operation-box");
     row.append(node("p", "", item.album_name), node("p", "", item.path));
+    if (item.review.reason) row.append(node("p", "", item.review.reason));
     const act = async action => {
       if (action === "remove" && !window.confirm(`Remove ${item.album_name} from the WebGUI catalog? Its history will be retained. SQLite and music files are left in place.`)) return;
       await post("/api/reconciliation/library-review", {action, album_key: item.album_key, revision: item.review.revision});
       if (action === "remove") {
         await refreshLibraryAfterReconciliation();
       }
-      await checkLibraryChanges({announce: false});
+      await checkLibraryChanges();
       await showWindowsLibraryChanges(savedOnly);
     };
     if (item.review.can_remove) actionButton("Remove", () => act("remove"), row);
@@ -1730,7 +1700,7 @@ async function pollSharedState() {
       const compTrackCoordination = results[1].status === "fulfilled" ? results[1].value : null;
       if (results[2].status === "fulfilled") {
         state.indexStatus = results[2].value;
-        renderIndexProgress();
+        if (!activeIndexJob()) renderIndexProgress();
       }
       const changedOverrides = applyAlbumCoordination(albumCoordination);
       const priorTrackOverrides = state.compTrackOverrides;
@@ -1783,10 +1753,10 @@ function indexControlIntent() {
 }
 function renderIndexProgress() {
   const job = activeIndexJob();
+  renderApplyLibraryChanges();
   const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused" && !item.payload?.deferred_library_review) || null;
   const generation = state.indexStatus?.generation || null;
-  const generationActive = generation && ["building", "validating", "publishing"].includes(generation.state);
-  const active = Boolean(job || generationActive);
+  const active = Boolean(job);
   const button = $("indexStopProcess"), status = $("status");
   if (!active) {
     state.indexJobId = pausedJob?.id || null;
@@ -1824,6 +1794,12 @@ function renderIndexProgress() {
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
+  if (["windows-snapshot", "windows-index", "windows-reconciliation"].includes(phase)) {
+    setStatus(message, "busy");
+    status.classList?.remove?.("index-progress");
+    status.style?.removeProperty?.("--index-progress");
+    return;
+  }
   if (!totalKnown) {
     setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
     status.classList?.remove?.("index-progress");
@@ -1862,6 +1838,7 @@ async function performJobsPoll() {
       api("/api/jobs/control-state"),
     ]);
     state.jobs = jobs; state.queueControls = queueControls;
+    renderIndexProgress();
     const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
     if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
@@ -1896,9 +1873,12 @@ async function performJobsPoll() {
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
     for (const albumId of completedAlbums) await refreshCompletedAlbum(albumId);
     const deferredApplied = state.jobs.some(job => job.kind === "index" && job.payload?.deferred_library_review
-      && job.state === "done" && job.result?.library_sync?.applied
+      && job.state === "done" && (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
-    if (deferredApplied) await refreshLibraryAfterReconciliation();
+    if (deferredApplied) {
+      await refreshLibraryAfterReconciliation();
+      void checkLibraryChanges().catch(libraryChangeProbeFailed);
+    }
     if (completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
@@ -1920,19 +1900,15 @@ async function performJobsPoll() {
       if (["queued", "running"].includes(job?.state)
         && job.progress?.message && key !== lastPrompt) {
         if (job.kind === "comp") setStatus(job.progress.message, "busy");
-        else if (job.kind === "index") {
-          const completed = Number(job.progress?.completed || 0);
-          const total = Number(job.progress?.total || 0);
-          setStatus(`PostgreSQL ${job.payload?.mode === "incremental" ? "incremental" : "full"} refresh · ${completed}/${total || "?"} Albums · ${job.progress.message}`, "busy");
-        }
+
       }
-      if (job && key !== lastPrompt && (job.state === "waiting" || $("workspaceDialog").open)) {
+      if (job && key !== lastPrompt && (job.state === "waiting" || (job.kind !== "index" && $("workspaceDialog").open))) {
         lastPrompt = key; await renderJob(job);
       }
       if (job && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
         if (job.state === "done") {
-          await refreshQueuedAlbumAfterSave(job);
+          if (job.kind !== "index") await refreshQueuedAlbumAfterSave(job);
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
             && String(item.payload?.artist_id || "") === scopeArtistId && !["done", "failed", "cancelled"].includes(item.state))
@@ -1944,8 +1920,8 @@ async function performJobsPoll() {
               setStatus(completedEmbedStatusMessage(job), "ready");
           } else if (job.kind === "index") {
             const query = state.libraryMode === "artists" ? ($("artistSearch").value || "") : ($("albumSearch").value || "");
-            setStatus("PostgreSQL refresh complete · updating the library view…", "busy");
-            if (job.result?.library_sync?.applied) await refreshLibraryAfterReconciliation();
+            if (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
+              await refreshLibraryAfterReconciliation();
             else await loadLibrary(query);
             const mode = job.result?.mode === "incremental" ? "incremental" : "full";
             const details = [];
@@ -1956,12 +1932,14 @@ async function performJobsPoll() {
             }
             if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
             if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
-            const sync = job.result?.library_sync;
-            if (sync?.retired_albums?.length) details.push(`${sync.retired_albums.length} Windows Album removals`);
-            if (sync?.moved_albums?.length) details.push(`${sync.moved_albums.length} Windows Album moves`);
-            if (sync?.pending) setStatus(`Library changes pending · ${sync.pending}`, "ready");
-            else setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
-            void checkLibraryChanges({announce: false}).catch(libraryChangeProbeFailed);
+            if (job.result?.library_sync && mode === "incremental") {
+              const [message, tone] = indexReconciliationStatus(job);
+              setStatus(message, tone);
+            } else {
+              setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+            }
+            void checkLibraryChanges().catch(libraryChangeProbeFailed);
+            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
           }
           else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
@@ -1969,10 +1947,12 @@ async function performJobsPoll() {
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
           setStatus(job.error || "Queued artwork failed", "error");
+          if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
         } else if (job.state === "cancelled") {
           if (job.kind === "index") {
             const mode = job.payload?.mode === "incremental" ? "incremental" : "full";
             setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
+            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
           } else setStatus("Queued artwork cancelled", "ready");
         }
       }
@@ -1983,11 +1963,24 @@ async function reviewJob(id, quietRunning = false) {
   state.reviewJobId = id; lastPrompt = "";
   const job = (state.jobs || []).find(item => item.id === id);
   state.reviewJobState = job?.state || "";
-  if (job && job.state !== "waiting" && !["failed", "paused"].includes(job.state)) {
+  if (job?.kind === "index" && ["done", "failed", "cancelled"].includes(job.state)) {
+    await renderJob(job);
+  } else if (job && job.state !== "waiting" && !["failed", "paused"].includes(job.state)) {
     if ($("workspaceDialog").open) $("workspaceDialog").close();
     setStatus(job.progress?.message || `${job.kind} ${job.state || "queued"}`, ["done", "cancelled"].includes(job.state) ? "ready" : "busy");
   } else if (job) await renderJob(job);
   await pollJobs();
+}
+function indexReconciliationStatus(job) {
+  const sync = job.result?.library_sync;
+  if (job.state === "failed") return ["Library changes failed", "error"];
+  if (job.state === "cancelled") return ["Library changes cancelled", "ready"];
+  if (!sync) return ["Local indexing completed", "ready"];
+  if (sync.state === "partial") return ["Library reconciliation partially completed", "ready"];
+  if (sync.state === "review") return ["Unresolved library discrepancies require review", "ready"];
+  if (sync.state === "failed") return ["Authoritative library reconciliation failed", "error"];
+  if (sync.pending) return ["Library changes still pending", "ready"];
+  return ["Library reconciliation completed successfully", "ready"];
 }
 async function renderJob(job) {
   const prompt = job.progress.prompt;
@@ -2005,8 +1998,11 @@ async function renderJob(job) {
     return;
   }
   const body = dialog("Queued work · " + job.kind);
-  body.append(node("p", "", job.payload.name || job.state));
-  if (job.progress.message) body.append(node("p", "operation-progress", job.progress.message));
+  const index = job.kind === "index";
+  if (!index) body.append(node("p", "", job.payload.name || job.state));
+  if (job.progress.message && !(index && ["done", "failed", "cancelled"].includes(job.state))) {
+    body.append(node("p", "operation-progress", job.progress.message));
+  }
   if (job.error) body.append(node("p", "operation-error", job.error));
   const diagnostics = job.progress.current?.diagnostics?.items || [];
   if (job.kind === "comp" && diagnostics.length) {
@@ -2017,14 +2013,34 @@ async function renderJob(job) {
   if (!restartPause) for (const message of distinctDiagnostics(diagnostics))
     body.append(node("p", "operation-error", message));
   if (job.state !== "waiting" || !prompt) {
-    body.append(node("p", "", job.state === "done" ? "Finished" : job.state));
+    if (index && ["done", "failed", "cancelled"].includes(job.state)) {
+      const [message] = indexReconciliationStatus(job);
+      body.append(node("h3", "", message));
+      if (job.result?.library_sync || job.progress.local_index_result) {
+        body.append(node("p", "", "Local indexing completed."));
+      }
+      const sync = job.result?.library_sync;
+      if (sync?.pending) body.append(node("p", "", sync.pending));
+      if (sync && Number.isFinite(sync.outstanding)) {
+        body.append(node("p", "", `${sync.outstanding} outstanding library changes`));
+      }
+      if (sync?.run_id) body.append(node("p", "", `Reconciliation run ${sync.run_id}`));
+      if (sync?.applied) body.append(node("p", "", `${sync.applied} catalog updates applied`));
+      if (sync?.retired_albums?.length) body.append(node("p", "", `${sync.retired_albums.length} obsolete Albums removed`));
+      if (sync?.moved_albums?.length) body.append(node("p", "", `${sync.moved_albums.length} Albums moved`));
+      if (sync?.changed_albums?.length) body.append(node("p", "", `${sync.changed_albums.length} Albums refreshed`));
+      if (sync?.removed_tracks) body.append(node("p", "", `${sync.removed_tracks} obsolete Tracks removed`));
+      if (sync?.review_count) actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), body);
+    } else {
+      body.append(node("p", "", job.state === "done" ? "Finished" : job.state));
+    }
     if(job.result) for(const [key,value] of Object.entries(job.result)) if(typeof value!=="object") body.append(node("p","",key.replaceAll("_"," ")+": "+value));
     if (job.state === "done") {
       if (job.kind === "comp") runAction(async () => {
         await refreshQueuedAlbumAfterSave(job);
         if (state.compReportVisible && state.artist) probeArtistCompStatuses();
       });
-      actionButton("Next queued decision", async () => { const next = state.jobs.find(item => item.state === "waiting"); if (next) await reviewJob(next.id); else { state.reviewJobId = null; $("workspaceDialog").close(); } });
+      if (!index) actionButton("Next queued decision", async () => { const next = state.jobs.find(item => item.state === "waiting"); if (next) await reviewJob(next.id); else { state.reviewJobId = null; $("workspaceDialog").close(); } });
     }
     if (["paused", "failed"].includes(job.state)) actionButton("Resume", () => queueAction("retry", job.id));
     return;
@@ -3021,6 +3037,7 @@ function renderCatalogMaintenance(host, advanced = false) {
     $("workspaceDialog").close();
     await requestLibraryChangeProbe();
   }, maintenance);
+  actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), maintenance);
   actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
@@ -3711,17 +3728,21 @@ document.addEventListener("click", event => {
   });
 }, true);
 async function applyLibraryChanges() {
-  $("applyLibraryChanges").hidden = true;
+  if (state.libraryApplyPending || activeIndexJob()) return;
+  state.libraryApplyPending = true;
+  renderApplyLibraryChanges();
   try {
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
-    await reviewJob(job.id);
-  } catch (error) {
-    $("applyLibraryChanges").hidden = false;
-    throw error;
+    state.libraryApplyJobId = job.id;
+    state.reviewJobId = job.id;
+    state.reviewJobState = job.state || "queued";
+    await pollJobs();
+  } finally {
+    state.libraryApplyPending = false;
+    renderApplyLibraryChanges();
   }
 }
 $("applyLibraryChanges").addEventListener("click", () => runAction(applyLibraryChanges));
-$("reviewWindowsLibraryChanges").addEventListener("click", () => runAction(() => showWindowsLibraryChanges()));
 $("indexStopProcess").addEventListener("click", () => runAction(runIndexControl));
 $("closeDialog").addEventListener("click", () => { state.reviewJobId = null; });
 $("settingsFullscreen").addEventListener("click", () => setSettingsFullscreen(!$("workspaceDialog").classList.contains("settings-fullscreen")));

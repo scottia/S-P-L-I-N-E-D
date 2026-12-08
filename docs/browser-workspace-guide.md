@@ -40,25 +40,28 @@ server-visible image directory.
 
 ### Index maintenance
 
-After the workspace loads, WebGUI checks Album folders and filenames in the
-background without opening every normal track. **Apply Library Changes** runs
-the incremental update. When Windows evidence is needed, the same job asks the
-coordinated Windows client to update its SQLite index and publish a verified
-snapshot in the shared snapshot directory. WebGUI reads the publication and
-applies the safely matched changes to PostgreSQL. Windows must be running with
-its PostgreSQL coordination connection and the shared snapshot mount available.
-Reserve **Full Refresh Library Index** for a full catalog revalidation.
+Ten seconds after the workspace loads, WebGUI starts a background library check.
+It checks again hourly. **Apply Library Changes** shows the outstanding count
+and starts one incremental operation for additions, moves, changes and
+removals. When Windows evidence is required, the same operation requests an
+incremental SQLite update and a verified publication from the coordinated
+Windows client. Windows must be running with PostgreSQL coordination enabled
+and its snapshot directory mounted in WebGUI. The completion dialog reports
+local indexing and the authoritative reconciliation result separately. A
+subsequent check can retry an authorized pending handoff in the background.
+Reserve **Full Refresh Library Index** for full catalog revalidation.
 
 Use **Settings → Library & Files → Catalog Maintenance → Check Library Changes**
-to check on demand. **Windows Library Changes** shows additions, missing or
-excluded Albums, and unresolved paths. A confirmed Windows retirement removes
-the obsolete PostgreSQL entries and archives their category and processing
-history. When the automatic attempt cannot obtain Windows evidence for a
-missing Album on the verified shared library, **Remove** explicitly archives
-and removes that Album from PostgreSQL. **Cancel** retains the notice. **Save
-for Later** places the discrepancy in **Saved Library Reviews** and quiets the
-notice. Later checks retry saved items in the background and clear resolved
-items. A storage or connection failure alone supplies no removal authority.
+to check on demand. Automatic retirement requires the same authoritative Album
+key and mapped path. A replacement Album at a reused folder goes to review
+when the evidence is ambiguous. The operation protects manual categorization
+and retains retirement and processing history. After an unresolved removal,
+**Review Unresolved Removals** in the result or Catalog Maintenance offers **Remove**, **Cancel** and **Save for
+Later**. Remove revalidates the record and archives it in the WebGUI catalog.
+SQLite and music files stay in place. Cancel preserves the notice. Save for
+Later quiets that removal and keeps it in **Saved Library Reviews** across
+restarts. Later checks retry saved items and clear resolved reviews. A
+storage or connection failure alone supplies no removal authority.
 [Catalog authority](catalog-authority.md)
 
 ### Settings map

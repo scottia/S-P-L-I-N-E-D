@@ -2,11 +2,46 @@ use super::{AppWindow, CATALOG_INDEX_REFRESH_ACTIVE, NEW_MEDIA_CHECK_REVISION, r
 use splined_core::application::ApplicationState;
 use splined_core::backup::export_reconciliation_snapshot;
 use splined_core::config::Config;
-use splined_core::override_coordination::coordination_database_url;
+use splined_core::override_coordination::{connect_pool, coordination_database_url};
 use splined_core::scan_controller::ScanController;
 use sqlx::PgPool;
 use std::path::Path;
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+
+pub(super) async fn poll(
+    database_url: String,
+    state: Arc<Mutex<ApplicationState>>,
+    controller: Arc<ScanController>,
+    ui: slint::Weak<AppWindow>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut pool = None;
+    while !stop.load(Ordering::Relaxed) {
+        if pool.is_none() {
+            pool = connect_pool(&database_url).await.ok();
+        }
+        if let Some(connected) = &pool
+            && let Err(error) =
+                respond(connected.clone(), &database_url, &state, &controller, &ui).await
+        {
+            debug_log("poll", "", &error);
+            pool = None;
+        }
+        tokio::time::sleep(Duration::from_secs(if pool.is_some() { 5 } else { 15 })).await;
+    }
+}
+
+fn debug_log(stage: &str, job_id: &str, message: &str) {
+    if let Some(log) = super::UI_DEBUG_LOG_HANDLE.get() {
+        log.record(format!(
+            "catalog-snapshot stage={stage} job={job_id} {message}"
+        ));
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct AlbumAnchor {
@@ -48,19 +83,20 @@ fn matched_anchor_paths(app: &ApplicationState, anchors: &[AlbumAnchor]) -> Vec<
 
 pub(super) async fn respond(
     pool: PgPool,
-    database_url: String,
-    state: Arc<Mutex<ApplicationState>>,
-    controller: Arc<ScanController>,
-    ui: slint::Weak<AppWindow>,
+    database_url: &str,
+    state: &Arc<Mutex<ApplicationState>>,
+    controller: &Arc<ScanController>,
+    ui: &slint::Weak<AppWindow>,
 ) -> Result<(), String> {
-    let requested = sqlx::query_as::<_, (String, String, String, String)>(
+    let requested = sqlx::query_as::<_, (String, String, String, String, bool)>(
         "SELECT id,progress#>>'{catalog_snapshot,token}',progress#>>'{catalog_snapshot,name}',\
-         (progress#>'{catalog_snapshot,anchors}')::text FROM web_jobs \
+         (progress#>'{catalog_snapshot,anchors}')::text, \
+         COALESCE(payload->>'deferred_library_review'='true',false) FROM web_jobs \
          WHERE kind='index' AND state='running' AND progress#>>'{catalog_snapshot,state}'='requested' \
          AND (progress#>>'{catalog_snapshot,claim_until}')::bigint>=extract(epoch from now()) \
          ORDER BY created_at LIMIT 1",
     ).fetch_optional(&pool).await.map_err(|error| error.to_string())?;
-    let Some((job, token, name, anchors)) = requested else {
+    let Some((job, token, name, anchors, background)) = requested else {
         return Ok(());
     };
     if !snapshot_filename(&name) {
@@ -78,7 +114,7 @@ pub(super) async fn respond(
     let Some((config, paths)) = eligible else {
         return Ok(());
     };
-    let authorized = database_url.clone();
+    let authorized = database_url.to_owned();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let valid = paths.iter().any(|path| Path::new(path).is_dir())
@@ -96,7 +132,8 @@ pub(super) async fn respond(
         return Ok(());
     }
     let claimed = sqlx::query(
-        "UPDATE web_jobs SET progress=jsonb_set(progress,'{catalog_snapshot,state}',to_jsonb('claimed'::text)),updated_at=now() \
+        "UPDATE web_jobs SET progress=jsonb_set(progress,'{catalog_snapshot}',(progress->'catalog_snapshot') \
+         ||jsonb_build_object('state','claimed','heartbeat_until',extract(epoch from now())::bigint+40)),updated_at=now() \
          WHERE id=$1 AND state='running' AND progress#>>'{catalog_snapshot,state}'='requested' \
          AND progress#>>'{catalog_snapshot,token}'=$2 \
          AND (progress#>>'{catalog_snapshot,claim_until}')::bigint>=extract(epoch from now())",
@@ -108,31 +145,52 @@ pub(super) async fn respond(
             return other.map(|_| ()).map_err(|error| error.to_string());
         }
     }
+    debug_log("claimed", &job, "Applying the authorized request");
     NEW_MEDIA_CHECK_REVISION.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut app) = state.lock() {
         app.operation_busy = true;
         app.push_log("Applying Windows library changes requested by WebGUI.".into());
     }
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let state = Arc::clone(state);
+    let controller = Arc::clone(controller);
+    let ui = ui.clone();
+    let active = Arc::new(AtomicBool::new(true));
+    let worker_active = Arc::clone(&active);
+    let worker_job = job.clone();
     std::thread::spawn(move || {
-        let _ = slint::invoke_from_event_loop({
-            let ui = ui.clone();
-            move || {
-                if let Some(ui) = ui.upgrade() {
-                    ui.set_media_refresh_running(true);
+        if !background {
+            let _ = slint::invoke_from_event_loop({
+                let ui = ui.clone();
+                move || {
+                    if let Some(ui) = ui.upgrade() {
+                        ui.set_media_refresh_running(true);
+                    }
                 }
-            }
-        });
-        let result = apply_and_publish(&state, &controller, &config, &anchors, &name);
+            });
+        }
+        let result = apply_and_publish(
+            &state,
+            &controller,
+            &config,
+            &anchors,
+            &name,
+            background,
+            &worker_active,
+            &worker_job,
+        );
         CATALOG_INDEX_REFRESH_ACTIVE.store(false, Ordering::SeqCst);
         let success = result.is_ok();
         if let Ok(mut app) = state.lock() {
             app.operation_busy = false;
             if let Err(error) = &result {
                 app.push_log(format!("Windows library synchronization pending: {error}"));
-                app.operation_status = "Windows library synchronization needs attention".into();
-                app.operation_tone = "orange".into();
-            } else {
+                debug_log("failed", &worker_job, error);
+                if !background {
+                    app.operation_status = "Windows library synchronization needs attention".into();
+                    app.operation_tone = "orange".into();
+                }
+            } else if !background {
                 app.media_refresh_phase = "published".into();
                 app.media_refresh_percent = 100;
                 app.media_refresh_current_path.clear();
@@ -143,7 +201,9 @@ pub(super) async fn respond(
         }
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = ui.upgrade() {
-                window.set_media_refresh_running(false);
+                if !background {
+                    window.set_media_refresh_running(false);
+                }
                 if success {
                     window.set_new_media_warning_visible(false);
                 }
@@ -152,7 +212,27 @@ pub(super) async fn respond(
         });
         let _ = tx.send(result.ok());
     });
-    let digest = rx.await.ok().flatten();
+    let digest = loop {
+        tokio::select! {
+            result = &mut rx => break result.ok().flatten(),
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                let renewed = sqlx::query(
+                    "UPDATE web_jobs SET progress=jsonb_set(progress,'{catalog_snapshot,heartbeat_until}',\
+                     to_jsonb(extract(epoch from now())::bigint+40)) \
+                     WHERE id=$1 AND state='running' AND progress#>>'{catalog_snapshot,token}'=$2 \
+                     AND progress#>>'{catalog_snapshot,state}'='claimed'",
+                ).bind(&job).bind(&token).execute(&pool).await;
+                match renewed {
+                    Ok(rows) if rows.rows_affected() == 0 => active.store(false, Ordering::Release),
+                    Err(error) => debug_log("heartbeat", &job, &error.to_string()),
+                    _ => {}
+                }
+            }
+        }
+    };
+    if digest.is_some() {
+        debug_log("ready", &job, "Verified snapshot published");
+    }
     sqlx::query(
         "UPDATE web_jobs SET progress=jsonb_set(progress,'{catalog_snapshot}',\
          (progress->'catalog_snapshot')||jsonb_build_object('state',$3::text,'sha256',$4::text)),updated_at=now() \
@@ -169,6 +249,9 @@ fn apply_and_publish(
     config: &Config,
     anchors: &[AlbumAnchor],
     name: &str,
+    background: bool,
+    active: &AtomicBool,
+    job: &str,
 ) -> Result<String, String> {
     let verified_paths = || -> Result<Vec<String>, String> {
         let app = state
@@ -187,9 +270,15 @@ fn apply_and_publish(
     {
         return Err("The Windows music inventory could not be verified".into());
     }
-    controller.refresh_library_checked(false, || {
-        verified_paths().is_ok_and(|paths| paths.iter().any(|path| Path::new(path).is_dir()))
+    debug_log("index", job, "Starting checked incremental refresh");
+    controller.refresh_library_checked_with_visibility(false, !background, || {
+        active.load(Ordering::Acquire)
+            && verified_paths().is_ok_and(|paths| paths.iter().any(|path| Path::new(path).is_dir()))
     })?;
+    debug_log("export", job, "Incremental refresh completed");
+    if !active.load(Ordering::Acquire) {
+        return Err("The authorized snapshot request is no longer active".into());
+    }
     if !verified_paths()?
         .iter()
         .any(|path| Path::new(path).is_dir())

@@ -865,6 +865,15 @@ impl ScanController {
         full_refresh: bool,
         can_publish: impl Fn() -> bool,
     ) -> Result<(), String> {
+        self.refresh_library_checked_with_visibility(full_refresh, true, can_publish)
+    }
+
+    pub fn refresh_library_checked_with_visibility(
+        &self,
+        full_refresh: bool,
+        show_progress: bool,
+        can_publish: impl Fn() -> bool,
+    ) -> Result<(), String> {
         let generation = match self.refresh_flight.claim() {
             RefreshClaim::Attached(generation) => return self.refresh_flight.wait(generation),
             RefreshClaim::Leader(generation) => generation,
@@ -917,7 +926,7 @@ impl ScanController {
                     .max(1);
                 let percent =
                     ((status.completed_albums.saturating_mul(100) / total).clamp(0, 99)) as i32;
-                if let Ok(mut app) = state.lock() {
+                if show_progress && let Ok(mut app) = state.lock() {
                     app.media_refresh_phase = status.phase.clone();
                     app.media_refresh_current_path = status.current_path.clone();
                     app.media_refresh_completed = status.completed_albums;
@@ -940,7 +949,9 @@ impl ScanController {
                         "orange".into()
                     };
                 }
-                let _ = notices.send(ControllerNotice::StateChanged);
+                if show_progress {
+                    let _ = notices.send(ControllerNotice::StateChanged);
+                }
                 !cancelled.load(Ordering::SeqCst)
             })?;
             self.state

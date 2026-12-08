@@ -474,16 +474,17 @@ const libraryChangeFunctions = between(
   "function componentPayload",
 );
 
-test("library change completion clears a busy status after backgrounding", async () => {
+test("library change polling is quiet and updates the single Apply button", async () => {
   const responses = [
     {count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: true},
     {count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: false},
   ];
   const statuses = [];
-  const buttons = {applyLibraryChanges: {}, reviewWindowsLibraryChanges: {}};
+  const buttons = {applyLibraryChanges: {}};
   let scheduled = null;
   const context = load(libraryChangeFunctions, {
     state: {},
+    activeIndexJob: () => null,
     api: async () => responses.shift(),
     post: async () => ({state: "queued"}),
     $: id => buttons[id],
@@ -498,13 +499,13 @@ test("library change completion clears a busy status after backgrounding", async
   });
 
   await context.checkLibraryChanges();
-  assert.equal(statuses.at(-1).message, "Checking the music library for changes…");
+  assert.deepEqual(statuses, []);
   assert.equal(typeof scheduled, "function");
   await scheduled();
-  assert.equal(statuses.at(-1).message, "Music library is up to date");
+  assert.deepEqual(statuses, []);
   assert.equal(context.state.libraryChanges.checking, false);
   assert.equal(buttons.applyLibraryChanges.hidden, true);
-  assert.equal(buttons.reviewWindowsLibraryChanges.hidden, true);
+
 });
 
 test("library change probes are single-flight and exponentially bounded", async () => {
@@ -519,6 +520,7 @@ test("library change probes are single-flight and exponentially bounded", async 
   const firstResponse = new Promise(resolve => { releaseFirst = resolve; });
   const context = load(libraryChangeFunctions, {
     state: {jobs: []},
+    activeIndexJob: () => null,
     api: async () => {
       calls += 1;
       return calls === 1 ? firstResponse : responses.shift();
@@ -547,6 +549,7 @@ test("a low-priority library probe cannot overwrite interactive status", async (
   const statuses = [];
   const context = load(libraryChangeFunctions, {
     state: {launchActive: true, jobs: []},
+    activeIndexJob: () => null,
     api: async () => ({count: 0, added: 0, changed: 0, moved: 0, removed: 0, checking: true}),
     post: async () => ({state: "queued"}),
     $: () => ({}), setStatus: (...values) => statuses.push(values), auditEvent() {},
@@ -643,6 +646,7 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   };
   const context = load(indexProgressFunctions, {
     state,
+    renderApplyLibraryChanges() {},
     $: id => id === "indexStopProcess" ? button : status,
     setStatus: (message, type) => statuses.push({message, type}),
     post: async (path, body) => requests.push({path, body}),
@@ -660,6 +664,12 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   context.renderIndexProgress();
   assert.match(statuses.at(-1).message, /validating · 99% · 64\/~64 Albums/);
   assert.equal(progressStyle.get("--index-progress"), "99%");
+
+  state.jobs[0].progress = {...state.jobs[0].progress,
+    phase: "windows-snapshot", message: "Local indexing completed · waiting for Windows evidence"};
+  context.renderIndexProgress();
+  assert.equal(statuses.at(-1).message, "Local indexing completed · waiting for Windows evidence");
+  assert.equal(progressStyle.has("--index-progress"), false);
 
   state.jobs[0].state = "paused";
   context.renderIndexProgress();
@@ -997,6 +1007,10 @@ const refreshCompletedAlbumFunction = publishAlbumStatusFunction + between(
   "async function refreshOpposingAlbumThumbnails",
 );
 const pollJobsFunction = between(
+  operationsSource,
+  "function renderApplyLibraryChanges",
+  "async function checkLibraryChanges",
+) + between(
   operationsSource,
   "let jobsPolling",
   "async function reviewJob",
@@ -2531,7 +2545,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
     renderHero() {}, renderReview() {}, renderJob: async () => {},
     loadLibrary: async query => { loaded.push(query); },
-    checkLibraryChanges: async ({announce}) => { noticeRefreshes.push(announce); },
+    checkLibraryChanges: async () => { noticeRefreshes.push(true); },
     libraryChangeProbeFailed(error) { throw error; },
     setStatus: (...values) => { statuses.push(values); },
     applyAlbumCoordination() { return []; }, applyCompTrackCoordination() { return []; },
@@ -2541,7 +2555,7 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
   await context.pollJobs();
 
   assert.deepEqual(loaded, ["adam"]);
-  assert.deepEqual(noticeRefreshes, [false]);
+  assert.deepEqual(noticeRefreshes, [true]);
   assert.deepEqual(statuses.at(-1), [
     "PostgreSQL full refresh complete · 51 Artists · 210 Albums · 6 Fallback · elapsed 4m 47s · 4 changed · 1 removed",
     "ready",
@@ -2579,8 +2593,9 @@ test("PostgreSQL refresh cancellation reports preserved published catalog", asyn
 test("PostgreSQL full refresh announces work before closing Settings", () => {
   assert.match(operationsSource, /PostgreSQL full refresh started · scanning the music library/);
   assert.match(operationsSource, /setStatus\("PostgreSQL full refresh started[^\n]+"busy"\);\s*\$\("workspaceDialog"\)\.close\(\)/);
-  assert.match(operationsSource, /PostgreSQL \$\{job\.payload\?\.mode === "incremental" \? "incremental" : "full"\} refresh · \$\{completed\}\/\$\{total \|\| "\?"\} Albums/);
-  assert.match(operationsSource, /PostgreSQL refresh complete · updating the library view/);
+  assert.match(operationsSource, /windows-snapshot.*windows-index.*windows-reconciliation/);
+  assert.match(operationsSource, /Library reconciliation partially completed/);
+  assert.doesNotMatch(operationsSource, /PostgreSQL refresh complete · updating the library view/);
 });
 
 test("queued COMP candidates submit adjustment and upscale intent with the exact candidate number", async () => {

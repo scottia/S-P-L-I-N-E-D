@@ -508,7 +508,8 @@ class ReportedDefectTests(unittest.TestCase):
             r"(?s)await loadLibrary\(\);.*scheduleLibraryChangeProbe\(LIBRARY_CHANGE_STARTUP_MS\);",
         )
         self.assertNotRegex(initialize, r"\brequestLibraryChangeProbe\s*\(")
-        self.assertIn('id="reviewWindowsLibraryChanges"', document)
+        self.assertEqual(document.count('id="applyLibraryChanges"'), 1)
+        self.assertNotIn('id="reviewWindowsLibraryChanges"', document)
         self.assertIn("async function checkLibraryChanges", operations)
         self.assertIn(
             ".library-row.album-row .library-thumb,.library-row.album-child "

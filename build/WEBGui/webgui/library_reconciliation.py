@@ -33,56 +33,80 @@ def _anchors(raw, root):
     ]
 
 
-def _request_snapshot(reconciler, adapter, anchors, *, saved_only=False):
-    token = uuid4().hex
+def _request_snapshot(reconciler, adapter, anchors, *, background=False):
     target = sha256(reconciler.database.target().encode()).hexdigest()[:24]
     name = f"SPLINED-catalog-{target}.sqlite"
-    adapter.progress({
-        "phase": "windows-snapshot",
-        "message": "Waiting for Windows to publish the authoritative library changes",
-        "catalog_snapshot": {
-            "token": token, "state": "requested", "anchors": anchors,
-            "name": name, "claim_until": int(time()) + 25,
-        },
-    })
-    deadline = monotonic() + 25
+
+    def reply(raw):
+        row = raw.execute(
+            "SELECT progress->'catalog_snapshot' AS snapshot FROM web_jobs WHERE id=%s AND state='running'",
+            (adapter.id,),
+        ).fetchone()
+        return (row or {}).get("snapshot") or {}
+
+    now = int(time())
+    with closing(reconciler.database.connect()) as db:
+        previous = reply(db.raw)
+    if previous.get("name") == name and (
+        previous.get("state") == "ready"
+        or (previous.get("state") == "requested" and previous.get("claim_until", 0) >= now)
+        or (previous.get("state") == "claimed" and previous.get("heartbeat_until", 0) >= now)
+    ):
+        token = previous["token"]
+    else:
+        token = uuid4().hex
+        adapter.progress({
+            "phase": "windows-snapshot",
+            "message": "Local indexing completed · waiting for Windows evidence",
+            "catalog_snapshot": {
+                "token": token, "state": "requested", "anchors": anchors,
+                "name": name, "claim_until": now + (25 if background else 60),
+            },
+        })
     claimed = False
+    deadline = monotonic() + 1200
     while monotonic() < deadline:
         if adapter.cancelled():
             return None, "The catalog synchronization was stopped"
         with closing(reconciler.database.connect()) as db:
-            if saved_only and db.raw.execute(
+            if background and not claimed and db.raw.execute(
                 "SELECT 1 FROM web_jobs WHERE id<>%s AND state IN ('queued','staged') "
                 "AND kind<>'index-probe' AND payload->>'deferred_library_review' IS DISTINCT FROM 'true' LIMIT 1",
                 (adapter.id,),
             ).fetchone():
                 return None, "Saved reviews will retry after queued foreground work"
-            row = db.raw.execute(
-                "SELECT progress->'catalog_snapshot' AS snapshot FROM web_jobs WHERE id=%s AND state='running'",
-                (adapter.id,),
-            ).fetchone()
-        reply = (row or {}).get("snapshot") or {}
-        if reply.get("token") != token:
+            response = reply(db.raw)
+        if response.get("token") != token:
             return None, "The active Windows snapshot request changed"
-        if reply.get("state") == "ready":
-            digest = reply.get("sha256")
+        state = response.get("state")
+        if state == "ready":
+            digest = response.get("sha256")
             if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
                 return (name, digest), ""
             return None, "Windows did not provide a valid snapshot digest"
-        if reply.get("state") == "failed":
+        if state == "failed":
             return None, "Windows could not publish this library snapshot. Check the Windows log"
-        if reply.get("state") == "claimed" and not claimed:
-            deadline = monotonic() + 300
-            claimed = True
-            adapter.progress({"message": "Windows is applying its incremental library index"})
+        now = int(time())
+        if state == "requested" and response.get("claim_until", 0) < now:
+            return None, "Windows did not claim the request. It may be offline or busy"
+        if state == "claimed":
+            if not claimed:
+                claimed = True
+                adapter.progress({
+                    "phase": "windows-index",
+                    "message": "Windows is applying its incremental index and publishing the snapshot",
+                })
+            # Old candidates omit a heartbeat. Retain their earlier grace
+            # period while the installation's two clients are being updated.
+            if response.get("heartbeat_until", now + 1) < now or (
+                "heartbeat_until" not in response and now > response.get("claim_until", now) + 300
+            ):
+                return None, "Windows stopped responding before publishing the library snapshot"
         sleep(1)
-    return None, (
-        "Windows did not publish the library snapshot in time" if claimed
-        else "The authorized Windows catalog is offline, busy or could not verify this library"
-    )
+    return None, "Windows did not publish the library snapshot in time"
 
 
-def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=False):
+def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=False, background=False):
     """Continue the same index job with a fresh native snapshot, if needed."""
     root = reconciler.target_root
     with closing(reconciler.database.connect()) as db, db:
@@ -92,7 +116,7 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
                 "WHERE entry.cache_type='webgui-library-review' AND entry.payload_json::jsonb->>'saved'='true' "
                 "AND entry.payload_json::jsonb->>'path'=a.path",
             )
-            paths = {"added": set(), "removed": set()}
+            paths = {"added": set(), "changed": set(), "removed": set()}
             for row in saved.fetchall():
                 if reconciler._album_path_unavailable(row["path"], ignored):
                     paths["removed"].add(row["path"])
@@ -103,62 +127,82 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
         if not any(paths.values()):
             return None
         anchors = _anchors(db.raw, root)
+    def outcome(state, message="", result=None):
+        with closing(reconciler.database.connect()) as db, db:
+            outstanding = _refresh_summary(db.raw, root)
+        entries = library_reviews(reconciler, ignored)
+        return {**(result or {}), "state": state, "outstanding": outstanding,
+                "review_count": sum(not row["review"].get("saved") for row in entries),
+                **({"pending": message} if message else {})}
+
     healthy = bool(anchors) and any(
         (root / anchor["path"]).is_dir() for anchor in anchors
     )
     if not healthy:
-        return {"pending": "The shared music inventory is unavailable or cannot be verified"}
-    snapshot, pending = _request_snapshot(reconciler, adapter, anchors, saved_only=saved_only)
+        return outcome("pending", "The shared music inventory is unavailable or cannot be verified")
+    snapshot, pending = _request_snapshot(reconciler, adapter, anchors, background=background)
     if pending:
-        if not adapter.cancelled():
+        if not adapter.cancelled() and not background:
             _record_reviews(reconciler, paths["removed"], set(), ignored)
-        return {"pending": pending}
+        return outcome("pending", pending)
     name, digest = snapshot
-    adapter.progress({"message": "Applying the authoritative Windows library changes"})
+    adapter.progress({"phase": "windows-reconciliation", "message": "Reconciling authoritative Windows library changes"})
     # Until comparison completes, a published snapshot may prove any of these
     # paths. A database or comparison failure is not absence of Windows evidence.
     known = set(paths["removed"])
+    identity_mismatches = ()
     try:
+        if not any((root / anchor["path"]).is_dir() for anchor in anchors):
+            raise ValueError("The shared music inventory became unavailable")
         source = next(
             (directory / name for directory in reconciler.allowed_roots[1:]
              if (directory / name).is_file()),
             None,
         )
         if source is None:
-            known.clear()
             raise ValueError("The published Windows snapshot is unavailable at the configured snapshot mount")
         compared = reconciler.compare(
             source, trigger="library-changes", library_job=adapter.id, library_paths=paths,
             snapshot_digest=digest, ignored=ignored, follow_saved_moves=saved_only,
         )
         known = set(compared["known_removals"])
+        identity_mismatches = compared["identity_mismatches"]
+        if not any((root / anchor["path"]).is_dir() for anchor in anchors):
+            raise ValueError("The shared music inventory became unavailable")
         if adapter.cancelled():
-            return {"pending": "The catalog synchronization was stopped"}
+            return outcome("cancelled", "The catalog synchronization was stopped")
         applied = reconciler.apply(
             compared["run_id"], library_job=adapter.id,
-            retirements=compared["retirements"], library_paths=paths, ignored=ignored,
+            retirements=compared["retirements"], changed_checks=compared["changed_checks"],
+            library_paths=paths, ignored=ignored,
         )
     except index_coordinator.GenerationInterrupted:
         raise
     except (ValueError, OSError, RuntimeError) as error:
         _record_reviews(reconciler, paths["removed"], known, ignored)
-        return {"pending": sanitize_text(error, limit=600)}
-    _record_reviews(reconciler, paths["removed"], known, ignored)
-    with closing(reconciler.database.connect()) as db, db:
-        pending = _refresh_summary(db.raw, root) if not saved_only else 0
-    if pending:
-        applied["pending"] = f"{pending} library changes still need Windows evidence or review"
-    return applied
+        return outcome("failed", sanitize_text(error, limit=600))
+    _record_reviews(reconciler, paths["removed"], known, ignored, identity_mismatches=identity_mismatches)
+    result = outcome("completed", result=applied)
+    if result["outstanding"]:
+        if applied.get("applied") or applied.get("changed_albums"):
+            result["state"] = "partial"
+        else:
+            result["state"] = "review" if result["review_count"] else "pending"
+        result["pending"] = f"{result['outstanding']} library changes still need Windows evidence or review"
+    return result
 
 
 def _refresh_summary(raw, root):
     summary = index_coordinator.windows_inventory_changes(raw, "catalog_change_manifest", root)
-    raw.execute("UPDATE catalog_index_state SET change_summary=change_summary||%s,updated_at=now() "
-                "WHERE singleton=TRUE", (Jsonb(summary),))
-    return summary["windows_added"] + summary["windows_removed"]
+    outstanding = index_coordinator.windows_outstanding(summary)
+    raw.execute("UPDATE catalog_index_state SET change_summary=change_summary||%s||"
+                "jsonb_build_object('outstanding',%s+COALESCE((change_summary->>'count')::int,0)"
+                "-LEAST(%s,COALESCE((change_summary->>'moved')::int,0))),updated_at=now() "
+                "WHERE singleton=TRUE", (Jsonb(summary), outstanding, summary["windows_added"]))
+    return outstanding
 
 
-def _record_reviews(reconciler, paths, known, ignored):
+def _record_reviews(reconciler, paths, known, ignored, *, identity_mismatches=()):
     """Offer manual review only for checked paths without Windows evidence."""
     if not paths:
         return
@@ -175,12 +219,18 @@ def _record_reviews(reconciler, paths, known, ignored):
                 db.raw.execute("UPDATE cache_entries SET payload_json=(payload_json::jsonb||'{\"can_remove\":false}'::jsonb)::text "
                                "WHERE cache_key=%s", (key,))
             else:
+                reason = ("The Windows retirement refers to a different Album at this folder."
+                          if row["path"] in identity_mismatches else
+                          "Windows did not confirm that this Album can be retired.")
+                marker = {"path": row["path"], "revision": _review_revision(row),
+                          "saved": False, "can_remove": True, "reason": reason}
                 db.raw.execute(
                     "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
                     "VALUES(%s,'webgui-library-review',%s,%s,now()::text,now()::text) "
-                    "ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,updated_at=excluded.updated_at "
-                    "WHERE cache_entries.payload_json::jsonb->>'saved' IS DISTINCT FROM 'true'",
-                    (key, row["album_key"], _canonical({"path": row["path"], "revision": _review_revision(row), "saved": False, "can_remove": True})),
+                    "ON CONFLICT(cache_key) DO UPDATE SET payload_json=(excluded.payload_json::jsonb||"
+                    "jsonb_build_object('saved',COALESCE((cache_entries.payload_json::jsonb->>'saved')::bool,false)))::text,"
+                    "updated_at=excluded.updated_at",
+                    (key, row["album_key"], _canonical(marker)),
                 )
 
 
@@ -221,11 +271,16 @@ def review_library_removal(reconciler, ignored, album_key, revision, action):
         marker = raw.execute("SELECT payload_json::jsonb AS review FROM cache_entries WHERE cache_key=%s FOR UPDATE",
                              (cache_key,)).fetchone()
         entry = (marker or {}).get("review") or {}
-        row = reconciler._row_by_key(raw, "albums", {"album_key": album_key})
+        row = raw.execute("SELECT * FROM albums WHERE album_key=%s FOR UPDATE", (album_key,)).fetchone()
         if not row or not revision or revision != entry.get("revision") or revision != _review_revision(row):
             raise ValueError("This Album changed since the last Windows check. Apply Library Changes again")
         if entry.get("path") != row["path"] or not reconciler._album_path_unavailable(row["path"], ignored):
             raise ValueError("The Album path is no longer missing or excluded")
+        if not raw.execute(
+            "SELECT 1 FROM catalog_sync_authority WHERE entity_table='albums' AND entity_key=%s AND authority='windows' FOR SHARE",
+            (album_key,),
+        ).fetchone():
+            raise ValueError("The current Album authority does not match this review")
         if action == "remove":
             if not entry.get("can_remove") or not any(
                 (reconciler.target_root / anchor["path"]).is_dir() for anchor in _anchors(raw, reconciler.target_root)
