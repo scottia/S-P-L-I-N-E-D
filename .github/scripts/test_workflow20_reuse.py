@@ -221,9 +221,11 @@ class ReuseTests(unittest.TestCase):
 
     def test_webgui_build_exposes_runtime_for_shared_gha_cache(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/20-quick-portable-windows.yml").read_text(encoding="utf-8")
-        self.assertIn(
-            "actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd",
+        self.assertRegex(
             workflow,
+            r"(?m)^      - name: Expose GitHub Actions cache runtime for Buildx\n"
+            r"        if: [^\n]+\n"
+            r"        uses: actions/github-script@[0-9a-fA-F]{40}(?:[ \t]+#[^\n]*)?[ \t]*$",
         )
         self.assertNotIn("crazy-max/ghaction-github-runtime", workflow)
         self.assertIn('core.exportVariable("ACTIONS_RUNTIME_TOKEN", token)', workflow)
