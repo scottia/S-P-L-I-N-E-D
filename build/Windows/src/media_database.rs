@@ -508,6 +508,17 @@ fn catalog_credit_slots<'a>(
     if let Some(names) = anchored(joined, ids.is_empty()) {
         return bind(names, false, true);
     }
+    // A configured semicolon and the physical owner identify the names, but
+    // incomplete IDs cannot establish their positions.
+    if configured.len() > 1
+        && casefold(configured[0]) == owner_key
+        && configured
+            .iter()
+            .copied()
+            .eq(joined.split(';').filter_map(clean))
+    {
+        return bind(configured, false, true);
+    }
     if configured.len() > 1 && ids.is_empty() && casefold(joined) != owner_key {
         return bind(configured, false, true);
     }
@@ -10010,6 +10021,20 @@ mod tests {
         );
 
         let connection = open_database(&db, false).unwrap();
+        connection
+            .execute(
+                "UPDATE tracks SET artist_name=?1,musicbrainz_artistid=?2 WHERE track_key='featured-track'",
+                params!["Album Owner; Target Artist", "55555555-5555-4555-8555-555555555555"],
+            )
+            .unwrap();
+        let catalog = indexed_artist_catalog(db.to_str().unwrap()).unwrap();
+        assert!(catalog["Target Artist"].contains("featured"));
+        assert!(!catalog.contains_key("Album Owner; Target Artist"));
+        assert!(indexed_artist_appearances(&config, "Target Artist")
+            .unwrap()
+            .featured_album_keys
+            .contains("featured"));
+
         connection
             .execute(
                 "UPDATE tracks SET artist_name=?1,title=?2,path=?3 WHERE track_key='featured-track'",

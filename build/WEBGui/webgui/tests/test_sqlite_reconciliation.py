@@ -94,6 +94,7 @@ class SQLiteReconciliationTests(unittest.TestCase):
     def test_production_bom_musicbrainz_identities_normalize_without_changing_metadata(self):
         mbid = "b9a06530-1241-4162-836f-7b8e79deaa58"
         row = _normalize_sqlite_row(
+            "artists",
             {
                 "artist_key": "mbid:\ufeff" + mbid,
                 "artist_name": "\ufeffD-Rop Dow 2",
@@ -114,6 +115,7 @@ class SQLiteReconciliationTests(unittest.TestCase):
     def test_production_bom_alias_pair_coalesces_when_identity_is_identical(self):
         mbid = "6958e806-1e14-4844-a0a7-07a27756aa0f"
         clean = _normalize_sqlite_row(
+            "artists",
             {
                 "artist_key": "mbid:" + mbid,
                 "artist_name": "A Great Big World",
@@ -121,6 +123,7 @@ class SQLiteReconciliationTests(unittest.TestCase):
             }
         )
         bom = _normalize_sqlite_row(
+            "artists",
             {
                 "artist_key": "mbid:\ufeff" + mbid,
                 "artist_name": "A Great Big World",
@@ -137,13 +140,13 @@ class SQLiteReconciliationTests(unittest.TestCase):
 
     def test_bom_key_collision_with_different_artist_identity_remains_conflict(self):
         mbid = "6958e806-1e14-4844-a0a7-07a27756aa0f"
-        clean = _normalize_sqlite_row({
+        clean = _normalize_sqlite_row("artists", {
             "artist_key": "mbid:" + mbid,
             "artist_name": "A Great Big World",
             "musicbrainz_artistid": mbid,
             "primary_path": "/music/A Great Big World",
         })
-        bom = _normalize_sqlite_row({
+        bom = _normalize_sqlite_row("artists", {
             "artist_key": "mbid:\ufeff" + mbid,
             "artist_name": "Different Artist",
             "musicbrainz_artistid": "\ufeff" + mbid,
@@ -520,7 +523,7 @@ class SQLiteReconciliationTests(unittest.TestCase):
 
             rows = SQLiteReconciler._read_source(source, "artists", {"artists"})
 
-            self.assertEqual(rows[0]["artist_name"], "Mariah Carey; Stefflon Don")
+            self.assertEqual(rows[0]["artist_name"], "Mariah Carey")
             self.assertEqual(
                 rows[0]["musicbrainz_artistid"],
                 "494e8d09-f85b-4543-892f-a5096aed1cd4; "

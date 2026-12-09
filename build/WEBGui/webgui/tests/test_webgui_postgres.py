@@ -870,7 +870,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db, db:
             db.execute("DELETE FROM cache_entries WHERE cache_type='art004-track' AND album_key=?",
                        (album_key,))
-        with patch("webgui.catalog.ARTIST_CREDIT_EVIDENCE_VERSION", 11):
+        with patch("webgui.catalog.ARTIST_CREDIT_EVIDENCE_VERSION", 12):
             with closing(catalog._connect_artist_catalog()) as db:
                 generation = catalog._artist_projection_generation(db)
                 stale_token = catalog._artist_projection_token(generation, db)
@@ -6856,7 +6856,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (compared["run_id"],),
                 ).fetchone()["source_value"]
             self.assertEqual(
-                difference["artist_name"], artist["artist_name"] + "; Guest Artist"
+                difference["artist_name"], artist["artist_name"]
             )
             self.assertNotIn("\0", json.dumps(difference))
 
@@ -6870,7 +6870,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (artist["artist_key"],),
                 ).fetchone()
             self.assertEqual(
-                saved["artist_name"], artist["artist_name"] + "; Guest Artist"
+                saved["artist_name"], artist["artist_name"]
             )
             self.assertEqual(
                 saved["musicbrainz_artistid"],
@@ -6883,6 +6883,84 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(repeated["differences"], 0)
         finally:
             reconciler.close()
+
+    def test_reconciliation_restores_native_artist_credits_and_maps_original_evidence(self):
+        album_key = self.row["album_key"]
+        album_owner = self.row["artist_key"]
+        owner, guest = "Test Artist", "Fixture Guest"
+        literal_name = "Fixture Collective; Incorporated"
+        joined = f"{owner}; {guest}"
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE artists SET artist_name=? WHERE artist_key=?", (joined, album_owner))
+            tracks = db.execute("SELECT * FROM tracks WHERE album_key=? ORDER BY path", (album_key,)).fetchall()
+            db.execute("UPDATE tracks SET artist_name=? WHERE track_key=?", (joined, tracks[0]["track_key"]))
+            db.execute("DELETE FROM cache_entries WHERE album_key=? AND cache_type='art004-track'", (album_key,))
+        self.services.catalog.invalidate_artist_projection()
+        self.assertIn(joined, {item["name"] for item in self.services.catalog.artists("")})
+
+        snapshot = self.root / "cache" / "artist-credits.sqlite"
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(snapshot)) as source, source:
+            source.executescript("""
+                PRAGMA user_version=2;
+                CREATE TABLE artists (artist_key TEXT PRIMARY KEY, artist_name TEXT, primary_path TEXT);
+                CREATE TABLE albums (album_key TEXT PRIMARY KEY, artist_key TEXT, album_name TEXT,
+                    path TEXT, representative_file TEXT, musicbrainz_albumid TEXT);
+                CREATE TABLE tracks (track_key TEXT PRIMARY KEY, album_key TEXT, path TEXT, title TEXT,
+                    artist_name TEXT, musicbrainz_artistid TEXT, file_size INTEGER, file_mtime_ns INTEGER);
+                CREATE TABLE cache_entries (cache_key TEXT PRIMARY KEY, cache_type TEXT, album_key TEXT,
+                    payload_json TEXT, created_at TEXT, updated_at TEXT);
+            """)
+            native_credit = f"{owner}\0{guest}"
+            source.execute("INSERT INTO artists VALUES (?,?,?)",
+                           (album_owner, native_credit, str(self.files[0].parent.parent)))
+            source.execute("INSERT INTO albums VALUES (?,?,?,?,?,?)", (
+                album_key, album_owner, self.row["album_name"], self.row["path"],
+                tracks[0]["path"], self.row["musicbrainz_albumid"],
+            ))
+            for track, native_key, credit in zip(tracks, ("native-one", "native-two"), (native_credit, literal_name)):
+                mbid = track["musicbrainz_artistid"] if native_key == "native-one" else str(uuid4())
+                source.execute("INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)", (
+                    native_key, album_key, track["path"], track["title"], credit,
+                    mbid, track["file_size"], track["file_mtime_ns"],
+                ))
+            evidence = json.dumps({
+                "artist": native_credit, "mbids": tracks[0]["musicbrainz_artistid"],
+                "title": tracks[0]["title"], "album_artist": owner,
+                "file_size": tracks[0]["file_size"], "file_mtime_ns": tracks[0]["file_mtime_ns"],
+            })
+            source.execute("INSERT INTO cache_entries VALUES (?,?,?,?,?,?)", (
+                "art004:track:native-one", "art004-track", album_key, evidence,
+                "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00",
+            ))
+
+        reconciler = SQLiteReconciler(self.db, snapshot.parent, self.runtime.music, start_scheduler=False)
+        self.addCleanup(reconciler.close)
+        compared = reconciler.compare(snapshot, str(self.runtime.music), str(self.runtime.music))
+        self.assertEqual(compared["conflicts"], 0)
+        applied = reconciler.apply(compared["run_id"])
+        self.assertEqual(applied["failures"], 0)
+        self.assertGreater(applied["applied"], 0)
+
+        with closing(self.db.connect()) as db:
+            stored = db.execute("SELECT track_key,artist_name FROM tracks WHERE album_key=? ORDER BY path",
+                                (album_key,)).fetchall()
+            self.assertEqual([row["track_key"] for row in stored], [row["track_key"] for row in tracks])
+            self.assertEqual([row["artist_name"] for row in stored], [f"{owner}\x1f{guest}", literal_name])
+            saved_owner = db.execute("SELECT artist_key FROM albums WHERE album_key=?", (album_key,)).fetchone()
+            self.assertEqual(saved_owner["artist_key"], album_owner)
+            saved = db.execute("SELECT cache_key,payload_json FROM cache_entries WHERE album_key=? AND cache_type='art004-track'",
+                               (album_key,)).fetchall()
+            self.assertEqual([(row["cache_key"], row["payload_json"]) for row in saved],
+                             [("art004:track:" + tracks[0]["track_key"], evidence)])
+
+        catalog = self.services.catalog
+        listed = {item["name"]: item for item in catalog.artists("")}
+        self.assertEqual(set(listed), {owner, guest, literal_name})
+        self.assertEqual(catalog.artist(listed[owner]["id"])["albums"][0]["id"], album_key)
+        self.assertEqual([(row["id"], row["featured"]) for row in catalog.artist(listed[guest]["id"])["albums"]],
+                         [(album_key, True)])
+        self.assertEqual(reconciler.compare(snapshot, str(self.runtime.music), str(self.runtime.music))["differences"], 0)
 
     def test_reconciliation_normalizes_and_coalesces_identical_bom_alias(self):
         with closing(self.db.connect()) as db:
