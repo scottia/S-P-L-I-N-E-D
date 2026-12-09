@@ -1367,8 +1367,10 @@ function singleAlbumOverviewActive() {
 }
 
 function albumBannerKind(album, artist) {
-  const group = String(album?.library_group || "");
-  if (["fallback", "misc-curated"].includes(group) || !album.album_mbid) return "compiled";
+  const group = String(album?.library_group || "misc-undefined");
+  const hasReleaseId = Boolean(String(album.album_mbid || "").trim());
+  if (["fallback", "misc-curated"].includes(group)
+      || (group === "misc-undefined" && !hasReleaseId)) return "compiled";
   if (group === "soundtracks" || album.soundtrack) return "soundtrack";
   if (group === "various-artists" || album.various_artists) return "various";
   if (album.featured) return "featuring";

@@ -876,6 +876,20 @@ test("shared release types outrank secondary-credit banners", () => {
   assert.equal(context.albumBannerKind({album_mbid: "release", featured: true}, {}), "featuring");
   assert.equal(context.albumBannerKind({album_mbid: "release"}, {}), "artist");
 });
+
+test("WebGUI banner follows the Windows category rule when a release ID is missing", () => {
+  const context = load(albumBannerFunctions, {});
+  const guest = {featured: true, album_mbid: ""};
+  assert.equal(context.albumBannerKind({...guest, library_group: "artist"}, {}), "featuring");
+  assert.equal(context.albumBannerKind({library_group: "artist"}, {}), "artist");
+  assert.equal(context.albumBannerKind({...guest, library_group: "artist", soundtrack: true}, {}), "soundtrack");
+  assert.equal(context.albumBannerKind({...guest, library_group: "various-artists"}, {}), "various");
+  assert.equal(context.albumBannerKind({...guest, library_group: "soundtracks"}, {}), "soundtrack");
+  assert.equal(context.albumBannerKind({...guest, library_group: "fallback"}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-curated", album_mbid: "release"}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-undefined", album_mbid: " "}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-undefined", album_mbid: "release"}, {}), "featuring");
+});
 const coordinationFunctions = between(
   appSource,
   "function applyAlbumCoordination",
