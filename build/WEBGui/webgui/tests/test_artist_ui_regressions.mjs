@@ -506,6 +506,15 @@ test("library change polling is quiet and updates the single Apply button", asyn
   assert.equal(context.state.libraryChanges.checking, false);
   assert.equal(buttons.applyLibraryChanges.hidden, true);
 
+  responses.push({count: 3, changed: 3, windows_changed: 2, membership: {}});
+  await context.checkLibraryChanges();
+  assert.equal(buttons.applyLibraryChanges.hidden, true);
+
+  responses.push({count: 3, changed: 3, membership: {added: 1, moved: 1, removed: 1}});
+  await context.checkLibraryChanges();
+  assert.equal(buttons.applyLibraryChanges.hidden, false);
+  assert.equal(buttons.applyLibraryChanges.textContent, "Apply Library Changes (3)");
+  assert.equal(buttons.applyLibraryChanges.title, "1 added · 1 moved · 1 deleted");
 });
 
 test("library change probes are single-flight and exponentially bounded", async () => {

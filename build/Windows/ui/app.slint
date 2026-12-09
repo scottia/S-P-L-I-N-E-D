@@ -2100,6 +2100,7 @@ export component AppWindow inherits Window {
     in-out property <int> page-index: 0;
     in-out property <bool> new-media-warning-visible: false;
     in-out property <string> new-media-warning-text;
+    in-out property <int> new-media-warning-count: 0;
     in-out property <bool> media-refresh-running: false;
     in property <string> media-refresh-phase;
     in property <string> media-refresh-current-path;
@@ -2672,7 +2673,7 @@ export component AppWindow inherits Window {
             border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.yellow; border-radius: (7px * AppTheme.ui-scale);
             HorizontalLayout { padding-left: (12px * AppTheme.ui-scale); padding-right: (12px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                 Text { text: root.new-media-warning-text; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                NeonAction { width: (238px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); label: root.media-refresh-running ? "Applying Library Changes…" : "Apply Library Changes"; tone: "yellow"; enabled: !root.media-refresh-running && !root.running && !root.operation-busy; clicked => root.refresh-library(false); }
+                NeonAction { width: (238px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); label: root.media-refresh-running ? "Applying Library Changes…" : "Apply Library Changes (" + root.new-media-warning-count + ")"; tone: "yellow"; enabled: !root.media-refresh-running && !root.running && !root.operation-busy; clicked => root.refresh-library(false); }
             }
         }
         workspace-page := Rectangle {

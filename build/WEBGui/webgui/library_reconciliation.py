@@ -97,9 +97,10 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
         anchors = _anchors(db.raw, root)
     def outcome(state, message="", result=None):
         with closing(reconciler.database.connect()) as db, db:
-            outstanding = _refresh_summary(db.raw, root)
+            outstanding, content_pending = _refresh_summary(db.raw, root)
         entries = library_reviews(reconciler, ignored)
         return {**(result or {}), "state": state, "outstanding": outstanding,
+                "content_pending": content_pending,
                 "review_count": sum(not row["review"].get("saved") for row in entries),
                 **({"pending": message} if message else {})}
 
@@ -154,23 +155,30 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
         return outcome("failed", sanitize_text(error, limit=600))
     _record_reviews(reconciler, paths["removed"], known, ignored, identity_mismatches=identity_mismatches)
     result = outcome("completed", result=applied)
-    if result["outstanding"]:
+    if result["outstanding"] or result["content_pending"]:
         if applied.get("applied") or applied.get("changed_albums"):
             result["state"] = "partial"
         else:
             result["state"] = "review" if result["review_count"] else "pending"
-        result["pending"] = f"{result['outstanding']} library changes still need Windows evidence or review"
+        if result["outstanding"]:
+            result["pending"] = f"{result['outstanding']} library changes still need Windows evidence or review"
     return result
 
 
 def _refresh_summary(raw, root):
     summary = index_coordinator.windows_inventory_changes(raw, "catalog_change_manifest", root)
-    outstanding = index_coordinator.windows_outstanding(summary)
-    raw.execute("UPDATE catalog_index_state SET change_summary=change_summary||%s||"
-                "jsonb_build_object('outstanding',%s+COALESCE((change_summary->>'count')::int,0)"
-                "-LEAST(%s,COALESCE((change_summary->>'moved')::int,0))),updated_at=now() "
-                "WHERE singleton=TRUE", (Jsonb(summary), outstanding, summary["windows_added"]))
-    return outstanding
+    summary["windows_tracks"] = index_coordinator.published_windows_track_membership(raw)
+    row = raw.execute(
+        "SELECT change_summary FROM catalog_index_state WHERE singleton=TRUE FOR UPDATE"
+    ).fetchone()
+    current = {**row["change_summary"], **summary}
+    current["membership"] = index_coordinator.membership_summary(current)
+    current["outstanding"] = sum(current["membership"].values())
+    raw.execute(
+        "UPDATE catalog_index_state SET change_summary=%s,updated_at=now() WHERE singleton=TRUE",
+        (Jsonb(current),),
+    )
+    return sum(index_coordinator.membership_summary(summary).values()), bool(summary["windows_changed"])
 
 
 def _record_reviews(reconciler, paths, known, ignored, *, identity_mismatches=()):

@@ -255,13 +255,13 @@ function scheduleLibraryChangePoll() {
 }
 function renderApplyLibraryChanges() {
   const changes = state.libraryChanges || {};
-  const total = changes.outstanding ?? (Number(changes.count || 0)
-    + Number(changes.windows_added || 0) + Number(changes.windows_changed || 0)
-    + Number(changes.windows_removed || 0));
+  const {added = 0, moved = 0, removed = 0} = changes.membership || {};
+  const total = added + moved + removed;
   const button = $("applyLibraryChanges");
   button.hidden = !total;
   button.disabled = Boolean(state.libraryApplyPending || activeIndexJob());
   button.textContent = total ? `Apply Library Changes (${total})` : "Apply Library Changes";
+  button.title = total ? `${added} added · ${moved} moved · ${removed} deleted` : "";
 }
 async function checkLibraryChanges() {
   if (libraryChangePolling) return libraryChangePolling;
