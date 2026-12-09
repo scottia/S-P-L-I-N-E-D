@@ -470,8 +470,79 @@ def windows_inventory_changes(raw, inventory: str, root: Path, *, generation=Non
     return summary
 
 
-def windows_outstanding(summary: Mapping[str, Any]) -> int:
-    return sum(int(summary.get("windows_" + kind, 0)) for kind in ("added", "changed", "removed")) - int(summary.get("windows_move_pairs", 0))
+def track_membership_changes(raw, observations, parameters=()):
+    """Compare Track paths only in Albums that exist on both sides."""
+    rows = raw.execute(sql.SQL(
+        """
+        WITH observed AS ({observations}), retained AS (
+            SELECT a.album_key, o.track_facts, EXISTS (
+                SELECT 1 FROM catalog_sync_authority owner
+                WHERE owner.entity_table='albums' AND owner.entity_key=a.album_key
+                  AND owner.authority='windows'
+            ) AS protected
+            FROM observed o JOIN albums a ON a.path=o.album_path
+            WHERE o.track_facts IS NOT NULL
+              AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_key=a.album_key)
+        ), current_tracks AS (
+            SELECT a.album_key,a.protected,t.path,t.file_size,t.file_mtime_ns
+            FROM retained a CROSS JOIN LATERAL jsonb_to_recordset(a.track_facts)
+                AS t(path TEXT, file_size BIGINT, file_mtime_ns BIGINT)
+        ), saved_tracks AS (
+            SELECT a.album_key,a.protected,t.path,t.file_size,t.file_mtime_ns
+            FROM retained a JOIN tracks t ON t.album_key=a.album_key
+        ), candidates AS (
+            SELECT COALESCE(c.protected,s.protected) AS protected,
+                   COALESCE(c.file_size,s.file_size) AS size,
+                   COALESCE(c.file_mtime_ns,s.file_mtime_ns) AS mtime,
+                   count(c.path) AS added,count(s.path) AS removed
+            FROM current_tracks c FULL JOIN saved_tracks s USING (album_key,path)
+            WHERE c.path IS NULL OR s.path IS NULL
+            GROUP BY 1,2,3
+        ), pairs AS (
+            SELECT *, CASE WHEN size>0 AND mtime>0 AND added=1 AND removed=1
+                           THEN 1 ELSE 0 END AS moved
+            FROM candidates
+        )
+        SELECT protected,sum(added-moved) AS added,sum(moved) AS moved,
+               sum(removed-moved) AS removed FROM pairs GROUP BY protected
+        """
+    ).format(observations=observations), parameters)
+    counts = {"local_tracks": {}, "windows_tracks": {}}
+    for row in rows:
+        scope = "windows_tracks" if row["protected"] else "local_tracks"
+        counts[scope] = {kind: int(row[kind]) for kind in ("added", "moved", "removed")}
+    return counts
+
+
+def published_windows_track_membership(raw, generation=None):
+    return track_membership_changes(raw, sql.SQL(
+        """
+        SELECT a.album_path,a.review_payload->'track_membership_observation' AS track_facts
+        FROM catalog_generation_albums a JOIN catalog_generations g
+          ON g.generation_id=a.generation_id AND g.owner_token=a.scan_token
+        WHERE a.generation_id=COALESCE(%s, (
+            SELECT active_generation_id FROM catalog_index_state WHERE singleton=TRUE
+        )) AND a.disposition='protected' AND a.review_payload ? 'track_membership_observation'
+        """
+    ), (generation,))["windows_tracks"]
+
+
+def membership_summary(summary: Mapping[str, Any]) -> dict[str, int]:
+    local_moves = int(summary.get("moved", 0))
+    windows_added = int(summary.get("windows_added", 0))
+    # A local move can reuse an added path already counted in the Windows list.
+    windows_added -= min(local_moves, windows_added)
+    windows_moves = min(int(summary.get("windows_move_pairs", 0)), windows_added)
+    totals = {
+        "added": int(summary.get("added", 0)) + windows_added - windows_moves,
+        "moved": local_moves + windows_moves,
+        "removed": int(summary.get("removed", 0)) + int(summary.get("windows_removed", 0)) - windows_moves,
+    }
+    for scope in ("local_tracks", "windows_tracks"):
+        tracks = summary.get(scope, {})
+        for kind in totals:
+            totals[kind] += int(tracks.get(kind, 0))
+    return totals
 
 
 def windows_inventory_paths(raw, root: Path) -> dict[str, set[str]]:
@@ -530,6 +601,9 @@ def change_summary(database) -> dict[str, Any]:
         active_generation_id=str(row["active_generation_id"] or ""),
         maintenance_generation_id=str(row["maintenance_generation_id"] or ""),
     )
+    # Recompute older saved summaries without the content-only counters.
+    summary["membership"] = membership_summary(summary)
+    summary["outstanding"] = sum(summary["membership"].values())
     return summary
 
 

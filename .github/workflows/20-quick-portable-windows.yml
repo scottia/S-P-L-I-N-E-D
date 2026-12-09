@@ -286,16 +286,20 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-splined-wf20-incremental-compiled-v3-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ steps.cache-key.outputs.hash }}-
             ${{ runner.os }}-splined-optimized-compiled-v2-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ steps.cache-key.outputs.hash }}-
+            ${{ runner.os }}-splined-wf20-incremental-compiled-v3-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-
           lookup-only: true
 
       - name: Report measured or lookup-only cache results
         shell: pwsh
+        env:
+          COMPILED_MATCHED_KEY: ${{ steps.compiled.outputs.cache-matched-key || 'none' }}
         run: |
           @"
           ## Workflow 20 cache audit
 
           - Cargo dependency cache exact hit: ``${{ steps.dependencies.outputs.cache-hit }}``
           - Compatible optimized-intermediate exact hit: ``${{ steps.compiled.outputs.cache-hit }}``
+          - Compatible optimized-intermediate matched key: ``$env:COMPILED_MATCHED_KEY``
           - Cache identity: ``${{ steps.cache-key.outputs.hash }}``
           - Result type: ``lookup only; no cache payload restored by this audit job``
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
@@ -406,9 +410,11 @@ jobs:
             build/Windows/target/release/.fingerprint
             build/Windows/target/release/incremental
           key: ${{ runner.os }}-splined-wf20-incremental-compiled-v3-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ steps.cache-key.outputs.hash }}-${{ needs.resolve-source.outputs.source_sha }}-${{ needs.resolve-source.outputs.source_version }}
+          # Cargo fingerprints decide which intermediates are still valid after a lockfile update.
           restore-keys: |
             ${{ runner.os }}-splined-wf20-incremental-compiled-v3-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ steps.cache-key.outputs.hash }}-
             ${{ runner.os }}-splined-optimized-compiled-v2-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-${{ steps.cache-key.outputs.hash }}-
+            ${{ runner.os }}-splined-wf20-incremental-compiled-v3-${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-
 
       - name: Build optimized quick portable executable
         if: ${{ steps.reuse.outputs.reused != 'true' }}
@@ -522,6 +528,7 @@ jobs:
           - Executable size: ``${{ steps.validate.outputs.size_bytes }} bytes``
           - SHA-256: ``${{ steps.validate.outputs.sha256 }}``
           - Artifact ID: ``${{ steps.upload.outputs.artifact-id }}``
+          - Rust/Slint strict suite: ``disabled``
           - Native smoke: ``passed``
           - Release eligibility: ``false``
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY

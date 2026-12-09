@@ -164,6 +164,46 @@
       "title": "Title",
       "filename": "01",
       "expected": [["Owner", null, null, true], ["Guest feat. Second Guest", null, null, true]]
+    },
+    {
+      "id": "owner-anchored-semicolon-splits-without-pairing-incomplete-ids",
+      "value": "Owner; Guest; Second Guest",
+      "artist_mbids": "55555555-5555-4555-8555-555555555555",
+      "owner": "owner",
+      "separator_regex": "; ",
+      "title": "Title",
+      "filename": "01",
+      "expected": [["Owner", null, null, true], ["Guest", null, null, true], ["Second Guest", null, null, true]]
+    },
+    {
+      "id": "semicolon-with-exact-ids-keeps-their-positions",
+      "value": "Owner; Guest",
+      "artist_mbids": "55555555-5555-4555-8555-555555555555; 66666666-6666-4666-8666-666666666666",
+      "owner": "Owner",
+      "separator_regex": "; ",
+      "title": "Title",
+      "filename": "01",
+      "expected": [["Owner", 0, "55555555-5555-4555-8555-555555555555", true], ["Guest", 1, "66666666-6666-4666-8666-666666666666", true]]
+    },
+    {
+      "id": "literal-semicolon-name-keeps-its-single-id",
+      "value": "Fixture Collective; Incorporated",
+      "artist_mbids": "55555555-5555-4555-8555-555555555555",
+      "owner": "Fixture Collective; Incorporated",
+      "separator_regex": "; ",
+      "title": "Title",
+      "filename": "01",
+      "expected": [["Fixture Collective; Incorporated", 0, "55555555-5555-4555-8555-555555555555", true]]
+    },
+    {
+      "id": "absent-semicolon-profile-keeps-joined-value",
+      "value": "Owner; Guest",
+      "artist_mbids": "55555555-5555-4555-8555-555555555555",
+      "owner": "Owner",
+      "separator_regex": "(?i) feat\\. ",
+      "title": "Title",
+      "filename": "01",
+      "expected": [["Owner; Guest", 0, "55555555-5555-4555-8555-555555555555", true]]
     }
   ],
   "credit_cases": [

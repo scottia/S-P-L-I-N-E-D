@@ -505,6 +505,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     break
                 time.sleep(.1)
             self.assertEqual(incoming["media_classification"], peer_settings)
+            self.assertEqual(self.services.detect_index_changes()["outstanding"], 0)
 
             shared["config"]["media_classification"]["colors"]["comp_complete"] = ["#111111"]
             stale = client.post("/api/settings", json=shared, headers=headers)
@@ -869,7 +870,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db, db:
             db.execute("DELETE FROM cache_entries WHERE cache_type='art004-track' AND album_key=?",
                        (album_key,))
-        with patch("webgui.catalog.ARTIST_CREDIT_EVIDENCE_VERSION", 11):
+        with patch("webgui.catalog.ARTIST_CREDIT_EVIDENCE_VERSION", 12):
             with closing(catalog._connect_artist_catalog()) as db:
                 generation = catalog._artist_projection_generation(db)
                 stale_token = catalog._artist_projection_token(generation, db)
@@ -1640,6 +1641,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())
+        self.assertEqual(self.services.index_changes()["outstanding"], 0)
         with Image.open(
             BytesIO(self.services.catalog.image_bytes(result["image"]))
         ) as preview:
@@ -1682,7 +1684,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertTrue(projected_album["applicable_artist_art"])
         self.assertFalse(projected_album["missing_artist_art"])
         self.assertEqual(projected_album["list_status_key"], "albumsComplete")
-        self.assertEqual(self.services.index_changes()["count"], 0)
+        indexed_changes = self.services.index_changes()
+        self.assertEqual(indexed_changes["count"], 0)
+        self.assertEqual(indexed_changes["outstanding"], 0)
 
     def test_album_refresh_classifies_the_current_static_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -1951,6 +1955,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         current = next(row for row in current_track_rows(self.db) if row["writer"] == "webgui")
         self.assertEqual(current["event_id"], newer["event_id"])
         self.assertNotEqual(current["report_swap_event_id"], current["event_id"])
+        self.assertEqual(self.services.index_changes()["outstanding"], 0)
 
     def test_matching_opposing_comp_event_preserves_artwork_source_provenance(self):
         self.set_flac_embedded_cover(self.files[0], 300)
@@ -2020,6 +2025,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             "verified-recording", "verified-artist", "itunes", "provider-result", "verified-release",
             digest, "embedded-replaced", "2026-11-30", "original-version",
         ))
+        self.assertEqual(self.services.index_changes()["outstanding"], 0)
 
     def test_failed_album_write_does_not_claim_coordination(self):
         with patch(
@@ -4811,11 +4817,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         )
         changed_tags = self.services.detect_index_changes()
         self.assertEqual(changed_tags["changed"], 1)
+        self.assertEqual(changed_tags["outstanding"], 0)
+        self.services.refresh_index(mode="incremental")
+
+        stamp = self.files[0].stat()
+        original_audio = self.files[0].read_bytes()
+        self.files[0].write_bytes(original_audio + b"\x00")
+        os.utime(self.files[0], ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        changed_size = self.services.detect_index_changes()
+        self.assertEqual(changed_size["changed"], 1)
+        self.assertEqual(changed_size["outstanding"], 0)
+        self.files[0].write_bytes(original_audio)
+        os.utime(self.files[0], ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 2_000_000_000))
+        changed_timestamp = self.services.detect_index_changes()
+        self.assertEqual(changed_timestamp["changed"], 1)
+        self.assertEqual(changed_timestamp["outstanding"], 0)
         self.services.refresh_index(mode="incremental")
 
         Image.new("RGB", (181, 181), "orange").save(self.cover)
         changed_artwork = self.services.detect_index_changes()
         self.assertEqual(changed_artwork["changed"], 1)
+        self.assertEqual(changed_artwork["outstanding"], 0)
         self.services.refresh_index(mode="incremental")
 
         original = self.root / "music" / "Test Artist" / "Test Album"
@@ -4823,6 +4845,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         original.rename(moved)
         moved_change = self.services.detect_index_changes()
         self.assertEqual(moved_change["moved"], 1)
+        self.assertEqual(moved_change["membership"], {"added": 0, "moved": 1, "removed": 0})
         self.assertEqual(moved_change["added"], 0)
         self.assertEqual(moved_change["removed"], 0)
         self.services.refresh_index(mode="incremental")
@@ -4841,11 +4864,52 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         added_audio.save()
         added_change = self.services.detect_index_changes()
         self.assertEqual(added_change["added"], 1)
+        self.assertEqual(added_change["membership"], {"added": 1, "moved": 0, "removed": 0})
         self.services.refresh_index(mode="incremental")
 
         shutil.rmtree(added)
         removed_change = self.services.detect_index_changes()
         self.assertEqual(removed_change["removed"], 1)
+        self.assertEqual(removed_change["membership"], {"added": 0, "moved": 0, "removed": 1})
+
+    def test_library_membership_probe_reports_track_paths_until_indexed(self):
+        album = self.files[0].parent
+        added = album / "new-track.flac"
+        shutil.copy2(self.files[0], added)
+        self.assertEqual(self.services.detect_index_changes()["membership"], {"added": 1, "moved": 0, "removed": 0})
+        self.services.refresh_index(mode="incremental")
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+        renamed = album / "renamed-track.flac"
+        added.rename(renamed)
+        self.assertEqual(self.services.detect_index_changes()["membership"], {"added": 0, "moved": 1, "removed": 0})
+        self.services.refresh_index(mode="incremental")
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+        renamed.unlink()
+        self.assertEqual(self.services.detect_index_changes()["membership"], {"added": 0, "moved": 0, "removed": 1})
+        self.services.refresh_index(mode="incremental")
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+        music = self.root / "music"
+        music.rename(self.root / "offline")
+        with self.assertRaisesRegex(ValueError, "existing music library"):
+            self.services.detect_index_changes()
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
+
+    def test_library_membership_probe_preserves_pending_windows_track_changes(self):
+        with closing(self.db.connect()) as db, db:
+            mark_windows_authority(db.raw, "albums", self.row["album_key"], "fixture", "windows")
+        self.files[0].rename(self.files[0].with_name("moved-track.flac"))
+        move = {"added": 0, "moved": 1, "removed": 0}
+        self.assertEqual(self.services.detect_index_changes()["membership"], move)
+        self.services.refresh_index(mode="incremental")
+        report = self.services.index_changes(refresh=False)
+        self.assertEqual(report["membership"], move)
+        self.assertEqual(report["windows_changed"], 1)
+        with closing(self.db.connect()) as db:
+            paths = [row["path"] for row in db.execute("SELECT path FROM tracks")]
+            self.assertIn(str(self.files[0]), paths)
 
     def test_catalog_generation_terminal_states_are_durable_and_owner_scoped(self):
         from webgui import index_coordinator as coordinator
@@ -5714,6 +5778,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         audio["musicbrainz_albumid"] = added_id[5:]
         audio["musicbrainz_trackid"] = str(uuid4())
         audio.save()
+        self.assertEqual(
+            self.services.detect_index_changes()["membership"],
+            {"added": 1, "moved": 1, "removed": 2},
+        )
         path, digest = self._publish_library_sync_fixture(root, snapshots, artists, published, new_tracks, retired)
         fixture = self.queue.enqueue("index", {"mode": "incremental"})
         result = self.wait_for_job(fixture["id"], lambda row: row["state"] in {"done", "failed"}, timeout=30)
@@ -5732,6 +5800,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             history = db.execute("SELECT payload_json FROM cache_history WHERE album_key=? AND cache_type='catalog-retirement'", (retiring["album_key"],)).fetchone()
             self.assertEqual(json.loads(history[0])["category"]["category"], "soundtracks")
         self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 0)
+        self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
         self.assertEqual(library_reviews(reconciler, []), [])
 
     def test_library_changes_reject_stale_published_track_membership(self):
@@ -6787,7 +6856,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (compared["run_id"],),
                 ).fetchone()["source_value"]
             self.assertEqual(
-                difference["artist_name"], artist["artist_name"] + "; Guest Artist"
+                difference["artist_name"], artist["artist_name"]
             )
             self.assertNotIn("\0", json.dumps(difference))
 
@@ -6801,7 +6870,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     (artist["artist_key"],),
                 ).fetchone()
             self.assertEqual(
-                saved["artist_name"], artist["artist_name"] + "; Guest Artist"
+                saved["artist_name"], artist["artist_name"]
             )
             self.assertEqual(
                 saved["musicbrainz_artistid"],
@@ -6814,6 +6883,84 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(repeated["differences"], 0)
         finally:
             reconciler.close()
+
+    def test_reconciliation_restores_native_artist_credits_and_maps_original_evidence(self):
+        album_key = self.row["album_key"]
+        album_owner = self.row["artist_key"]
+        owner, guest = "Test Artist", "Fixture Guest"
+        literal_name = "Fixture Collective; Incorporated"
+        joined = f"{owner}; {guest}"
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE artists SET artist_name=? WHERE artist_key=?", (joined, album_owner))
+            tracks = db.execute("SELECT * FROM tracks WHERE album_key=? ORDER BY path", (album_key,)).fetchall()
+            db.execute("UPDATE tracks SET artist_name=? WHERE track_key=?", (joined, tracks[0]["track_key"]))
+            db.execute("DELETE FROM cache_entries WHERE album_key=? AND cache_type='art004-track'", (album_key,))
+        self.services.catalog.invalidate_artist_projection()
+        self.assertIn(joined, {item["name"] for item in self.services.catalog.artists("")})
+
+        snapshot = self.root / "cache" / "artist-credits.sqlite"
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(snapshot)) as source, source:
+            source.executescript("""
+                PRAGMA user_version=2;
+                CREATE TABLE artists (artist_key TEXT PRIMARY KEY, artist_name TEXT, primary_path TEXT);
+                CREATE TABLE albums (album_key TEXT PRIMARY KEY, artist_key TEXT, album_name TEXT,
+                    path TEXT, representative_file TEXT, musicbrainz_albumid TEXT);
+                CREATE TABLE tracks (track_key TEXT PRIMARY KEY, album_key TEXT, path TEXT, title TEXT,
+                    artist_name TEXT, musicbrainz_artistid TEXT, file_size INTEGER, file_mtime_ns INTEGER);
+                CREATE TABLE cache_entries (cache_key TEXT PRIMARY KEY, cache_type TEXT, album_key TEXT,
+                    payload_json TEXT, created_at TEXT, updated_at TEXT);
+            """)
+            native_credit = f"{owner}\0{guest}"
+            source.execute("INSERT INTO artists VALUES (?,?,?)",
+                           (album_owner, native_credit, str(self.files[0].parent.parent)))
+            source.execute("INSERT INTO albums VALUES (?,?,?,?,?,?)", (
+                album_key, album_owner, self.row["album_name"], self.row["path"],
+                tracks[0]["path"], self.row["musicbrainz_albumid"],
+            ))
+            for track, native_key, credit in zip(tracks, ("native-one", "native-two"), (native_credit, literal_name)):
+                mbid = track["musicbrainz_artistid"] if native_key == "native-one" else str(uuid4())
+                source.execute("INSERT INTO tracks VALUES (?,?,?,?,?,?,?,?)", (
+                    native_key, album_key, track["path"], track["title"], credit,
+                    mbid, track["file_size"], track["file_mtime_ns"],
+                ))
+            evidence = json.dumps({
+                "artist": native_credit, "mbids": tracks[0]["musicbrainz_artistid"],
+                "title": tracks[0]["title"], "album_artist": owner,
+                "file_size": tracks[0]["file_size"], "file_mtime_ns": tracks[0]["file_mtime_ns"],
+            })
+            source.execute("INSERT INTO cache_entries VALUES (?,?,?,?,?,?)", (
+                "art004:track:native-one", "art004-track", album_key, evidence,
+                "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00",
+            ))
+
+        reconciler = SQLiteReconciler(self.db, snapshot.parent, self.runtime.music, start_scheduler=False)
+        self.addCleanup(reconciler.close)
+        compared = reconciler.compare(snapshot, str(self.runtime.music), str(self.runtime.music))
+        self.assertEqual(compared["conflicts"], 0)
+        applied = reconciler.apply(compared["run_id"])
+        self.assertEqual(applied["failures"], 0)
+        self.assertGreater(applied["applied"], 0)
+
+        with closing(self.db.connect()) as db:
+            stored = db.execute("SELECT track_key,artist_name FROM tracks WHERE album_key=? ORDER BY path",
+                                (album_key,)).fetchall()
+            self.assertEqual([row["track_key"] for row in stored], [row["track_key"] for row in tracks])
+            self.assertEqual([row["artist_name"] for row in stored], [f"{owner}\x1f{guest}", literal_name])
+            saved_owner = db.execute("SELECT artist_key FROM albums WHERE album_key=?", (album_key,)).fetchone()
+            self.assertEqual(saved_owner["artist_key"], album_owner)
+            saved = db.execute("SELECT cache_key,payload_json FROM cache_entries WHERE album_key=? AND cache_type='art004-track'",
+                               (album_key,)).fetchall()
+            self.assertEqual([(row["cache_key"], row["payload_json"]) for row in saved],
+                             [("art004:track:" + tracks[0]["track_key"], evidence)])
+
+        catalog = self.services.catalog
+        listed = {item["name"]: item for item in catalog.artists("")}
+        self.assertEqual(set(listed), {owner, guest, literal_name})
+        self.assertEqual(catalog.artist(listed[owner]["id"])["albums"][0]["id"], album_key)
+        self.assertEqual([(row["id"], row["featured"]) for row in catalog.artist(listed[guest]["id"])["albums"]],
+                         [(album_key, True)])
+        self.assertEqual(reconciler.compare(snapshot, str(self.runtime.music), str(self.runtime.music))["differences"], 0)
 
     def test_reconciliation_normalizes_and_coalesces_identical_bom_alias(self):
         with closing(self.db.connect()) as db:

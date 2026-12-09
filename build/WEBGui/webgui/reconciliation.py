@@ -22,6 +22,7 @@ from uuid import uuid4
 
 from psycopg import sql
 from psycopg.types.json import Jsonb
+from splined_media_tags import ARTIST_CREDIT_SEPARATOR, first_artist_value
 
 from webgui.audit import sanitize_text
 from webgui.index_coordinator import accept_windows_inventory
@@ -102,16 +103,15 @@ REQUIRED_INSERT_FIELDS = {
 }
 
 
-def _normalize_sqlite_value(value: Any) -> Any:
-    """Translate SQLite multi-value text into PostgreSQL-safe text.
-
-    Windows tag readers preserve multiple values with NUL separators. SQLite
-    accepts those strings, but PostgreSQL text and JSONB reject U+0000. Keep
-    every non-empty value and use the application's existing ``; `` display
-    separator before matching, hashing, recording, or applying differences.
-    """
+def _normalize_sqlite_value(table: str, column: str, value: Any) -> Any:
+    """Translate native values into the established PostgreSQL representations."""
     if not isinstance(value, str) or "\0" not in value:
         return value
+    if column == "artist_name":
+        if table == "tracks":
+            return value.replace("\0", ARTIST_CREDIT_SEPARATOR)
+        if table == "artists":
+            return first_artist_value(value)
     return "; ".join(part.strip() for part in value.split("\0") if part.strip())
 
 
@@ -122,7 +122,7 @@ def _identity_column(name: str) -> bool:
     )
 
 
-def _normalize_sqlite_row(row: dict[str, Any]) -> dict[str, Any]:
+def _normalize_sqlite_row(table: str, row: dict[str, Any]) -> dict[str, Any]:
     """Normalize transport-only characters without hiding source collisions.
 
     Some Windows tag values contain U+FEFF at the start of MusicBrainz IDs.
@@ -134,7 +134,7 @@ def _normalize_sqlite_row(row: dict[str, Any]) -> dict[str, Any]:
     normalized: dict[str, Any] = {}
     originals: dict[str, str] = {}
     for name, raw_value in row.items():
-        value = _normalize_sqlite_value(raw_value)
+        value = _normalize_sqlite_value(table, name, raw_value)
         if _identity_column(name) and isinstance(value, str) and "\ufeff" in value:
             originals[name] = value
             value = value.replace("\ufeff", "")
@@ -472,7 +472,7 @@ class SQLiteReconciler:
         if table not in available:
             return []
         return [
-            _normalize_sqlite_row(dict(row))
+            _normalize_sqlite_row(table, dict(row))
             for row in db.execute(f'SELECT * FROM "{table}"')
         ]
 
@@ -1249,7 +1249,7 @@ class SQLiteReconciler:
                 batch = ordered_keys[pos:pos + 500]
                 placeholders = ",".join("?" for _ in batch)
                 for row in legacy.execute(f"SELECT * FROM tracks WHERE album_key IN ({placeholders})", batch):
-                    track = _normalize_sqlite_row(dict(row))
+                    track = _normalize_sqlite_row("tracks", dict(row))
                     tracks_by_album[track["album_key"]].append(track)
         observed = {row["album_path"]: row["track_count"] for row in raw.execute(
             "SELECT a.album_path,a.track_count FROM catalog_generation_albums a JOIN catalog_index_state s "
@@ -1287,7 +1287,9 @@ class SQLiteReconciler:
             for pos in range(0, len(keys), 500):
                 batch = keys[pos:pos + 500]
                 query = "SELECT * FROM cache_entries WHERE cache_key IN (" + ",".join("?" for _ in batch) + ")"
-                source["cache_entries"].extend(_normalize_sqlite_row(dict(row)) for row in legacy.execute(query, batch))
+                source["cache_entries"].extend(
+                    _normalize_sqlite_row("cache_entries", dict(row)) for row in legacy.execute(query, batch)
+                )
         return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, album_paths
 
     def compare(
@@ -1659,15 +1661,21 @@ class SQLiteReconciler:
                         rows = []
                         for row in source_rows[table]:
                             mapped = self._map_row(table, row, str(source_root), str(target))
-                            if library_paths is not None and table == "cache_entries":
-                                key = str(row["cache_key"]).removeprefix("art004:track:")
+                            source_album_key = str(row.get("album_key") or "")
+                            if table == "cache_entries" and row.get("cache_type") == "art004-track":
+                                prefix = "art004:track:"
+                                cache_key = str(row["cache_key"])
+                                if not cache_key.startswith(prefix):
+                                    continue
+                                key = cache_key.removeprefix(prefix)
                                 track = track_keys.get(key)
                                 if not track or key in duplicate_track_keys or (track.get("_reconciliation_identity") or {}).get("status") in {
                                     "ambiguous", "blocked", "conflict", "rejected",
                                 }:
                                     continue
-                                mapped["cache_key"] = "art004:track:" + str(track["track_key"])
-                            source_album_key = str(row.get("album_key") or "")
+                                if album_keys.get(source_album_key) != track["album_key"]:
+                                    continue
+                                mapped["cache_key"] = prefix + str(track["track_key"])
                             if table in {"cache_entries", "cache_history"} and source_album_key:
                                 mapped["album_key"] = album_keys.get(
                                     source_album_key, row.get("album_key")

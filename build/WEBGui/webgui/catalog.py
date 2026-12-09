@@ -67,7 +67,7 @@ DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"
 ARTIST_CREDIT_SEPARATOR = "\x1f"
 FALLBACK_LIBRARY_GROUPS = frozenset({"fallback", "misc-curated"})
 ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
-ARTIST_CREDIT_EVIDENCE_VERSION = 12
+ARTIST_CREDIT_EVIDENCE_VERSION = 13
 
 
 class ArtistProjectionPending(RuntimeError):
@@ -279,6 +279,12 @@ def catalog_credit_slots(
 
     if names := anchored(joined, not ids):
         return bind(names, False, True)
+    if (
+        len(configured) > 1
+        and artist_unicode.casefold(configured[0]) == owner_key
+        and configured == clean(joined.split(";"))
+    ):
+        return bind(configured, False, True)
     if len(configured) > 1 and not ids and artist_unicode.casefold(joined) != owner_key:
         return bind(configured, False, True)
     credits = bind(tagged, True, True)
@@ -3920,7 +3926,7 @@ class Catalog:
                 ) or "",
                 "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
                 "year": year,
-                "soundtrack": bool(row["musicbrainz_albumid"]) and (
+                "soundtrack": (
                     any(part.casefold() in {"[soundtracks]", "soundtracks"} for part in folder.parts)
                     or "soundtrack" in row["album_name"].casefold()
                     or "original motion picture" in row["album_name"].casefold()
