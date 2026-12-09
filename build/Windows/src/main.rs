@@ -266,7 +266,7 @@ fn take_deferred_thumbnail_requests() -> Vec<(String, String)> {
 }
 
 fn should_show_media_index_notice(changes: &MediaIndexChanges) -> bool {
-    changes.added > 0 || changes.moved > 0 || changes.removed > 0
+    changes.membership_counts() != (0, 0, 0)
 }
 thread_local! {
     static EMBED_QUEUE_WINDOW: RefCell<Option<slint::Weak<EmbedQueueWindow>>> = const { RefCell::new(None) };
@@ -7065,15 +7065,19 @@ fn open_workspace(
                     };
                     match result {
                         Ok(found) if should_show_media_index_notice(&found) => {
-                            let message = "Music library folders were added or removed. Apply Library Changes to update the local index.".to_string();
+                            let (added, moved, deleted) = found.membership_counts();
+                            let message = format!(
+                                "Library changes · {added} added · {moved} moved · {deleted} deleted"
+                            );
                             ui.set_new_media_warning_text(message.clone().into());
+                            ui.set_new_media_warning_count(
+                                i32::try_from(added + moved + deleted).unwrap_or(i32::MAX),
+                            );
                             ui.set_new_media_warning_visible(true);
                             if let Ok(mut app) = check_state.lock() {
-                                // Detailed counts remain diagnostic-only and are
-                                // intentionally omitted from the Home notice.
                                 app.push_log(format!(
-                                    "{message} added={} moved={} changed={} removed={}",
-                                    found.added, found.moved, found.changed, found.removed,
+                                    "{message} · Albums requiring content validation={}",
+                                    found.changed,
                                 ));
                             }
                         }
@@ -31736,6 +31740,7 @@ mod tests {
             moved,
             removed,
             examples: Vec::new(),
+            track_membership: Default::default(),
         };
 
         assert!(!super::should_show_media_index_notice(&changes(0, 4, 0, 0)));
@@ -33343,6 +33348,9 @@ mod tests {
             .unwrap();
 
         assert!(repair().unwrap());
+        assert!(!super::should_show_media_index_notice(
+            &super::detect_media_index_changes(&config).unwrap()
+        ));
         splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
         assert_eq!(
             super::embedded_front_metadata(&track)

@@ -1401,7 +1401,8 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             )
 
             album_rows = [
-                ("artist-2001", "nsync-main", "Celebrity", "Artist/Celebrity", "release-1", "2001", 0),
+                ("artist-2001", "nsync-main", "Original Motion Picture Soundtrack",
+                 "Artist/Soundtrack", "", "2001", 0),
                 ("artist-2000", "nsync-main", "No Strings Attached", "Artist/No Strings", "release-2", "2000", 0),
                 ("artist-1998", "nsync-duplicate", "*NSYNC", "Artist/Debut", "release-3", "1998", 0),
                 ("soundtrack", "soundtracks", "Dr. Seuss' The Grinch", "Soundtracks/Grinch", "release-4", "2000", 1),
@@ -1469,6 +1470,7 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
 
             app._navidrome_call = navidrome
             app.category_overrides.update({
+                "artist-2001": "artist",
                 "comp": "fallback",
                 "soundtrack": "soundtracks",
                 "various": "various-artists",
@@ -1489,7 +1491,7 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             )
             self.assertEqual(
                 {item["id"] for item in app.albums("", False)},
-                {"artist-2001", "artist-2000", "artist-1998", "soundtrack", "various"},
+                {"artist-2000", "artist-1998", "soundtrack", "various"},
             )
             self.assertEqual([item["id"] for item in app.albums("", True)], ["comp"])
 
@@ -1498,6 +1500,10 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
             self.assertEqual({item["id"] for item in artist["albums"]}, {
                 "artist-2001", "artist-2000", "artist-1998", "soundtrack", "various", "comp"
             })
+            soundtrack = next(item for item in artist["albums"] if item["id"] == "artist-2001")
+            self.assertEqual(soundtrack["album_mbid"], "")
+            self.assertEqual(soundtrack["library_group"], "artist")
+            self.assertTrue(soundtrack["soundtrack"])
             self.assertTrue(next(item for item in artist["albums"] if item["id"] == "soundtrack")["soundtrack"])
             self.assertTrue(next(item for item in artist["albums"] if item["id"] == "various")["various_artists"])
             self.assertFalse(next(item for item in artist["albums"] if item["id"] == "soundtrack")["featured"])
