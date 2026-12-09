@@ -1,6 +1,6 @@
-fastapi==0.165.0
+fastapi==0.165.2
 # FastAPI 0.165.0 calls the positional logger API changed in OpenTelemetry 1.46.
-opentelemetry-api==1.45.3
+opentelemetry-api==1.46.1
 uvicorn==0.55.0
 psycopg[binary,pool]==3.3.9
 requests==2.34.2
