@@ -219,6 +219,31 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(original, workflow_contract(workflow.replace(b"continue-on-error: true", b"continue-on-error: false")))
         self.assertNotEqual(original, workflow_contract(workflow.replace(b"Validate WebGUI without retired writer routines", b"Skip WebGUI validation")))
 
+    def test_windows_build_and_audit_prefer_same_lockfile_before_cross_lockfile_restore(self):
+        workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
+        compiled_steps = [step for step in workflow.split("\n      - name: ") if "\n        id: compiled\n" in step]
+        self.assertEqual(len(compiled_steps), 2)
+        family = (
+            "${{ runner.os }}-splined-wf20-incremental-compiled-v3-"
+            "${{ env.RUST_TOOLCHAIN }}-${{ env.WINDOWS_TARGET }}-"
+        )
+        lockfile = "${{ steps.cache-key.outputs.hash }}-"
+        source = "${{ needs.resolve-source.outputs.source_sha }}-${{ needs.resolve-source.outputs.source_version }}"
+        for step in compiled_steps:
+            self.assertIn(f"key: {family}{lockfile}{source}\n", step)
+            restore_keys = step.split("restore-keys: |\n", 1)[1].splitlines()
+            restore_keys = [line.strip() for line in restore_keys if line.startswith("            ")]
+            self.assertEqual(restore_keys[0], family + lockfile)
+            self.assertEqual(restore_keys[-1], family)
+
+    def test_windows_evaluation_compiles_and_smokes_without_strict_suite(self):
+        workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
+        self.assertNotRegex(workflow, r"\bcargo\s+(?:\+\S+\s+)?(?:test|check|fmt|clippy)\b")
+        self.assertIn("cargo build --locked --release --manifest-path build/Windows/Cargo.toml", workflow)
+        self.assertIn("$buildInfo.commit -ne $env:SOURCE_COMMIT", workflow)
+        self.assertIn('"--native-smoke"', workflow)
+        self.assertIn("Get-FileHash -Algorithm SHA256", workflow)
+
     def test_webgui_build_exposes_runtime_for_shared_gha_cache(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/20-quick-portable-windows.yml").read_text(encoding="utf-8")
         self.assertRegex(
