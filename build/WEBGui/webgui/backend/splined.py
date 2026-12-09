@@ -1035,8 +1035,8 @@ def iter_inventory(
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
-            except OSError:
-                continue
+            except OSError as exc:
+                raise SplinedError(f"Unable to inspect SPLINED scan entry {path}: {exc}") from exc
             if path.suffix.lower() in AUDIO_EXTENSIONS:
                 audio.append(path)
                 try:

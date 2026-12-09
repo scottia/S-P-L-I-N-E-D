@@ -186,6 +186,14 @@ def _album_audio_metadata(album):
     return metadata
 
 
+def _track_membership_observation(album):
+    metadata = _album_audio_metadata(album)
+    return [
+        {"path": str(path), "file_size": metadata[str(path)][0], "file_mtime_ns": metadata[str(path)][1]}
+        for path in album.audio_files
+    ]
+
+
 def _album_manifest_facts(album):
     """Return metadata-only manifest facts without opening tags or images."""
     total_size = 0
@@ -1233,10 +1241,15 @@ class Services:
                 "CREATE TEMP TABLE IF NOT EXISTS catalog_inventory_probe("
                 "album_path TEXT PRIMARY KEY,inventory_signature TEXT NOT NULL,"
                 "artwork_signature TEXT NOT NULL,track_count BIGINT NOT NULL,"
-                "total_size BIGINT NOT NULL,newest_mtime_ns BIGINT NOT NULL) "
+                "total_size BIGINT NOT NULL,newest_mtime_ns BIGINT NOT NULL,"
+                "track_facts JSONB) "
                 "ON COMMIT PRESERVE ROWS"
             )
             db.raw.execute("TRUNCATE TABLE catalog_inventory_probe")
+            indexed_fingerprints = {
+                row["album_path"]: row["inventory_signature"]
+                for row in db.raw.execute("SELECT album_path,inventory_signature FROM catalog_change_manifest")
+            }
             db.commit()
 
             def flush_probe():
@@ -1247,13 +1260,13 @@ class Services:
                     cursor.executemany(
                         "INSERT INTO catalog_inventory_probe("
                         "album_path,inventory_signature,artwork_signature,track_count,"
-                        "total_size,newest_mtime_ns) VALUES(%s,%s,%s,%s,%s,%s) "
+                        "total_size,newest_mtime_ns,track_facts) VALUES(%s,%s,%s,%s,%s,%s,%s) "
                         "ON CONFLICT(album_path) DO UPDATE SET "
                         "inventory_signature=excluded.inventory_signature,"
                         "artwork_signature=excluded.artwork_signature,"
                         "track_count=excluded.track_count,"
                         "total_size=excluded.total_size,"
-                        "newest_mtime_ns=excluded.newest_mtime_ns",
+                        "newest_mtime_ns=excluded.newest_mtime_ns,track_facts=excluded.track_facts",
                         batch,
                     )
                 db.commit()
@@ -1265,14 +1278,21 @@ class Services:
                 if cancelled and cancelled():
                     raise core.InteractionCancelled()
                 facts = _album_manifest_facts(album)
+                album_path = str(album.path)
+                fingerprint = _album_inventory_fingerprint(album)
+                track_facts = (
+                    None if indexed_fingerprints.get(album_path) == fingerprint
+                    else Jsonb(_track_membership_observation(album))
+                )
                 batch.append(
                     (
-                        str(album.path),
-                        _album_inventory_fingerprint(album),
+                        album_path,
+                        fingerprint,
                         facts["artwork_signature"],
                         facts["track_count"],
                         facts["total_size"],
                         facts["newest_mtime_ns"],
+                        track_facts,
                     )
                 )
                 discovered += 1
@@ -1288,6 +1308,8 @@ class Services:
                         }
                     )
             flush_probe()
+            if not root.is_dir():
+                raise ValueError("The music library became unavailable during the check")
 
             counts = db.raw.execute(
                 "WITH authoritative AS ("
@@ -1334,6 +1356,9 @@ class Services:
                 "(SELECT count(*) FROM changed WHERE protected) AS protected"
             ).fetchone()
             pending = indexer.windows_inventory_changes(db.raw, "catalog_inventory_probe", root)
+            track_changes = indexer.track_membership_changes(
+                db.raw, sql.SQL("SELECT album_path,track_facts FROM catalog_inventory_probe")
+            )
             moved = int(counts["moved"] or 0)
             # New paths deferred to Windows can still participate in the
             # existing move detector for WebGUI-owned Albums.
@@ -1363,8 +1388,6 @@ class Services:
 
         summary = {
             "count": added + changed + removed + moved,
-            "outstanding": added + changed + removed + moved + indexer.windows_outstanding(pending)
-            - min(moved, pending["windows_added"]),
             "added": added,
             "changed": changed,
             "removed": removed,
@@ -1374,7 +1397,10 @@ class Services:
             "scanned_albums": discovered,
             "scan_seconds": round(time.perf_counter() - started, 3),
             **pending,
+            **track_changes,
         }
+        summary["membership"] = indexer.membership_summary(summary)
+        summary["outstanding"] = sum(summary["membership"].values())
         indexer.update_change_summary(r.database, summary)
         return summary
 
@@ -1781,6 +1807,10 @@ class Services:
                 if managed:
                     disposition = "protected"
                     protected_albums += 1
+                    if not unchanged and str(prior_at_path["path"]) == path:
+                        # Keep the observed paths with the existing checkpoint so
+                        # a partial apply can compare them after reconciliation.
+                        review = {"track_membership_observation": _track_membership_observation(album)}
                     if mode == "full" and force_track_credit_read:
                         with closing(r.database.connect()) as db:
                             old_tracks = {
@@ -2365,6 +2395,7 @@ class Services:
                     "Catalog publication rejected a stale generation owner"
                 )
             pending = indexer.windows_inventory_changes(db.raw, "catalog_change_manifest", r.music, generation=lease.generation_id)
+            pending["windows_tracks"] = indexer.published_windows_track_membership(db.raw, lease.generation_id)
             activated = db.raw.execute(
                 "UPDATE catalog_index_state SET active_generation_id=%s,"
                 "maintenance_generation_id='',catalog_state='ready',"

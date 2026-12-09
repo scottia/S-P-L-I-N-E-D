@@ -3920,7 +3920,7 @@ class Catalog:
                 ) or "",
                 "fallback": library_group in FALLBACK_LIBRARY_GROUPS,
                 "year": year,
-                "soundtrack": bool(row["musicbrainz_albumid"]) and (
+                "soundtrack": (
                     any(part.casefold() in {"[soundtracks]", "soundtracks"} for part in folder.parts)
                     or "soundtrack" in row["album_name"].casefold()
                     or "original motion picture" in row["album_name"].casefold()

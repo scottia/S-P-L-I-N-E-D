@@ -506,6 +506,15 @@ test("library change polling is quiet and updates the single Apply button", asyn
   assert.equal(context.state.libraryChanges.checking, false);
   assert.equal(buttons.applyLibraryChanges.hidden, true);
 
+  responses.push({count: 3, changed: 3, windows_changed: 2, membership: {}});
+  await context.checkLibraryChanges();
+  assert.equal(buttons.applyLibraryChanges.hidden, true);
+
+  responses.push({count: 3, changed: 3, membership: {added: 1, moved: 1, removed: 1}});
+  await context.checkLibraryChanges();
+  assert.equal(buttons.applyLibraryChanges.hidden, false);
+  assert.equal(buttons.applyLibraryChanges.textContent, "Apply Library Changes (3)");
+  assert.equal(buttons.applyLibraryChanges.title, "1 added · 1 moved · 1 deleted");
 });
 
 test("library change probes are single-flight and exponentially bounded", async () => {
@@ -866,6 +875,20 @@ test("shared release types outrank secondary-credit banners", () => {
   assert.equal(context.albumBannerKind({album_mbid: "release", featured: true, various_artists: true}, {}), "various");
   assert.equal(context.albumBannerKind({album_mbid: "release", featured: true}, {}), "featuring");
   assert.equal(context.albumBannerKind({album_mbid: "release"}, {}), "artist");
+});
+
+test("WebGUI banner follows the Windows category rule when a release ID is missing", () => {
+  const context = load(albumBannerFunctions, {});
+  const guest = {featured: true, album_mbid: ""};
+  assert.equal(context.albumBannerKind({...guest, library_group: "artist"}, {}), "featuring");
+  assert.equal(context.albumBannerKind({library_group: "artist"}, {}), "artist");
+  assert.equal(context.albumBannerKind({...guest, library_group: "artist", soundtrack: true}, {}), "soundtrack");
+  assert.equal(context.albumBannerKind({...guest, library_group: "various-artists"}, {}), "various");
+  assert.equal(context.albumBannerKind({...guest, library_group: "soundtracks"}, {}), "soundtrack");
+  assert.equal(context.albumBannerKind({...guest, library_group: "fallback"}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-curated", album_mbid: "release"}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-undefined", album_mbid: " "}, {}), "compiled");
+  assert.equal(context.albumBannerKind({...guest, library_group: "misc-undefined", album_mbid: "release"}, {}), "featuring");
 });
 const coordinationFunctions = between(
   appSource,

@@ -243,7 +243,7 @@ impl BackupPasswordReset {
         }
         self.verify(&file)?;
         // Delete through the verified handle while concurrent writes and renames are denied.
-        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
         if unsafe {
             SetFileInformationByHandle(file.as_raw_handle(), FileDispositionInfo,
                 std::ptr::from_ref(&disposition).cast(), std::mem::size_of_val(&disposition) as u32)
