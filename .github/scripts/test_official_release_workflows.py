@@ -111,7 +111,11 @@ class OfficialReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("Build-StorePackage.ps1", self.all)
         self.assertIn("Test-DevelopmentPackage.ps1", self.all)
         self.assertIn("docker save splined-webgui:release-test", self.all)
-        self.assertIn("actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd", self.all)
+        self.assertRegex(
+            self.all,
+            r"(?m)^      - name: Expose GitHub Actions cache runtime for Buildx\n"
+            r"        uses: actions/github-script@[0-9a-fA-F]{40}(?:[ \t]+#[^\n]*)?[ \t]*$",
+        )
         self.assertNotIn("crazy-max/ghaction-github-runtime", self.all)
         self.assertIn('core.exportVariable("ACTIONS_RUNTIME_TOKEN", token)', self.all)
         self.assertIn("--cache-from type=gha,scope=splined-workflow20-webgui-${DEV_CACHE_SHA}", self.all)
