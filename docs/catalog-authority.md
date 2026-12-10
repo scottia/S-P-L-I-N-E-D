@@ -2,7 +2,7 @@
 
 > **Policy traceability:** [AGENTS.md](../AGENTS.md) governs repository work; [POLICY-REGISTER.md](POLICY-REGISTER.md) and applicable canonical contracts define approved behavior; [POLICY-INDEX.md](POLICY-INDEX.md) maps implementation and tests; [SCHEMA-VALIDATION.md](SCHEMA-VALIDATION.md) records evidence and limitations. This document describes the relevant behavior or implementation, not independent approval.
 >
-> **Applicable references:** `ART-001..004`, `SAFE-001`, `LIFE-008`, `WEB-LIFE-008`, and `VISUAL-001..004`; [SQLite DDL](../schema/media.sql), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
+> **Applicable references:** `ART-001..004`, `SAFE-001`, `LIFE-008/009`, `WEB-LIFE-008/009`, and `VISUAL-001..004`; [SQLite DDL](../schema/media.sql), [COMP](../schema/comp-report-policy.json), and [lifecycle](../schema/lifecycle-policy.json).
 
 Windows `splined.db` is the sole authority for catalog values synchronized to
 PostgreSQL. Reconciliation records proven Artist, Album, and Track associations
@@ -100,6 +100,39 @@ canonical root and validated identity evidence. WebGUI reconciliation maps
 that root to its own visible music root without changing the underlying
 Windows keys. Resolve ambiguous records before applying any safe differences.
 See [Windows identity and paths](splined-media-database.md#identity-and-paths).
+
+## SQLite SNAP comparison and PostgreSQL retirement
+
+SNAP reports a matching catalog row with only source build or database
+observation timestamps changed as informational. When a supported JSON field
+parses on both sides, equivalent values also count as informational. JSON
+array order, booleans, exact numbers, and processing or history event timestamps
+retain their meaning. Invalid JSON remains a stored-value comparison. SNAP keeps
+the original row values for inserts, semantic updates, and stale-apply checks.
+
+SNAP can use independently identified Album ownership to resolve a shared
+Artist path. A distinct explicit Windows MBID may be inserted under its own
+key. An existing Album associated with a different MBID stays in conflict
+until its ownership is resolved. A transport alias can use the clean Windows
+identity when its MBID and Album ownership establish one association.
+Ambiguous evidence stays visible and Artist splitting, tag handling, and
+catalog identity generation retain their existing authority.
+
+The explicit PostgreSQL-only preview requires a Windows v3 SNAP captured within
+24 hours, its verified publication sidecar, a complete published Windows
+generation, and a mounted WebGUI library that matches Windows-owned Albums.
+Manual comparison remains available for supported older snapshots. Purge checks
+the preview against current snapshot bytes, catalog revisions, dependencies,
+and media paths before archiving and retiring verified Windows-owned Albums
+or Tracks. An Album needs its matching Windows retirement record. A Track
+needs verified complete membership in its current Album. Orphaned track-credit
+cache entries can be archived when their Album and snapshot evidence establish
+that they are obsolete.
+
+The preview reports protected WebGUI-owned or dependent records and unresolved
+membership separately. Manual categories, appearances, compilation evidence,
+recoverable jobs, pending reviews, and artwork coordination protect dependent
+catalog records. PostgreSQL retains retirement history and application data.
 
 ## Shared UNKNOWN biographies
 

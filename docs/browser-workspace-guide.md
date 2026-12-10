@@ -327,12 +327,23 @@ snapshot from SQLite schema v2 or v3 is authoritative for the catalog, identity,
 metadata, and processing fields shared by both schemas only after deterministic
 identity/path comparison and explicit **Apply Safe Differences**. PostgreSQL-
 only job, Audit, validation, and browser fields are preserved. Ambiguous or
-unmapped entities remain visible conflicts, target-only rows are not deleted,
-and reconciliation is deferred while Album work is active. The optional
+unmapped entities remain visible conflicts. Ordinary comparison and apply keep
+target-only rows and defer while Album work is active.
+Build stamps, observation timestamps, and equivalent JSON formatting are
+reported as informational when they are the only differences. The optional
 cross-client artwork coordination row records only the last verified writer;
 it is not a lock, approval gate, catalog status or media synchronization.
 
 **Settings → Processing & Logs → Reconciliation Conflicts** provides a read-only, filterable view of the latest or selected reconciliation run. Entries are grouped by root Artist and can be filtered by entity, root cause, Album class, path, MBID, or text. Each entry compares the Windows SNAP value with PostgreSQL. The same report can be downloaded as standalone HTML or JSON; viewing or exporting it never applies a difference.
+
+In Advanced **SQLite Reconciliation**, choose a fresh Windows SNAP and select
+**Preview PostgreSQL-Only Records**. Review the verified, protected, and
+unresolved entries, including any dependent Tracks shown with an Album. Select
+**Purge Verified Records** and confirm the preview count. SPLINED revalidates
+the snapshot, mounted paths, dependencies, and catalog revisions before it
+archives and retires the verified entries. A changed preview requires another
+review. The operation affects PostgreSQL and preserves SQLite, physical media,
+and protected WebGUI records. See [catalog retirement requirements](catalog-authority.md#sqlite-snap-comparison-and-postgresql-retirement).
 
 **Library & Files → Catalog Maintenance → Import an existing SQLite catalog** is an explicit
 one-time initialization operation. The path names a snapshot readable by the

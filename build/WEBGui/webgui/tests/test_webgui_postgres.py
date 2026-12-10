@@ -5,7 +5,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 import hashlib
 import json
@@ -48,6 +48,7 @@ from webgui.services import Services
 from webgui.jobs import JobAdapter, JobQueue
 from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.reconciliation import SQLiteReconciler
+from webgui.snap_purge import preview_postgres_only
 from webgui.server import create_app
 from webgui.catalog import ARTIST_PROJECTION_CACHE_KEY, animated_canonical_cover, embedded_track_artwork_bytes, explicit_artist_credits, normalized_artist_identity, ordered_artist_mbids
 from webgui.coordination import (
@@ -6478,6 +6479,140 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         finally:
             reconciler.close()
 
+    def test_snapshot_purge_retires_only_verified_records_and_rejects_stale_approval(self):
+        music = self.root / "music"
+        snapshot = self.root / "cache" / "complete.sqlite"
+        snapshot.parent.mkdir(parents=True, exist_ok=True)
+        episode = datetime.now(timezone.utc).replace(microsecond=0)
+        published = (episode - timedelta(minutes=1)).isoformat()
+        old = (episode - timedelta(hours=1)).isoformat()
+        schema_sql = (Path(__file__).parents[4] / "schema/media.sql").read_text(encoding="utf-8")
+        with closing(self.db.connect()) as pg, pg:
+            native = {
+                table: [dict(row) for row in pg.raw.execute("SELECT * FROM " + table)]
+                for table in ("artists", "albums", "tracks", "cache_entries")
+            }
+            album, track = native["albums"][0], native["tracks"][0]
+            artist_dir = Path(album["path"]).parent
+            old_paths = {name: str(artist_dir / name) for name in ("Retired", "Protected", "Unresolved", "WebGUI")}
+            for name, path in old_paths.items():
+                SQLiteReconciler._insert(pg.raw, "albums", {
+                    **album, "album_key": name, "path": path, "album_name": name,
+                    "created_at": old, "updated_at": old, "last_seen_at": old, "track_count": 0, "processed_at": None,
+                })
+            obsolete = str(Path(album["path"]) / "obsolete.flac")
+            retired_track = str(Path(old_paths["Retired"]) / "archived.flac")
+            for key, owner, path in (("obsolete-track", album["album_key"], obsolete),
+                                     ("retired-track", "Retired", retired_track)):
+                SQLiteReconciler._insert(pg.raw, "tracks", {
+                    **track, "track_key": key, "path": path, "album_key": owner, "updated_at": old,
+                })
+                mark_windows_authority(pg.raw, "tracks", key, "previous", "previous")
+                SQLiteReconciler._insert(pg.raw, "cache_entries", {
+                    "cache_key": "art004:track:" + key, "cache_type": "art004-track", "album_key": owner,
+                    "payload_json": "{}", "created_at": old, "updated_at": old,
+                })
+            for key in ("Retired", "Protected", "Unresolved", album["album_key"]):
+                mark_windows_authority(pg.raw, "albums", key, "previous", "previous")
+            mark_windows_authority(pg.raw, "artists", album["artist_key"], "previous", "previous")
+            pg.raw.execute("UPDATE albums SET track_count=1 WHERE album_key='Retired'")
+            pg.raw.execute("UPDATE albums SET track_count=track_count+1 WHERE album_key=%s", (album["album_key"],))
+            pg.raw.execute("INSERT INTO album_category_overrides(album_key,category) VALUES('Protected','fallback')")
+            pg.raw.execute(
+                "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
+                "VALUES('art004:track:orphan','art004-track',%s,'{}',%s,%s)",
+                (album["album_key"], old, old),
+            )
+            pg.raw.execute(
+                "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,event_at) "
+                "VALUES('fixture-history','processing','Protected','save','{}',%s)", (old,),
+            )
+
+        with closing(sqlite3.connect(snapshot)) as sqlite, sqlite:
+            sqlite.executescript(schema_sql)
+            sqlite.execute("PRAGMA user_version=3")
+            for table, rows in native.items():
+                columns = {column[1] for column in sqlite.execute("PRAGMA table_info(" + table + ")")}
+                for row in rows:
+                    names = [key for key in row if key in columns]
+                    sqlite.execute(f"INSERT INTO {table} ({','.join(names)}) VALUES ({','.join('?' for _ in names)})",
+                                   [row[key] for key in names])
+            sqlite.execute("INSERT INTO picker_inventory VALUES('splined-media-library',?,'[]',?,'3.0.46')",
+                           (json.dumps({"library_root": str(music)}), published))
+            sqlite.execute(
+                "INSERT INTO catalog_generations(generation_id,mode,state,library_root,owner_token,lease_expires_at,"
+                "discovered_albums,completed_albums,created_at,updated_at,published_at) "
+                "VALUES('windows','full','published',?,'owner',?,1,1,?,?,?)",
+                (str(music), published, published, published, published),
+            )
+            sqlite.execute(
+                "INSERT INTO catalog_index_state(singleton,active_generation_id,catalog_state,updated_at) "
+                "VALUES(1,'windows','ready',?)", (published,),
+            )
+            sqlite.execute(
+                "INSERT INTO catalog_generation_albums(generation_id,album_path,scan_token,inventory_signature,"
+                "track_count,disposition,completed_at) VALUES('windows',?,'scan','fixture',?,'changed',?)",
+                (album["path"], len(native["tracks"]), published),
+            )
+            for key in ("Retired", "Protected"):
+                sqlite.execute("INSERT INTO retired_album_paths VALUES(?,?,'removed',?,'3.0.46')",
+                               (key, old_paths[key], published))
+
+        sidecar = snapshot.with_name(snapshot.name + ".snapshot.json")
+        metadata = {
+            "format": "SPLINED-WINDOWS-SQLITE-SNAPSHOT", "version": 1, "producer": "SPLINED Windows",
+            "created_utc": str(int(episode.timestamp())), "schema_version": 3, "library_root": str(music),
+            "snapshot_filename": snapshot.name, "size_bytes": snapshot.stat().st_size,
+            "sha256": hashlib.sha256(snapshot.read_bytes()).hexdigest(), "quick_check": "ok",
+        }
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+        request = {"source_path": str(snapshot), "source_root": str(music), "target_root": str(music)}
+        reconciler = SQLiteReconciler(self.db, snapshot.parent, music, start_scheduler=False)
+        self.addCleanup(reconciler.close)
+        preview = preview_postgres_only(reconciler, request)
+        self.assertEqual({(row["kind"],row["key"]) for row in preview["verified"]},
+                         {("album","Retired"),("track","obsolete-track"),("cache","art004:track:orphan")})
+        self.assertEqual({row["key"] for row in preview["protected"]}, {"Protected", "WebGUI"})
+        self.assertEqual({row["key"] for row in preview["unresolved"]}, {"Unresolved"})
+        with self.assertRaisesRegex(ValueError, "Confirm the exact number"):
+            preview_postgres_only(reconciler, {**request, "revision": preview["revision"]}, apply=True)
+        Path(obsolete).touch()
+        with self.assertRaisesRegex(ValueError, "expired or changed"):
+            preview_postgres_only(reconciler, {
+                **request, "revision": preview["revision"], "confirmation": "PURGE 3 VERIFIED RECORDS",
+            }, apply=True)
+        Path(obsolete).unlink()
+        with closing(self.db.connect()) as pg, pg:
+            pg.raw.execute("UPDATE tracks SET title='New revision' WHERE track_key='obsolete-track'")
+        with self.assertRaisesRegex(ValueError, "expired or changed"):
+            preview_postgres_only(reconciler, {
+                **request, "revision": preview["revision"], "confirmation": "PURGE 3 VERIFIED RECORDS",
+            }, apply=True)
+        preview = preview_postgres_only(reconciler, request)
+        result = preview_postgres_only(reconciler, {
+            **request, "revision": preview["revision"], "confirmation": "PURGE 3 VERIFIED RECORDS",
+        }, apply=True)
+        self.assertEqual(result["retired"], {"album": 1, "track": 1, "cache": 1, "tracks_with_albums": 1})
+        self.assertFalse(preview_postgres_only(reconciler, request)["verified"])
+        with closing(self.db.connect()) as pg, pg:
+            self.assertEqual(pg.raw.execute("SELECT count(*) AS n FROM tracks").fetchone()["n"], len(native["tracks"]))
+            self.assertEqual(pg.raw.execute("SELECT count(*) AS n FROM cache_history WHERE cache_type='catalog-retirement'").fetchone()["n"], 3)
+            self.assertEqual(pg.raw.execute("SELECT category FROM album_category_overrides WHERE album_key='Protected'").fetchone()["category"], "fallback")
+            self.assertIsNotNone(pg.raw.execute("SELECT 1 FROM cache_history WHERE cache_key='fixture-history'").fetchone())
+        compared = reconciler.compare(snapshot, str(music), str(music))
+        self.assertEqual((compared["safe"], compared["conflicts"]), (0, 0))
+        self.assertEqual(reconciler.compare(snapshot, str(music), str(music))["safe"], 0)
+        with closing(sqlite3.connect(snapshot)) as broken, broken:
+            broken.execute("UPDATE catalog_generation_albums SET track_count=1")
+        metadata.update(size_bytes=snapshot.stat().st_size, sha256=hashlib.sha256(snapshot.read_bytes()).hexdigest())
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "inventory disagrees"):
+            preview_postgres_only(reconciler, request)
+        metadata["created_utc"] = str(int((episode - timedelta(days=2)).timestamp()))
+        sidecar.write_text(json.dumps(metadata), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "last 24 hours"):
+            preview_postgres_only(reconciler, request)
+
     def test_reconciliation_populates_empty_catalog_with_accounted_controlled_inserts(self):
         snapshot = self.root / "cache" / "empty-target-source.sqlite"
         snapshot.parent.mkdir(parents=True, exist_ok=True)
@@ -6684,17 +6819,18 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             after = reconciler.compare(
                 snapshot_b, str(self.root / "music"), str(self.root / "music")
             )
-            self.assertEqual(after["safe"], 2)
+            self.assertEqual(after["safe"], 1)
             self.assertEqual(after["conflicts"], 0)
-            self.assertEqual(after["tables"]["artists"]["updates"], 1)
+            self.assertEqual(after["tables"]["artists"]["informational"], 1)
+            self.assertEqual(after["tables"]["artists"]["updates"], 0)
             self.assertEqual(after["tables"]["albums"]["updates"], 1)
 
             applied = reconciler.apply(after["run_id"])
-            self.assertEqual(applied["attempted"], 2)
-            self.assertEqual(applied["applied"], 2)
+            self.assertEqual(applied["attempted"], 1)
+            self.assertEqual(applied["applied"], 1)
             self.assertEqual(applied["failures"], 0)
             self.assertEqual(snapshot_b.read_bytes(), snapshot_bytes)
-            self.assertEqual(self.db.upgrade_status(core.VERSION)["catalog_older_major_records"], 0)
+            self.assertEqual(self.db.upgrade_status(core.VERSION)["catalog_older_major_records"], 1)
             with closing(self.db.connect()) as db:
                 album = db.execute(
                     "SELECT processed_at,selected_source,cover_found,cover_path "
