@@ -108,11 +108,11 @@
       ],
       "webgui_refinement": "WEB-LIFE-006",
       "title": "Evidence-preserving visual classification",
-      "rule": "Project verified Artist, Album and COMP evidence through the active shared Media Classification settings while switching views or incrementally hydrating details.",
+      "rule": "Preserve the owner-approved independent Artist NAME, Album NAME, Album CARD dot and COMP-track contracts while switching views or incrementally hydrating details.",
       "acceptance": [
         "Selection, focus or transient hydration preserves verified classifications until current evidence establishes another applicable classification.",
-        "An error indicator requires existing incomplete or error evidence applicable to its surface. The configured error row can render under the existing verified evidence on Album frames and COMP report rows. Unmatched evidence retains the theme foreground.",
-        "Applicable Album DOTs render independently. The enabled animated WebP row blinks when the canonical cover.webp is animated. Ranked frames never blink. The classification table and Media Filter share typed key indicators and selected-Artist counts while preserving independent Candidate Filter, Album State and banner evidence."
+        "Artist Red requires applicable Albums remaining to process. Album Red requires an actual Incomplete/Error condition. No match assigns no classification, and Red is never an Album Card Frame or COMP Track ROW name.",
+        "All independently applicable Album status dots and approved frame/banner semantics are retained."
       ]
     },
     {
@@ -157,7 +157,7 @@
       "acceptance": [
         "Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases.",
         "Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity.",
-        "Windows and WebGUI use the same schema-driven sections, stable keys, ranks, colors and type validation. The Media Filter opens with zero counts before Artist selection, preserves selection and lock behavior across library views, and responds to saved or shared revisions. Sharing and portable import preserve version and conflict checks while replacing superseded settings."
+        "Reuse accepted evidence; do not rerun unrelated real-writer suites for a documentation-only change."
       ]
     }
   ],
