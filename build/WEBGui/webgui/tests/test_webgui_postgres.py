@@ -5809,7 +5809,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         anchor = self.files[0].parent
         moved = anchor.with_name("Album to Move")
         removed = anchor.with_name("Album to Remove")
-        for folder in (moved, removed):
+        for offset, folder in enumerate((moved, removed), 1):
             folder.mkdir()
             track = folder / "1.flac"
             shutil.copy2(self.files[0], track)
@@ -5818,6 +5818,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             audio["musicbrainz_albumid"] = str(uuid4())
             audio.pop("musicbrainz_trackid", None)
             audio.save()
+            # Padded FLAC copies can have the same size and fall within one
+            # filesystem clock tick. Give the intended move unique evidence.
+            stamp = (1_700_000_000 + offset) * 1_000_000_000
+            os.utime(track, ns=(stamp, stamp))
         self.services.refresh_index(mode="incremental")
         with closing(self.db.connect()) as db, db:
             albums = {row["path"]: dict(row) for row in db.execute("SELECT * FROM albums")}

@@ -1374,9 +1374,8 @@ class Catalog:
     ) -> set[str]:
         """Return Artist-rollup evidence from already-indexed Album state.
 
-        An absent static Album cover contributes Yellow to the Artist name.
-        Never resolve or scan Album artwork paths while listing Artists.
-        Lazy Artist portrait/banner inspection remains a separate input.
+        Keep indexed missing-cover evidence separate from Artist portrait
+        and banner lookup. Artist list reads never scan Album artwork paths.
         """
         keys = set(row.keys())
         status = str(row["status"] or "unprocessed").casefold() if "status" in keys else "unprocessed"

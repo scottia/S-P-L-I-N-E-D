@@ -2299,7 +2299,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   const layout = node("div", "graphical-layout"), wheelColumn = node("div", "graphical-wheel-column"), paletteColumn = node("div", "graphical-palette-column"), previewColumn = node("div", "graphical-preview-column");
   const wheel = node("div", "theme-wheel"); wheel.tabIndex = 0; wheel.setAttribute("role", "slider"); wheel.setAttribute("aria-label", "OLED Chroma Wheel");
   const marker = node("span", "theme-wheel-marker"); wheel.append(marker);
-  const selectedLine = node("div", "graphical-selected-color"), selectedChip = node("span"), selectedText = node("span", "", "COMPILED background  #3478FF"); selectedLine.append(selectedChip, selectedText);
+  const selectedLine = node("div", "graphical-selected-color"), selectedChip = node("span"), selectedText = node("span"); selectedLine.append(selectedChip, selectedText);
   const hueLabel = node("label", "graphical-range-label"), hueRange = node("input"); hueRange.type = "range"; hueRange.min = "0"; hueRange.max = "359"; hueRange.value = String(graphical.wheel_hue_shift_degrees); hueLabel.append(node("span", "", `Hue Range · ${hueRange.value}°`), hueRange);
   const brightnessLabel = node("label", "graphical-range-label"), brightnessRange = node("input"); brightnessRange.type = "range"; brightnessRange.min = "30"; brightnessRange.max = "170"; brightnessRange.value = String(graphical.wheel_brightness_percent); brightnessLabel.append(node("span", "", `Brightness · ${brightnessRange.value}%`), brightnessRange);
   wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`);
