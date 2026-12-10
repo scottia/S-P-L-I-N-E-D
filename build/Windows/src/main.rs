@@ -16806,9 +16806,14 @@ fn bind_callbacks(
                 .and_then(|mut app| {
                     let eligible = (!app.media_indicator_exclusions.is_empty()).then(|| {
                         let settings = &app.config.media_classification;
+                        let artist = (app.library.view == LibraryView::Artists && !app.library.show_tracks)
+                            .then_some(app.library.focused_artist.as_deref()).flatten();
+                        let artist_hidden = artist
+                            .and_then(|name| app.artist_indicator_keys.get(&artist_projection_identity(name)))
+                            .is_some_and(|key| app.media_indicator_exclusions.contains(key));
                         app.library.albums.iter().filter(|album| {
-                            let rules = album_file_list_name_rules(&app, album, app.library.focused_artist.as_deref());
-                            settings.name_choice("ALBUM", rules)
+                            let rules = album_file_list_name_rules(&app, album, artist);
+                            !artist_hidden && settings.name_choice("ALBUM", rules)
                                 .is_none_or(|key| !app.media_indicator_exclusions.contains(&key))
                         }).map(|album| album.snapshot.album_key.clone()).collect::<BTreeSet<_>>()
                     });

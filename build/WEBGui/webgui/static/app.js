@@ -585,9 +585,9 @@ function mediaStatusKey(item) {
   }
   return classificationSharing() && opposingAlbumOverride(item) ? "overridden" : rawMediaStatusKey(item);
 }
-function mediaMatches(item, scope) {
+function mediaMatches(item, scope, artist = null) {
   const rule = scope === "artist" ? artistFileListName(item)
-    : scope === "comp" ? compFileListName(item) : albumFileListName(item);
+    : scope === "comp" ? compFileListName(item) : albumFileListName(item, artist);
   return !rule.key || !state.mediaExcludedStates.has(rule.key);
 }
 function selectedMedia(item) { return state.mediaSelected.has(item.id); }
@@ -972,7 +972,7 @@ function renderLibraryContents() {
       button.addEventListener("click", () => chooseArtist(artist.id)); list.append(button);
       if (state.artist?.id === artist.id) {
         for (const album of state.artist.albums
-          .filter(item => artistFileListAlbum(item) && mediaMatches(item, "album"))
+          .filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", state.artist))
           .sort(compareAlbumTitles)) {
           list.append(albumRow(album, true));
         }
@@ -4128,8 +4128,11 @@ for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia
         setStatus("Select Filtered needs a search, status filter, or Fallback view", "error"); return;
       }
       state.mediaSelected.clear();
+      const artist = state.libraryMode === "artists" ? state.artist : null;
       for (const item of items) {
-        if (mode === "all" || mediaMatches(item, "album")) state.mediaSelected.add(item.id);
+        if (mode === "all" || (!artist || mediaMatches(artist, "artist")) && mediaMatches(item, "album", artist)) {
+          state.mediaSelected.add(item.id);
+        }
       }
       if (state.libraryMode === "artists" && state.mediaSelected.size) state.mediaSelected.add(state.artist.id);
     }
