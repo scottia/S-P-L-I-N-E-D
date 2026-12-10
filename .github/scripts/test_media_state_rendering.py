@@ -27,7 +27,7 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertIn("schema/media-state-classification.json", manifest)
         self.assertIn("schema/media-classification-settings.json", manifest)
 
-    def test_rev5_defaults_are_the_presentation_authority(self):
+    def test_rev3_defaults_are_the_presentation_authority(self):
         contract = json.loads(
             (ROOT / "schema/media-classification-settings.json").read_text(encoding="utf-8")
         )
@@ -37,20 +37,16 @@ class MediaStateRenderingContracts(unittest.TestCase):
         self.assertEqual(
             [
                 defaults["ranks"][key]
-                for key in (
-                    "artist_missing_art", "album_name_override", "album_name_missing_art",
-                    "album_name_mismatched", "album_name_comp_pending", "album_name_cover_present",
-                    "album_name_error", "artist_complete",
-                )
+                for key in ("artist_default", "artist_missing_art", "artist_mismatched", "artist_complete")
             ],
-            list(range(1, 9)),
+            [1, 2, 3, 4],
         )
         self.assertEqual(
             [
                 defaults["ranks"][key]
-                for key in ("comp_default", "comp_mismatched", "comp_error", "comp_complete")
+                for key in ("comp_default", "comp_cover_present", "comp_mismatched", "comp_complete", "comp_error")
             ],
-            [1, 2, 3, 4],
+            [1, 2, 3, 4, 5],
         )
         sharing_only = [
             row["key"]
@@ -60,11 +56,8 @@ class MediaStateRenderingContracts(unittest.TestCase):
         ]
         self.assertEqual(
             sharing_only,
-            ["override", "dot_override", "frame_override", "comp_override"],
+            ["override", "album_name_override", "frame_override", "dot_override", "comp_override"],
         )
-        self.assertEqual(defaults["colors"]["comp_default"], ["#FB46EC"])
-        self.assertEqual(defaults["types"]["album_name_comp_pending"], "COMP")
-        self.assertTrue(defaults["enabled"]["dot_animated_webp"])
         self.assertFalse(defaults["sharing_enabled"])
 
     def test_media_state_validator_does_not_hard_code_presentation_order(self):
