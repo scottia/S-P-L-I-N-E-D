@@ -108,7 +108,7 @@ editor and retain their existing save authority.
 | --- | --- |
 | `LIFE-002` | Windows derives the initial status from resident indexed evidence. Existing viewport and selection hydration continue after catalog presentation. WebGUI uses its existing policy load before catalog readiness. |
 | `LIFE-003` | A local completion invalidates the affected Album check. Hydration affects its Artist dependencies. WebGUI uses the existing singleton transaction. Lock contention and installed workload timing require separate measurement. |
-| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and applied the then-tested Red precedence. Current presentation follows Config v5 ranks. Album names, dots, card frames and COMP tracks retain their independent presentation rules. |
+| `LIFE-006`, `STATE-POLICY-004` | One Windows projection preserves verified names during hydration, keeps raw Unprocessed in the filter inventory, and applied the then-tested Red precedence. Current presentation follows the shared replacement settings. The first Key column and Media Filter use the same typed projection. DOT, frame, banner and COMP report counts use their respective displayed evidence. |
 | `LIFE-008` | Policy persistence is scoped to the existing PostgreSQL Media State row. Windows projects SQLite catalog, local verification and authorized coordination evidence in memory under existing field ownership. |
 | `LIFE-009`, `STATE-POLICY-001..003` | Disposable WebGUI startup and Settings, native Windows policy and Artist projection tests, and canonical validation exercise the clients' native delivery and classification. Installed equivalence remains an owner acceptance item. |
 

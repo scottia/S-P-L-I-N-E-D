@@ -7,50 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
 pub const SPL_HEADER: &str = "SPLINED-SETTINGS/1";
 pub const NEUTRAL_DARK: &str = "#454B52";
 pub const NEUTRAL_LIGHT: &str = "#5F6670";
 
-const ARTIST_RANKS: [&str; 4] = [
-    "artist_default",
-    "artist_missing_art",
-    "artist_mismatched",
-    "artist_complete",
-];
-const COMP_ALBUM_NAME: &str = "album_name_comp_pending";
-const ALBUM_NAME_RANKS: [&str; 7] = [
-    "album_name_default",
-    COMP_ALBUM_NAME,
-    "album_name_missing_art",
-    "album_name_cover_present",
-    "album_name_mismatched",
-    "album_name_complete",
-    "album_name_error",
-];
-const FRAME_RANKS: [&str; 7] = [
-    "frame_default",
-    "frame_in_process_thumbnail",
-    "frame_comp_embedding",
-    "frame_mismatched",
-    "frame_cover_present",
-    "frame_error",
-    "frame_complete",
-];
-const COMP_RANKS: [&str; 5] = [
-    "comp_default",
-    "comp_cover_present",
-    "comp_mismatched",
-    "comp_complete",
-    "comp_error",
-];
-const RANK_GROUPS: [&[&str]; 4] = [&ARTIST_RANKS, &ALBUM_NAME_RANKS, &FRAME_RANKS, &COMP_RANKS];
-const OVERRIDES: [&str; 4] = [
-    "album_name_override",
-    "frame_override",
-    "dot_override",
-    "comp_override",
-];
+const KEY_TARGETS: [&str; 3] = ["ARTIST", "ALBUM", "COMP"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,10 +46,12 @@ pub struct MediaClassificationSettings {
     pub webp: BTreeMap<String, bool>,
     #[serde(default)]
     pub banners: BTreeMap<String, BannerSettings>,
+    #[serde(default)]
+    pub types: BTreeMap<String, String>,
 }
 
 fn default_settings_version() -> u32 {
-    SETTINGS_VERSION
+    1
 }
 fn default_true() -> bool {
     true
@@ -104,6 +68,10 @@ pub struct RuleDefinition {
     pub blinking: bool,
     #[serde(default)]
     pub webp_key: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub sharing_evidence: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -114,6 +82,7 @@ pub struct GroupDefinition {
     pub disable_key: String,
     #[serde(default)]
     pub definition_label: String,
+    pub column_label: String,
     #[serde(default)]
     pub disable_label: String,
     pub rows: Vec<RuleDefinition>,
@@ -124,12 +93,15 @@ pub struct Contract {
     pub groups: Vec<GroupDefinition>,
     pub defaults: MediaClassificationSettings,
     pub status_key: StatusKey,
+    pub sections: Vec<String>,
 }
 
 #[derive(Deserialize)]
 pub struct StatusKey {
     pub color_names: BTreeMap<String, String>,
-    pub groups: BTreeMap<String, Vec<(String, String)>>,
+    pub title: String,
+    pub feature: String,
+    pub columns: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,7 +126,7 @@ pub async fn shared_snapshot(
         .map_err(unavailable)?;
     if let Some((settings, revision)) = edit {
         settings.validate_portable()?;
-        let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+        let payload = serde_json::to_string(&settings.normalized()).map_err(|e| e.to_string())?;
         if let Some(revision) = revision {
             let update = sqlx::query(
                 "UPDATE media_classification_settings SET settings = $1::jsonb, revision = revision + 1 \
@@ -195,9 +167,24 @@ pub async fn shared_snapshot(
         if !settings.sharing_enabled {
             return Err("Invalid shared Media Classification record.".into());
         }
+        let mut revision: i64 = row.try_get("revision").map_err(unavailable)?;
+        let normalized = settings.normalized();
+        if settings.version == 1 {
+            let payload = serde_json::to_string(&normalized).map_err(|e| e.to_string())?;
+            revision = sqlx::query_scalar(
+                "UPDATE media_classification_settings SET settings=$1::jsonb,revision=revision+1 \
+                 WHERE singleton AND revision=$2 RETURNING revision",
+            )
+            .bind(payload)
+            .bind(revision)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(unavailable)?
+            .ok_or("Shared Media Classification changed during the revision upgrade. Retry Settings.")?;
+        }
         Some(SharedSnapshot {
-            revision: row.try_get("revision").map_err(unavailable)?,
-            settings: settings.normalized(),
+            revision,
+            settings: normalized,
             authority: [0; 32],
         })
     } else {
@@ -294,6 +281,9 @@ impl MediaClassificationSettings {
 
     pub(crate) fn validate_portable(&self) -> Result<(), String> {
         let defaults = Self::default();
+        if self.version == 1 {
+            return self.normalized().validate_portable();
+        }
         if self.version != SETTINGS_VERSION {
             return Err(format!(
                 "Portable Media Classification requires settings version {SETTINGS_VERSION}."
@@ -305,9 +295,13 @@ impl MediaClassificationSettings {
         validate_known_keys("colors", &self.colors, &defaults.colors)?;
         validate_known_keys("WebP", &self.webp, &defaults.webp)?;
         validate_known_keys("banners", &self.banners, &defaults.banners)?;
+        validate_known_keys("types", &self.types, &defaults.types)?;
+        if self.types.values().any(|value| !KEY_TARGETS.contains(&value.as_str())) {
+            return Err("Indicator Type must be ARTIST, ALBUM or COMP.".into());
+        }
         for (key, colors) in &self.colors {
             let expected = &defaults.colors[key];
-            if !valid_color_components(key, colors, expected) {
+            if !valid_color_components(colors, expected) {
                 return Err(format!(
                     "Portable Media Classification has invalid color components for {key}"
                 ));
@@ -331,18 +325,34 @@ impl MediaClassificationSettings {
     pub fn normalized(&self) -> Self {
         let defaults = Self::default();
         let mut value = self.clone();
+        if value.version == 1 {
+            let name_disabled = value.disabled.get("artist_name") == Some(&true)
+                && value.disabled.get("album_name") == Some(&true);
+            value.disabled.insert("key_name".into(), name_disabled);
+            value.enabled.clear();
+            value.ranks.clear();
+            value.colors.clear();
+            value.types.clear();
+        }
         value.version = SETTINGS_VERSION;
-        overlay_missing(&mut value.disabled, &defaults.disabled);
-        overlay_missing(&mut value.enabled, &defaults.enabled);
-        overlay_missing(&mut value.webp, &defaults.webp);
-        overlay_missing(&mut value.banners, &defaults.banners);
+        normalize_keys(&mut value.disabled, &defaults.disabled);
+        normalize_keys(&mut value.enabled, &defaults.enabled);
+        normalize_keys(&mut value.webp, &defaults.webp);
+        normalize_keys(&mut value.banners, &defaults.banners);
+        normalize_keys(&mut value.colors, &defaults.colors);
+        normalize_keys(&mut value.ranks, &defaults.ranks);
+        normalize_keys(&mut value.types, &defaults.types);
+        for (key, target) in &mut value.types {
+            let name = target.trim().to_ascii_uppercase();
+            *target = if KEY_TARGETS.contains(&name.as_str()) { name } else { defaults.types[key].clone() };
+        }
 
         for (key, fallback) in &defaults.colors {
             let colors = value
                 .colors
                 .entry(key.clone())
                 .or_insert_with(|| fallback.clone());
-            if !valid_color_components(key, colors, fallback) {
+            if !valid_color_components(colors, fallback) {
                 *colors = fallback.clone();
             } else {
                 colors.truncate(fallback.len());
@@ -369,30 +379,29 @@ impl MediaClassificationSettings {
                 }
             }
         }
-        for group in RANK_GROUPS {
-            normalize_ranks(&mut value.ranks, group);
-        }
-        for key in OVERRIDES {
-            value.ranks.remove(key);
-        }
-        for key in value
-            .enabled
-            .keys()
-            .filter(|key| key.starts_with("dot_"))
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            value.ranks.remove(&key);
+        for group in contract().groups.iter().filter(|group| group.rankable) {
+            let mut keys = group.rows.iter()
+                .map(|row| row.key.as_str())
+                .filter(|key| defaults.ranks.contains_key(*key))
+                .collect::<Vec<_>>();
+            keys.sort_by_key(|key| {
+                let fallback = defaults.ranks[*key];
+                (value.ranks.get(*key).copied().filter(|rank| *rank > 0).unwrap_or(fallback), fallback)
+            });
+            for (index, key) in keys.into_iter().enumerate() {
+                value.ranks.insert(key.to_string(), (index + 1) as u8);
+            }
         }
         value
     }
 
     pub fn move_rank(&mut self, key: &str, target: u8) -> Result<(), String> {
-        let group = RANK_GROUPS
-            .iter()
-            .find(|group| group.contains(&key))
+        let defaults = &contract().defaults.ranks;
+        let group = contract().groups.iter()
+            .find(|group| group.rankable && defaults.contains_key(key) && group.rows.iter().any(|row| row.key == key))
             .ok_or_else(|| format!("{key} is not rankable"))?;
-        let mut ordered = group.iter().copied().collect::<Vec<_>>();
+        let mut ordered = group.rows.iter().map(|row| row.key.as_str())
+            .filter(|key| defaults.contains_key(*key)).collect::<Vec<_>>();
         ordered.sort_by_key(|candidate| self.ranks.get(*candidate).copied().unwrap_or(u8::MAX));
         let current = ordered
             .iter()
@@ -421,7 +430,7 @@ impl MediaClassificationSettings {
         }
         applicable
             .into_iter()
-            .filter(|key| !OVERRIDES.contains(key))
+            .filter(|key| self.ranks.contains_key(*key) && Some(*key) != override_key)
             .filter(|key| self.enabled.get(*key).copied().unwrap_or(true))
             .min_by_key(|key| self.ranks.get(*key).copied().unwrap_or(u8::MAX))
             .map(str::to_string)
@@ -439,6 +448,13 @@ impl MediaClassificationSettings {
             ];
         }
         self.colors.get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn name_choice<'a>(&self, target: &str, keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
+        self.ranked_choice(keys.into_iter().filter(|key| {
+            self.types.get(*key).is_some_and(|kind| kind == target)
+                && (*key != "album_name_override" || self.sharing_enabled)
+        }), None)
     }
 }
 
@@ -935,7 +951,8 @@ fn leaf_paths(value: &toml::Value, prefix: &str) -> Vec<String> {
         .collect()
 }
 
-fn overlay_missing<T: Clone>(target: &mut BTreeMap<String, T>, defaults: &BTreeMap<String, T>) {
+fn normalize_keys<T: Clone>(target: &mut BTreeMap<String, T>, defaults: &BTreeMap<String, T>) {
+    target.retain(|key, _| defaults.contains_key(key));
     for (key, value) in defaults {
         target.entry(key.clone()).or_insert_with(|| value.clone());
     }
@@ -960,31 +977,8 @@ fn valid_hex(value: &str) -> bool {
         && value[1..].bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn valid_color_components(key: &str, colors: &[String], baseline: &[String]) -> bool {
-    // Older settings and .SPL exports stored a secondary Override dot color.
-    (colors.len() == baseline.len() || key == "dot_override" && colors.len() == 2)
-        && colors.iter().all(|color| valid_hex(color))
-}
-
-fn normalize_ranks(ranks: &mut BTreeMap<String, u8>, group: &[&str]) {
-    let insert_comp_album = group.contains(&COMP_ALBUM_NAME) && !ranks.contains_key(COMP_ALBUM_NAME);
-    let mut order = group.iter().copied()
-        .filter(|key| !insert_comp_album || *key != COMP_ALBUM_NAME)
-        .enumerate()
-        .collect::<Vec<_>>();
-    order.sort_by_key(|(position, key)| {
-        let baseline = (*position + 1) as u8;
-        (ranks.get(*key).copied().filter(|rank| *rank > 0).unwrap_or(baseline), baseline)
-    });
-    let mut ordered = order.into_iter().map(|(_, key)| key).collect::<Vec<_>>();
-    if insert_comp_album
-        && let Some(default) = ordered.iter().position(|key| *key == "album_name_default")
-    {
-        ordered.insert(default + 1, COMP_ALBUM_NAME);
-    }
-    for (index, key) in ordered.into_iter().enumerate() {
-        ranks.insert(key.to_string(), (index + 1) as u8);
-    }
+fn valid_color_components(colors: &[String], baseline: &[String]) -> bool {
+    colors.len() == baseline.len() && colors.iter().all(|color| valid_hex(color))
 }
 
 #[cfg(test)]
@@ -992,86 +986,60 @@ mod tests {
     use super::*;
 
     #[test]
-    fn contract_has_exact_rev3_surface() {
+    fn contract_has_exact_rev5_surface() {
         let settings = MediaClassificationSettings::default();
-        assert_eq!(settings.enabled.len(), 36);
+        assert_eq!(settings.version, 2);
+        assert_eq!(settings.enabled.len(), 28);
         assert_eq!(settings.banners.len(), 6);
-        assert_eq!(settings.disabled.len(), 5);
-        assert_eq!(settings.ranks.get("comp_complete"), Some(&4));
+        assert_eq!(settings.disabled.len(), 4);
+        assert_eq!(settings.ranks["album_name_error"], 7);
+        assert_eq!(settings.types["album_name_comp_pending"], "COMP");
+        assert_eq!(settings.ranks["comp_complete"], 4);
         assert!(!settings.ranks.contains_key("comp_override"));
         assert!(settings.ranks.keys().all(|key| !key.starts_with("dot_")));
-        assert_eq!(settings.ranks[COMP_ALBUM_NAME], 2);
-        assert_eq!(settings.colors[COMP_ALBUM_NAME], ["#FB46EC"]);
-        assert_eq!(settings.colors["comp_default"], ["#21D8FF"]);
+        assert!(settings.enabled["dot_animated_webp"]);
+        assert_eq!(settings.colors["comp_default"], ["#FB46EC"]);
+        assert_eq!(contract().status_key.columns, ["key_name", "album_dot", "album_frame", "banner", "comp_track"]);
     }
 
     #[test]
-    fn migrated_comp_album_name_and_single_dot_round_trip() {
-        let legacy = format!(
-            "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification.enabled]\n\
-            album_name_complete = false\ndot_override = false\n[config.media_classification.ranks]\n\
-            album_name_error = 1\nalbum_name_missing_art = 2\nalbum_name_cover_present = 3\n\
-            album_name_default = 4\nalbum_name_mismatched = 5\nalbum_name_complete = 6\n\
-            [config.media_classification.colors]\ndot_override = ['#123abc', '#EFA54E']\n"
-        );
-        let config = crate::config::Config::default();
-        let mut migrated = apply_import(&config, &import_spl(&legacy).unwrap()).unwrap();
-        let settings = &mut migrated.media_classification;
-        assert_eq!(settings.ranks["album_name_error"], 1);
-        assert_eq!(settings.ranks["album_name_default"], 4);
-        assert_eq!(settings.ranks[COMP_ALBUM_NAME], 5);
-        assert_eq!(settings.ranks["album_name_mismatched"], 6);
-        assert!(!settings.enabled["album_name_complete"]);
-        assert!(!settings.enabled["dot_override"]);
-        assert_eq!(settings.colors["dot_override"], ["#123ABC"]);
-        assert!(settings.reset_color("dot_override"));
-        assert_eq!(settings.colors["dot_override"], ["#6B737B"]);
-        settings.enabled.insert(COMP_ALBUM_NAME.into(), false);
-        settings.colors.insert(COMP_ALBUM_NAME.into(), vec!["#102030".into()]);
-        settings.move_rank(COMP_ALBUM_NAME, 1).unwrap();
-        let exported = export_spl(&migrated, Default::default()).unwrap();
-        let round_trip = apply_import(&config, &import_spl(&exported).unwrap()).unwrap();
-        assert_eq!(round_trip.media_classification, migrated.media_classification);
+    fn migration_replaces_old_rules_and_keeps_banner_and_sharing() {
+        let baseline = MediaClassificationSettings::default();
+        let mut legacy = baseline.clone();
+        legacy.version = 1;
+        legacy.sharing_enabled = true;
+        legacy.ranks.insert("album_name_error".into(), 1);
+        legacy.colors.insert("dot_override".into(), vec!["#123ABC".into()]);
+        legacy.colors.insert("artist_default".into(), vec!["#123ABC".into()]);
+        legacy.banners.get_mut("compiled").unwrap().name = "CUSTOM".into();
+        let migrated = legacy.normalized();
+        assert_eq!(migrated.ranks, baseline.ranks);
+        assert_eq!(migrated.colors, baseline.colors);
+        assert_eq!(migrated.banners["compiled"].name, "CUSTOM");
+        assert!(migrated.sharing_enabled);
+        assert_eq!(migrated.normalized(), migrated);
     }
 
     #[test]
     fn comp_rank_change_changes_selection_without_code_change() {
         let mut settings = MediaClassificationSettings::default();
         let applicable = ["comp_complete", "comp_error"];
-        assert_eq!(
-            settings
-                .ranked_choice(applicable, Some("comp_override"))
-                .as_deref(),
-            Some("comp_complete")
-        );
-        settings.move_rank("comp_complete", 5).unwrap();
-        assert_eq!(
-            settings
-                .ranked_choice(applicable, Some("comp_override"))
-                .as_deref(),
-            Some("comp_error")
-        );
+        assert_eq!(settings.ranked_choice(applicable, Some("comp_override")).as_deref(), Some("comp_error"));
+        settings.move_rank("comp_complete", 3).unwrap();
+        assert_eq!(settings.ranked_choice(applicable, Some("comp_override")).as_deref(), Some("comp_complete"));
     }
 
     #[test]
-    fn override_requires_sharing_but_does_not_erase_evidence() {
+    fn key_indicator_uses_type_rank_and_sharing() {
         let mut settings = MediaClassificationSettings::default();
-        let applicable = ["album_name_default", "album_name_override"];
-        assert_eq!(
-            settings
-                .ranked_choice(applicable, Some("album_name_override"))
-                .as_deref(),
-            Some("album_name_default")
-        );
+        let applicable = ["album_name_missing_art", "album_name_override"];
+        assert_eq!(settings.name_choice("ALBUM", applicable).as_deref(), Some("album_name_missing_art"));
         settings.sharing_enabled = true;
-        assert_eq!(
-            settings
-                .ranked_choice(applicable, Some("album_name_override"))
-                .as_deref(),
-            Some("album_name_override")
-        );
-        settings.sharing_enabled = false;
-        assert!(settings.enabled["album_name_override"]);
+        assert_eq!(settings.name_choice("ALBUM", applicable).as_deref(), Some("album_name_override"));
+        settings.types.insert("album_name_missing_art".into(), "COMP".into());
+        assert_eq!(settings.name_choice("COMP", applicable).as_deref(), Some("album_name_missing_art"));
+        settings.types.insert("album_name_missing_art".into(), "OPTION".into());
+        assert!(settings.validate_portable().is_err());
     }
 
     #[test]
@@ -1082,7 +1050,7 @@ mod tests {
         config
             .media_classification
             .colors
-            .insert("artist_default".into(), vec!["#123456".into()]);
+            .insert("artist_missing_art".into(), vec!["#123456".into()]);
         let mut preferences = crate::settings::UiPreferences::default();
         preferences.appearance = "Chalk".into();
         preferences.workspace_mode = 1;
@@ -1109,7 +1077,7 @@ mod tests {
         let imported = import_spl(&text).unwrap();
         let merged = apply_import(&config, &imported).unwrap();
         assert_eq!(
-            merged.media_classification.colors["artist_default"],
+            merged.media_classification.colors["artist_missing_art"],
             ["#123456"]
         );
         assert_eq!(merged.library.music_library, "C:/private/music");
@@ -1152,7 +1120,7 @@ mod tests {
     #[test]
     fn portable_spl_rejects_unknown_classification_keys() {
         let text = format!(
-            "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification]\nversion = 1\n[config.media_classification.colors]\ninjected = ['#123456']\n"
+            "{SPL_HEADER}\nconfig_version = 5\n[config.media_classification]\nversion = 2\n[config.media_classification.colors]\ninjected = ['#123456']\n"
         );
         assert!(
             import_spl(&text)
@@ -1164,12 +1132,12 @@ mod tests {
     #[test]
     fn disabled_color_is_theme_neutral_without_mutating_saved_color() {
         let mut settings = MediaClassificationSettings::default();
-        settings.disabled.insert("artist_name".into(), true);
+        settings.disabled.insert("key_name".into(), true);
         assert_eq!(
-            settings.display_colors("artist_default", "artist_name", false),
+            settings.display_colors("artist_missing_art", "key_name", false),
             [NEUTRAL_DARK]
         );
-        assert_eq!(settings.colors["artist_default"], ["#21D8FF"]);
+        assert_eq!(settings.colors["artist_missing_art"], ["#21D8FF"]);
     }
 }
 #[test]
@@ -1178,12 +1146,12 @@ fn baseline_reset_only_restores_color_components() {
     settings.enabled.insert("dot_cover_present".into(), false);
     settings.webp.insert("dot_cover_present".into(), true);
     settings.disabled.insert("album_dot".into(), true);
-    settings.move_rank("comp_complete", 5).unwrap();
+    settings.move_rank("comp_complete", 3).unwrap();
     settings
         .colors
         .insert("dot_cover_present".into(), vec!["#000000".into()]);
     settings.colors.insert(
-        "frame_cover_present".into(),
+        "frame_default".into(),
         vec!["#000000".into(), "#FFFFFF".into()],
     );
     let banner = settings.banners.get_mut("compiled").unwrap();
@@ -1191,7 +1159,7 @@ fn baseline_reset_only_restores_color_components() {
     banner.background = "#123456".into();
     let mut expected = settings.clone();
     let baseline = MediaClassificationSettings::default();
-    for key in ["dot_cover_present", "frame_cover_present"] {
+    for key in ["dot_cover_present", "frame_default"] {
         expected
             .colors
             .insert(key.into(), baseline.colors[key].clone());
