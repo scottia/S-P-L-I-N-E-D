@@ -839,9 +839,9 @@ component MediaLibraryPane inherits NeonPanel {
                 }
             }
             if root.filter-expanded: Rectangle {
-                height: (495px * AppTheme.ui-scale); clip: true; border-radius: (7px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline;
+                height: (539px * AppTheme.ui-scale); clip: true; border-radius: (7px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline;
                 ScrollView {
-                    VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale); min-height: (475px * AppTheme.ui-scale);
+                    VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                         Text { text: "Artist Search"; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; }
                         artist-filter-input := LineEdit {
                             property <int> focus-request: root.restore-focus-request;
