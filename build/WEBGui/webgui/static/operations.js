@@ -779,6 +779,8 @@ async function launchCandidateWork(signal = null) {
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);
   if (state.editorMode === "fallback") return launchFallback(signal);
   if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist();
+  if (state.album && !validMusicBrainzId(state.album.album_mbid))
+    return chooseMusicBrainz(signal);
   return searchAlbum(null, signal);
 }
 async function stopCandidateWork() {
@@ -1070,7 +1072,7 @@ async function focusQueuedAlbum(decision) {
     if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
     artist = overview.artist; compAlbums = overview.comp_albums || [];
   }
-  const fallback = !String(album.album_mbid || "").trim();
+  const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
   const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId)) : [];
   if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
@@ -3648,7 +3650,7 @@ async function editCredentials(provider) {
   });
   actionButton("Back", credentialsMenu);
 }
-async function chooseMusicBrainz() {
+async function chooseMusicBrainz(signal = null) {
   if (!state.album) return;
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
@@ -3657,7 +3659,7 @@ async function chooseMusicBrainz() {
   const previousSourceDiagnostics = state.sourceDiagnostics;
   const matches = await post("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
-  });
+  }, {signal});
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results",
