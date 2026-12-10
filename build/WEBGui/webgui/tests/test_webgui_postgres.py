@@ -5671,10 +5671,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     preview = page.locator(".classification-settings-key")
                     expect(preview.locator(".album-key-column")).to_have_count(5)
                     summary = page.locator(".classification-top-container summary")
+                    wheel = page.get_by_role("slider", name="OLED Chroma Wheel")
                     summary.click()
                     expect(preview).to_be_hidden()
+                    expect(wheel).to_be_hidden()
                     summary.click()
                     expect(preview).to_be_visible()
+                    expect(wheel).to_be_visible()
                     groups = page.locator(".graphical-palette-column h4").filter(has_not_text="Sample Album Card")
                     self.assertEqual(groups.all_text_contents(), [
                         "Artist, Album & Comp Key Name/Track Status Indicators",
@@ -5684,6 +5687,46 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     ])
                     if output:
                         page.screenshot(path=Path(output) / "webgui-media-classification-settings.png")
+                    page.set_viewport_size({"width": 1024, "height": 620})
+                    resize = page.get_by_role("separator", name="Resize OLED Chroma Wheel")
+                    resize.press("End")
+                    expect(resize).to_have_attribute("aria-valuenow", "320")
+                    summary.hover()
+                    page.mouse.wheel(0, 700)
+                    fields_selector = ".settings-fields-media-classification"
+                    page.wait_for_function(
+                        "(selector) => document.querySelector(selector).scrollTop >= 300",
+                        arg=fields_selector, timeout=3000,
+                    )
+                    expect(summary).not_to_be_in_viewport()
+                    expect(page.locator(".classification-top-container")).to_have_js_property("open", True)
+                    page.mouse.wheel(0, 10000)
+                    page.wait_for_function(
+                        """(selector) => {
+                            const fields = document.querySelector(selector);
+                            return fields.scrollHeight - fields.clientHeight - fields.scrollTop < 2;
+                        }""",
+                        arg=fields_selector, timeout=3000,
+                    )
+                    fields = page.locator(fields_selector)
+                    disable_color = page.locator(".classification-group").last.get_by_role(
+                        "checkbox", name="Disable Comp Tracks Color",
+                    )
+                    expect(disable_color).to_be_in_viewport()
+                    previous = fields.evaluate("(element) => element.scrollTop")
+                    disable_color.click()
+                    self.assertAlmostEqual(fields.evaluate("(element) => element.scrollTop"), previous, delta=2)
+                    disable_color.click()
+                    page.mouse.wheel(0, -10000)
+                    page.wait_for_function(
+                        "(selector) => document.querySelector(selector).scrollTop === 0",
+                        arg=fields_selector, timeout=3000,
+                    )
+                    expect(summary).to_be_in_viewport()
+                    expect(wheel).to_be_visible()
+                    resize.press("Home")
+                    expect(resize).to_have_attribute("aria-valuenow", "88")
+                    page.set_viewport_size({"width": 1720, "height": 1080})
                     target = page.get_by_role("textbox", name="Type for Missing ONLY COMP Track Art")
                     expect(target).to_have_value("COMP")
                     target.fill("ALBUM")

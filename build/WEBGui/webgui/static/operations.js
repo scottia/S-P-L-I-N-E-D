@@ -3459,14 +3459,17 @@ async function openSettings(resetDefault = false) {
     if (active === "media-classification" && JSON.stringify(draft.media_classification) !== JSON.stringify(saved.config.media_classification)) return;
     saved.media_classification_revision = status.media_classification_revision;
     saved.config.media_classification = status.media_classification;
-    if (active === "media-classification") {
-      const palette = content.querySelector(".graphical-palette-column");
-      const scrollTop = palette.scrollTop;
-      const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
-      renderSection(active, false, selected);
-      content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
-    }
+    if (active === "media-classification") rerenderClassification(false);
   });
+
+  function rerenderClassification(preserveDraft) {
+    const selector = ".settings-fields-media-classification";
+    const fields = content.querySelector(selector);
+    const scrollTop = fields.scrollTop;
+    const selected = fields.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+    renderSection("media-classification", preserveDraft, selected);
+    content.querySelector(selector).scrollTop = scrollTop;
+  }
 
   function renderNav() {
     clear(nav); nav.append(node("div", "settings-nav-title", "SETTINGS SECTIONS"));
@@ -3486,13 +3489,8 @@ async function openSettings(resetDefault = false) {
   }
   function addSpecialSection(section, fields) {
     if (section.id === "media-classification") {
-      renderGraphicalEnhancement(fields, draft, () => {
-        const palette = fields.querySelector(".graphical-palette-column");
-        const scrollTop = palette.scrollTop;
-        const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
-        renderSection(active, true, selected);
-        content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
-      }, contract.media_classification, fields.dataset.selectedSwatch, classificationView);
+      renderGraphicalEnhancement(fields, draft, () => rerenderClassification(true),
+        contract.media_classification, fields.dataset.selectedSwatch, classificationView);
     }
     if (section.id === "artwork-enhancement") {
       renderArtworkEnhancement(fields, draft, (index, preset, graphical) => saveCurrentSection(
