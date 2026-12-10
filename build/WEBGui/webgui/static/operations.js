@@ -2994,6 +2994,59 @@ async function renderCompReportPolicyEditor(host) {
   const compare = node("button", "operation-button", "Compare / Dry Run"), savePaths = node("button", "operation-button", "Save Snapshot & Paths"), apply = node("button", "operation-button", "Apply Safe Differences"), refresh = node("button", "operation-button", "Refresh Differences");
   compare.type = savePaths.type = apply.type = refresh.type = "button"; apply.disabled = true;
   const actions = node("div", "connection-actions"); actions.append(compare, savePaths, apply, refresh, resolution); section.append(actions, summary, differences);
+  const purgeControls = node("div", "connection-actions");
+  const preview = node("button", "operation-button", "Preview PostgreSQL-Only Records");
+  const purge = node("button", "operation-button danger-action", "Purge Verified Records");
+  const purgeReport = node("pre", "diagnostic-events reconciliation-events");
+  preview.type = purge.type = "button";
+  purge.disabled = true; purgeReport.hidden = true;
+  purgeControls.append(preview, purge);
+  section.append(purgeControls, purgeReport);
+  let reviewedPurge = null;
+  const clearPurge = () => {
+    reviewedPurge = null;
+    purge.disabled = true;
+    purgeReport.hidden = true;
+  };
+  const mapping = () => ({
+    source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value,
+  });
+  preview.addEventListener("click", () => runAction(async () => {
+    clearPurge();
+    const selected = mapping();
+    const report = await post("/api/reconciliation/postgres-only/preview", selected);
+    const totals = report.summary;
+    const lines = [
+      `${totals.excess_records || 0} excess catalog records · ${totals.orphaned_caches || 0} orphaned track caches`,
+    ];
+    for (const [group, label] of [["verified", "Verified"], ["protected", "Protected"], ["unresolved", "Unresolved"]]) {
+      const records = report[group];
+      lines.push("", `${label} (${totals[group] || 0})`);
+      for (const row of records) {
+        const children = row.dependent_tracks ? ` · ${row.dependent_tracks} dependent Tracks` : "";
+        lines.push(`${row.kind} · ${row.path || row.key} · ${row.reason}${children}`);
+      }
+      if (records.length < (totals[group] || 0)) lines.push(`Showing ${records.length} of ${totals[group]} records`);
+    }
+    purgeReport.textContent = lines.join("\n"); purgeReport.hidden = false;
+    if (JSON.stringify(selected) === JSON.stringify(mapping()) && report.verified.length) {
+      reviewedPurge = {selected, revision: report.revision, count: report.verified.length};
+      purge.disabled = false;
+    }
+  }));
+  purge.addEventListener("click", () => runAction(async () => {
+    if (!reviewedPurge) return;
+    const {selected, revision, count} = reviewedPurge;
+    if (!window.confirm(`Purge the ${count} verified entries listed in this preview and their listed dependent Tracks?`)) return;
+    clearPurge();
+    const result = await post("/api/reconciliation/postgres-only/purge", {
+      ...selected, revision, confirmation: `PURGE ${count} VERIFIED RECORDS`,
+    });
+    await loadLibrary();
+    setStatus(`Purged ${result.purged} verified PostgreSQL entries`);
+  }));
+  source.addEventListener("change", clearPurge);
+  sourceRoot.addEventListener("input", clearPurge);
   const startup = node("fieldset", "startup-snap-options");
   startup.append(node("legend", "", "Auto SNAP on start · Advanced"));
   const startupRadios = new Map();
@@ -3034,6 +3087,11 @@ async function renderCompReportPolicyEditor(host) {
     const last = result.last_run, settings = result.settings || {};
     savedSettings = {...settings};
     summary.textContent = last ? `Last run ${last.run_id} · ${last.status} · ${last.differences} difference(s) · ${last.applied || 0} applied · ${last.conflicts} conflict(s) · ${last.failures} failure(s)` : "No reconciliation run has been recorded.";
+    const tables = Object.values(last?.table_counts || {});
+    if (tables.some(table => Object.hasOwn(table, "informational"))) {
+      const total = field => tables.reduce((count, table) => count + (table[field] || 0), 0);
+      summary.textContent += ` · ${total("actionable_inserts")} inserts · ${total("semantic_updates")} semantic updates · ${total("informational")} informational · ${total("derived")} derived`;
+    }
     if (last?.status === "failed" && last.error) summary.textContent += " · " + last.error;
     summary.classList.toggle("operation-error", Boolean(last?.failures));
     latestRun = last?.run_id || ""; apply.disabled = !latestRun || !result.pending_safe;
@@ -3057,7 +3115,7 @@ async function renderCompReportPolicyEditor(host) {
     await post("/api/reconciliation/settings", {enabled: Boolean(savedSettings.enabled), auto_apply_safe: Boolean(savedSettings.auto_apply_safe), startup_mode: savedSettings.startup_mode || "off", interval_minutes: Number(savedSettings.interval_minutes || 1440), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value});
     setStatus("Saved SQLite snapshot and library path mapping"); await load();
   }));
-  compare.addEventListener("click", () => runAction(async () => { if (!source.value) throw new Error("Choose the new Windows snapshot before comparing"); const result = await post("/api/reconciliation/compare", {source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); latestRun = result.run_id; setStatus(`SQLite comparison recorded ${result.differences} difference(s) · ${result.safe} safe · ${result.conflicts} conflict(s)`); await load(); }));
+  compare.addEventListener("click", () => runAction(async () => { if (!source.value) throw new Error("Choose the new Windows snapshot before comparing"); clearPurge(); const result = await post("/api/reconciliation/compare", mapping()); latestRun = result.run_id; setStatus(`SQLite comparison recorded ${result.safe} actionable · ${result.informational || 0} informational · ${result.conflicts} conflict(s)`); await load(); }));
   apply.addEventListener("click", () => runAction(async () => {
     if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return;
     const result = await post("/api/reconciliation/apply", {run_id: latestRun});
@@ -3091,9 +3149,21 @@ function renderCatalogMaintenance(host, advanced = false) {
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "full"}});
     await reviewJob(job.id);
   }));
-  maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Empty PostgreSQL catalogs only. Choose one server-side .db, .sqlite, or .sqlite3 file—not its containing directory. The source remains unchanged."));
-  const path = field(maintenance, "SQLite snapshot file on server (.db)"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
-  importButton.addEventListener("click", () => runAction(async () => { const result = await post("/api/catalog/import", {path: path.value}); setStatus("Imported " + (result.albums || 0) + " albums"); }));
+  maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Choose a server-side SQLite v2 or v3 snapshot to seed an empty PostgreSQL catalog. The import maps media paths and leaves conflicts for review."));
+  const path = field(maintenance, "SQLite snapshot file on server"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
+  importButton.addEventListener("click", () => runAction(async () => {
+    if (importButton.disabled) return;
+    importButton.disabled = true;
+    setStatus("Importing SQLite catalog…");
+    try {
+      const result = await post("/api/catalog/import", {path: path.value});
+      await loadLibrary(state.artistQuery || "");
+      const review = result.conflicts ? " · " + result.conflicts + " conflicts for review" : "";
+      setStatus("Imported " + result.albums + " albums and " + result.tracks + " tracks" + review);
+    } finally {
+      importButton.disabled = false;
+    }
+  }));
   maintenance.append(importButton);
   if (advanced) void renderSqliteReconciliation(maintenance);
   else maintenance.append(node("p", "settings-subcopy", "Enable Advanced to compare and reconcile a SQLite snapshot against an existing PostgreSQL catalog."));
@@ -3401,14 +3471,17 @@ async function openSettings(resetDefault = false) {
     if (active === "media-classification" && JSON.stringify(draft.media_classification) !== JSON.stringify(saved.config.media_classification)) return;
     saved.media_classification_revision = status.media_classification_revision;
     saved.config.media_classification = status.media_classification;
-    if (active === "media-classification") {
-      const palette = content.querySelector(".graphical-palette-column");
-      const scrollTop = palette.scrollTop;
-      const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
-      renderSection(active, false, selected);
-      content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
-    }
+    if (active === "media-classification") rerenderClassification(false);
   });
+
+  function rerenderClassification(preserveDraft) {
+    const selector = ".settings-fields-media-classification";
+    const fields = content.querySelector(selector);
+    const scrollTop = fields.scrollTop;
+    const selected = fields.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
+    renderSection("media-classification", preserveDraft, selected);
+    content.querySelector(selector).scrollTop = scrollTop;
+  }
 
   function renderNav() {
     clear(nav); nav.append(node("div", "settings-nav-title", "SETTINGS SECTIONS"));
@@ -3428,13 +3501,8 @@ async function openSettings(resetDefault = false) {
   }
   function addSpecialSection(section, fields) {
     if (section.id === "media-classification") {
-      renderGraphicalEnhancement(fields, draft, () => {
-        const palette = fields.querySelector(".graphical-palette-column");
-        const scrollTop = palette.scrollTop;
-        const selected = palette.querySelector(".graphical-color-input.active")?.dataset.swatchKey;
-        renderSection(active, true, selected);
-        content.querySelector(".graphical-palette-column").scrollTop = scrollTop;
-      }, contract.media_classification, fields.dataset.selectedSwatch, classificationView);
+      renderGraphicalEnhancement(fields, draft, () => rerenderClassification(true),
+        contract.media_classification, fields.dataset.selectedSwatch, classificationView);
     }
     if (section.id === "artwork-enhancement") {
       renderArtworkEnhancement(fields, draft, (index, preset, graphical) => saveCurrentSection(

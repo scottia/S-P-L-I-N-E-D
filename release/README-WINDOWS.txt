@@ -11,7 +11,8 @@ FIRST RUN
 
 1. Extract the complete SPLINED directory to a writable location.
 2. Run splined.exe.
-3. In Setup, choose or browse to your Storage Root and select Save & Open Settings.
+3. If Setup opens, choose or browse to your Storage Root and select Save & Open
+   Settings. Choose Open Existing Configuration to use a saved config.
 
 The fresh archive has no data directory. A validated first save creates these
 files under the selected Storage Root:
@@ -19,7 +20,11 @@ files under the selected Storage Root:
   _config/windows/config.toml
   _config/windows/ui.toml
 
-Storage v2 normally defaults to v2_common below the portable installation.
+Storage v2 defaults to v2_common beside splined.exe. A Storage Root selected
+in Setup is remembered in the current user's registry for that executable
+folder path. Deleting and recreating the same folder can reopen the saved
+workspace. To test a fresh Setup, use a never-used folder with no v2_common
+beside the executable and no SPLINED_STORAGE_ROOT environment override.
 The Windows Settings Files (.SPL) screen accepts compatible portable Settings
 from either Windows or WebGUI.
 

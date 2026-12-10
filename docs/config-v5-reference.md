@@ -20,7 +20,10 @@ All runtimes:        Config v5
 
 ## Location and path rules
 
-In Windows Setup, browse to the Storage Root. SPLINED remembers the selection.
+In Windows Setup, browse to the Storage Root. SPLINED remembers it when you
+open the existing configuration or save Setup.
+[How portable Windows remembers the Storage Root](windows-guide.md#how-portable-windows-remembers-the-storage-root)
+
 To switch to another existing Windows workspace, edit the Storage Root in
 **Settings → Library & Files**, select **Use on Next Launch**, then close and
 reopen SPLINED. Windows uses `_credentials/windows` under the selected root.
