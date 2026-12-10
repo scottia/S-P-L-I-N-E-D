@@ -2799,23 +2799,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.files[0].read_bytes(), before)
 
     def test_album_staging_rejects_comp_before_it_can_enter_the_queue(self):
-        # A refresh publishes the current classification to PostgreSQL. Model
-        # that accepted catalog transition directly so this test remains about
-        # the staging boundary rather than tag-reader cache behavior.
-        with closing(self.db.connect()) as db, db:
-            db.execute(
-                "UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?",
-                (self.row["album_key"],),
-            )
-            fallback = db.execute(
-                "SELECT * FROM albums WHERE path=?", (str(self.cover.parent),)
-            ).fetchone()
-        self.assertEqual(str(fallback["musicbrainz_albumid"] or ""), "")
+        album_id = self.row["album_key"]
+        self.services.catalog.set_album_category(album_id, "fallback")
         original_cover = self.cover.read_bytes()
-        with self.assertRaisesRegex(ValueError, "COMP Fallback Albums"):
+        with self.assertRaisesRegex(ValueError, "track-scoped EMBED Comp"):
             self.services.stage_album(
                 {
-                    "album_id": fallback["album_key"],
+                    "album_id": album_id,
                     "image": self.services.catalog.image(self.cover),
                     "adjustments": {"Brightness": 40},
                 }
