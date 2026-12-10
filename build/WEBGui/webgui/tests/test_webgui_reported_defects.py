@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from io import BytesIO
+import json
 import os
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -364,7 +365,7 @@ class ReportedDefectTests(unittest.TestCase):
 
         self.assertIn('id="overrideNotice" class="override-notice" hidden', document)
         self.assertIn('"Windows override"', application)
-        self.assertIn('"Overridden"', application)
+        self.assertIn('"album_name_override"', application)
         self.assertIn('albumOverrides: new Map()', application)
         self.assertIn('/api/coordination/album-overrides', operations)
         self.assertIn(
@@ -384,15 +385,19 @@ class ReportedDefectTests(unittest.TestCase):
             styles,
         )
         self.assertNotIn(".opposing-override{filter:grayscale", styles)
-        self.assertIn("const settings = activeMediaClassification();", application)
-        self.assertIn('rankedClassification(frameApplicable, "frame_override")', application)
+        self.assertIn('frameOverridden && "frame_override"', application)
+        self.assertIn('rankedClassification(frameApplicable, "", settings)', application)
         self.assertIn("albumBannerStyle(kind)", application)
         self.assertIn("frameRule?.grayscale_thumbnail", application)
         self.assertNotIn("Validating embedded thumbnails", application)
-        self.assertIn('["comp_track", "COMP TRACK ROWS", true]', application)
-        self.assertIn("grid-template-columns:repeat(4,minmax(0,1fr))", styles)
+        contract_path = repository / "schema" / "media-classification-settings.json"
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        comp = next(group for group in contract["groups"] if group["id"] == "comp_track")
+        self.assertEqual(comp["column_label"], "COMP TRACK ROWS")
+        self.assertTrue(comp["rows"][0]["sharing_only"])
+        self.assertIn("grid-template-columns:repeat(5,minmax(0,1fr))", styles)
         self.assertIn(
-            'const nameRule = classifyMediaState("album", conditions);',
+            'const nameRule = classifyMediaState("album", conditions, settings);',
             application,
         )
         self.assertIn('embeddedValidation === "checking"', application)
@@ -402,7 +407,7 @@ class ReportedDefectTests(unittest.TestCase):
             application,
         )
         self.assertIn(
-            "for (const [key, [applicable, detail]] of dotEvidence",
+            "for (const row of classificationRows(dotGroup, settings))",
             application,
         )
 
