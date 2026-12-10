@@ -6656,8 +6656,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "last 24 hours"):
             preview_postgres_only(reconciler, request)
 
-    def test_reconciliation_populates_empty_catalog_with_accounted_controlled_inserts(self):
-        snapshot = self.root / "cache" / "empty-target-source.sqlite"
+    def _write_catalog_snapshot(self, snapshot):
         snapshot.parent.mkdir(parents=True, exist_ok=True)
         with closing(self.db.connect()) as db:
             source_rows = {
@@ -6704,6 +6703,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     [[row.get(name) for name in names] for row in rows],
                 )
 
+    def test_reconciliation_populates_empty_catalog_with_accounted_controlled_inserts(self):
+        snapshot = self.root / "cache" / "empty-target-source.sqlite"
+        self._write_catalog_snapshot(snapshot)
         with closing(self.db.connect()) as db, db:
             db.raw.execute("TRUNCATE artists,albums,tracks CASCADE")
 
@@ -6765,6 +6767,73 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(reconciler.apply(repeated["run_id"])["attempted"], 0)
         finally:
             reconciler.close()
+
+    def test_catalog_import_maps_windows_paths_and_preserves_ordered_track_credits(self):
+        snapshot = self.root / "mounted-snapshot" / "windows-v3.sqlite"
+        self._write_catalog_snapshot(snapshot)
+        windows_root = r"X:\Music"
+        with closing(sqlite3.connect(snapshot)) as source, source:
+            source.execute("PRAGMA user_version=3")
+            source.execute(
+                "INSERT INTO picker_inventory VALUES(?,?,?,?,?)",
+                ("splined-media-library", json.dumps({"library_root": windows_root}), "[]",
+                 "2026-12-10T00:00:00Z", "3.0.46"),
+            )
+            for table, names in (
+                ("artists", ("primary_path",)),
+                ("albums", ("path", "representative_file", "cover_path")),
+                ("tracks", ("path",)),
+            ):
+                for column in names:
+                    for row_id, original in source.execute(
+                        f"SELECT rowid, {column} FROM {table} WHERE {column} <> ''"
+                    ).fetchall():
+                        relative = Path(original).relative_to(self.root / "music")
+                        windows_path = windows_root + "\\" + "\\".join(relative.parts)
+                        source.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?", (windows_path, row_id))
+            source.execute("UPDATE tracks SET artist_name=?", ("Test Artist\0Guest Artist",))
+        original = snapshot.read_bytes()
+
+        app = create_app(self.config, self.url, token="", start_worker=False)
+        with TestClient(app) as client:
+            client.headers["X-Splined-CSRF"] = client.get("/api/status").json()["csrf"]
+            route, payload = "/api/catalog/import", {"path": str(snapshot)}
+            refused = client.post(route, json=payload)
+            self.assertEqual(refused.status_code, 400, refused.text)
+            self.assertIn("must be empty", refused.text)
+            self.db.reset_application_data()  # The dedicated schema created for this test.
+
+            original_insert = SQLiteReconciler._insert
+
+            def reject_track(raw, table, row):
+                if table == "tracks":
+                    raise ValueError("fixture insert interruption")
+                return original_insert(raw, table, row)
+
+            with patch.object(SQLiteReconciler, "_insert", staticmethod(reject_track)):
+                failed = client.post(route, json=payload)
+            self.assertEqual(failed.status_code, 400, failed.text)
+            self.assertIn("could not be applied atomically", failed.text)
+            with closing(self.db.connect()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM artists").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM catalog_sync_authority").fetchone()[0], 0)
+
+            imported = client.post(route, json=payload)
+            self.assertEqual(imported.status_code, 200, imported.text)
+            result = imported.json()
+            self.assertEqual((result["artists"], result["albums"], result["tracks"], result["conflicts"]), (1, 1, 2, 0))
+            artists = client.get("/api/artists")
+            self.assertEqual(artists.status_code, 200, artists.text)
+            self.assertIn("Test Artist", {artist["name"] for artist in artists.json()})
+            self.assertEqual(client.post(route, json=payload).status_code, 400)
+        with closing(self.db.connect()) as db:
+            rows = db.execute("SELECT path,artist_name FROM tracks ORDER BY path").fetchall()
+            self.assertEqual([row["path"] for row in rows], sorted(str(path) for path in self.files))
+            for row in rows:
+                self.assertEqual(explicit_artist_credits(row["artist_name"]), ("Test Artist", "Guest Artist"))
+            self.assertEqual(db.execute("SELECT count(*) FROM catalog_sync_authority WHERE authority='windows'").fetchone()[0], 4)
+        self.assertEqual(snapshot.read_bytes(), original)
 
     def test_reconciliation_complete_snapshots_preserve_prior_rows_across_one_album_change(self):
         with closing(self.db.connect()) as db, db:

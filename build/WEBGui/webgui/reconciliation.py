@@ -346,14 +346,14 @@ class SQLiteReconciler:
         relative = path.relative_to(root)
         return str(relative) if root == self.allowed_root else str(Path(root.name) / relative)
 
-    def _source(self, value: Any) -> Path:
+    def _source(self, value: Any, *, explicit_import=False) -> Path:
         selected = Path(str(value or "")).expanduser()
         if selected.is_symlink():
             raise ValueError("SQLite reconciliation does not follow snapshot symlinks")
         path = selected.resolve(strict=True)
         if not path.is_file() or path.suffix.casefold() not in SOURCE_SUFFIXES:
             raise ValueError("Choose a .db, .sqlite, or .sqlite3 file from an authorized snapshot directory")
-        if self._authorized_root(path) is None:
+        if self._authorized_root(path) is None and not explicit_import:
             raise PermissionError("SQLite reconciliation sources must be inside an authorized snapshot directory")
         return path
 
@@ -1411,6 +1411,34 @@ class SQLiteReconciler:
                 )
         return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, album_paths
 
+    @staticmethod
+    def _require_empty_import(raw) -> None:
+        raw.execute("LOCK TABLE albums, artists, tracks IN SHARE ROW EXCLUSIVE MODE")
+        if raw.execute(
+            "SELECT 1 FROM albums UNION ALL SELECT 1 FROM artists UNION ALL SELECT 1 FROM tracks LIMIT 1"
+        ).fetchone():
+            raise ValueError("The PostgreSQL catalog must be empty before import")
+
+    def import_empty_catalog(self, source_path: Any) -> dict[str, Any]:
+        """Seed an empty catalog using the same mapping and credit rules as SNAP."""
+        try:
+            source = self._source(source_path, explicit_import=True)
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise ValueError("Choose an existing SQLite snapshot") from error
+        compared = self.compare(source, trigger="import", empty_catalog_import=True)
+        if not compared["tables"].get("albums", {}).get("safe"):
+            raise ValueError("The snapshot has no Albums that can be imported safely. Review Reconciliation Conflicts.")
+        if self._fingerprint(source) != compared["source_fingerprint"]:
+            raise ValueError("The SQLite snapshot changed during import. Choose a stable snapshot and retry.")
+        applied = self.apply(compared["run_id"], empty_catalog_import=True)
+        return {
+            "run_id": applied["run_id"],
+            "albums": applied["tables"].get("albums", {}).get("applied", 0),
+            "tracks": applied["tables"].get("tracks", {}).get("applied", 0),
+            "artists": applied["tables"].get("artists", {}).get("applied", 0),
+            "conflicts": compared["conflicts"],
+        }
+
     def compare(
         self,
         source_path: Any,
@@ -1425,19 +1453,26 @@ class SQLiteReconciler:
         follow_saved_moves=False,
         library_anchors=(),
         live_catalog=None,
+        empty_catalog_import=False,
     ) -> dict[str, Any]:
         with self._operation_lock:
             self._require_idle(library_job)
             if live_catalog is not None and (not library_job or library_paths is None):
                 raise ValueError("Shared Windows SQLite is available for scoped library changes")
-            source = self._source(source_path) if live_catalog is None else None
+            source = (
+                self._source(source_path, explicit_import=empty_catalog_import)
+                if live_catalog is None else None
+            )
             target = Path(str(target_root or self.target_root)).resolve()
             if target != self.target_root:
                 raise PermissionError("The target mapping must be the configured WebGUI music library")
             before = (self._fingerprint(source, snapshot_digest) if source is not None
                       else self._shared_catalog_revision(live_catalog, source_root))
             run_id = uuid4().hex
-            label = self._source_label(source) if source is not None else "Shared Windows SQLite catalog"
+            label = "Shared Windows SQLite catalog"
+            if source is not None:
+                # The authenticated Import Catalog route accepts an explicit server file.
+                label = self._source_label(source) if self._authorized_root(source) else source.name
             counts = {"differences": 0, "safe": 0, "conflicts": 0, "derived": 0,
                       "informational": 0, "semantic_updates": 0, "actionable_inserts": 0}
             table_counts: dict[str, dict[str, int]] = {}
@@ -1467,6 +1502,9 @@ class SQLiteReconciler:
                         raise ValueError("The SQLite snapshot is missing its artists or albums table")
                     if not source_root:
                         source_root = self._snapshot_library_root(legacy, available)
+                    if not source_root and empty_catalog_import:
+                        # Older path-compatible exports may have no stored root.
+                        source_root = str(target)
                     if not str(source_root or "").strip():
                         raise ValueError("Enter the SQLite snapshot's original library root")
                     if library_anchors and not self._matches_library_anchors(legacy, library_anchors, source_root):
@@ -1488,6 +1526,8 @@ class SQLiteReconciler:
                             "SQLite reconciliation is deferred while Album processing is active"
                         )
                     raw.execute("SELECT pg_advisory_xact_lock(741520213)")
+                    if empty_catalog_import:
+                        self._require_empty_import(raw)
                     raw.execute(
                         "INSERT INTO sqlite_reconciliation_runs(run_id,source_fingerprint,source_label,trigger,status) "
                         "VALUES(%s,%s,%s,%s,'running')",
@@ -2325,7 +2365,7 @@ class SQLiteReconciler:
                         "ON CONFLICT(album_key) DO NOTHING", (album_key, row["category"]))
 
     def apply(self, run_id: Any, *, library_job="", retirements=(), changed_checks=(), library_paths=None, ignored=(),
-              live_catalog=None) -> dict[str, Any]:
+              live_catalog=None, empty_catalog_import=False) -> dict[str, Any]:
         run = sanitize_text(run_id, limit=100)
         if not run:
             raise ValueError("Choose a reconciliation run")
@@ -2351,6 +2391,8 @@ class SQLiteReconciler:
                     "SQLite reconciliation is deferred while Album processing is active"
                 )
             raw.execute("SELECT pg_advisory_xact_lock(741520213)")
+            if empty_catalog_import:
+                self._require_empty_import(raw)
             run_row = raw.execute(
                 "SELECT table_counts FROM sqlite_reconciliation_runs WHERE run_id=%s",
                 (run,),
@@ -2470,7 +2512,7 @@ class SQLiteReconciler:
                     applied += 1
                     stats["applied"] = int(stats.get("applied", 0)) + 1
                 except Exception as error:
-                    if library_job:
+                    if library_job or empty_catalog_import:
                         raise ValueError("The Windows catalog changes could not be applied atomically: " + sanitize_text(error, limit=500)) from error
                     message = sanitize_text(error, limit=1000)
                     raw.execute(
@@ -2564,7 +2606,7 @@ class SQLiteReconciler:
         if live_catalog is not None:
             live_catalog.rollback()
         validations: list[dict[str, Any]] = []
-        if self.album_validator:
+        if self.album_validator and not empty_catalog_import:
             for album_key in sorted(affected_album_keys, key=str.casefold):
                 try:
                     validations.append(dict(self.album_validator(album_key)))

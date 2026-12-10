@@ -1789,11 +1789,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     @app.post("/api/catalog/import")
     def import_catalog(payload: dict):
         services = context.require()
-        value = payload
-        source = Path(str(value.get("path", "")))
-        if not source.is_file():
-            raise ValueError("Choose an existing SQLite snapshot")
-        return services.runtime.database.import_sqlite(source)
+        if not context.reconciliation:
+            raise ValueError("SQLite reconciliation is unavailable")
+        result = context.reconciliation.import_empty_catalog(payload.get("path", ""))
+        services.catalog.invalidate_artist_projection()
+        return result
 
     @app.get("/api/reconciliation/sources")
     def reconciliation_sources():

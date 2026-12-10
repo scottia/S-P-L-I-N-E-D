@@ -3149,9 +3149,21 @@ function renderCatalogMaintenance(host, advanced = false) {
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "full"}});
     await reviewJob(job.id);
   }));
-  maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Empty PostgreSQL catalogs only. Choose one server-side .db, .sqlite, or .sqlite3 file—not its containing directory. The source remains unchanged."));
-  const path = field(maintenance, "SQLite snapshot file on server (.db)"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
-  importButton.addEventListener("click", () => runAction(async () => { const result = await post("/api/catalog/import", {path: path.value}); setStatus("Imported " + (result.albums || 0) + " albums"); }));
+  maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Choose a server-side SQLite v2 or v3 snapshot to seed an empty PostgreSQL catalog. The import maps media paths and leaves conflicts for review."));
+  const path = field(maintenance, "SQLite snapshot file on server"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
+  importButton.addEventListener("click", () => runAction(async () => {
+    if (importButton.disabled) return;
+    importButton.disabled = true;
+    setStatus("Importing SQLite catalog…");
+    try {
+      const result = await post("/api/catalog/import", {path: path.value});
+      await loadLibrary(state.artistQuery || "");
+      const review = result.conflicts ? " · " + result.conflicts + " conflicts for review" : "";
+      setStatus("Imported " + result.albums + " albums and " + result.tracks + " tracks" + review);
+    } finally {
+      importButton.disabled = false;
+    }
+  }));
   maintenance.append(importButton);
   if (advanced) void renderSqliteReconciliation(maintenance);
   else maintenance.append(node("p", "settings-subcopy", "Enable Advanced to compare and reconcile a SQLite snapshot against an existing PostgreSQL catalog."));

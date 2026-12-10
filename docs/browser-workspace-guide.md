@@ -345,15 +345,15 @@ archives and retires the verified entries. A changed preview requires another
 review. The operation affects PostgreSQL and preserves SQLite, physical media,
 and protected WebGUI records. See [catalog retirement requirements](catalog-authority.md#sqlite-snap-comparison-and-postgresql-retirement).
 
-**Library & Files → Catalog Maintenance → Import an existing SQLite catalog** is an explicit
-one-time initialization operation. The path names a snapshot readable by the
-server; it is not a client-side file picker or upload. The current importer
-opens the source read-only and refuses a destination whose Album table is
-populated. It copies recognized tables but does not validate a source schema
-version, prove that every destination table is empty, rewrite stored music
-paths, or preflight their compatibility with the server library. Use only a
-disposable, path-compatible snapshot, or run a fresh WebGUI index. The source
-is unchanged.
+**Library & Files → Catalog Maintenance → Import an existing SQLite catalog**
+seeds an empty PostgreSQL catalog from a SQLite v2 or v3 snapshot. Enter the
+file path visible to the WebGUI server. Import reads the recorded Windows
+library root and maps it to the configured WebGUI music root. A legacy export
+without a recorded root must already use WebGUI-visible media paths.
+Import reads the source without modifying it, preserves ordered Track Artist
+credits, and applies safe changes atomically. Open **Reconciliation Conflicts**
+to review ambiguous records. Use **SQLite Reconciliation** for an existing
+PostgreSQL catalog.
 
 Back up PostgreSQL using a consistent database dump, plus the config, credential, cache/staged-artwork, and any external artist-art volumes. Track changes require a music-library backup for full recovery. Do not treat a SQLite snapshot or the image cache as a PostgreSQL backup.
 
