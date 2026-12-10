@@ -3057,6 +3057,11 @@ class Catalog:
                 ),
                 "portrait": portrait_url,
                 "has_albums_remaining": has_albums_remaining,
+                "has_embedding_issues": any(
+                    "embedding_issues" in item.get("conditions", ()) for item in status_group
+                ) if projected_statuses else any(
+                    str(row["status"] or "").casefold() == "partial" for row in group
+                ),
                 "projection_pending": False,
             })
         result.sort(
@@ -3970,20 +3975,22 @@ class Catalog:
                         indexed_tracks=top_tracks, albums=card_albums, art=card_art or prior_card.get("art"))
             if card != prior_card:
                 store.save_card((document or {}).get("card_revision", 0), card, seen=seen)
+        status_group = [
+            {
+                "status": self._effective_album_status(
+                    row, coordination.get(str(row["album_key"]), {})
+                ),
+                "conditions": self._artist_album_state_conditions(
+                    row, coordination.get(str(row["album_key"]), {})
+                ),
+            }
+            for row in rows
+        ]
         return {
             "id": artist["selection_id"], "name": artist["artist_name"],
             "mbid": artist["musicbrainz_artistid"] or "",
-            "status": self._aggregate_album_status([
-                {
-                    "status": self._effective_album_status(
-                        row, coordination.get(str(row["album_key"]), {})
-                    ),
-                    "conditions": self._artist_album_state_conditions(
-                        row, coordination.get(str(row["album_key"]), {})
-                    ),
-                }
-                for row in rows
-            ]), "albums": albums,
+            "status": self._aggregate_album_status(status_group), "albums": albums,
+            "has_embedding_issues": any("embedding_issues" in item["conditions"] for item in status_group),
             "top_tracks": top_tracks,
             "genres": list(appearance.get("genres", [])),
             "roles": list(appearance.get("roles", [])),

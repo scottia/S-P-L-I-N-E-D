@@ -2799,23 +2799,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.files[0].read_bytes(), before)
 
     def test_album_staging_rejects_comp_before_it_can_enter_the_queue(self):
-        # A refresh publishes the current classification to PostgreSQL. Model
-        # that accepted catalog transition directly so this test remains about
-        # the staging boundary rather than tag-reader cache behavior.
-        with closing(self.db.connect()) as db, db:
-            db.execute(
-                "UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?",
-                (self.row["album_key"],),
-            )
-            fallback = db.execute(
-                "SELECT * FROM albums WHERE path=?", (str(self.cover.parent),)
-            ).fetchone()
-        self.assertEqual(str(fallback["musicbrainz_albumid"] or ""), "")
+        album_id = self.row["album_key"]
+        self.services.catalog.set_album_category(album_id, "fallback")
         original_cover = self.cover.read_bytes()
-        with self.assertRaisesRegex(ValueError, "COMP Fallback Albums"):
+        with self.assertRaisesRegex(ValueError, "track-scoped EMBED Comp"):
             self.services.stage_album(
                 {
-                    "album_id": fallback["album_key"],
+                    "album_id": album_id,
                     "image": self.services.catalog.image(self.cover),
                     "adjustments": {"Brightness": 40},
                 }
@@ -2959,6 +2949,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "SELECT * FROM albums WHERE path=?", (str(self.cover.parent),)
             ).fetchone()
         self.assertEqual(str(fallback["musicbrainz_albumid"] or ""), "")
+        self.services.catalog.set_album_category(self.row["album_key"], "fallback")
 
         restored = next(
             item for item in self.queue.list() if item["id"] == result["id"]
@@ -2967,17 +2958,39 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         diagnostic = self.queue.diagnose_staged_album(restored["id"], restored["revision"])
         self.assertRegex(
             diagnostic["prepared_error"],
-            "(now COMP Fallback|no longer indexed)",
+            "track-scoped COMP",
         )
         self.queue.action("start", kind="embed-album")
         failed = next(
             item for item in self.queue.list() if item["id"] == result["id"]
         )
         self.assertEqual(failed["state"], "failed")
-        self.assertRegex(failed["error"], "(now COMP Fallback|no longer indexed)")
+        self.assertIn("track-scoped COMP", failed["error"])
         self.assertEqual(
             [embedded_track_artwork_bytes(path) for path in self.files], before
         )
+
+    def test_unidentified_artist_album_reports_missing_identity_without_comp_routing(self):
+        album_id = self.row["album_key"]
+        before = [path.read_bytes() for path in self.files]
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
+        self.assertEqual(self.services.catalog.album(album_id)["library_group"], "artist")
+        for embed in (self.services.stage_album, self.services.embed_album):
+            with self.assertRaisesRegex(ValueError, "Release ID in the indexed Album"):
+                embed({"album_id": album_id})
+        self.assertEqual([path.read_bytes() for path in self.files], before)
+
+    def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "UPDATE albums SET cover_path='', cover_found=0, embedded_tracks=1, "
+                "embedded_validation_status='verified' WHERE album_key=?",
+                (self.row["album_key"],),
+            )
+        listed = next(row for row in self.services.catalog.artists("Test Artist") if row["name"] == "Test Artist")
+        self.assertTrue(listed["has_embedding_issues"])
+        self.assertTrue(self.services.catalog.artist(listed["id"])["has_embedding_issues"])
 
     def test_active_album_job_is_not_hidden_by_mixed_job_history(self):
         self.queue = JobQueue(self.services)

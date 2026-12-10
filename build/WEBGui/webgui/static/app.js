@@ -525,11 +525,11 @@ function classifyMediaState(scope, conditions, settings = activeMediaClassificat
   ].filter(Boolean), settings);
 }
 function artistFileListName(artist, settings = activeMediaClassification()) {
-  const status = mediaStatusKey(artist);
+  const status = rawMediaStatusKey(artist);
   const evidence = [
     artist?.missing_artist_art === true && "missing_artist_art",
     status === "albumsComplete" && "all_albums_complete_or_overridden",
-    status === "partial" && "embedding_issues",
+    (artist.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
     status === "incomplete" && "incomplete_tracks",
   ].filter(Boolean);
   return classifyMediaState("artist", evidence, settings);
@@ -1745,9 +1745,9 @@ function albumCardPresentation(cardState, stagedForEmbedding) {
       : stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
   };
 }
-function selectedArtistAggregateStatus(artist = state.artist, listed) {
+function selectedArtistAggregateStatus(artist = state.artist, listed, cards = null) {
   if (!artist) return "";
-  const cards = artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
+  cards ??= artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
   if (!artist.portrait && !artist.banner) return "bypassed";
   if (cards.some(card => card.embeddingIssues)) return "partial";
   const remaining = cards.some(card => !card.overridden && (card.incomplete || card.pendingProcessing));
@@ -1768,15 +1768,20 @@ function selectedArtistAggregateStatus(artist = state.artist, listed) {
 function syncSelectedArtistStatus() {
   if (!state.artist) return "";
   const listed = state.artists.find(item => String(item.id) === String(state.artist.id));
-  const status = selectedArtistAggregateStatus(state.artist, listed);
   const cards = artistOverviewAlbums(state.artist, false).map(album => albumCardState(album, state.artist));
+  const status = selectedArtistAggregateStatus(state.artist, listed, cards);
   const hasAlbumsRemaining = cards.some(card => !card.overridden && (card.incomplete || card.pendingProcessing));
+  const hasEmbeddingIssues = cards.some(card => card.embeddingIssues)
+    || (status !== "albumsComplete" && cards.some(card => card.embeddedPending || card.validating)
+      && Boolean(state.artist.has_embedding_issues ?? listed?.has_embedding_issues));
   state.artist.status = status;
   state.artist.missing_artist_art = !state.artist.portrait && !state.artist.banner;
   state.artist.has_albums_remaining = hasAlbumsRemaining;
+  state.artist.has_embedding_issues = hasEmbeddingIssues;
   if (listed) {
     listed.status = status;
     listed.has_albums_remaining = hasAlbumsRemaining;
+    listed.has_embedding_issues = hasEmbeddingIssues;
     listed.missing_artist_art = !state.artist.portrait && !state.artist.banner;
   }
   return status;

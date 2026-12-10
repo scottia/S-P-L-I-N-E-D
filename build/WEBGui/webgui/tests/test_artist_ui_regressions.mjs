@@ -1752,6 +1752,22 @@ test("SAVE COMP transfers presentation in both directions and reverses only the 
   assert.equal(context.compReportTrackIsOverridden(written), true);
 });
 
+test("LAUNCH opens the release chooser for an unidentified featured Artist Album", async () => {
+  const calls = [], signal = new AbortController().signal;
+  const state = {editorMode: "album", album: {id: "featured", album_mbid: "", override_writer: "windows"}};
+  const context = load(lowerLaunchFunction + between(appSource, "function validMusicBrainzId", "function artistAlbumEligible"), {
+    state, chooseMusicBrainz: selectionSignal => { calls.push(["chooser", selectionSignal]); },
+    searchAlbum: (release, searchSignal) => { calls.push(["album", release, searchSignal]); },
+    launchFallback: launchSignal => { calls.push(["comp", launchSignal]); },
+  });
+  await context.launchCandidateWork(signal);
+  state.album.album_mbid = "11111111-2222-4333-8444-555555555555";
+  await context.launchCandidateWork(signal);
+  state.editorMode = "fallback";
+  await context.launchCandidateWork(signal);
+  assert.deepEqual(calls, [["chooser", signal], ["album", null, signal], ["comp", signal]]);
+});
+
 test("both Artist COMP launch controls route through the scoped COMP action", async () => {
   const calls = [];
   const context = load(lowerLaunchFunction, {
@@ -4405,6 +4421,34 @@ test("selected Artist status includes its track-scoped COMP report", () => {
   Object.assign(state.compAlbums[0].tracks[1], {completed: true, status: "green"});
   assert.equal(context.syncSelectedArtistStatus(), "albumsComplete");
   assert.equal(state.artist.has_albums_remaining, false);
+});
+
+test("Artist rank sees both missing art and embedding issues across selection", () => {
+  const listed = {id: "artist", status: "bypassed", missing_artist_art: true, has_embedding_issues: true};
+  const artist = {...listed, albums: [{
+    id: "album", album_mbid: "release", static_cover_found: true,
+    status: "processed", tracks: 2, embedded: 1, embedded_validation: "verified",
+  }]};
+  const state = {artist, artists: [listed], compAlbums: [], compGroups: []};
+  const context = load(artistAggregateFunctions, {
+    state, singleAlbumOverviewActive: () => false, albumPresentationGroup: () => 0,
+    compareAlbumTitles: () => 0,
+  });
+  const settings = state.server.media_classification;
+  settings.types.album_name_mismatched = "ARTIST";
+  settings.ranks.album_name_mismatched = 1;
+  settings.ranks.artist_missing_art = 2;
+  assert.equal(context.artistFileListName(listed).key, "album_name_mismatched");
+
+  assert.equal(context.syncSelectedArtistStatus(), "bypassed");
+  assert.equal(context.artistFileListName(artist).key, "album_name_mismatched");
+  assert.equal(context.artistFileListName(listed).key, "album_name_mismatched");
+  state.mediaExcludedStates.add("album_name_mismatched");
+  assert.equal(context.mediaMatches(listed, "artist"), false);
+  settings.ranks.artist_missing_art = 1;
+  settings.ranks.album_name_mismatched = 2;
+  assert.equal(context.artistFileListName(listed).key, "artist_missing_art");
+  assert.equal(context.mediaMatches(listed, "artist"), true);
 });
 
 test("selected Artist preserves indexed Green across load, select, and reselect", () => {
