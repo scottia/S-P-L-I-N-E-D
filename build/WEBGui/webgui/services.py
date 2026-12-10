@@ -6,8 +6,10 @@ from contextlib import closing, contextmanager
 import concurrent.futures
 import logging
 from dataclasses import asdict
+from datetime import datetime
 from functools import wraps
 from io import BytesIO
+from itertools import islice
 from pathlib import Path
 from uuid import uuid4
 import hashlib
@@ -1498,19 +1500,22 @@ class Services:
         # does not hold a long read transaction or participate in publication.
         lookup_db.raw.autocommit = True
 
+        album_lookup = (
+            "SELECT albums.*,artists.artist_name,artists.artist_sort,"
+            "artists.musicbrainz_artistid,artists.primary_path,"
+            "manifest.artwork_signature AS published_artwork_signature "
+            "FROM albums JOIN artists ON artists.artist_key=albums.artist_key "
+            "LEFT JOIN catalog_change_manifest manifest "
+            "ON manifest.album_path=albums.path AND manifest.album_key=albums.album_key "
+        )
+
         def existing_album(column, value):
             if not value:
                 return None
             if column not in {"album_key", "path"}:
                 raise ValueError("Unsupported catalog lookup")
-            row = lookup_db.execute(
-                f"SELECT albums.*,artists.artist_name,artists.artist_sort,"
-                f"artists.musicbrainz_artistid,artists.primary_path,"
-                f"manifest.artwork_signature AS published_artwork_signature "
-                f"FROM albums JOIN artists ON artists.artist_key=albums.artist_key "
-                f"LEFT JOIN catalog_change_manifest manifest "
-                f"ON manifest.album_path=albums.path AND manifest.album_key=albums.album_key "
-                f"WHERE albums.{column}=? LIMIT 1",
+            row = lookup_db.raw.execute(
+                album_lookup + f"WHERE albums.{column}=%s LIMIT 1",
                 (value,),
             ).fetchone()
             return dict(row) if row is not None else None
@@ -1519,10 +1524,13 @@ class Services:
             def __init__(self, column):
                 self.column = column
                 self.aliases = {}
+                self.batch = {}
 
             def get(self, value, default=None):
                 if value in self.aliases:
                     return self.aliases[value]
+                if value in self.batch:
+                    return self.batch[value] or default
                 return existing_album(self.column, value) or default
 
             def __contains__(self, value):
@@ -1531,6 +1539,82 @@ class Services:
         old_keys = ExistingAlbums("album_key")
         old_paths = ExistingAlbums("path")
         claimed_moved_keys = set()
+
+        def with_catalog_evidence(inventory):
+            # Keep lookups bounded and reuse one database round trip for each
+            # block. Keep the inventory's ordering and stream its checkpoints.
+            nonlocal catalog_lookup_seconds, catalog_lookup_batches
+            while albums := list(islice(inventory, batch_controller.configured_size)):
+                lookup_started = time.perf_counter()
+                paths = {str(album.path): None for album in albums}
+                for row in lookup_db.raw.execute(
+                    album_lookup + "WHERE albums.path=ANY(%s)",
+                    (list(paths),),
+                ):
+                    paths[row["path"]] = row
+                old_paths.batch = paths
+                managed_tracks = {}
+                keys = [row["album_key"] for row in paths.values()
+                        if row is not None and row["album_key"] in managed_albums]
+                if keys and lease.mode in {"initial", "full"}:
+                    for track in lookup_db.raw.execute(
+                        "SELECT tracks.album_key,tracks.track_key,tracks.path,tracks.file_size,"
+                        "tracks.file_mtime_ns,tracks.updated_at,authority.entity_key IS NOT NULL AS managed "
+                        "FROM tracks LEFT JOIN catalog_sync_authority authority "
+                        "ON authority.entity_table='tracks' AND authority.entity_key=tracks.track_key "
+                        "AND authority.authority='windows' WHERE tracks.album_key=ANY(%s)",
+                        (keys,),
+                    ):
+                        by_path = managed_tracks.setdefault(track["album_key"], {})
+                        # A duplicate mapped path is valid evidence of membership,
+                        # but is ambiguous for tag publication.
+                        by_path[track["path"]] = track if track["path"] not in by_path else None
+                catalog_lookup_seconds += time.perf_counter() - lookup_started
+                catalog_lookup_batches += 1
+                for album in albums:
+                    prior = paths[str(album.path)]
+                    yield album, managed_tracks.get(prior["album_key"], {}) if prior else {}
+
+        def published_track_evidence(album_key, path, missing, indexed, metadata):
+            # Earlier builds staged tag reads for opaque Windows keys without
+            # applying them. Reuse the verified reads from the active publication
+            # only when they still describe the exact file and Album.
+            nonlocal catalog_lookup_seconds
+            lookup_started = time.perf_counter()
+            checkpoint = lookup_db.raw.execute(
+                "SELECT staged.tracks_payload FROM catalog_index_state state "
+                "JOIN catalog_generations g ON g.generation_id=state.active_generation_id "
+                "JOIN catalog_generation_albums staged ON staged.generation_id=g.generation_id "
+                "AND staged.scan_token=g.owner_token WHERE state.singleton=TRUE "
+                "AND g.state='published' AND staged.disposition='protected' "
+                "AND staged.album_key=%s AND staged.album_path=%s",
+                (album_key, path),
+            ).fetchone()
+            catalog_lookup_seconds += time.perf_counter() - lookup_started
+            wanted = {str(file) for file in missing}
+            verified = {}
+            for record in (checkpoint or {}).get("tracks_payload") or []:
+                file = record["path"]
+                original = record.get("original_artist_credit")
+                if file not in wanted or not original:
+                    continue
+                stamp = metadata[file]
+                if (record["file_size"], record["file_mtime_ns"]) != stamp or (
+                    original.get("file_size"), original.get("file_mtime_ns")
+                ) != stamp:
+                    continue
+                if "prior_updated_at" in record:
+                    if record["prior_updated_at"] == indexed[file]["updated_at"]:
+                        verified[file] = record
+                    continue
+                try:
+                    observed = datetime.fromisoformat(record["updated_at"])
+                    revision = datetime.fromisoformat(indexed[file]["updated_at"])
+                    if observed >= revision:
+                        verified[file] = record
+                except (TypeError, ValueError):
+                    continue
+            return verified
 
         def existing_moved_album(path, facts):
             """Match a new path to one missing published manifest row."""
@@ -1620,6 +1704,11 @@ class Services:
         track_reads = 0
         track_reuses = 0
         inventory_seconds = 0.0
+        catalog_lookup_seconds = 0.0
+        catalog_lookup_batches = 0
+        progress_seconds = 0.0
+        last_progress_at = 0.0
+        last_progress_phase = ""
         filesystem_metadata_seconds = 0.0
         checkpoint_seconds = 0.0
         checkpoint_commits = 0
@@ -1639,7 +1728,13 @@ class Services:
                 last_heartbeat = now
 
         def report_progress(phase, message="", *, published=False):
+            nonlocal last_progress_at, last_progress_phase, progress_seconds
             if not progress:
+                return
+            now = time.perf_counter()
+            # Progress commits and audit writes should not scale with the
+            # checkpoint count when a generation uses very small batches.
+            if phase == last_progress_phase and now - last_progress_at < 2.0:
                 return
             total_known = phase in {"validating", "published"}
             remaining_estimate = (
@@ -1661,6 +1756,9 @@ class Services:
                     "message": message,
                 }
             )
+            last_progress_at = time.perf_counter()
+            last_progress_phase = phase
+            progress_seconds += last_progress_at - now
 
         if lease.resumed:
             report_progress("recovering", "Checking saved Album checkpoints")
@@ -1747,7 +1845,7 @@ class Services:
             thread_name_prefix="splined-track-tags",
         )
         try:
-            iterator = _prioritized_album_inventory(
+            iterator = with_catalog_evidence(_prioritized_album_inventory(
                 core.iter_inventory(
                     root,
                     list(r.cfg.get("library", {}).get("ignored_subs", [])),
@@ -1755,15 +1853,17 @@ class Services:
                     cancelled=cancelled,
                 ),
                 large_album_track_threshold,
-            )
+            ))
             while True:
                 inventory_started = time.perf_counter()
+                before_lookup = catalog_lookup_seconds
                 try:
-                    album = next(iterator)
+                    album, managed_tracks = next(iterator)
                 except StopIteration:
                     inventory_seconds += time.perf_counter() - inventory_started
                     break
-                inventory_seconds += time.perf_counter() - inventory_started
+                inventory_seconds += (time.perf_counter() - inventory_started
+                                      - (catalog_lookup_seconds - before_lookup))
                 if cancelled and cancelled():
                     raise core.InteractionCancelled()
                 discovered += 1
@@ -1832,9 +1932,9 @@ class Services:
                     prior_at_path is not None
                     and str(prior_at_path["album_key"]) in managed_albums
                 )
+                same_path = prior_at_path is not None and str(prior_at_path["path"]) == path
                 same_tracks = (
-                    prior_at_path is not None
-                    and str(prior_at_path["path"]) == path
+                    same_path
                     and _indexed_album_unchanged(
                         prior_at_path, album, str(album.inventory_fingerprint)
                     )
@@ -1852,39 +1952,59 @@ class Services:
                 if managed:
                     disposition = "protected"
                     protected_albums += 1
-                    if not same_tracks and str(prior_at_path["path"]) == path:
-                        # Keep the observed paths with the existing checkpoint so
-                        # a partial apply can compare them after reconciliation.
-                        review = {"track_membership_observation": _track_membership_observation(album)}
-                    if lease.mode in {"initial", "full"} and (
-                        force_track_credit_read or not same_tracks
-                    ):
-                        with closing(r.database.connect()) as db:
-                            old_tracks = {
-                                str(item["path"]): item
-                                for item in db.execute(
-                                    "SELECT * FROM tracks WHERE album_key=?",
-                                    (prior_at_path["album_key"],),
+                    if same_path and lease.mode in {"initial", "full"}:
+                        metadata = album.audio_metadata
+                        if metadata.keys() != managed_tracks.keys():
+                            review = {"track_membership_observation": _track_membership_observation(album)}
+                        # Only exact, unambiguous Windows-owned Track rows can
+                        # receive local tag evidence. Imported Album stamps and
+                        # fingerprints are not a WebGUI Track change baseline.
+                        needs_tags = [
+                            file for file in album.audio_files
+                            if (track := managed_tracks.get(str(file))) is not None
+                            and track["managed"] and all(metadata[str(file)])
+                            and (force_track_credit_read or metadata[str(file)] != (
+                                track["file_size"], track["file_mtime_ns"],
+                            ))
+                        ]
+                        track_reuses += sum(
+                            track is not None and track["managed"] and file in metadata
+                            for file, track in managed_tracks.items()
+                        ) - len(needs_tags)
+                        if needs_tags:
+                            album_key = str(prior_at_path["album_key"])
+                            verified = {}
+                            if not force_track_credit_read:
+                                verified = published_track_evidence(
+                                    album_key, path, needs_tags, managed_tracks, metadata,
                                 )
-                            }
-                        filesystem_started = time.perf_counter()
-                        records, reads, reuses = tags.inspect_album_tracks(
-                            album,
-                            str(prior_at_path["album_key"]),
-                            old_tracks,
-                            force_read=force_track_credit_read,
-                            preserve_artist_positions=True,
-                            capture_original_artist_credit=True,
-                            artist_separator_regex=separator_regex,
-                            executor=metadata_executor,
-                            progress=large_album_progress,
-                        )
-                        filesystem_metadata_seconds += (
-                            time.perf_counter() - filesystem_started
-                        )
-                        track_reads += reads
-                        track_reuses += reuses
-                        records = [record for record in records if record.get("original_artist_credit")]
+                            track_reuses += len(verified)
+                            unread = [file for file in needs_tags if str(file) not in verified]
+                            records = list(verified.values())
+                            if unread:
+                                filesystem_started = time.perf_counter()
+                                read_records, reads, _ = tags.inspect_album_tracks(
+                                    core.AlbumDir(album.path, unread, [], audio_metadata=metadata),
+                                    album_key,
+                                    {},
+                                    preserve_artist_positions=True,
+                                    capture_original_artist_credit=True,
+                                    artist_separator_regex=separator_regex,
+                                    executor=metadata_executor,
+                                    progress=large_album_progress,
+                                )
+                                filesystem_metadata_seconds += time.perf_counter() - filesystem_started
+                                track_reads += reads
+                                records.extend(read_records)
+                            records = [
+                                dict(record, track_key=managed_tracks[record["path"]]["track_key"],
+                                     prior_updated_at=managed_tracks[record["path"]]["updated_at"])
+                                for record in records if record.get("original_artist_credit")
+                            ]
+                    elif same_path and not same_tracks:
+                        # Incremental review remains an observation for
+                        # reconciliation and never changes Windows membership.
+                        review = {"track_membership_observation": _track_membership_observation(album)}
                 elif unchanged:
                     disposition = "unchanged"
                     unchanged_albums += 1
@@ -2021,6 +2141,9 @@ class Services:
                     "track_tag_reads": track_reads,
                     "track_tag_reuses": track_reuses,
                     "inventory_seconds": round(inventory_seconds, 3),
+                    "catalog_lookup_seconds": round(catalog_lookup_seconds, 3),
+                    "catalog_lookup_batches": catalog_lookup_batches,
+                    "progress_seconds": round(progress_seconds, 3),
                     "filesystem_metadata_seconds": round(
                         filesystem_metadata_seconds, 3
                     ),
@@ -2076,7 +2199,7 @@ class Services:
             identified_albums=len(self.catalog.albums("", False)),
             fallback_albums=len(self.catalog.albums("", True)),
         )
-        self.audit("index-refresh", str(root), result)
+        self.audit("index-refresh", str(root), {**result, "timings": publication["timings"]})
         return result
 
     def _publish_index_generation(
@@ -2272,34 +2395,43 @@ class Services:
                             staged["inventory_signature"],
                         ),
                     )
-                elif disposition == "protected" and staged["tracks_payload"]:
-                    # Windows-owned identity and membership are immutable here;
-                    # a Full Refresh may only refresh file-derived tag fields.
-                    for track in staged["tracks_payload"]:
-                        updated = db.raw.execute(
-                            "UPDATE tracks SET title=%s,artist_name=%s,"
-                            "musicbrainz_recordingid=NULLIF(%s,''),"
-                            "musicbrainz_artistid=NULLIF(%s,''),file_size=%s,"
-                            "file_mtime_ns=%s,updated_at=%s WHERE track_key=%s "
-                            "AND album_key=%s AND EXISTS("
-                            "SELECT 1 FROM catalog_sync_authority authority "
-                            "WHERE authority.entity_table='tracks' "
-                            "AND authority.entity_key=tracks.track_key "
-                            "AND authority.authority='windows')",
-                            (
-                                track["title"],
-                                track["artist_name"],
-                                track["musicbrainz_recordingid"],
-                                track["musicbrainz_artistid"],
-                                track["file_size"],
-                                track["file_mtime_ns"],
-                                track["updated_at"],
-                                track["track_key"],
-                                album_key,
-                            ),
+            now = tags.utc_now()
+            # Publish only tag fields from unambiguous, still-authoritative
+            # Tracks. The qualified mapped path and observed revision prevent
+            # a recovered checkpoint from updating a replacement record.
+            db.raw.execute(
+                """
+                WITH refreshed AS (
+                    UPDATE tracks t
+                    SET title=e.title,artist_name=e.artist_name,
+                        musicbrainz_recordingid=NULLIF(e.musicbrainz_recordingid,''),
+                        musicbrainz_artistid=NULLIF(e.musicbrainz_artistid,''),
+                        file_size=e.file_size,file_mtime_ns=e.file_mtime_ns,updated_at=e.updated_at
+                    FROM catalog_generation_albums staged
+                    CROSS JOIN LATERAL jsonb_to_recordset(staged.tracks_payload) AS e(
+                        track_key text,path text,title text,artist_name text,
+                        musicbrainz_recordingid text,musicbrainz_artistid text,
+                        file_size bigint,file_mtime_ns bigint,updated_at text,
+                        prior_updated_at text,original_artist_credit jsonb)
+                    WHERE staged.generation_id=%s AND staged.scan_token=%s
+                        AND staged.disposition='protected'
+                        AND t.track_key=e.track_key AND t.album_key=staged.album_key AND t.path=e.path
+                        AND (e.prior_updated_at IS NULL OR t.updated_at=e.prior_updated_at)
+                        AND EXISTS(
+                            SELECT 1 FROM catalog_sync_authority authority
+                            WHERE authority.entity_table='tracks' AND authority.entity_key=t.track_key
+                                AND authority.authority='windows'
                         )
-                        if updated.rowcount:
-                            self._publish_original_artist_credit(db, track, track.get("original_artist_credit"))
+                    RETURNING t.track_key,t.album_key,e.original_artist_credit
+                )
+                INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at)
+                SELECT 'art004:track:'||track_key,'art004-track',album_key,original_artist_credit::text,%s,%s
+                FROM refreshed WHERE original_artist_credit IS NOT NULL
+                ON CONFLICT(cache_key) DO UPDATE SET album_key=excluded.album_key,
+                    payload_json=excluded.payload_json,updated_at=excluded.updated_at
+                """,
+                (lease.generation_id, lease.owner_token, now, now),
+            )
 
             removed = list(
                 db.raw.execute(
@@ -2471,7 +2603,11 @@ class Services:
                     "Catalog generation could not atomically become active"
                 )
             self._catalog_publication_checkpoint("before-commit")
-        return {"removed_albums": len(removed), "moved_albums": len(moved)}
+        return {
+            "removed_albums": len(removed),
+            "moved_albums": len(moved),
+            "timings": publication_timings,
+        }
 
     def _catalog_publication_checkpoint(self, _phase):
         """Failure-injection seam for atomic publication recovery tests."""

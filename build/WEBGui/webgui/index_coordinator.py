@@ -351,8 +351,8 @@ def stage_batch(
         ).rowcount
         if owned != 1:
             raise GenerationLeaseLost("Catalog index generation lease was lost")
-        for row in rows:
-            db.raw.execute(
+        with db.raw.cursor() as cursor:
+            cursor.executemany(
                 "INSERT INTO catalog_generation_albums("
                 "generation_id,album_path,scan_token,album_key,artist_key,"
                 "inventory_signature,artwork_signature,tag_signature,"
@@ -375,7 +375,7 @@ def stage_batch(
                 "tracks_payload=excluded.tracks_payload,"
                 "review_payload=excluded.review_payload,error=excluded.error,"
                 "completed_at=now()",
-                (
+                [(
                     lease.generation_id,
                     row["album_path"],
                     lease.owner_token,
@@ -401,7 +401,7 @@ def stage_batch(
                     if row.get("review_payload") is not None
                     else None,
                     row.get("error", ""),
-                ),
+                ) for row in rows],
             )
 
 

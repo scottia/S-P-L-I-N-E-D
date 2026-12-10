@@ -5424,6 +5424,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(completed["error"], "")
 
     def test_full_refresh_revalidates_existing_windows_managed_track_tags(self):
+        from webgui import services as services_module
+
+        opaque_key = "sqlite-track-key"
         with closing(self.db.connect()) as db, db:
             track = db.execute(
                 "SELECT * FROM tracks WHERE album_key=? ORDER BY path LIMIT 1",
@@ -5436,10 +5439,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "fixture-album-fingerprint",
                 "fixture-windows",
             )
+            db.execute(
+                "UPDATE tracks SET track_key=? WHERE track_key=?", (opaque_key, track["track_key"])
+            )
+            db.execute(
+                "UPDATE albums SET inventory_fingerprint=?, representative_mtime_ns=0 WHERE album_key=?",
+                ("windows-inventory-identity", self.row["album_key"]),
+            )
             mark_windows_authority(
                 db.raw,
                 "tracks",
-                track["track_key"],
+                opaque_key,
                 "fixture-track-fingerprint",
                 "fixture-windows",
             )
@@ -5452,16 +5462,52 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         ]
         audio.save()
 
-        self.services.refresh_index(mode="full")
+        unowned = self.files[0].with_name("unindexed.flac")
+        shutil.copy2(self.files[1], unowned)
+        original_read = services_module.tags.read_track_identity_tags
+        with patch.object(services_module.tags, "read_track_identity_tags", wraps=original_read) as read:
+            result = self.services.refresh_index(mode="full")
+            self.assertEqual([call.args[0] for call in read.call_args_list], [self.files[0]])
+            # Replay a completed generation from the deployed build. It staged
+            # the exact tag evidence under a file path, then missed the opaque key.
+            with closing(self.db.connect()) as db, db:
+                lease_row = db.execute(
+                    "SELECT tracks_payload FROM catalog_generation_albums WHERE generation_id=?",
+                    (result["generation_id"],),
+                ).fetchone()
+                cached, = lease_row["tracks_payload"]
+                cached["track_key"] = cached["path"]
+                cached.pop("prior_updated_at")
+                db.raw.execute(
+                    "UPDATE catalog_generation_albums SET tracks_payload=%s WHERE generation_id=%s",
+                    (Jsonb([cached]), result["generation_id"]),
+                )
+                db.execute(
+                    "UPDATE tracks SET file_mtime_ns=?,updated_at=? WHERE track_key=?",
+                    (track["file_mtime_ns"], track["updated_at"], opaque_key),
+                )
+            read.reset_mock()
+            self.services.refresh_index(mode="full")
+            repeat = self.services.refresh_index(mode="full")
+            read.assert_not_called()
+
+        self.assertEqual(result["protected_albums"], 1)
+        self.assertEqual(repeat["protected_albums"], 1)
+        self.assertEqual(self.services.index_changes(refresh=False)["membership"]["added"], 1)
+        self.assertEqual(index_coordinator.status(self.db)["generation"]["timings"]["track_tag_reads"], 0)
 
         with closing(self.db.connect()) as db:
             refreshed = db.execute(
                 "SELECT artist_name,musicbrainz_artistid,file_size,file_mtime_ns "
                 "FROM tracks WHERE track_key=?",
-                (track["track_key"],),
+                (opaque_key,),
+            ).fetchone()
+            evidence = db.execute(
+                "SELECT payload_json FROM cache_entries WHERE cache_key=?",
+                ("art004:track:" + opaque_key,),
             ).fetchone()
             album = db.execute(
-                "SELECT album_key,artist_key,album_name FROM albums WHERE album_key=?",
+                "SELECT album_key,artist_key,album_name,inventory_fingerprint FROM albums WHERE album_key=?",
                 (self.row["album_key"],),
             ).fetchone()
             track_count = db.execute(
@@ -5481,6 +5527,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(refreshed["file_mtime_ns"], self.files[0].stat().st_mtime_ns)
         self.assertEqual(album["artist_key"], self.row["artist_key"])
         self.assertEqual(album["album_name"], self.row["album_name"])
+        self.assertEqual(album["inventory_fingerprint"], "windows-inventory-identity")
+        self.assertIn("Featured Artist", json.loads(evidence["payload_json"])["artist"])
         self.assertEqual(track_count, 2)
         self.assertIn(
             "Featured Artist",
