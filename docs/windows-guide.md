@@ -56,15 +56,22 @@ separate PostgreSQL database. See
 ### First setup
 
 1. Start `splined.exe`. An empty configuration opens **Welcome to S.P.L.I.N.E.D.**
-2. Use **Storage Root → Browse** to select the `v2_common` folder. If you
-   have already placed `_config/windows/config.toml` there, choose
-   **Open Existing Configuration** to open that installation.
-3. For a fresh configuration, optionally use **Load into Setup** with a
-   portable `.SPL` preferences file or a Settings Archive. Choose the Music
-   Library and the applicable scan and category paths separately.
-4. Review the derived catalog and storage paths. Enable **Shared/Network
-   SQLite** for an intentional shared Windows catalog after reviewing the
+2. Use **Storage Root → Browse** to select `v2_common` or its existing
+   `_config/windows` folder. If it contains `config.toml`, Setup shows the
+   saved Windows paths and SQLite choices. Select **Open Existing
+   Configuration** to use the saved settings.
+3. For a fresh configuration, use **Music Library → Browse**, and choose
+   the applicable scan and category paths. You can optionally use **Load
+   into Setup** with a portable `.SPL` preferences file. Portable preferences
+   retain the paths and SQLite choice already in Setup. Use **Backup /
+   Restore** after Setup for a current Full Settings Backup.
+4. Review the derived catalog and storage paths. You can browse to a
+   different folder for Artist Images, Logs, or Sample Images. The SQLite
+   directory, temporary cache, and credential directory follow the Storage
+   Root. Enable **Shared/network SQLite (advanced)** for an intentional
+   shared Windows catalog after reviewing the
    [shared-file requirements](splined-media-database.md#before-enabling-shared-mode).
+   The Shared option is available before selecting the Music Library.
 5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
    in `_config/windows`, validates the library, and reopens the workspace.
 

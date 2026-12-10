@@ -11039,33 +11039,126 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     );
 }
 
-fn update_setup_storage_fields(ui: &AppWindow, path: &str) {
+fn update_setup_storage_fields(ui: &AppWindow, path: &str, config: Option<&Config>) {
     let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
         ui.set_setup_storage_has_config(false);
+        ui.set_settings_database_dir(SharedString::default());
+        ui.set_settings_shared_artist_art_dir(SharedString::default());
+        ui.set_settings_temporary_cache_dir(SharedString::default());
+        ui.set_settings_log_dir(SharedString::default());
+        ui.set_settings_credential_dir(SharedString::default());
+        ui.set_settings_sample_dir(SharedString::default());
         ui.set_setup_database_network_path(false);
         ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
         return;
     };
     use splined_core::portable::display_path;
-    let database = display_path(&storage.path("sqlite"));
+    let display = |purpose| display_path(&storage.path(purpose));
+    let configured = |purpose, value: Option<&str>| {
+        value.filter(|path| !path.trim().is_empty())
+            .map_or_else(|| display(purpose), str::to_owned)
+    };
+    let preferences = config.map(|config| &config.windows_directories);
+    let database = display("sqlite");
     ui.set_settings_database_dir(database.clone().into());
-    ui.set_settings_shared_artist_art_dir(display_path(&storage.path("artist_art")).into());
-    ui.set_settings_temporary_cache_dir(display_path(&storage.path("tmp")).into());
-    ui.set_settings_log_dir(display_path(&storage.path("sqlite_logs")).into());
-    ui.set_settings_credential_dir(display_path(&storage.path("credentials_windows")).into());
-    ui.set_settings_sample_dir(display_path(&storage.path("samples")).into());
+    ui.set_settings_shared_artist_art_dir(
+        configured("artist_art", preferences.map(|dirs| dirs.artist_art.as_str())).into(),
+    );
+    ui.set_settings_temporary_cache_dir(display("tmp").into());
+    ui.set_settings_log_dir(
+        configured("sqlite_logs", preferences.map(|dirs| dirs.logs.as_str())).into(),
+    );
+    ui.set_settings_credential_dir(display("credentials_windows").into());
+    ui.set_settings_sample_dir(
+        configured("samples", preferences.map(|dirs| dirs.samples.as_str())).into(),
+    );
     ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
     preview_setup_database_path_ui(ui, &database);
 }
 
-fn validate_existing_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
-    splined_core::portable::validate_setup_storage_root(storage)?;
-    let config = splined_core::config::load_config_at_path(
+fn setup_storage_selection(path: &Path) -> Result<splined_core::storage::Storage, String> {
+    use splined_core::storage::Storage;
+    Storage::for_config_dir(path).unwrap_or_else(|| Storage::new(path))
+}
+
+fn read_existing_setup_configuration(storage: &splined_core::storage::Storage) -> Result<Config, String> {
+    splined_core::config::load_config_at_path(
         &storage.path("config_windows").join("config.toml"),
         &splined_core::portable::state_root()?,
-    )?;
+    )
+}
+
+fn validate_existing_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
+    splined_core::portable::validate_setup_storage_root(storage)?;
+    let config = read_existing_setup_configuration(storage)?;
     splined_core::settings::validate_operational_config(&config)?;
     validate_setup_sqlite_storage(&config)
+}
+
+fn bind_setup_storage_selection(ui: &AppWindow, settings_draft: Arc<Mutex<Config>>) {
+    let weak = ui.as_weak();
+    let revision = Arc::new(AtomicU64::new(0));
+    ui.on_setup_storage_edited(move |path, selected| {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_setup_required() || ui.get_setup_saving() || ui.get_setup_storage_pinned() {
+            return;
+        }
+        let request = revision.fetch_add(1, Ordering::Relaxed) + 1;
+        if ui.get_settings_storage_checking() || ui.get_setup_progress_failed() {
+            ui.set_setup_progress_failed(false);
+            ui.set_setup_progress_phase("Review setup paths".into());
+            ui.set_setup_message("Choose the Storage Root and Music Library to continue.".into());
+        }
+        ui.set_settings_storage_checking(false);
+        ui.set_setup_postgres_validated(false);
+        let candidate = setup_storage_selection(Path::new(path.trim()));
+        let selected_path = match &candidate {
+            Ok(storage) if selected => splined_core::portable::display_path(storage.root()),
+            _ => path.to_string(),
+        };
+        if selected {
+            ui.set_settings_configuration_dir(selected_path.clone().into());
+        }
+        update_setup_storage_fields(&ui, &selected_path, None);
+        if !selected || !ui.get_setup_storage_has_config() || !ui.get_setup_loaded_archive_path().is_empty() {
+            return;
+        }
+        let Ok(storage) = candidate else { return };
+        ui.set_settings_storage_checking(true);
+        ui.set_setup_progress_failed(false);
+        ui.set_setup_progress_phase("Reading existing configuration".into());
+        ui.set_setup_message("Loading the saved Windows paths and SQLite options…".into());
+        let weak = weak.clone();
+        let revision = Arc::clone(&revision);
+        let settings_draft = Arc::clone(&settings_draft);
+        std::thread::spawn(move || {
+            let result = read_existing_setup_configuration(&storage);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if revision.load(Ordering::Relaxed) != request
+                    || ui.get_settings_configuration_dir().as_str() != selected_path.as_str()
+                {
+                    return;
+                }
+                ui.set_settings_storage_checking(false);
+                match result {
+                    Ok(config) => {
+                        if let Ok(mut draft) = settings_draft.lock() {
+                            *draft = config.clone();
+                        }
+                        set_settings_ui(&ui, &config);
+                        ui.set_setup_progress_phase("Existing configuration loaded".into());
+                        ui.set_setup_message("Review the saved paths, then open the existing configuration or save your changes.".into());
+                    }
+                    Err(error) => {
+                        ui.set_setup_progress_failed(true);
+                        ui.set_setup_progress_phase("Could not load this configuration".into());
+                        ui.set_setup_progress_detail(error.into());
+                    }
+                }
+            });
+        });
+    });
 }
 
 fn bind_settings_storage_root(
@@ -19140,9 +19233,7 @@ fn bind_callbacks(
                     match target.as_str() {
                         "configuration" if ui.get_setup_required()
                             && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
-                            ui.set_setup_postgres_validated(false);
-                            update_setup_storage_fields(&ui, &path);
-                            ui.set_settings_configuration_dir(path.into());
+                            ui.invoke_setup_storage_edited(path.into(), true);
                         }
                         "next-storage-root" if !ui.get_setup_required() && !ui.get_setup_storage_pinned()
                             && !ui.get_settings_storage_checking() => {
@@ -19396,22 +19487,14 @@ fn bind_service_callbacks(
     ));
     let validated_setup_postgres = Arc::new(Mutex::new(None::<ValidatedSetupPostgres>));
     let setup_portable_interface = Arc::new(Mutex::new(None::<toml::Table>));
-    {
-        let weak = ui.as_weak();
-        ui.on_setup_storage_edited(move |path| {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_setup_postgres_validated(false);
-                update_setup_storage_fields(&ui, path.as_str());
-            }
-        });
-    }
+    bind_setup_storage_selection(ui, Arc::clone(&settings_draft));
     {
         let weak = ui.as_weak();
         ui.on_open_setup_storage(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if !ui.get_setup_required() || ui.get_setup_saving() {
+            if !ui.get_setup_required() || ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let selected = ui.get_settings_configuration_dir().trim().to_owned();
@@ -19910,7 +19993,7 @@ fn bind_service_callbacks(
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if ui.get_setup_saving() {
+            if ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let path = PathBuf::from(ui.get_restore_path().as_str());
@@ -19928,6 +20011,9 @@ fn bind_service_callbacks(
             }
             let password = ui.get_backup_password().to_string();
             let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
+            let artist_art_dir = ui.get_settings_shared_artist_art_dir().to_string();
+            let log_dir = ui.get_settings_log_dir().to_string();
+            let sample_dir = ui.get_settings_sample_dir().to_string();
             let Ok(mut current) = settings_draft.lock().map(|draft| draft.clone()) else {
                 return;
             };
@@ -19978,6 +20064,11 @@ fn bind_service_callbacks(
                                     *draft = config.clone();
                                 }
                                 set_settings_ui(&ui, &config);
+                                if portable {
+                                    ui.set_settings_shared_artist_art_dir(artist_art_dir.into());
+                                    ui.set_settings_log_dir(log_dir.into());
+                                    ui.set_settings_sample_dir(sample_dir.into());
+                                }
                                 ui.set_backup_password(SharedString::default());
                                 ui.set_setup_loaded_archive_path(SharedString::from(
                                     path.to_string_lossy().into_owned(),
@@ -20120,7 +20211,7 @@ fn bind_service_callbacks(
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if ui.get_setup_saving() {
+            if ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let prepared = (|| {
@@ -21549,7 +21640,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
             .into(),
     );
     if ui.get_setup_required() {
-        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str());
+        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str(), Some(config));
     }
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
@@ -21705,6 +21796,16 @@ fn apply_settings_ui(
 ) -> Result<(), String> {
     read_setup_library_fields(ui, config);
     update_artist_separator_setting(ui, config)?;
+    config.windows_directories.artist_art = selected_windows_directory(
+        storage, "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
+        "V/A / OST Artist Images Directory",
+    )?;
+    config.windows_directories.logs = selected_windows_directory(
+        storage, "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
+    )?;
+    config.windows_directories.samples = selected_windows_directory(
+        storage, "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
+    )?;
     config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
         "Write" => Mode::Write,
@@ -21916,6 +22017,12 @@ fn windows_directory_override(
     config: &Config, purpose: &str, value: &str, label: &str,
 ) -> Result<String, String> {
     let Some(storage) = config.storage() else { return Ok(String::new()) };
+    selected_windows_directory(&storage, purpose, value, label)
+}
+
+fn selected_windows_directory(
+    storage: &splined_core::storage::Storage, purpose: &str, value: &str, label: &str,
+) -> Result<String, String> {
     let value = value.trim();
     splined_core::config::validate_local_directory(value, label)?;
     if storage.path(purpose) == Path::new(value) {
