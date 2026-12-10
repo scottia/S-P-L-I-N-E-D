@@ -779,6 +779,8 @@ async function launchCandidateWork(signal = null) {
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);
   if (state.editorMode === "fallback") return launchFallback(signal);
   if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist();
+  if (state.album && !validMusicBrainzId(state.album.album_mbid))
+    return chooseMusicBrainz(signal);
   return searchAlbum(null, signal);
 }
 async function stopCandidateWork() {
@@ -1070,7 +1072,7 @@ async function focusQueuedAlbum(decision) {
     if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
     artist = overview.artist; compAlbums = overview.comp_albums || [];
   }
-  const fallback = !String(album.album_mbid || "").trim();
+  const fallback = Boolean(album.fallback || ["fallback", "misc-curated"].includes(album.library_group));
   const tracks = fallback ? await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId)) : [];
   if (request !== state.selectionRequest || state.queuedDecision !== decision) return;
   state.artist = artist; state.artistMetadata = null; state.album = album; state.compAlbums = compAlbums;
@@ -2266,12 +2268,12 @@ function hsvToHex(hue, saturation, value) {
 function normalizeMediaClassification(value, mediaContract) {
   const baseline = structuredClone(mediaContract?.defaults || {}), source = value && typeof value === "object" ? value : {};
   const result = {...baseline, ...source};
-  for (const key of ["disabled", "enabled", "ranks", "colors", "webp", "banners"])
+  for (const key of ["disabled", "enabled", "ranks", "colors", "webp", "banners", "types"])
     result[key] = {...(baseline[key] || {}), ...(source[key] || {})};
   return result;
 }
 function moveClassificationRank(classification, group, key, target) {
-  const keys = group.rows.filter(row => row.kind === "classification").map(row => row.key)
+  const keys = group.rows.filter(row => Object.hasOwn(classification.ranks, row.key)).map(row => row.key)
     .sort((left, right) => Number(classification.ranks[left]) - Number(classification.ranks[right]));
   const current = keys.indexOf(key); if (current < 0) return;
   keys.splice(current, 1); keys.splice(Math.max(0, Math.min(keys.length, target)), 0, key);
@@ -2336,6 +2338,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       previewCard.style.setProperty("--mixed-frame-b", frame[1]);
     }
     if (selected) { selectedChip.style.background = selected.object[selected.key]; selectedText.textContent = `${selected.label}  ${selected.object[selected.key]}`; }
+    refreshKeyPreview();
   }
   function setColor(value) {
     if (!selected || !/^#[0-9a-f]{6}$/i.test(value)) return;
@@ -2378,7 +2381,8 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   const bannerSection = node("section", "classification-banners");
   const bannerTable = node("div", "classification-banner-table");
   bannerSection.append(node("h4", "", "Album Card Banner Customization"), controls, bannerTable, previewColumn);
-  paletteColumn.append(bannerSection);
+  bannerSection.dataset.section = "banner";
+  if (!mediaContract) paletteColumn.append(bannerSection);
   const header = node("div", "palette-row palette-header"); for (const value of [`Name (${BANNER_NAME_MAX_CHARS} max)`, "Background", "Frame", "Letters", "Baseline"]) header.append(node("span", "", value)); bannerTable.append(header);
   for (const [key, style] of Object.entries(graphical.banner_styles)) {
     if (key === "override" && mediaContract && !classification.sharing_enabled) continue;
@@ -2387,7 +2391,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       const adjusted = normalizeBannerName(name.value);
       if (name.value !== adjusted) name.value = adjusted;
       style.name = adjusted;
-      if (previewBannerKey === key) updatePreview();
+      updatePreview();
     });
     const background = colorControl(style, "background", `${style.name} background`, key), frame = colorControl(style, "frame", `${style.name} frame`, key), letters = colorControl(style, "letters", `${style.name} letters`, key);
     const bannerBaseline = mediaContract?.defaults?.banners?.[key] || baseline.banner_styles[key === "featured_on" ? "featuring" : key];
@@ -2406,15 +2410,22 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     sharingInput.addEventListener("change", () => { classification.sharing_enabled = sharingInput.checked; rerender(); });
     sharing.append(sharingInput, node("span", "", "Share Media Classification Settings"));
     wheelControls.prepend(sharing);
-    for (const group of mediaContract.groups.filter(item => item.id !== "banner")) {
-      if (group.id === "album_name") paletteColumn.append(node("h4", "classification-section-title", "Album File-List Colored Ranking Classification"));
-      const section = node("section", "classification-group"), groupHeading = node("div", "classification-group-heading");
+    for (const id of mediaContract.sections) {
+      const group = mediaContract.groups.find(item => item.id === id);
+      if (!group) continue;
+      if (id === "banner") {
+        paletteColumn.append(bannerSection);
+        continue;
+      }
+      const hasType = group.id === "key_name";
+      const section = node("section", "classification-group" + (hasType ? " classification-has-type" : "")), groupHeading = node("div", "classification-group-heading");
+      section.dataset.section = group.id;
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
       section.classList.toggle("classification-disabled", groupDisabled());
       section.append(groupHeading);
       const columnHeader = node("div", "classification-row classification-column-header");
-      for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", group.definition_label]) columnHeader.append(node("span", "", label));
+      for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", ...(hasType ? ["Type"] : []), group.definition_label]) columnHeader.append(node("span", "", label));
       section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
       const ordered = group.rankable ? [
@@ -2434,7 +2445,23 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           row.append(drag);
         } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(index + 1) : "n/a"));
         const label = node("div", "classification-label", definition.label);
-        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => classification.enabled[definition.key] = enabled.checked); row.append(enabled, label);
+        const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => { classification.enabled[definition.key] = enabled.checked; refreshKeyPreview(); }); row.append(enabled, label);
+        if (hasType) {
+          const type = node("input", "classification-type"); type.type = "text";
+          type.value = classification.types[definition.key]; type.maxLength = 6;
+          type.setAttribute("aria-label", `Type for ${definition.label}`);
+          type.addEventListener("change", () => {
+            const target = type.value.trim().toUpperCase();
+            if (!["ARTIST", "ALBUM", "COMP"].includes(target)) {
+              type.setCustomValidity("Enter ARTIST, ALBUM or COMP.");
+              type.reportValidity();
+            } else classification.types[definition.key] = target;
+            type.value = classification.types[definition.key];
+            type.setCustomValidity("");
+            refreshKeyPreview();
+          });
+          row.append(type);
+        }
         const colors = classification.colors[definition.key] || [];
         const swatches = node("div", "classification-colors");
         const colorControls = colors.map((_, colorIndex) => {
@@ -2463,6 +2490,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
         disable.setAttribute("aria-label", group.disable_label);
         disable.addEventListener("change", () => { classification.disabled[group.disable_key] = disable.checked; rerender(); });
         row.append(disable, node("span", "classification-label", group.disable_label), node("span", "classification-fixed", "n/a"), node("span", "classification-colors classification-neutral"));
+        if (hasType) row.append(node("span", "classification-type", "OPTION"));
         section.append(row);
       }
       paletteColumn.append(section);
@@ -2476,7 +2504,22 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
     }
   }
   const top = node("div", "classification-top");
-  top.append(wheelColumn);
+  const keyPreview = node("div", "album-status-key classification-settings-key");
+  function refreshKeyPreview() {
+    if (mediaContract?.status_key) {
+      const artist = state.libraryMode === "artists" ? state.artist : null;
+      renderMediaClassificationTable(keyPreview, {...mediaContract.status_key, groups: mediaContract.groups},
+        classification, mediaStatusKeyProjection(artist ? artistOverviewAlbums(artist, false) : [], artist, classification));
+    }
+  }
+  if (mediaContract) {
+    const expandable = node("details", "classification-top-container");
+    expandable.open = view.keyOpen !== false;
+    expandable.addEventListener("toggle", () => { view.keyOpen = expandable.open; });
+    expandable.append(node("summary", "", mediaContract.status_key.feature), keyPreview, wheelColumn);
+    top.append(expandable);
+    refreshKeyPreview();
+  } else top.append(wheelColumn);
   const resize = node("div", "classification-wheel-resize");
   resize.tabIndex = 0;
   resize.setAttribute("role", "separator");
@@ -3607,7 +3650,7 @@ async function editCredentials(provider) {
   });
   actionButton("Back", credentialsMenu);
 }
-async function chooseMusicBrainz() {
+async function chooseMusicBrainz(signal = null) {
   if (!state.album) return;
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
@@ -3616,7 +3659,7 @@ async function chooseMusicBrainz() {
   const previousSourceDiagnostics = state.sourceDiagnostics;
   const matches = await post("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
-  });
+  }, {signal});
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results",

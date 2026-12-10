@@ -413,6 +413,19 @@ def relative_coordination_path(path: Path, root: Path) -> str:
     return str(relative).replace("\\", "/").strip("/").casefold()
 
 
+def animated_canonical_cover(folder: Path) -> bool:
+    try:
+        path = folder / "cover.webp"
+        if path.is_symlink():
+            return False
+        with path.open("rb") as stream:
+            header = stream.read(21)
+        return (len(header) == 21 and header[:4] == b"RIFF"
+                and header[8:16] == b"WEBPVP8X" and bool(header[20] & 2))
+    except OSError:
+        return False
+
+
 def image_metadata(path: Path) -> dict[str, object]:
     with Image.open(path) as image:
         width, height = image.size
@@ -3044,6 +3057,11 @@ class Catalog:
                 ),
                 "portrait": portrait_url,
                 "has_albums_remaining": has_albums_remaining,
+                "has_embedding_issues": any(
+                    "embedding_issues" in item.get("conditions", ()) for item in status_group
+                ) if projected_statuses else any(
+                    str(row["status"] or "").casefold() == "partial" for row in group
+                ),
                 "projection_pending": False,
             })
         result.sort(
@@ -3934,6 +3952,7 @@ class Catalog:
                     or row["album_name"].casefold().endswith(" ost")
                 ),
                 "webp_found": not fallback and bool(row["webp_found"]),
+                "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
@@ -3956,20 +3975,22 @@ class Catalog:
                         indexed_tracks=top_tracks, albums=card_albums, art=card_art or prior_card.get("art"))
             if card != prior_card:
                 store.save_card((document or {}).get("card_revision", 0), card, seen=seen)
+        status_group = [
+            {
+                "status": self._effective_album_status(
+                    row, coordination.get(str(row["album_key"]), {})
+                ),
+                "conditions": self._artist_album_state_conditions(
+                    row, coordination.get(str(row["album_key"]), {})
+                ),
+            }
+            for row in rows
+        ]
         return {
             "id": artist["selection_id"], "name": artist["artist_name"],
             "mbid": artist["musicbrainz_artistid"] or "",
-            "status": self._aggregate_album_status([
-                {
-                    "status": self._effective_album_status(
-                        row, coordination.get(str(row["album_key"]), {})
-                    ),
-                    "conditions": self._artist_album_state_conditions(
-                        row, coordination.get(str(row["album_key"]), {})
-                    ),
-                }
-                for row in rows
-            ]), "albums": albums,
+            "status": self._aggregate_album_status(status_group), "albums": albums,
+            "has_embedding_issues": any("embedding_issues" in item["conditions"] for item in status_group),
             "top_tracks": top_tracks,
             "genres": list(appearance.get("genres", [])),
             "roles": list(appearance.get("roles", [])),
@@ -4048,6 +4069,7 @@ class Catalog:
             "cover_found": cover is not None,
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
             "webp_found": not fallback and bool(row["webp_found"]),
+            "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
             **artist_art,
             "cover": self.image(cover),
             "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,

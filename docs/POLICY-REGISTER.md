@@ -47,26 +47,24 @@ the independent COMP matching policy.
 
 ## Owner-confirmed configurable Media Classification (December 2, 2026)
 
-The owner-approved v3.0.39 Rev. 3
-[Media Classification Settings](media-classification-settings.md) specification
-supersedes the earlier November 20 fixed-color and fixed-rank presentation
-instructions. The same Config v5 presentation model applies to Windows and
-WebGUI in every supported database topology.
+The owner-approved [Media Classification Settings](media-classification-settings.md)
+defines the combined typed key-name/track indicators, fixed DOT order, ranked
+FRAME and COMP report rows, and five-column table. Both native clients
+project the configured presentation from existing verified evidence.
+Unmatched NAME evidence uses the theme foreground.
 
 Media State, COMP, and Lifecycle remain authoritative for functional evidence
 and engineering behavior. Config v5 Media Classification is authoritative for
-enabled presentation conditions, user colors, and ranks. Rank 1 is highest.
-DOTS, BANNERS, and OVERRIDE are non-rankable. Never infer functional state from
-a displayed color.
+enabled presentation conditions, Types, user colors, and ranks. Rank 1 is highest.
+DOTs, banners, and the opposing-app COMP report row use fixed order. Rendered
+colors do not establish functional state.
 
 The [presentation inventory and defaults](../schema/media-classification-settings.json)
 define the exact labels, enabled conditions, saved ranks, colors, positions
 and supported treatments. The [operator guide](media-classification-settings.md)
-lists them with sharing ON and OFF. The ordinary Album NAME Cyan default,
-Vivid Magenta pending COMP Album NAME, and Cyan pending COMP Track NAME are
-independent configurable conditions. Unmatched NAME evidence uses theme text
-without an automatic Red fallback. Enable, Disable Color, and Baseline Reset
-are presentation controls.
+describes their behavior with sharing on and off. Missing Artist Art uses Cyan.
+Missing ONLY COMP Track Art uses Magenta in the key indicator and the COMP
+report editor. Enable, Disable Color, and Baseline Reset control presentation.
 
 ## Approved Artist FILE-LIST name classification
 
@@ -78,11 +76,11 @@ the current Media Classification Settings.
 | ID | Approved requirement |
 | --- | --- |
 | `ART-COLOR-001` | Artist names use independent applicable Artist/Album Art and Album/Track/COMP evidence—not a copied Album color, filter count, or theme foreground color. |
-| `ART-COLOR-002` | The Config v5 rows are Default, Missing Art, Mismatched Embedded Thumbnails, and Complete. The first enabled applicable condition by the current user rank wins. Retain verified evidence during hydration. |
+| `ART-COLOR-002` | The shared key indicators default to Missing Artist Art and ALL Artist Albums & COMP Complete for Type ARTIST. The first enabled applicable condition by the saved rank wins. Retain verified evidence during hydration. |
 | `ART-COLOR-003` | Colors are configurable `#RRGGBB` Settings values. Disable Color neutralizes presentation only and preserves states, colors, enabled rows, and ranks. |
-| `ART-COLOR-004` | Missing-Art evidence includes applicable `artist.*` / `banner.*` or ordinary Album static `cover.*`; optional WebP treatment follows the explicit Settings option. |
+| `ART-COLOR-004` | Missing Artist Art uses applicable `artist.*` and `banner.*` evidence. The separate missing Album or COMP art condition can apply to an Artist only when configured for that Type and supported by its verified media evidence. |
 | `ART-COLOR-005` | Embedding issues use verified Album, track, and COMP evidence. Their presentation precedence is the saved Settings rank, not source order. |
-| `ART-COLOR-006` | Media-filter counts remain independent inventory values. They are never derived from the selected Artist presentation color. |
+| `ART-COLOR-006` | The Media Filter and the first classification column share selected-Artist counts by stable ID and Type. The separate Unprocessed and Artists Album Count rows use inventory. |
 
 ## Approved Album FILE-LIST name classification and dots
 
@@ -93,18 +91,17 @@ Compilation views consume the same saved Config v5 Settings.
 | ID | Approved requirement |
 | --- | --- |
 | `ALB-COLOR-001` | Classify the Album NAME separately from the Artist NAME, frame, and its independently applicable dots. |
-| `ALB-COLOR-002` | The ranked Settings rows are ordinary Default, pending COMP Default, Missing Art, Cover Present, Mismatched Embedded Thumbnails, Complete, and Error. Use current ranks after any enabled applicable sharing-only override. |
+| `ALB-COLOR-002` | Album names use the combined key indicators assigned to ALBUM. Applicable verified opposing-app evidence participates at its saved rank when sharing is enabled. |
 | `ALB-COLOR-003` | Colors and optional WebP presentation are configurable. Animated `cover.webp` evidence remains distinct from ordinary static-cover evidence. |
 | `ALB-COLOR-004` | Embedded-thumbnail conditions use actual indexed/verified track evidence and the configured preferred embedded-art size; display colors do not establish the condition. |
 | `ALB-COLOR-005` | Display every enabled applicable Album status dot. Dots are non-rankable; mixed pairs and blinking behavior come from the Settings contract. |
 | `ALB-COLOR-006` | Missing art, incomplete/error, and completion remain distinct functional conditions. The rendered name, frame, and dots use current Settings rather than hard-coded CSS or source rankings. |
 
-OVERRIDE is a non-rankable sharing-only condition. Sharing OFF hides its
-rows and banner. Sharing ON enables presentation when verified opposing
-application evidence qualifies. The OVERRIDE DOT is the fixed second
-position when visible, with a single non-blinking Dark Grey baseline.
-The remaining visible positions compact when sharing is off. Saved
-classification ranks are independent of those positions.
+Sharing enables opposing-app presentation where the existing verified
+evidence applies. The fixed second DOT blinks between Dark Grey and Orange.
+The ranked FRAME uses the same pair steadily. The COMP report override is
+unranked. The first classification column keeps the ranked override row
+available with zero when sharing is off.
 
 
 ## Approved configurable visuals
@@ -113,8 +110,8 @@ classification ranks are independent of those positions.
 | --- | --- |
 | `VISUAL-001` | Album Card Frames use functional conditions from indexed evidence and configurable ranked presentation from Config v5, including mixed-color frames and Red error presentation. |
 | `VISUAL-002` | Preserve configurable **COMPILED, FEATURED ON, SOUNDTRACK, VARIOUS, ARTIST**, and sharing-only **OVERRIDE** banners. Banners are non-rankable. |
-| `VISUAL-003` | COMP Track rows retain COMP functional definitions while Config v5 owns enabled presentation, color, and rank. The baseline is Cyan 1, Orange 2, Purple 3, Green 4, Red 5; OVERRIDE is non-rankable. |
-| `VISUAL-004` | `cover.webp` remains independent evidence with explicit Settings options. Its baseline dot is Blue, but the color is configurable and cannot be used to infer the evidence. |
+| `VISUAL-003` | COMP Track rows retain COMP functional definitions while Config v5 owns enabled presentation, color, and rank. The baseline is Magenta 1, Purple 2, Red 3 and Green 4. The verified opposing-app override is fixed and unranked. |
+| `VISUAL-004` | `cover.webp` remains independent evidence with explicit Settings options. The default-enabled Blue DOT blinks when the canonical cover is animated. The configured color cannot establish animation evidence. |
 
 All surfaces retain independent functional evidence. A presentation change
 does not edit catalog state, completion, coordination, or counted inventory.
@@ -226,10 +223,10 @@ native differences, acceptance and deployment limitations.
 | `LIFE-003` | **Bounded background work.** Bound parallel discovery, thumbnail, polling, probe, search and coordination work; coalesce identical requests and supersede or cancel obsolete work using each client's mechanisms. | No overlapping duplicate requests or unbounded polling loops. Background activity becomes idle or backs off and cannot starve interactive work. Retries do not manufacture new processing or ownership events. |
 | `LIFE-004` | **Durable queue and decision integrity.** Represent eligible discovery, selection, staged, running, review, verification and terminal states according to each client's authoritative queue. Never treat a stale or invalid decision as valid. | Queued or staged work has a visible next state, explicit decision, or terminal outcome; it is not indefinitely stranded behind a hidden gate. Cancelling or changing context reconciles pending UI against authoritative durable work. A stale or duplicate action cannot skip extra Albums, bypass nonce/token validation where required, or publish an unverified result. |
 | `LIFE-005` | **Phase-accurate progress and completion.** Progress belongs to its active operation and reflects observed work; staging/ready, embedding, verification, successful completion, cancellation and failure remain distinct. | A late provider, index or coordination message cannot overwrite newer operation status. Only verified media/artwork outcomes appear completed or GREEN; staging alone never claims embedded completion. Where available, report current item, processed/total counts and final outcome without blocking the client. |
-| `LIFE-006` | **Evidence-preserving visual classification.** Preserve independent Artist NAME, Album NAME, frame, Album CARD dot, and COMP-track functional evidence while switching views or incrementally hydrating details. | Selection, focus, and transient hydration preserve verified evidence. Configured colors and ranks affect presentation only. All enabled independently applicable Album status dots and configured frame/banner semantics are retained. |
+| `LIFE-006` | **Evidence-preserving visual classification.** Preserve independent Artist NAME, Album NAME, frame, Album CARD dot, and COMP-track functional evidence while switching views or incrementally hydrating details. | Selection, focus, and transient hydration preserve verified evidence. Configured colors and ranks affect presentation only. Both clients project enabled DOTs, FRAMEs, banners and COMP rows from verified evidence. The first Key column and Media Filter use the same typed indicators and selected-Artist counts. |
 | `LIFE-007` | **Deterministic search, COMP and thumbnail authority.** Keep Artist search typed to Artists, Album search typed to Albums, and selected COMP/Album decisions pinned through discovery, artwork preparation and verified write, respecting the canonical COMP policy and configured preferred embedded dimensions. | No stale lookup reopens a completed discovery phase or replaces an accepted selected result. Applicable COMP or Album writes derive their embedded square image at the current configured preferred side (1200 px is the default, not a fixed policy). No non-artwork media metadata mutation; preserve immutable source WebP and the artwork-only verification gate. |
 | `LIFE-008` | **Database ownership and validation provenance.** Maintain Windows SQLite authority for designated synchronized Artist/Album/Track fields and PostgreSQL ownership of WebGUI-only jobs, validation, audit and coordination; lifecycle progress or a refresh is not a transfer of authority. | No client silently rewrites the other client's protected catalog ownership fields to clear a notice or appear complete. Revalidation/completion notices derive only from the actual successfully validated work; cancelled, failed and unseen records are not claimed as verified. This JSON is a behavioral contract only: it is not database synchronization transport, schema migration or a new data owner. |
-| `LIFE-009` | **Shared acceptance without identical implementations.** Equivalent supported Windows and WebGUI workflows must meet the same outcome and failure-boundary acceptance criteria while retaining native UI, job/queue, database and cancellation implementations. | Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases. Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity. Reuse accepted evidence; do not rerun unrelated real-writer suites for a documentation-only change. |
+| `LIFE-009` | **Shared acceptance without identical implementations.** Equivalent supported Windows and WebGUI workflows must meet the same outcome and failure-boundary acceptance criteria while retaining native UI, job/queue, database and cancellation implementations. | Focused tests cover applicable normal, delayed, stale, double-click, cancellation, restart/recovery and terminal cases. Measure and document genuine runtime parity or deviations independently; a green unit test alone does not prove installed parity. Verify shared settings revision handling, launch zeros, lock behavior and typed filtering in both clients. |
 
 The `WEB-LIFE-001..009` clauses below remain **owner-approved
 WebGUI-specific refinements**. The shared `LIFE-001..009` clauses apply to

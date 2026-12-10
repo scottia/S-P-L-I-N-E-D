@@ -218,7 +218,7 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .album-status-key[hidden]{display:none}
 .album-key-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:7px}
 .album-status-key h3{margin:0;color:#f1f3f4;font-size:14px}.album-key-heading>span{color:#b9c5cd;font-size:9px;text-align:right}
-.album-key-columns{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;min-width:635px}
+.album-key-columns{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;min-width:735px}
 .album-key-column h4{margin:0 0 5px;color:#b9c5cd;font-size:13px;text-transform:uppercase}
 .album-key-entry{min-height:41px}
 .album-key-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(24px,max-content);align-items:start;gap:4px;font-size:13px;line-height:17px}
@@ -675,3 +675,22 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
   .preset-row{grid-template-columns:118px minmax(0,1fr)}
   .preset-row>small{grid-column:2}
 }
+
+#mediaStatusChips{grid-template-columns:repeat(2,minmax(0,1fr))}
+#mediaStatusChips .media-status{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr;gap:3px;min-height:56px;text-align:left;color:var(--status-color,var(--text));padding:5px 7px}
+.media-indicator-heading{display:flex;align-items:center;gap:4px}
+.media-indicator-heading .filter-dot,.media-indicator-heading .filter-count{color:var(--status-color)}
+.media-indicator-heading .filter-count{margin-left:auto}
+.media-indicator-label{font-size:11px;color:var(--text);white-space:normal;overflow-wrap:anywhere}
+.media-unprocessed-count,.artist-album-total-count{color:var(--green);font-weight:700}
+.hero .album-status-key{position:relative;inset:auto;width:100%;margin-bottom:8px}
+.album-key-name .album-key-swatch,.album-key-name .album-key-banner-sample{vertical-align:middle;margin-right:3px}
+.album-key-name .album-key-swatch{display:inline-block}
+.album-key-name .album-key-banner-sample{display:inline-flex;align-items:center;justify-content:center;width:13px;height:16px}
+
+.classification-top-container summary{cursor:pointer;font-weight:750;margin-bottom:6px}
+.classification-settings-key{position:relative;inset:auto;width:100%;max-height:300px;overflow:auto;margin:0 0 8px;box-shadow:none}
+.classification-has-type .classification-row{grid-template-columns:42px 48px 72px 58px 70px minmax(0,1fr)}
+.classification-has-type .classification-row:not(.classification-column-header){grid-template-areas:"enable rank color reset type label"}
+.classification-type{grid-area:type;min-width:0;width:100%;font-size:11px}
+.classification-neutral,html[data-theme=light] .classification-neutral{background:#fff}

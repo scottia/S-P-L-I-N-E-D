@@ -3604,10 +3604,13 @@ class Services:
             row, files, source = self.validate_staged_album(payload)
         else:
             row = self.album_row(str(payload.get("album_id", "")))
+            if self.catalog.is_fallback_album(row):
+                raise ValueError(
+                    "Curated Compilations use the separate track-scoped EMBED Comp workflow"
+                )
             if not core.valid_mbid(str(row["musicbrainz_albumid"] or "")):
                 raise ValueError(
-                    "Album Track Embedding requires a valid MusicBrainz Release ID; "
-                    "COMP albums require individual track processing"
+                    "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
                 )
             files = self.album_files(row)
             if not files:
@@ -3769,8 +3772,7 @@ class Services:
         album_mbid = str(row["musicbrainz_albumid"] or "").strip()
         if not core.valid_mbid(album_mbid):
             raise ValueError(
-                "Album Track Embedding requires a valid MusicBrainz Release ID; "
-                "COMP Fallback Albums use the separate track-scoped EMBED Comp workflow"
+                "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
             )
         files = self.album_files(row)
         if not files:
@@ -3879,15 +3881,10 @@ class Services:
                 "The staged Album is now inside Curated Compilations; remove this "
                 "Album job and use track-scoped COMP work"
             )
-        if not current_mbid:
-            raise ValueError(
-                "The staged Album is now COMP Fallback; remove this Album job "
-                "and use track-scoped COMP work"
-            )
         if not core.valid_mbid(current_mbid):
             raise ValueError(
                 "The staged Album no longer has a valid MusicBrainz Release ID; "
-                "remove this Album job and use track-scoped COMP work when applicable"
+                "remove this Album job and stage the current Album after its indexed identity is available"
             )
         staged_mbid = str(payload.get("album_mbid", "")).strip()
         if not core.valid_mbid(staged_mbid):

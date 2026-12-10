@@ -324,7 +324,7 @@ pub struct ScanTarget {
 #[derive(Debug, Clone, Default)]
 pub struct ArtistClassificationIndex {
     pub inventory_revision: Option<u64>,
-    pub context: Option<(u64, u32, bool)>,
+    pub context: Option<(u64, u32, bool, u64)>,
     pub albums_by_artist: HashMap<String, (String, Vec<usize>)>,
     pub artists_by_album_path: HashMap<String, Vec<String>>,
     pub dirty_artists: HashSet<String>,
@@ -3738,13 +3738,19 @@ impl LibraryState {
     }
 
     pub fn select_filtered(&mut self) {
+        self.select_filtered_within(None);
+    }
+
+    fn select_filtered_within(&mut self, eligible: Option<&BTreeSet<String>>) {
         let artists = self.artists();
         let visible = self
             .albums
             .iter()
             .enumerate()
             .filter(|(index, album)| {
-                self.album_is_in_active_review_view(album) && self.album_visible(*index, &artists)
+                self.album_is_in_active_review_view(album)
+                    && self.album_visible(*index, &artists)
+                    && eligible.is_none_or(|keys| keys.contains(&album.snapshot.album_key))
             })
             .map(|(index, _)| index)
             .collect::<BTreeSet<_>>();
@@ -3771,18 +3777,26 @@ impl LibraryState {
     }
 
     pub fn select_filtered_for_review(&mut self) -> Result<usize, String> {
+        self.select_filtered_for_review_within(None)
+    }
+
+    pub fn select_filtered_for_review_within(
+        &mut self,
+        eligible: Option<&BTreeSet<String>>,
+    ) -> Result<usize, String> {
         if self.text_filter.trim().is_empty()
             && self.artist_filter.trim().is_empty()
             && self.album_filter.trim().is_empty()
             && self.status_filters == all_status_filters()
             && !self.show_tracks
+            && eligible.is_none()
         {
             return Err(
                 "Select [FILTERED] requires Artist, Album, Library Status, or Fallback scope."
                     .to_string(),
             );
         }
-        self.select_filtered();
+        self.select_filtered_within(eligible);
         Ok(self.selected_count())
     }
 
@@ -4468,6 +4482,8 @@ pub struct ApplicationState {
     pub candidate_excluded_ranges: BTreeSet<String>,
     /// Persisted filter locks; an unlocked filter retains its prior behavior.
     pub media_filter_locked: bool,
+    pub media_indicator_exclusions: BTreeSet<String>,
+    pub artist_indicator_keys: HashMap<String, String>,
     pub candidate_filter_locked: bool,
     pub animate_webp_preview: bool,
     pub comparison_candidates: BTreeSet<usize>,
@@ -4801,6 +4817,8 @@ impl ApplicationState {
             media_selector_expanded: true,
             candidate_filter_expanded: false,
             media_filter_locked: false,
+            media_indicator_exclusions: BTreeSet::new(),
+            artist_indicator_keys: HashMap::new(),
             candidate_filter_locked: false,
             animate_webp_preview: false,
             artwork_editing_expanded: true,
