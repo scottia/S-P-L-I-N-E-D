@@ -15,10 +15,86 @@ from webgui.reconciliation import (
     _normalize_sqlite_row,
     classify_difference,
     map_library_path,
+    snapshot_update_kind,
 )
 
 
 class SQLiteReconciliationTests(unittest.TestCase):
+    def test_snapshot_comparison_replays_december_10_track_and_cache_cohorts(self):
+        tracks = (
+            (54_573, {"splined_version": "3.0.43"}),
+            (18, {}),
+            (4_541, {"artist_name": "Previous Artist", "splined_version": "3.0.43"}),
+            (205, {"file_mtime_ns": 12, "file_size": 10, "splined_version": "3.0.43"}),
+            (39, {"file_mtime_ns": 12, "splined_version": "3.0.43"}),
+            (15, {"artist_name": "Previous Artist", "file_mtime_ns": 12, "file_size": 10, "splined_version": "3.0.43"}),
+            (1, {"artist_name": "Previous Artist", "file_mtime_ns": 12, "splined_version": "3.0.43"}),
+        )
+        source = {"track_key": "track", "updated_at": "new", "splined_version": "3.0.46",
+                  "artist_name": "Current Artist", "file_mtime_ns": 25, "file_size": 20}
+        informational = sum(rows for rows, fields in tracks if snapshot_update_kind(
+            source, {**source, "updated_at": "old", **fields}
+        ) == "informational")
+        self.assertEqual(informational, 54_591)
+        self.assertEqual(sum(rows for rows, _ in tracks) - informational, 4_801)
+        cache = {"created_at": "new", "updated_at": "new", "payload_json": '{"artist":["A","B"],"file_size":1}'}
+        matches = {"created_at": "old", "updated_at": "old", "payload_json": '{"file_size":1.0, "artist": ["A", "B"]}'}
+        distinct = {**matches, "payload_json": '{"file_size":1, "artist":["B","A"]}'}
+        self.assertEqual(sum(n for n, row in ((49_088, matches), (9_292, distinct))
+                             if snapshot_update_kind(cache, row) == "informational"), 49_088)
+
+    def test_snapshot_json_comparison_preserves_types_invalid_data_and_processing_times(self):
+        for original, previous in [
+            ('{"tag":false}', '{"tag":0}'),
+            ('{"size":9007199254740993}', '{"size":9007199254740992.0}'),
+            ('{"tag":"A\\u0000B"}', '{"tag":"A; B"}'),
+            ('{"tag":1,"tag":2}', '{"tag":2}'),
+            ('{"tag":NaN}', '{"tag":null}'),
+        ]:
+            with self.subTest(original=original):
+                self.assertEqual(snapshot_update_kind({"payload_json": original},
+                                                      {"payload_json": previous}), "semantic")
+        self.assertEqual(snapshot_update_kind({"processed_at": "new"}, {"processed_at": "old"}), "semantic")
+        self.assertEqual(snapshot_update_kind({"payload_json": '{"artist":"A\\u0000B"}'},
+                                              {"payload_json": '{"artist": "A\\u0000B"}'}), "informational")
+
+    def test_snapshot_shared_artist_path_requires_one_independently_proven_album_owner(self):
+        source = self._artist("native", "Name", "", "/music/shared")
+        first = self._artist("postgres-a", "First", "", "/music/shared")
+        second = self._artist("postgres-b", "Second", "", "/music/shared")
+        maps = SQLiteReconciler._match_maps("artists", [first, second])
+        match, identity = SQLiteReconciler._find_artist_match(source, maps, snapshot_owner_keys={"postgres-b"})
+        self.assertEqual(match, second)
+        self.assertEqual(identity["evidence"], "primary-path+album-owner")
+        match, identity = SQLiteReconciler._find_artist_match(source, maps, snapshot_owner_keys={"postgres-a", "postgres-b"})
+        self.assertIsNone(match)
+        self.assertEqual(identity["status"], "ambiguous")
+
+    def test_snapshot_keeps_distinct_explicit_artist_ids_when_display_names_collide(self):
+        source_id = "11111111-1111-4111-8111-111111111111"
+        target_id = "22222222-2222-4222-8222-222222222222"
+        source = self._artist("mbid:" + source_id, "Name", source_id, "/music/First")
+        target = self._artist("mbid:" + target_id, "Name", target_id, "/music/Second")
+        match, identity = SQLiteReconciler._find_artist_match(
+            source, SQLiteReconciler._match_maps("artists", [target]), snapshot_owner_keys=set(),
+        )
+        self.assertIsNone(match)
+        self.assertEqual(identity["reason"], "distinct-authoritative-artist-id")
+
+    def test_snapshot_reserves_the_exact_artist_owner_when_two_sources_share_a_path(self):
+        first = self._artist("exact", "Name", "", "/music/shared")
+        other = self._artist("separate", "Name", "", "/music/shared")
+        maps = SQLiteReconciler._match_maps("artists", [first])
+        owners = {"exact", "separate"}
+        self.assertEqual(SQLiteReconciler._find_artist_match(
+            first, maps, authoritative_source_keys=owners, snapshot_owner_keys={"exact"},
+        )[0], first)
+        target, identity = SQLiteReconciler._find_artist_match(
+            other, maps, authoritative_source_keys=owners, snapshot_owner_keys={"exact"},
+        )
+        self.assertIsNone(target)
+        self.assertEqual(identity["reason"], "postgresql-artist-has-distinct-windows-owner")
+
     @staticmethod
     def _artist(
         key: str,

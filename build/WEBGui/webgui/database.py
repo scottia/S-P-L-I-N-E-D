@@ -1,7 +1,7 @@
 """PostgreSQL catalog access and compatibility for the existing policy queries.
 
-The server owns a PostgreSQL database. SQLite is accepted only by the explicit
-import operation; it is never used as a silent server fallback.
+The server owns a PostgreSQL database. SQLite snapshots are consumed by the
+explicit reconciliation and import operations.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 import re
-import sqlite3
 import threading
 from typing import Any
 
@@ -413,64 +412,3 @@ class Database:
             "audit_older_major_records": audit,
             "recommendations": recommendations,
         }
-
-    def import_sqlite(self, source: Path):
-        """Copy a named legacy snapshot into an empty PostgreSQL catalog.
-
-        The source opens read-only and remains untouched. Import never replaces
-        an existing server catalog or persistent job queue.
-        """
-        if not source.is_file():
-            raise ValueError("Choose an existing SQLite catalog to import")
-        with (
-            sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as legacy,
-            closing(self.connect()) as db,
-            db,
-        ):
-            if db.raw.execute("SELECT count(*) AS n FROM albums").fetchone()["n"]:
-                raise ValueError("The PostgreSQL catalog must be empty before import")
-            legacy.row_factory = sqlite3.Row
-            tables = (
-                "artists",
-                "albums",
-                "tracks",
-                "recording_release_lookups",
-                "recording_release_candidates",
-                "compilation_track_artwork",
-                "compilation_album_progress",
-                "picker_inventory",
-                "cache_entries",
-            )
-            available = {
-                row[0]
-                for row in legacy.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table'"
-                )
-            }
-            counts = {}
-            for table in tables:
-                if table not in available:
-                    continue
-                columns = {
-                    row["column_name"]
-                    for row in db.raw.execute(
-                        "SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=%s",
-                        (table,),
-                    )
-                }
-                rows = [dict(row) for row in legacy.execute(f'SELECT * FROM "{table}"')]
-                for row in rows:
-                    row = {key: value for key, value in row.items() if key in columns}
-                    names = list(row)
-                    sql = psycopg.sql.SQL(
-                        "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT DO NOTHING"
-                    ).format(
-                        psycopg.sql.Identifier(table),
-                        psycopg.sql.SQL(",").join(map(psycopg.sql.Identifier, names)),
-                        psycopg.sql.SQL(",").join(
-                            psycopg.sql.Placeholder() for _ in names
-                        ),
-                    )
-                    db.raw.execute(sql, list(row.values()))
-                counts[table] = len(rows)
-            return counts

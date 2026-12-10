@@ -35,6 +35,7 @@ from webgui.auth import AdminAuth
 from webgui.browser_sessions import BrowserSessionStore, SESSION_MAX_AGE_SECONDS
 from webgui.audit import sanitize, sanitize_text, utc_now
 from webgui.reconciliation import SQLiteReconciler
+from webgui.snap_purge import preview_postgres_only
 from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.storage import configured_storage, installation_storage
 from webgui import imaging
@@ -1788,11 +1789,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     @app.post("/api/catalog/import")
     def import_catalog(payload: dict):
         services = context.require()
-        value = payload
-        source = Path(str(value.get("path", "")))
-        if not source.is_file():
-            raise ValueError("Choose an existing SQLite snapshot")
-        return services.runtime.database.import_sqlite(source)
+        if not context.reconciliation:
+            raise ValueError("SQLite reconciliation is unavailable")
+        result = context.reconciliation.import_empty_catalog(payload.get("path", ""))
+        services.catalog.invalidate_artist_projection()
+        return result
 
     @app.get("/api/reconciliation/sources")
     def reconciliation_sources():
@@ -1891,6 +1892,22 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         if not context.reconciliation:
             raise ValueError("SQLite reconciliation is unavailable")
         return context.reconciliation.apply(payload.get("run_id", ""))
+
+    @app.post("/api/reconciliation/postgres-only/preview")
+    def postgres_only_preview(payload: dict):
+        services = context.require()
+        return preview_postgres_only(
+            context.reconciliation, payload, services.runtime.cfg["library"].get("ignored_subs", []),
+        )
+
+    @app.post("/api/reconciliation/postgres-only/purge")
+    def postgres_only_purge(payload: dict):
+        services = context.require()
+        result = preview_postgres_only(
+            context.reconciliation, payload, services.runtime.cfg["library"].get("ignored_subs", []), apply=True,
+        )
+        services.catalog.invalidate_artist_projection()
+        return result
 
     @app.post("/api/reconciliation/settings")
     def reconciliation_settings(payload: dict):

@@ -14,6 +14,7 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, DecimalException
 from hashlib import sha256
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -157,6 +158,53 @@ def _digest(value: Any) -> str:
     return sha256(_canonical(value).encode("utf-8", "surrogateescape")).hexdigest()
 
 
+SNAP_PROVENANCE = frozenset({"splined_version", "created_at", "updated_at", "last_seen_at", "fetched_at"})
+
+
+def _json_comparison_value(text: str) -> Any:
+    def object_pairs(pairs):
+        values = dict(pairs)
+        if len(values) != len(pairs):
+            raise ValueError("Duplicate JSON object key")
+        return values
+
+    def invalid_constant(value):
+        raise ValueError(f"Invalid JSON constant: {value}")
+
+    def typed(value):
+        # Python considers False == 0 and True == 1. JSON distinguishes them.
+        if isinstance(value, bool):
+            return ("boolean", value)
+        if isinstance(value, dict):
+            return ("object", {name: typed(item) for name, item in value.items()})
+        if isinstance(value, list):
+            return ("array", [typed(item) for item in value])
+        return value
+
+    return typed(json.loads(text, object_pairs_hook=object_pairs, parse_float=Decimal,
+                            parse_constant=invalid_constant))
+
+
+def snapshot_update_kind(source: dict[str, Any], target: dict[str, Any]) -> str:
+    """Compare SNAP values without changing the stored row or its apply digest."""
+    if source == target:
+        return "equal"
+    if source.keys() != target.keys():
+        return "semantic"
+    for name, value in source.items():
+        if name in SNAP_PROVENANCE or value == target[name]:
+            continue
+        previous = target[name]
+        if name.endswith("_json") and isinstance(value, str) and isinstance(previous, str):
+            try:
+                if _json_comparison_value(value) == _json_comparison_value(previous):
+                    continue
+            except (ValueError, RecursionError, DecimalException):
+                pass
+        return "semantic"
+    return "informational"
+
+
 def _identity(value: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "", str(value or "").casefold())
 
@@ -298,14 +346,14 @@ class SQLiteReconciler:
         relative = path.relative_to(root)
         return str(relative) if root == self.allowed_root else str(Path(root.name) / relative)
 
-    def _source(self, value: Any) -> Path:
+    def _source(self, value: Any, *, explicit_import=False) -> Path:
         selected = Path(str(value or "")).expanduser()
         if selected.is_symlink():
             raise ValueError("SQLite reconciliation does not follow snapshot symlinks")
         path = selected.resolve(strict=True)
         if not path.is_file() or path.suffix.casefold() not in SOURCE_SUFFIXES:
             raise ValueError("Choose a .db, .sqlite, or .sqlite3 file from an authorized snapshot directory")
-        if self._authorized_root(path) is None:
+        if self._authorized_root(path) is None and not explicit_import:
             raise PermissionError("SQLite reconciliation sources must be inside an authorized snapshot directory")
         return path
 
@@ -552,6 +600,26 @@ class SQLiteReconciler:
     def _artist_path_identity(value: Any) -> str:
         return str(value or "").strip().replace("\\", "/").rstrip("/").casefold()
 
+    def _snapshot_album_owners(self, source_albums, target_albums, source_root, target):
+        by_path = defaultdict(list)
+        for album in target_albums:
+            by_path[self._artist_path_identity(album["path"])].append(album)
+        owners = defaultdict(set)
+        for source in source_albums:
+            path = self._artist_path_identity(map_library_path(source["path"], source_root, str(target)))
+            candidates = by_path[path]
+            if len(candidates) != 1:
+                continue
+            match = candidates[0]
+            source_mbid = _identity_text(source.get("musicbrainz_albumid")).casefold()
+            target_mbid = _identity_text(match.get("musicbrainz_albumid")).casefold()
+            if source_mbid and target_mbid and source_mbid != target_mbid:
+                continue
+            if (source["album_key"] == match["album_key"] or
+                    (source_mbid and source_mbid == target_mbid)):
+                owners[source["artist_key"]].add(match["artist_key"])
+        return owners
+
     def _insert_identity(
         self,
         table: str,
@@ -735,6 +803,7 @@ class SQLiteReconciler:
         maps: dict[str, Any],
         *,
         authoritative_source_keys: set[str] | None = None,
+        snapshot_owner_keys: set[str] | None = None,
     ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
         source_mbid = _identity_text(source.get("musicbrainz_artistid")).strip()
         source_key = _identity_text(source.get("artist_key")).strip()
@@ -757,6 +826,7 @@ class SQLiteReconciler:
             ("artist-name", "name", _identity(source.get("artist_name"))),
         )
         deferred_mbid_ambiguity: dict[str, Any] | None = None
+        reserved_owner = None
         for evidence, prefix, value in values:
             if not value:
                 continue
@@ -787,9 +857,31 @@ class SQLiteReconciler:
                 # ambiguity rule established by PR #132.
                 if evidence == "primary-path" and authoritative_mbid_key:
                     continue
+                if evidence == "primary-path" and snapshot_owner_keys:
+                    owned = [
+                        row for row in candidates
+                        if row["artist_key"] in snapshot_owner_keys
+                        and (row["artist_key"].casefold() not in protected_keys
+                             or row["artist_key"].casefold() == source_key.casefold())
+                        and (not source_mbid or not row.get("musicbrainz_artistid")
+                             or source_mbid.casefold() == str(row["musicbrainz_artistid"]).casefold())
+                    ]
+                    if len(snapshot_owner_keys) == len(owned) == 1:
+                        return owned[0], {"status": "matched", "evidence": "primary-path+album-owner",
+                                          "candidate_count": 1}
                 return None, ambiguity
             target = candidates[0]
             target_mbid = _identity_text(target.get("musicbrainz_artistid")).strip()
+            target_key = _identity_text(target.get("artist_key")).casefold()
+            if (snapshot_owner_keys is not None and evidence != "artist-key"
+                    and target_key in protected_keys and target_key != source_key.casefold()):
+                reserved_owner = {
+                    "status": "conflict", "evidence": evidence,
+                    "reason": "postgresql-artist-has-distinct-windows-owner",
+                    "candidate_count": 1,
+                    "candidates": SQLiteReconciler._artist_candidate_summary(candidates),
+                }
+                continue
             mbids_conflict = bool(
                 source_mbid
                 and target_mbid
@@ -838,6 +930,8 @@ class SQLiteReconciler:
                 evidence == "artist-name"
                 and mbids_conflict
             ):
+                if snapshot_owner_keys is not None and authoritative_mbid_key and not deferred_mbid_ambiguity:
+                    return None, {"status": "unmatched", "reason": "distinct-authoritative-artist-id"}
                 return None, {
                     "status": "conflict",
                     "evidence": evidence,
@@ -850,6 +944,8 @@ class SQLiteReconciler:
                 "evidence": evidence,
                 "candidate_count": 1,
             }
+        if reserved_owner and not authoritative_mbid_key:
+            return None, reserved_owner
         return None, deferred_mbid_ambiguity or {
             "status": "unmatched",
             "evidence": "none",
@@ -861,6 +957,8 @@ class SQLiteReconciler:
     @staticmethod
     def _coalesce_transport_artist_aliases(
         rows: list[dict[str, Any]],
+        *,
+        snapshot_owner_keys: dict[str, set[str]] | None = None,
     ) -> list[dict[str, Any]]:
         """Merge only provably identical clean/U+FEFF Artist aliases.
 
@@ -904,7 +1002,24 @@ class SQLiteReconciler:
                 )
                 for row in aliases
             }
-            if len(signatures) != 1:
+            canonical_rows = [
+                row for row in aliases
+                if "artist_key" not in row.get("_reconciliation_original_identity_values", {})
+            ]
+            # A known MBID encoded in both alias keys and established Album
+            # ownership can prove one transport identity even if display
+            # labels or primary folders differ. The clean SQLite row owns
+            # those values. Ambiguous IDs and tag-only keys still conflict.
+            explicit_mbid = re.fullmatch(r"mbid:([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", key, re.IGNORECASE)
+            anchored = bool(
+                snapshot_owner_keys is not None and len(canonical_rows) == 1
+                and explicit_mbid and len(snapshot_owner_keys.get(key, ())) == 1
+                and all(not row.get("musicbrainz_artistid") or
+                        str(row["musicbrainz_artistid"]).casefold() == explicit_mbid[1].casefold()
+                        for row in aliases)
+                and str(canonical_rows[0].get("musicbrainz_artistid") or "").casefold() == explicit_mbid[1].casefold()
+            )
+            if len(signatures) != 1 and not anchored:
                 result.extend(aliases)
                 continue
 
@@ -916,7 +1031,7 @@ class SQLiteReconciler:
                     str(row.get("splined_version") or ""),
                 )
 
-            merged = dict(max(aliases, key=newest))
+            merged = dict(canonical_rows[0] if anchored else max(aliases, key=newest))
             for field, chooser in (
                 ("created_at", min),
                 ("updated_at", max),
@@ -997,6 +1112,8 @@ class SQLiteReconciler:
     def _reject_normalized_source_collisions(
         table: str,
         rows: list[tuple[dict[str, Any], dict[str, Any] | None]],
+        *,
+        original_artist_keys=False,
     ) -> set[str]:
         """Reject Windows rows whose U+FEFF cleanup collapses a primary key."""
         keys = TABLE_KEYS.get(table, ())
@@ -1004,8 +1121,10 @@ class SQLiteReconciler:
             return set()
         groups: dict[str, list[dict[str, Any]]] = {}
         for source, _target in rows:
+            identity = ([_identity_text(source["_reconciliation_source_key"])] if original_artist_keys
+                        else [_identity_text(source.get(name)) for name in keys])
             groups.setdefault(
-                _canonical([_identity_text(source.get(name)) for name in keys]),
+                _canonical(identity),
                 [],
             ).append(source)
         rejected: set[str] = set()
@@ -1018,7 +1137,7 @@ class SQLiteReconciler:
                         dict(
                             source.get("_reconciliation_original_identity_values")
                             or {}
-                        ).get(name, source.get(name))
+                        ).get(name, source["_reconciliation_source_key"] if original_artist_keys else source.get(name))
                         for name in keys
                     ]
                 )
@@ -1292,6 +1411,34 @@ class SQLiteReconciler:
                 )
         return source, {path: rows[0] for path, rows in retirements.items() if len(rows) == 1}, active_keys, album_paths
 
+    @staticmethod
+    def _require_empty_import(raw) -> None:
+        raw.execute("LOCK TABLE albums, artists, tracks IN SHARE ROW EXCLUSIVE MODE")
+        if raw.execute(
+            "SELECT 1 FROM albums UNION ALL SELECT 1 FROM artists UNION ALL SELECT 1 FROM tracks LIMIT 1"
+        ).fetchone():
+            raise ValueError("The PostgreSQL catalog must be empty before import")
+
+    def import_empty_catalog(self, source_path: Any) -> dict[str, Any]:
+        """Seed an empty catalog using the same mapping and credit rules as SNAP."""
+        try:
+            source = self._source(source_path, explicit_import=True)
+        except (FileNotFoundError, NotADirectoryError) as error:
+            raise ValueError("Choose an existing SQLite snapshot") from error
+        compared = self.compare(source, trigger="import", empty_catalog_import=True)
+        if not compared["tables"].get("albums", {}).get("safe"):
+            raise ValueError("The snapshot has no Albums that can be imported safely. Review Reconciliation Conflicts.")
+        if self._fingerprint(source) != compared["source_fingerprint"]:
+            raise ValueError("The SQLite snapshot changed during import. Choose a stable snapshot and retry.")
+        applied = self.apply(compared["run_id"], empty_catalog_import=True)
+        return {
+            "run_id": applied["run_id"],
+            "albums": applied["tables"].get("albums", {}).get("applied", 0),
+            "tracks": applied["tables"].get("tracks", {}).get("applied", 0),
+            "artists": applied["tables"].get("artists", {}).get("applied", 0),
+            "conflicts": compared["conflicts"],
+        }
+
     def compare(
         self,
         source_path: Any,
@@ -1306,20 +1453,28 @@ class SQLiteReconciler:
         follow_saved_moves=False,
         library_anchors=(),
         live_catalog=None,
+        empty_catalog_import=False,
     ) -> dict[str, Any]:
         with self._operation_lock:
             self._require_idle(library_job)
             if live_catalog is not None and (not library_job or library_paths is None):
                 raise ValueError("Shared Windows SQLite is available for scoped library changes")
-            source = self._source(source_path) if live_catalog is None else None
+            source = (
+                self._source(source_path, explicit_import=empty_catalog_import)
+                if live_catalog is None else None
+            )
             target = Path(str(target_root or self.target_root)).resolve()
             if target != self.target_root:
                 raise PermissionError("The target mapping must be the configured WebGUI music library")
             before = (self._fingerprint(source, snapshot_digest) if source is not None
                       else self._shared_catalog_revision(live_catalog, source_root))
             run_id = uuid4().hex
-            label = self._source_label(source) if source is not None else "Shared Windows SQLite catalog"
-            counts = {"differences": 0, "safe": 0, "conflicts": 0, "derived": 0}
+            label = "Shared Windows SQLite catalog"
+            if source is not None:
+                # The authenticated Import Catalog route accepts an explicit server file.
+                label = self._source_label(source) if self._authorized_root(source) else source.name
+            counts = {"differences": 0, "safe": 0, "conflicts": 0, "derived": 0,
+                      "informational": 0, "semantic_updates": 0, "actionable_inserts": 0}
             table_counts: dict[str, dict[str, int]] = {}
             retirements = []
             active_table = ""
@@ -1347,6 +1502,9 @@ class SQLiteReconciler:
                         raise ValueError("The SQLite snapshot is missing its artists or albums table")
                     if not source_root:
                         source_root = self._snapshot_library_root(legacy, available)
+                    if not source_root and empty_catalog_import:
+                        # Older path-compatible exports may have no stored root.
+                        source_root = str(target)
                     if not str(source_root or "").strip():
                         raise ValueError("Enter the SQLite snapshot's original library root")
                     if library_anchors and not self._matches_library_anchors(legacy, library_anchors, source_root):
@@ -1368,6 +1526,8 @@ class SQLiteReconciler:
                             "SQLite reconciliation is deferred while Album processing is active"
                         )
                     raw.execute("SELECT pg_advisory_xact_lock(741520213)")
+                    if empty_catalog_import:
+                        self._require_empty_import(raw)
                     raw.execute(
                         "INSERT INTO sqlite_reconciliation_runs(run_id,source_fingerprint,source_label,trigger,status) "
                         "VALUES(%s,%s,%s,%s,'running')",
@@ -1411,6 +1571,9 @@ class SQLiteReconciler:
                             "derived": 0,
                             "rejected": 0,
                             "failed": 0,
+                            "informational": 0,
+                            "semantic_updates": 0,
+                            "actionable_inserts": 0,
                         }
                         for name in table_names
                     }
@@ -1425,9 +1588,18 @@ class SQLiteReconciler:
                     unresolved_artist_keys: set[str] = set()
                     ready_artist_keys: set[str] = set()
                     projected_artists = []
+                    source_artist_mbids = {}
+                    target_artist_mbids = {
+                        row["artist_key"]: _identity_text(row.get("musicbrainz_artistid")).casefold()
+                        for row in target_rows["artists"]
+                    }
                     active_table = "artists"
+                    snapshot_owners = (
+                        self._snapshot_album_owners(source_rows["albums"], target_rows["albums"], source_root, target)
+                        if library_paths is None else None
+                    )
                     logical_artist_rows = self._coalesce_transport_artist_aliases(
-                        source_rows["artists"]
+                        source_rows["artists"], snapshot_owner_keys=snapshot_owners,
                     )
                     authoritative_artist_keys = {
                         _identity_text(row.get("artist_key"))
@@ -1446,8 +1618,11 @@ class SQLiteReconciler:
                             mapped,
                             artist_maps,
                             authoritative_source_keys=authoritative_artist_keys,
+                            snapshot_owner_keys=(None if snapshot_owners is None else
+                                                 snapshot_owners.get(mapped["artist_key"], set())),
                         )
                         source_key = str(row.get("artist_key") or "")
+                        source_artist_mbids[source_key] = _identity_text(row.get("musicbrainz_artistid")).casefold()
                         mapped["_reconciliation_source_key"] = source_key
                         if match:
                             mapped["artist_key"] = match["artist_key"]
@@ -1467,7 +1642,7 @@ class SQLiteReconciler:
                     )
                     duplicate_artist_keys.update(
                         self._reject_normalized_source_collisions(
-                            "artists", projected_artists
+                            "artists", projected_artists, original_artist_keys=(library_paths is None),
                         )
                     )
                     unresolved_artist_keys.update(duplicate_artist_keys)
@@ -1505,6 +1680,12 @@ class SQLiteReconciler:
                             match, identity = self._find_entity_match(
                                 "albums", mapped, album_maps
                             )
+                            if library_paths is None and match and match["artist_key"] != mapped["artist_key"]:
+                                source_owner = source_artist_mbids.get(source_artist_key)
+                                target_owner = target_artist_mbids.get(match["artist_key"])
+                                if source_owner and target_owner and source_owner != target_owner:
+                                    match = None
+                                    identity = {"status": "conflict", "reason": "album-owner-has-distinct-musicbrainz-id"}
                             if (library_paths is not None and match and mapped["path"] in library_paths.get("changed", set())
                                     and match["album_key"] != source_key):
                                 match = None
@@ -1654,10 +1835,12 @@ class SQLiteReconciler:
                     for table in table_names[3:]:
                         active_table = table
                         maps = self._match_maps(table, target_rows[table]) if table != "cache_history" else {}
-                        existing_history = {
-                            _digest({key: value for key, value in row.items() if key != "history_id"})
-                            for row in target_rows[table]
-                        } if table == "cache_history" else set()
+                        existing_history = defaultdict(list)
+                        if table == "cache_history":
+                            for target_event in target_rows[table]:
+                                event = {key: value for key, value in target_event.items() if key != "history_id"}
+                                identity = tuple(event.get(field) for field in ("cache_key", "album_key", "action", "event_at"))
+                                existing_history[identity].append(event)
                         rows = []
                         for row in source_rows[table]:
                             mapped = self._map_row(table, row, str(source_root), str(target))
@@ -1688,7 +1871,13 @@ class SQLiteReconciler:
                                     }
                             if table == "cache_history":
                                 mapped.pop("history_id", None)
-                                match = mapped if _digest(mapped) in existing_history else None
+                                identity = tuple(mapped.get(field) for field in ("cache_key", "album_key", "action", "event_at"))
+                                previous = existing_history[identity]
+                                if library_paths is None:
+                                    match = next((event for event in previous
+                                                  if snapshot_update_kind(mapped, event) != "semantic"), None)
+                                else:
+                                    match = next((event for event in previous if _digest(mapped) == _digest(event)), None)
                             else:
                                 match, identity = self._find_entity_match(
                                     table, mapped, maps
@@ -1742,10 +1931,17 @@ class SQLiteReconciler:
                             target_value = self._projection(
                                 table, target_row, list(source_value)
                             ) if target_row else None
-                            if target_value is not None and _digest(source_value) == _digest(target_value):
-                                stats["unchanged"] += 1
-                                continue
                             resolution = classify_difference(table, source_value, target_value)
+                            if target_value is not None:
+                                if (source_value == target_value or (
+                                        library_paths is not None and _digest(source_value) == _digest(target_value))):
+                                    stats["unchanged"] += 1
+                                    continue
+                                if (library_paths is None and resolution == "safe"
+                                        and snapshot_update_kind(source_value, target_value) == "informational"):
+                                    stats["informational"] += 1
+                                    counts["informational"] += 1
+                                    continue
                             if library_paths is not None and target_row is not None and table in WINDOWS_MANAGED_TABLES:
                                 source_seen, target_seen = _catalog_observation(source_row), _catalog_observation(target_row)
                                 if target_seen and (not source_seen or source_seen < target_seen):
@@ -1809,6 +2005,10 @@ class SQLiteReconciler:
                             ] += 1
                             counts["differences"] += 1
                             counts["safe" if resolution == "safe" else "derived" if resolution == "derived" else "conflicts"] += 1
+                            if resolution == "safe":
+                                action = "semantic_updates" if target_value is not None else "actionable_inserts"
+                                stats[action] += 1
+                                counts[action] += 1
                     changed_checks = []
                     identity_mismatches = []
                     if library_paths is not None:
@@ -2108,12 +2308,14 @@ class SQLiteReconciler:
         ).fetchone() is not None
 
     @staticmethod
-    def _archive_retirement(raw, row, evidence):
+    def _archive_retirement(raw, row, evidence, *, track_credits=None):
         key, path = row["album_key"], row["path"]
         tracks = raw.execute("SELECT * FROM tracks WHERE album_key=%s", (key,)).fetchall()
         category = raw.execute("SELECT * FROM album_category_overrides WHERE album_key=%s", (key,)).fetchone()
         appearances = raw.execute("SELECT * FROM artist_album_appearances WHERE album_key=%s", (key,)).fetchall()
         archived = {"album": row, "tracks": tracks, "category": category, "appearances": appearances, "retirement": evidence}
+        if track_credits is not None:
+            archived["track_credits"] = track_credits
         raw.execute(
             "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,event_at) "
             "VALUES(%s,'catalog-retirement',%s,'archive',%s,%s)",
@@ -2163,7 +2365,7 @@ class SQLiteReconciler:
                         "ON CONFLICT(album_key) DO NOTHING", (album_key, row["category"]))
 
     def apply(self, run_id: Any, *, library_job="", retirements=(), changed_checks=(), library_paths=None, ignored=(),
-              live_catalog=None) -> dict[str, Any]:
+              live_catalog=None, empty_catalog_import=False) -> dict[str, Any]:
         run = sanitize_text(run_id, limit=100)
         if not run:
             raise ValueError("Choose a reconciliation run")
@@ -2189,6 +2391,8 @@ class SQLiteReconciler:
                     "SQLite reconciliation is deferred while Album processing is active"
                 )
             raw.execute("SELECT pg_advisory_xact_lock(741520213)")
+            if empty_catalog_import:
+                self._require_empty_import(raw)
             run_row = raw.execute(
                 "SELECT table_counts FROM sqlite_reconciliation_runs WHERE run_id=%s",
                 (run,),
@@ -2240,6 +2444,14 @@ class SQLiteReconciler:
                 stats["apply_attempted"] = int(stats.get("apply_attempted", 0)) + 1
                 try:
                     with raw.transaction():
+                        if (not library_job and difference["difference_type"] == "update"
+                                and snapshot_update_kind(application_value, difference["target_value"]) != "semantic"):
+                            raw.execute(
+                                "UPDATE salite_diff SET resolution='skipped',application_outcome='skipped',"
+                                "error='Informational SNAP change' WHERE id=%s", (difference["id"],),
+                            )
+                            stats["apply_informational_skipped"] = int(stats.get("apply_informational_skipped", 0)) + 1
+                            continue
                         if table == "cache_history":
                             self._insert(raw, table, application_value)
                         else:
@@ -2300,7 +2512,7 @@ class SQLiteReconciler:
                     applied += 1
                     stats["applied"] = int(stats.get("applied", 0)) + 1
                 except Exception as error:
-                    if library_job:
+                    if library_job or empty_catalog_import:
                         raise ValueError("The Windows catalog changes could not be applied atomically: " + sanitize_text(error, limit=500)) from error
                     message = sanitize_text(error, limit=1000)
                     raw.execute(
@@ -2394,7 +2606,7 @@ class SQLiteReconciler:
         if live_catalog is not None:
             live_catalog.rollback()
         validations: list[dict[str, Any]] = []
-        if self.album_validator:
+        if self.album_validator and not empty_catalog_import:
             for album_key in sorted(affected_album_keys, key=str.casefold):
                 try:
                     validations.append(dict(self.album_validator(album_key)))

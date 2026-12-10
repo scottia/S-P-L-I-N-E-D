@@ -11039,33 +11039,126 @@ fn preview_setup_database_path_ui(ui: &AppWindow, value: &str) {
     );
 }
 
-fn update_setup_storage_fields(ui: &AppWindow, path: &str) {
+fn update_setup_storage_fields(ui: &AppWindow, path: &str, config: Option<&Config>) {
     let Ok(storage) = splined_core::storage::Storage::new(Path::new(path.trim())) else {
         ui.set_setup_storage_has_config(false);
+        ui.set_settings_database_dir(SharedString::default());
+        ui.set_settings_shared_artist_art_dir(SharedString::default());
+        ui.set_settings_temporary_cache_dir(SharedString::default());
+        ui.set_settings_log_dir(SharedString::default());
+        ui.set_settings_credential_dir(SharedString::default());
+        ui.set_settings_sample_dir(SharedString::default());
         ui.set_setup_database_network_path(false);
         ui.set_setup_database_summary("Choose an absolute Storage Root.".into());
         return;
     };
     use splined_core::portable::display_path;
-    let database = display_path(&storage.path("sqlite"));
+    let display = |purpose| display_path(&storage.path(purpose));
+    let configured = |purpose, value: Option<&str>| {
+        value.filter(|path| !path.trim().is_empty())
+            .map_or_else(|| display(purpose), str::to_owned)
+    };
+    let preferences = config.map(|config| &config.windows_directories);
+    let database = display("sqlite");
     ui.set_settings_database_dir(database.clone().into());
-    ui.set_settings_shared_artist_art_dir(display_path(&storage.path("artist_art")).into());
-    ui.set_settings_temporary_cache_dir(display_path(&storage.path("tmp")).into());
-    ui.set_settings_log_dir(display_path(&storage.path("sqlite_logs")).into());
-    ui.set_settings_credential_dir(display_path(&storage.path("credentials_windows")).into());
-    ui.set_settings_sample_dir(display_path(&storage.path("samples")).into());
+    ui.set_settings_shared_artist_art_dir(
+        configured("artist_art", preferences.map(|dirs| dirs.artist_art.as_str())).into(),
+    );
+    ui.set_settings_temporary_cache_dir(display("tmp").into());
+    ui.set_settings_log_dir(
+        configured("sqlite_logs", preferences.map(|dirs| dirs.logs.as_str())).into(),
+    );
+    ui.set_settings_credential_dir(display("credentials_windows").into());
+    ui.set_settings_sample_dir(
+        configured("samples", preferences.map(|dirs| dirs.samples.as_str())).into(),
+    );
     ui.set_setup_storage_has_config(storage.path("config_windows").join("config.toml").is_file());
     preview_setup_database_path_ui(ui, &database);
 }
 
-fn validate_existing_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
-    splined_core::portable::validate_setup_storage_root(storage)?;
-    let config = splined_core::config::load_config_at_path(
+fn setup_storage_selection(path: &Path) -> Result<splined_core::storage::Storage, String> {
+    use splined_core::storage::Storage;
+    Storage::for_config_dir(path).unwrap_or_else(|| Storage::new(path))
+}
+
+fn read_existing_setup_configuration(storage: &splined_core::storage::Storage) -> Result<Config, String> {
+    splined_core::config::load_config_at_path(
         &storage.path("config_windows").join("config.toml"),
         &splined_core::portable::state_root()?,
-    )?;
+    )
+}
+
+fn validate_existing_storage_workspace(storage: &splined_core::storage::Storage) -> Result<(), String> {
+    splined_core::portable::validate_setup_storage_root(storage)?;
+    let config = read_existing_setup_configuration(storage)?;
     splined_core::settings::validate_operational_config(&config)?;
     validate_setup_sqlite_storage(&config)
+}
+
+fn bind_setup_storage_selection(ui: &AppWindow, settings_draft: Arc<Mutex<Config>>) {
+    let weak = ui.as_weak();
+    let revision = Arc::new(AtomicU64::new(0));
+    ui.on_setup_storage_edited(move |path, selected| {
+        let Some(ui) = weak.upgrade() else { return };
+        if !ui.get_setup_required() || ui.get_setup_saving() || ui.get_setup_storage_pinned() {
+            return;
+        }
+        let request = revision.fetch_add(1, Ordering::Relaxed) + 1;
+        if ui.get_settings_storage_checking() || ui.get_setup_progress_failed() {
+            ui.set_setup_progress_failed(false);
+            ui.set_setup_progress_phase("Review setup paths".into());
+            ui.set_setup_message("Choose the Storage Root and Music Library to continue.".into());
+        }
+        ui.set_settings_storage_checking(false);
+        ui.set_setup_postgres_validated(false);
+        let candidate = setup_storage_selection(Path::new(path.trim()));
+        let selected_path = match &candidate {
+            Ok(storage) if selected => splined_core::portable::display_path(storage.root()),
+            _ => path.to_string(),
+        };
+        if selected {
+            ui.set_settings_configuration_dir(selected_path.clone().into());
+        }
+        update_setup_storage_fields(&ui, &selected_path, None);
+        if !selected || !ui.get_setup_storage_has_config() || !ui.get_setup_loaded_archive_path().is_empty() {
+            return;
+        }
+        let Ok(storage) = candidate else { return };
+        ui.set_settings_storage_checking(true);
+        ui.set_setup_progress_failed(false);
+        ui.set_setup_progress_phase("Reading existing configuration".into());
+        ui.set_setup_message("Loading the saved Windows paths and SQLite options…".into());
+        let weak = weak.clone();
+        let revision = Arc::clone(&revision);
+        let settings_draft = Arc::clone(&settings_draft);
+        std::thread::spawn(move || {
+            let result = read_existing_setup_configuration(&storage);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if revision.load(Ordering::Relaxed) != request
+                    || ui.get_settings_configuration_dir().as_str() != selected_path.as_str()
+                {
+                    return;
+                }
+                ui.set_settings_storage_checking(false);
+                match result {
+                    Ok(config) => {
+                        if let Ok(mut draft) = settings_draft.lock() {
+                            *draft = config.clone();
+                        }
+                        set_settings_ui(&ui, &config);
+                        ui.set_setup_progress_phase("Existing configuration loaded".into());
+                        ui.set_setup_message("Review the saved paths, then open the existing configuration or save your changes.".into());
+                    }
+                    Err(error) => {
+                        ui.set_setup_progress_failed(true);
+                        ui.set_setup_progress_phase("Could not load this configuration".into());
+                        ui.set_setup_progress_detail(error.into());
+                    }
+                }
+            });
+        });
+    });
 }
 
 fn bind_settings_storage_root(
@@ -13792,61 +13885,87 @@ fn bind_callbacks(
         });
     }
     {
+        use slint::winit_030::WinitWindowAccessor;
+
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         let layout = Rc::clone(&workspace_layout);
         let appearance = Rc::clone(&appearance);
         let custom_window = custom_window_state.clone();
         ui.on_export_portable_settings(move || {
-            let result = (|| {
-                let ui = weak
-                    .upgrade()
-                    .ok_or_else(|| "The SPLINED Settings window is unavailable.".to_string())?;
-                let preferences =
-                    capture_ui_preferences(&ui, &state, &layout, &appearance, &custom_window)
-                        .ok_or_else(|| {
-                            "Unable to capture portable interface preferences.".to_string()
-                        })?;
-                let config = state
-                    .lock()
-                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
-                    .config
-                    .clone();
-                let interface =
-                    splined_core::media_classification_settings::portable_interface(&preferences)?;
-                let text =
-                    splined_core::media_classification_settings::export_spl(&config, interface)?;
-                let Some(mut path) = rfd::FileDialog::new()
-                    .set_title("Export SPLINED Portable Config v5 Settings")
-                    .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
-                    .set_file_name(concat!("SPLINED-Settings-v", env!("CARGO_PKG_VERSION"), ".SPL"))
-                    .save_file()
-                else {
-                    return Ok(());
-                };
-                if path.extension().is_none() {
-                    path.set_extension("SPL");
-                }
-                splined_core::safe_write::replace_text_file(
-                    &path,
-                    &text,
-                    "portable settings",
-                    |candidate| {
-                        splined_core::media_classification_settings::import_spl(candidate)
-                            .map(|_| ())
-                    },
-                )?;
-                if let Ok(mut app) = state.lock() {
-                    app.service_status = format!(
-                        "Exported portable Config v5 Settings to {}.",
-                        path.display()
-                    );
-                    app.operation_tone = "green".into();
-                }
-                Ok(())
-            })();
-            record_action_result(&state, result);
-            refresh_weak(&weak, &state);
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.get_portable_settings_export_busy() {
+                return;
+            }
+            let Some(preferences) =
+                capture_ui_preferences(&ui, &state, &layout, &appearance, &custom_window)
+            else {
+                record_action_result(
+                    &state,
+                    Err("Unable to capture portable interface preferences.".into()),
+                );
+                refresh_weak(&weak, &state);
+                return;
+            };
+            let config = state.lock().ok().map(|app| app.config.clone());
+            let Some(config) = config else {
+                record_action_result(
+                    &state,
+                    Err("The SPLINED application state is unavailable.".into()),
+                );
+                refresh_weak(&weak, &state);
+                return;
+            };
+            let dialog = ui
+                .window()
+                .with_winit_window(|window| rfd::FileDialog::new().set_parent(window))
+                .unwrap_or_default()
+                .set_title("Export SPLINED Portable Config v5 Settings")
+                .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
+                .set_file_name(concat!("SPLINED-Settings-v", env!("CARGO_PKG_VERSION"), ".SPL"));
+
+            ui.set_portable_settings_export_busy(true);
+            let worker_ui = weak.clone();
+            let worker_state = Arc::clone(&state);
+            // Keep Slint available for repaint while the Windows shell opens
+            // the dialog and the selected destination is being written.
+            let worker = std::thread::Builder::new()
+                .name("portable-settings-export".into())
+                .spawn(move || {
+                    let result = export_portable_settings_file(&config, &preferences, || {
+                        dialog.save_file()
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = worker_ui.upgrade() else {
+                            return;
+                        };
+                        ui.set_portable_settings_export_busy(false);
+                        match result {
+                            Ok(None) => return,
+                            Ok(Some(path)) => {
+                                if let Ok(mut app) = worker_state.lock() {
+                                    app.service_status = format!(
+                                        "Exported portable Config v5 Settings to {}.",
+                                        path.display()
+                                    );
+                                    app.operation_tone = "green".into();
+                                }
+                            }
+                            Err(error) => record_action_result(&worker_state, Err(error)),
+                        }
+                        refresh_weak(&worker_ui, &worker_state);
+                    });
+                });
+            if let Err(error) = worker {
+                ui.set_portable_settings_export_busy(false);
+                record_action_result(
+                    &state,
+                    Err(format!("Unable to start Portable Settings export: {error}")),
+                );
+                refresh_weak(&weak, &state);
+            }
         });
     }
     {
@@ -19114,9 +19233,7 @@ fn bind_callbacks(
                     match target.as_str() {
                         "configuration" if ui.get_setup_required()
                             && !ui.get_setup_saving() && !ui.get_setup_storage_pinned() => {
-                            ui.set_setup_postgres_validated(false);
-                            update_setup_storage_fields(&ui, &path);
-                            ui.set_settings_configuration_dir(path.into());
+                            ui.invoke_setup_storage_edited(path.into(), true);
                         }
                         "next-storage-root" if !ui.get_setup_required() && !ui.get_setup_storage_pinned()
                             && !ui.get_settings_storage_checking() => {
@@ -19370,22 +19487,14 @@ fn bind_service_callbacks(
     ));
     let validated_setup_postgres = Arc::new(Mutex::new(None::<ValidatedSetupPostgres>));
     let setup_portable_interface = Arc::new(Mutex::new(None::<toml::Table>));
-    {
-        let weak = ui.as_weak();
-        ui.on_setup_storage_edited(move |path| {
-            if let Some(ui) = weak.upgrade() {
-                ui.set_setup_postgres_validated(false);
-                update_setup_storage_fields(&ui, path.as_str());
-            }
-        });
-    }
+    bind_setup_storage_selection(ui, Arc::clone(&settings_draft));
     {
         let weak = ui.as_weak();
         ui.on_open_setup_storage(move || {
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if !ui.get_setup_required() || ui.get_setup_saving() {
+            if !ui.get_setup_required() || ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let selected = ui.get_settings_configuration_dir().trim().to_owned();
@@ -19884,7 +19993,7 @@ fn bind_service_callbacks(
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if ui.get_setup_saving() {
+            if ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let path = PathBuf::from(ui.get_restore_path().as_str());
@@ -19902,6 +20011,9 @@ fn bind_service_callbacks(
             }
             let password = ui.get_backup_password().to_string();
             let selected_root = ui.get_settings_configuration_dir().trim().to_owned();
+            let artist_art_dir = ui.get_settings_shared_artist_art_dir().to_string();
+            let log_dir = ui.get_settings_log_dir().to_string();
+            let sample_dir = ui.get_settings_sample_dir().to_string();
             let Ok(mut current) = settings_draft.lock().map(|draft| draft.clone()) else {
                 return;
             };
@@ -19952,6 +20064,11 @@ fn bind_service_callbacks(
                                     *draft = config.clone();
                                 }
                                 set_settings_ui(&ui, &config);
+                                if portable {
+                                    ui.set_settings_shared_artist_art_dir(artist_art_dir.into());
+                                    ui.set_settings_log_dir(log_dir.into());
+                                    ui.set_settings_sample_dir(sample_dir.into());
+                                }
                                 ui.set_backup_password(SharedString::default());
                                 ui.set_setup_loaded_archive_path(SharedString::from(
                                     path.to_string_lossy().into_owned(),
@@ -20094,7 +20211,7 @@ fn bind_service_callbacks(
             let Some(ui) = weak.upgrade() else {
                 return;
             };
-            if ui.get_setup_saving() {
+            if ui.get_setup_saving() || ui.get_settings_storage_checking() {
                 return;
             }
             let prepared = (|| {
@@ -21523,7 +21640,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
             .into(),
     );
     if ui.get_setup_required() {
-        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str());
+        update_setup_storage_fields(ui, ui.get_settings_configuration_dir().as_str(), Some(config));
     }
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
@@ -21679,6 +21796,16 @@ fn apply_settings_ui(
 ) -> Result<(), String> {
     read_setup_library_fields(ui, config);
     update_artist_separator_setting(ui, config)?;
+    config.windows_directories.artist_art = selected_windows_directory(
+        storage, "artist_art", ui.get_settings_shared_artist_art_dir().as_str(),
+        "V/A / OST Artist Images Directory",
+    )?;
+    config.windows_directories.logs = selected_windows_directory(
+        storage, "sqlite_logs", ui.get_settings_log_dir().as_str(), "Log Directory",
+    )?;
+    config.windows_directories.samples = selected_windows_directory(
+        storage, "samples", ui.get_settings_sample_dir().as_str(), "Sample Images Directory",
+    )?;
     config.apply_storage(storage);
     config.mode = match ui.get_settings_mode().as_str() {
         "Write" => Mode::Write,
@@ -21890,6 +22017,12 @@ fn windows_directory_override(
     config: &Config, purpose: &str, value: &str, label: &str,
 ) -> Result<String, String> {
     let Some(storage) = config.storage() else { return Ok(String::new()) };
+    selected_windows_directory(&storage, purpose, value, label)
+}
+
+fn selected_windows_directory(
+    storage: &splined_core::storage::Storage, purpose: &str, value: &str, label: &str,
+) -> Result<String, String> {
     let value = value.trim();
     splined_core::config::validate_local_directory(value, label)?;
     if storage.path(purpose) == Path::new(value) {
@@ -22204,6 +22337,26 @@ fn record_action_result(state: &Arc<Mutex<ApplicationState>>, result: Result<(),
         app.operation_tone = "red".to_string();
         app.push_log(format!("ERROR: {error}"));
     }
+}
+
+fn export_portable_settings_file(
+    config: &Config,
+    preferences: &UiPreferences,
+    choose_path: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    use splined_core::media_classification_settings::{export_spl, import_spl, portable_interface};
+
+    let text = export_spl(config, portable_interface(preferences)?)?;
+    let Some(mut path) = choose_path() else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension("SPL");
+    }
+    splined_core::safe_write::replace_text_file(&path, &text, "portable settings", |candidate| {
+        import_spl(candidate).map(|_| ())
+    })?;
+    Ok(Some(path))
 }
 
 fn step_adjustment(app: &mut ApplicationState, name: &str, delta: i32) {
@@ -31415,6 +31568,24 @@ fn trim_large_raw_image_cache(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portable_settings_export_cancels_without_writing_and_validates_saved_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = splined_core::config::Config::default();
+        let preferences = splined_core::settings::UiPreferences::default();
+        let canceled = super::export_portable_settings_file(&config, &preferences, || None);
+        assert_eq!(canceled.unwrap(), None);
+        assert!(std::fs::read_dir(fixture.path()).unwrap().next().is_none());
+
+        let target = fixture.path().join("portable-settings");
+        let saved = super::export_portable_settings_file(&config, &preferences, || Some(target))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, fixture.path().join("portable-settings.SPL"));
+        let text = std::fs::read_to_string(saved).unwrap();
+        splined_core::media_classification_settings::import_spl(&text).unwrap();
+    }
+
     #[test]
     fn media_index_notice_ignores_modified_files() {
         use splined_core::media_database::MediaIndexChanges;

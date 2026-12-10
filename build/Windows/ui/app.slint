@@ -2179,7 +2179,9 @@ export component AppWindow inherits Window {
     in-out property <bool> setup-required: false;
     in-out property <bool> setup-saving: false;
     private property <bool> setup-library-ready: root.settings-music-library != "";
-    private property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && !root.setup-saving && (!root.setup-database-network-path || root.settings-sqlite-shared) && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated);
+    private property <bool> setup-inputs-enabled: !root.setup-saving && !root.settings-storage-checking;
+    private property <bool> setup-share-required: root.setup-database-network-path && !root.settings-sqlite-shared && !root.settings-storage-checking;
+    private property <bool> setup-ready: root.settings-configuration-dir != "" && root.setup-library-ready && root.setup-inputs-enabled && !root.setup-share-required && (root.setup-postgres-choice != "yes" || root.setup-postgres-validated);
     in-out property <bool> setup-storage-pinned: false;
     in-out property <bool> setup-storage-has-config: false;
     in-out property <string> setup-loaded-archive-path: "";
@@ -2192,7 +2194,7 @@ export component AppWindow inherits Window {
     in-out property <string> setup-postgres-username;
     in-out property <string> setup-postgres-password;
     in-out property <bool> setup-postgres-validated: false;
-    in-out property <string> setup-postgres-status: "Choose Yes or No after enabling shared SQLite.";
+    in-out property <string> setup-postgres-status: "PostgreSQL coordination is optional in either SQLite mode.";
     in-out property <bool> setup-progress-failed: false;
     in-out property <string> setup-progress-phase: "Review setup paths";
     in-out property <string> setup-progress-detail: "Nothing is written until Save & Open Settings is selected.";
@@ -2335,6 +2337,7 @@ export component AppWindow inherits Window {
     in-out property <string> max-snapshot-backup-files: "5";
     in-out property <bool> backup-prompt-dismissed: false;
     in-out property <bool> backup-first-run-prompt-visible: false;
+    in-out property <bool> portable-settings-export-busy: false;
     in-out property <[string]> archived-backup-files;
     in-out property <string> archived-backup-selection;
     in-out property <bool> restore-password-prompt-visible: false;
@@ -2471,7 +2474,7 @@ export component AppWindow inherits Window {
     callback embed-panel-retry(int); callback embed-panel-remove(int); callback embed-panel-remove-all();
     callback browse-setting-directory(string); callback browse-sample-directory(); callback browse-artist-separator-profile();
     callback setup-database-path-edited(string);
-    callback setup-storage-edited(string);
+    callback setup-storage-edited(string, bool);
     callback open-setup-storage();
     callback select-settings-storage-root();
     callback test-setup-postgres(string, string, string);
@@ -2598,20 +2601,21 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Configuration Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Choose the v2_common folder. Save & Open Settings creates config.toml and ui.toml under _config/windows."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
+                    Text { text: "Browse to v2_common or its existing _config/windows folder. Save & Open Settings writes config.toml and ui.toml under _config/windows."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
                     SetupPathField {
                         label: "Storage Root";
                         value <=> root.settings-configuration-dir;
                         summary: root.setup-storage-pinned ? "This launch uses the root set by SPLINED_STORAGE_ROOT." : "Choose the folder containing _config, _db, and other SPLINED storage.";
                         enabled: !root.setup-saving && !root.setup-storage-pinned;
                         browse => root.browse-setting-directory("configuration");
-                        edited(value) => root.setup-storage-edited(value);
+                        edited(value) => root.setup-storage-edited(value, false);
                         guide => root.open-about-link("setup-configuration");
                     }
                     if root.setup-storage-has-config: HorizontalLayout {
                         height: (36px * AppTheme.ui-scale);
-                        Button { text: "Open Existing Configuration"; enabled: !root.setup-saving; clicked => root.open-setup-storage(); }
+                        Button { text: "Open Existing Configuration"; enabled: root.setup-inputs-enabled; clicked => root.open-setup-storage(); }
                     }
+                    SetupPathField { label: "Music Library *"; value <=> root.settings-music-library; hint: "Existing local or UNC music directory"; summary: "Choose the folder that contains your music. Portable Settings keep this path local."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("music"); guide => root.open-about-link("setup-music"); }
 
                     Rectangle { height: (128px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: AppTheme.quiet-surface;
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
@@ -2623,7 +2627,7 @@ export component AppWindow inherits Window {
                             HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                 Label { text: "Legacy Windows backup password"; width: (230px * AppTheme.ui-scale); }
                                 LineEdit { text <=> root.backup-password; input-type: InputType.password; horizontal-stretch: 1; placeholder-text: "Only for password-protected Windows backups"; }
-                                Button { text: "Load into Setup"; width: (146px * AppTheme.ui-scale); enabled: !root.setup-saving && root.restore-path != ""; clicked => root.load-setup-settings-file(); }
+                                Button { text: "Load into Setup"; width: (146px * AppTheme.ui-scale); enabled: root.setup-inputs-enabled && root.restore-path != ""; clicked => root.load-setup-settings-file(); }
                                 Button { text: "Clear"; enabled: !root.setup-saving && root.restore-path != ""; clicked => {
                                     root.restore-path = "";
                                     root.backup-password = "";
@@ -2637,40 +2641,39 @@ export component AppWindow inherits Window {
 
                     Heading { text: "Library and SQLite"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
                     Text { text: "The Media Library must already exist. The database directory owns splined.db; Setup identifies an existing catalog before opening it. Scan Library defaults to Media Library when blank."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (42px * AppTheme.ui-scale); }
-                    SetupPathField { label: "Music Library *"; value <=> root.settings-music-library; hint: "Existing local or UNC music directory"; summary: "Collection root and Album authority; choosing it unlocks the remaining Setup paths."; browse => root.browse-setting-directory("music"); guide => root.open-about-link("setup-music"); }
-                    SetupPathField { label: "Various Artist"; value <=> root.settings-various-artist-path; hint: "Defaults to Media Library"; summary: "Optional root that groups its Albums under V/A OST without creating Artists."; enabled: root.setup-library-ready; browse => root.browse-setting-directory("various-artist"); guide => root.open-about-link("setup-various"); }
-                    SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-library-ready; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
-                    SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-library-ready; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
-                    SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-library-ready; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
+                    SetupPathField { label: "Various Artist"; value <=> root.settings-various-artist-path; hint: "Defaults to Media Library"; summary: "Optional root that groups its Albums under V/A OST without creating Artists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("various-artist"); guide => root.open-about-link("setup-various"); }
+                    SetupPathField { label: "Soundtracks"; value <=> root.settings-soundtracks-path; hint: "Defaults to Media Library"; summary: "Independent optional root for soundtrack Albums; it may be outside Various Artist."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("soundtracks"); guide => root.open-about-link("setup-soundtracks"); }
+                    SetupPathField { label: "Curated Compilations"; value <=> root.settings-curated-compilations-path; hint: "Defaults to Media Library"; summary: "Highest-priority category root; Albums remain overview cards but leave Artist file lists."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("curated-compilations"); guide => root.open-about-link("setup-curated"); }
+                    SetupPathField { label: "Scan Library (optional)"; value <=> root.settings-scan-library; hint: "Defaults to Media Library when blank"; summary: "Optional discovery boundary; blank scans the Music Library and never changes its authority."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("scan"); guide => root.open-about-link("setup-scan"); }
                     SetupPathField { label: "SQLite/database directory"; value <=> root.settings-database-dir; hint: "Directory that owns splined.db"; summary: "Persistent catalog location; network shares require Shared/network SQLite mode."; enabled: false; browse => root.browse-setting-directory("database"); guide => root.open-about-link("setup-database"); edited(value) => root.setup-database-path-edited(value); }
 
                     Rectangle {
                         height: (170px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale);
-                        border-color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.border));
+                        border-color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.border));
                         background: AppTheme.panel-background;
                         VerticalLayout { padding: (11px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (29px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                 Text {
-                                    text: root.setup-database-network-path && !root.settings-sqlite-shared ? "⚠ Network SQLite requires Shared mode" : (root.setup-database-network-path && root.settings-windows-client-lock ? "✓ Shared network database + extra client lock" : (root.setup-database-network-path ? "⚠ Shared network database — extra client lock is off" : (root.settings-sqlite-shared ? "Shared mode selected for a path that appears local" : "Local SQLite database")));
-                                    color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.cyan));
+                                    text: root.settings-storage-checking ? "Reading saved SQLite options…" : (root.setup-share-required ? "⚠ Network SQLite requires Shared mode" : (root.setup-database-network-path && root.settings-windows-client-lock ? "✓ Shared network database + extra client lock" : (root.setup-database-network-path ? "⚠ Shared network database — extra client lock is off" : (root.settings-sqlite-shared ? "Shared mode selected for a path that appears local" : "Local SQLite database"))));
+                                    color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared && root.settings-windows-client-lock ? AppTheme.green : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.cyan));
                                     font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; overflow: elide;
                                 }
-                                Button { text: "Shared DB Guide ↗"; width: (156px * AppTheme.ui-scale); enabled: root.setup-library-ready; clicked => root.open-about-link("shared-db"); }
+                                Button { text: "Shared DB Guide ↗"; width: (156px * AppTheme.ui-scale); enabled: root.setup-inputs-enabled; clicked => root.open-about-link("shared-db"); }
                             }
                             Text { text: root.setup-database-summary; color: AppTheme.foreground; overflow: elide; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; }
                             Text {
-                                text: root.setup-database-network-path && !root.settings-sqlite-shared
+                                text: root.settings-storage-checking ? "The existing configuration is being loaded for review." : root.setup-share-required
                                     ? "Setup is blocked because local mode would create a WAL journal on network storage. Select Shared/network SQLite to use rollback journaling and FULL synchronization."
                                     : (root.settings-sqlite-shared && !root.settings-windows-client-lock
                                         ? "SQLite locking and a 30-second busy timeout remain active. The extra .client-lock is recommended only when every client can acquire it; otherwise coordinate all writers and refreshes yourself."
                                         : (root.settings-sqlite-shared
                                             ? "Every client must open this same physical database and the share must honor cross-host locking. Do not refresh from two clients at once."
                                             : "Local mode uses WAL and NORMAL synchronization. Select Shared mode before saving if this database directory is on a mapped drive or UNC share."));
-                                color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.secondary-foreground); wrap: word-wrap; height: (43px * AppTheme.ui-scale); font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                color: root.setup-share-required ? AppTheme.danger : (root.settings-sqlite-shared ? AppTheme.yellow : AppTheme.secondary-foreground); wrap: word-wrap; height: (43px * AppTheme.ui-scale); font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale;
                             }
                             HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (16px * AppTheme.ui-scale);
-                                RadioToggle { label: "Shared/network SQLite (advanced)"; checked <=> root.settings-sqlite-shared; enabled: root.setup-library-ready; horizontal-stretch: 1; }
-                                RadioToggle { label: "Use extra .client-lock"; checked <=> root.settings-windows-client-lock; enabled: root.setup-library-ready && root.settings-sqlite-shared; horizontal-stretch: 1; }
+                                RadioToggle { label: "Shared/network SQLite (advanced)"; checked <=> root.settings-sqlite-shared; enabled: root.setup-inputs-enabled; horizontal-stretch: 1; }
+                                RadioToggle { label: "Use extra .client-lock"; checked <=> root.settings-windows-client-lock; enabled: root.setup-inputs-enabled && root.settings-sqlite-shared; horizontal-stretch: 1; }
                             }
                         }
                     }
@@ -2700,18 +2703,18 @@ export component AppWindow inherits Window {
                     }
 
                     Heading { text: "Supporting Storage"; color: AppTheme.cyan; height: (30px * AppTheme.ui-scale); }
-                    Text { text: "Portable defaults are beside splined.exe and are created only after Setup is saved. Keep temporary cache local for best performance; credentials contain provider JSON files."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
-                    SetupPathField { label: "V/A / OST Artist Images Directory"; value <=> root.settings-shared-artist-art-dir; hint: "Materialized portrait/banner files"; summary: "Shared portraits and banners for real Artists credited on V/A and soundtrack Albums."; enabled: false; browse => root.browse-setting-directory("artist-art"); guide => root.open-about-link("setup-artist-art"); }
+                    Text { text: "Storage Root provides the default folders. You can choose a different location for Artist Images, Logs, or Sample Images."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (40px * AppTheme.ui-scale); }
+                    SetupPathField { label: "V/A / OST Artist Images Directory"; value <=> root.settings-shared-artist-art-dir; hint: "Materialized portrait/banner files"; summary: "Shared portraits and banners for real Artists credited on V/A and soundtrack Albums."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("artist-art"); guide => root.open-about-link("setup-artist-art"); }
                     SetupPathField { label: "Temporary cache"; value <=> root.settings-temporary-cache-dir; hint: "Disposable candidate and preview files"; summary: "Disposable downloads and previews; local storage avoids slow artwork searches."; enabled: false; browse => root.browse-setting-directory("temporary"); guide => root.open-about-link("setup-cache"); }
-                    SetupPathField { label: "Log directory"; value <=> root.settings-log-dir; hint: "Runtime diagnostics"; summary: "Current per-run diagnostics are written below this root in run; no music is stored here."; enabled: false; browse => root.browse-setting-directory("logs"); guide => root.open-about-link("setup-logs"); }
+                    SetupPathField { label: "Log directory"; value <=> root.settings-log-dir; hint: "Runtime diagnostics"; summary: "Current per-run diagnostics are written below this root in run; no music is stored here."; enabled: root.setup-inputs-enabled; browse => root.browse-setting-directory("logs"); guide => root.open-about-link("setup-logs"); }
                     SetupPathField { label: "Credential directory"; value <=> root.settings-credential-dir; hint: "Provider and shared policy JSON files"; summary: "Provider credentials plus media-state-classification.json and comp-report-policy.json; existing files are never replaced by Setup."; enabled: false; browse => root.browse-setting-directory("credentials"); guide => root.open-about-link("setup-credentials"); }
-                    SetupPathField { label: "Sample images directory"; value <=> root.settings-sample-dir; hint: "Optional Artist / Album Sample Library"; summary: "Optional Samples source images; this directory is never indexed as music."; enabled: false; browse => root.browse-sample-directory(); guide => root.open-about-link("setup-samples"); }
-                    SettingField { label: "Ignored subdirectories"; value <=> root.settings-ignored-subs; hint: "Comma-separated; optional"; enabled: root.setup-library-ready; }
+                    SetupPathField { label: "Sample images directory"; value <=> root.settings-sample-dir; hint: "Optional Artist / Album Sample Library"; summary: "Optional Samples source images; this directory is never indexed as music."; enabled: root.setup-inputs-enabled; browse => root.browse-sample-directory(); guide => root.open-about-link("setup-samples"); }
+                    SettingField { label: "Ignored subdirectories"; value <=> root.settings-ignored-subs; hint: "Comma-separated; optional"; enabled: root.setup-inputs-enabled; }
 
-                    Rectangle { height: (78px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : AppTheme.border; background: AppTheme.quiet-surface;
+                    Rectangle { height: (78px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.border; background: AppTheme.quiet-surface;
                         HorizontalLayout { padding: (12px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
-                            Text { text: root.setup-database-network-path && !root.settings-sqlite-shared ? "Select Shared/network SQLite above to continue safely." : "Setup may take several minutes for a large first index. Keep this window open; album counts, current path, errors, and publication progress will be shown here."; color: root.setup-database-network-path && !root.settings-sqlite-shared ? AppTheme.danger : AppTheme.secondary-foreground; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
-                            Button { text: root.setup-saving ? "Setup in Progress…" : (root.setup-database-network-path && !root.settings-sqlite-shared ? "Shared Mode Required" : "Save & Open Settings"); width: root.setup-saving ? (220px * AppTheme.ui-scale) : (210px * AppTheme.ui-scale); enabled: root.setup-ready; clicked => root.save-setup(); }
+                            Text { text: root.setup-share-required ? "Select Shared/network SQLite above to continue safely." : "Setup may take several minutes for a large first index. Keep this window open; album counts, current path, errors, and publication progress will be shown here."; color: AppTheme.secondary-foreground; wrap: word-wrap; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button { text: root.setup-saving ? "Setup in Progress…" : "Save & Open Settings"; width: root.setup-saving ? (220px * AppTheme.ui-scale) : (210px * AppTheme.ui-scale); enabled: root.setup-ready; clicked => root.save-setup(); }
                         }
                     }
                     Rectangle { height: (12px * AppTheme.ui-scale); background: transparent; }
@@ -4590,7 +4593,7 @@ export component AppWindow inherits Window {
                     SettingsHeading { text: "Portable Settings (.SPL)"; height: (30px * AppTheme.ui-scale); }
                     Text { text: "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        NeonAction { label: "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running; clicked => root.export-portable-settings(); }
+                        NeonAction { label: root.portable-settings-export-busy ? "EXPORTING SETTINGS…" : "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running && !root.portable-settings-export-busy; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
                     }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
@@ -4919,7 +4922,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                     NeonAction { width: (120px * AppTheme.ui-scale); label: "Later"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Export Settings (.SPL)"; tone: "active"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.export-portable-settings(); } }
+                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Export Settings (.SPL)"; tone: "active"; enabled: !root.portable-settings-export-busy; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.export-portable-settings(); } }
                 }
             }
         }

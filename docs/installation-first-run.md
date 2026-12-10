@@ -26,18 +26,23 @@ startup and scans do not extract executable code, load an application bridge,
 or launch a SPLINED processing child; the application runs as one process.
 
 The default is `v2_common` beneath the portable application directory. Use
-**Storage Root → Browse** in Setup to choose an external or shared root.
-When you already placed your Windows Config v5 under `_config/windows`,
-use **Open Existing Configuration**. For a fresh root, choose the Music
-Library, optionally load a portable `.SPL` from Windows or WebGUI, and
-select **Save & Open Settings**. Setup writes `_config/windows/config.toml`
-and `_config/windows/ui.toml`. SPLINED remembers the selected root.
-A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
-[Storage Architecture v2](storage-architecture-v2.md).
+**Storage Root → Browse** in Setup to choose an external or shared root. You
+can browse to an existing `_config/windows` folder as well. Setup loads its
+saved Windows paths and SQLite options for review. Select **Open Existing
+Configuration** to use those settings, or **Save & Open Settings** to save
+edits. For a fresh root, browse to the Music Library, optionally load a
+portable `.SPL` from Windows or WebGUI, and select **Save & Open Settings**.
+Portable `.SPL` files leave storage paths and the SQLite sharing choice
+local to this installation. Setup writes `_config/windows/config.toml` and
+`_config/windows/ui.toml`. The saved Storage Root is tied to your Windows
+user and the executable's folder path, so a recreated folder at the same
+path can reopen the existing config. A launch with `SPLINED_STORAGE_ROOT`
+uses that explicit selection.
+[Portable Storage Root lookup and first-run testing](windows-guide.md#how-portable-windows-remembers-the-storage-root)
 
 ### Windows first-run checklist
 
-1. In Setup, choose the Music Library.
+1. In Setup, use **Music Library → Browse** below **Storage Root**.
 2. Check the SQLite location shown in Setup. The catalog lives under the storage root at `_db/sqlite/splined.db`.
    Setup reports the resolved database path, whether the file is new or
    existing, its size, and whether Windows identifies the storage as local or
@@ -48,9 +53,10 @@ A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
    cross-host locks. Leave it disabled for an independent Windows database.
    The extra Windows `.client-lock` is optional and off by default; enable it
    when every client can acquire it, and never refresh from two clients at once.
-   Setup blocks a mapped-drive or UNC database path while Shared mode is off;
-   this prevents an accidental network build in local WAL mode. A prominent
-   warning remains when Shared mode is on but the optional extra lock is off.
+   Setup blocks saving a mapped-drive or UNC database path while Shared mode
+   is off to prevent an accidental network build in local WAL mode. You can
+   set the Shared option before choosing the Music Library. A prominent warning
+   remains when Shared mode is on but the optional extra lock is off.
    Optional WebGUI PostgreSQL artwork coordination is independent of this SQLite choice; validate the connection before saving if enabled. See [credentials and policy routing](credentials-providers.md).
 4. Confirm the displayed storage paths and configure any required providers.
 5. Review ignored subdirectories, then select **Save & Open Settings**. The
