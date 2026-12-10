@@ -405,6 +405,14 @@ def stage_batch(
             )
 
 
+# PostgreSQL can evaluate a cast before the filters in WHERE. Legacy Artist
+# credits in this TEXT column can contain JSON escapes that JSONB rejects.
+LIBRARY_REVIEW_JSON = (
+    "(CASE WHEN entry.cache_type='webgui-library-review' "
+    "THEN entry.payload_json::jsonb END)"
+)
+
+
 def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False, generation=None):
     configured = raw.execute(
         "SELECT 1 FROM catalog_sync_authority WHERE authority='windows' "
@@ -441,10 +449,10 @@ def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *
             " UNION ALL SELECT 'removed', a.path,COALESCE(baseline.inventory_signature,'') FROM owned a "
             " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
             " WHERE NOT EXISTS (SELECT 1 FROM observed o WHERE o.album_path=a.path) "
-            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries review "
-            " WHERE review.cache_key='webgui:library-review:'||a.album_key "
-            " AND review.payload_json::jsonb->>'path'=a.path "
-            " AND review.payload_json::jsonb->>'saved'='true'))"
+            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries entry "
+            " WHERE entry.cache_key='webgui:library-review:'||a.album_key "
+            f" AND {LIBRARY_REVIEW_JSON}->>'path'=a.path "
+            f" AND {LIBRARY_REVIEW_JSON}->>'saved'='true'))"
             ") {projection}"
         ).format(observed=observed, projection=projection),
         (str(root).rstrip("/\\") + os.sep, include_saved),

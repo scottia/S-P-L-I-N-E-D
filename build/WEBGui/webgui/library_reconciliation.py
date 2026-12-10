@@ -81,8 +81,9 @@ def apply_windows_library_changes(reconciler, adapter, ignored, *, saved_only=Fa
         if saved_only:
             saved = db.raw.execute(
                 "SELECT entry.cache_key,a.path FROM cache_entries entry JOIN albums a ON a.album_key=entry.album_key "
-                "WHERE entry.cache_type='webgui-library-review' AND entry.payload_json::jsonb->>'saved'='true' "
-                "AND entry.payload_json::jsonb->>'path'=a.path",
+                "WHERE entry.cache_type='webgui-library-review' "
+                f"AND {index_coordinator.LIBRARY_REVIEW_JSON}->>'saved'='true' "
+                f"AND {index_coordinator.LIBRARY_REVIEW_JSON}->>'path'=a.path",
             )
             paths = {"added": set(), "changed": set(), "removed": set()}
             for row in saved.fetchall():
@@ -221,17 +222,19 @@ def has_saved_library_reviews(database):
     with closing(database.connect()) as db:
         return db.raw.execute(
             "SELECT 1 FROM cache_entries entry JOIN albums a ON a.album_key=entry.album_key "
-            "WHERE entry.cache_type='webgui-library-review' AND entry.payload_json::jsonb->>'saved'='true' "
-            "AND entry.payload_json::jsonb->>'path'=a.path LIMIT 1"
+            "WHERE entry.cache_type='webgui-library-review' "
+            f"AND {index_coordinator.LIBRARY_REVIEW_JSON}->>'saved'='true' "
+            f"AND {index_coordinator.LIBRARY_REVIEW_JSON}->>'path'=a.path LIMIT 1"
         ).fetchone() is not None
 
 
 def library_reviews(reconciler, ignored):
     with closing(reconciler.database.connect()) as db:
         rows = db.raw.execute(
-            "SELECT a.album_key,a.album_name,a.path,entry.payload_json::jsonb AS review "
+            f"SELECT a.album_key,a.album_name,a.path,{index_coordinator.LIBRARY_REVIEW_JSON} AS review "
             "FROM cache_entries entry JOIN albums a ON a.album_key=entry.album_key "
-            "WHERE entry.cache_type='webgui-library-review' AND entry.payload_json::jsonb->>'path'=a.path "
+            "WHERE entry.cache_type='webgui-library-review' "
+            f"AND {index_coordinator.LIBRARY_REVIEW_JSON}->>'path'=a.path "
             "ORDER BY a.path"
         ).fetchall()
     return [row for row in rows if reconciler._album_path_unavailable(row["path"], ignored)]

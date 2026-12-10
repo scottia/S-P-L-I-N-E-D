@@ -46,7 +46,7 @@ from webgui.catalog_authority import WINDOWS_SYNCHRONIZED_FIELDS, mark_windows_a
 from webgui.runtime import Runtime
 from webgui.services import Services
 from webgui.jobs import JobAdapter, JobQueue
-from webgui.library_reconciliation import library_reviews, review_library_removal
+from webgui.library_reconciliation import has_saved_library_reviews, library_reviews, review_library_removal
 from webgui.reconciliation import SQLiteReconciler
 from webgui.snap_purge import preview_postgres_only
 from webgui.server import create_app
@@ -5588,6 +5588,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db, db:
             mark_windows_authority(db.raw, "albums", self.row["album_key"], "fixture", "windows")
             db.execute("DELETE FROM catalog_change_manifest WHERE album_path=?", (self.row["path"],))
+            credit = db.execute(
+                "SELECT cache_key,payload_json FROM cache_entries WHERE cache_type='art004-track' LIMIT 1"
+            ).fetchone()
+            legacy = json.dumps(dict(json.loads(credit["payload_json"]), artist="First Artist\0Guest Artist"))
+            db.execute("UPDATE cache_entries SET payload_json=? WHERE cache_key=?", (legacy, credit["cache_key"]))
+            # A TEXT row can contain an escaped NUL that PostgreSQL JSONB
+            # cannot materialize. Review reads may only parse review rows.
+            self.assertIsNone(db.raw.execute(
+                f"SELECT {index_coordinator.LIBRARY_REVIEW_JSON} AS review "
+                "FROM cache_entries entry WHERE entry.cache_key=%s", (credit["cache_key"],),
+            ).fetchone()["review"])
 
         # A newly reconciled and still present Album can have no local manifest.
         observed = self.services.index_changes()
@@ -5599,10 +5610,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual((missing["count"], missing["windows_removed"]), (0, 1))
         self.assertEqual(missing["windows_examples"], [{"kind": "removed", "path": self.row["path"]}])
 
-        self.services.refresh_index(mode="incremental")
+        self.services.refresh_index(mode="full")
         self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 1)
+        self.assertFalse(has_saved_library_reviews(self.db))
         with closing(self.db.connect()) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], 1)
+            self.assertEqual(db.execute(
+                "SELECT payload_json FROM cache_entries WHERE cache_key=?", (credit["cache_key"],)
+            ).fetchone()[0], legacy)
             self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 2)
         self.runtime.cfg["library"]["ignored_subs"].remove("Test Artist")
         shutil.rmtree(self.files[0].parent)
