@@ -55,18 +55,16 @@ Unmatched NAME evidence uses the theme foreground.
 
 Media State, COMP, and Lifecycle remain authoritative for functional evidence
 and engineering behavior. Config v5 Media Classification is authoritative for
-enabled presentation conditions, user colors, and ranks. Rank 1 is highest.
-DOTS, BANNERS, and OVERRIDE are non-rankable. Never infer functional state from
-a displayed color.
+enabled presentation conditions, Types, user colors, and ranks. Rank 1 is highest.
+DOTs, banners, and the opposing-app COMP report row use fixed order. Rendered
+colors do not establish functional state.
 
 The [presentation inventory and defaults](../schema/media-classification-settings.json)
 define the exact labels, enabled conditions, saved ranks, colors, positions
 and supported treatments. The [operator guide](media-classification-settings.md)
-lists them with sharing ON and OFF. The ordinary Album NAME Cyan default,
-Vivid Magenta pending COMP Album NAME, and Cyan pending COMP Track NAME are
-independent configurable conditions. Unmatched NAME evidence uses theme text
-without an automatic Red fallback. Enable, Disable Color, and Baseline Reset
-are presentation controls.
+describes their behavior with sharing on and off. Missing Artist Art uses Cyan.
+Missing ONLY COMP Track Art uses Magenta in the key indicator and the COMP
+report editor. Enable, Disable Color, and Baseline Reset control presentation.
 
 ## Approved Artist FILE-LIST name classification
 
@@ -78,11 +76,11 @@ the current Media Classification Settings.
 | ID | Approved requirement |
 | --- | --- |
 | `ART-COLOR-001` | Artist names use independent applicable Artist/Album Art and Album/Track/COMP evidence—not a copied Album color, filter count, or theme foreground color. |
-| `ART-COLOR-002` | The Config v5 rows are Default, Missing Art, Mismatched Embedded Thumbnails, and Complete. The first enabled applicable condition by the current user rank wins. Retain verified evidence during hydration. |
+| `ART-COLOR-002` | The shared key indicators default to Missing Artist Art and ALL Artist Albums & COMP Complete for Type ARTIST. The first enabled applicable condition by the saved rank wins. Retain verified evidence during hydration. |
 | `ART-COLOR-003` | Colors are configurable `#RRGGBB` Settings values. Disable Color neutralizes presentation only and preserves states, colors, enabled rows, and ranks. |
-| `ART-COLOR-004` | Missing-Art evidence includes applicable `artist.*` / `banner.*` or ordinary Album static `cover.*`; optional WebP treatment follows the explicit Settings option. |
+| `ART-COLOR-004` | Missing Artist Art uses applicable `artist.*` and `banner.*` evidence. The separate missing Album or COMP art condition can apply to an Artist only when configured for that Type and supported by its verified media evidence. |
 | `ART-COLOR-005` | Embedding issues use verified Album, track, and COMP evidence. Their presentation precedence is the saved Settings rank, not source order. |
-| `ART-COLOR-006` | Media-filter counts remain independent inventory values. They are never derived from the selected Artist presentation color. |
+| `ART-COLOR-006` | The Media Filter and the first classification column share selected-Artist counts by stable ID and Type. The separate Unprocessed and Artists Album Count rows use inventory. |
 
 ## Approved Album FILE-LIST name classification and dots
 
@@ -93,18 +91,17 @@ Compilation views consume the same saved Config v5 Settings.
 | ID | Approved requirement |
 | --- | --- |
 | `ALB-COLOR-001` | Classify the Album NAME separately from the Artist NAME, frame, and its independently applicable dots. |
-| `ALB-COLOR-002` | The ranked Settings rows are ordinary Default, pending COMP Default, Missing Art, Cover Present, Mismatched Embedded Thumbnails, Complete, and Error. Use current ranks after any enabled applicable sharing-only override. |
+| `ALB-COLOR-002` | Album names use the combined key indicators assigned to ALBUM. Applicable verified opposing-app evidence participates at its saved rank when sharing is enabled. |
 | `ALB-COLOR-003` | Colors and optional WebP presentation are configurable. Animated `cover.webp` evidence remains distinct from ordinary static-cover evidence. |
 | `ALB-COLOR-004` | Embedded-thumbnail conditions use actual indexed/verified track evidence and the configured preferred embedded-art size; display colors do not establish the condition. |
 | `ALB-COLOR-005` | Display every enabled applicable Album status dot. Dots are non-rankable; mixed pairs and blinking behavior come from the Settings contract. |
 | `ALB-COLOR-006` | Missing art, incomplete/error, and completion remain distinct functional conditions. The rendered name, frame, and dots use current Settings rather than hard-coded CSS or source rankings. |
 
-OVERRIDE is a non-rankable sharing-only condition. Sharing OFF hides its
-rows and banner. Sharing ON enables presentation when verified opposing
-application evidence qualifies. The OVERRIDE DOT is the fixed second
-position when visible, with a single non-blinking Dark Grey baseline.
-The remaining visible positions compact when sharing is off. Saved
-classification ranks are independent of those positions.
+Sharing enables opposing-app presentation where the existing verified
+evidence applies. The fixed second DOT blinks between Dark Grey and Orange.
+The ranked FRAME uses the same pair steadily. The COMP report override is
+unranked. The first classification column keeps the ranked override row
+available with zero when sharing is off.
 
 
 ## Approved configurable visuals

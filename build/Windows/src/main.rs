@@ -26170,6 +26170,7 @@ fn album_file_list_name_rules(
     let static_cover = snapshot.has_local_artwork && !webp_without_still;
     let settings = &state.config.media_classification;
     let conditions = album_policy_conditions(state, album, artist);
+    let tracks_complete = conditions.contains(&"tracks_complete");
     let pending_comp_artwork = fallback
         && conditions.contains(&"albums_remaining")
         && snapshot.compilation_tracks.iter().any(|track| {
@@ -26182,7 +26183,12 @@ fn album_file_list_name_rules(
                     state.config.output.embedded_thumbnail_size,
                 ) == "Blue"
         });
-    let fallback_error = fallback
+    let fallback_override = fallback && tracks_complete && settings.sharing_enabled
+        && snapshot.compilation_tracks.iter().any(|track| {
+            artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name))
+                && comp_track_is_presented_as_override(state, &track.path)
+        });
+    let fallback_error = fallback && !tracks_complete
         && (matches!(album.state, AlbumState::TimeoutActive)
             || snapshot.status.eq_ignore_ascii_case("error")
             || EMBEDDED_METADATA_ERRORS
@@ -26202,8 +26208,8 @@ fn album_file_list_name_rules(
             || settings.webp.get("album_name_cover_present") == Some(&true) && webp))
             .then_some("album_name_cover_present"),
         conditions.contains(&"embedding_issues").then_some("album_name_mismatched"),
-        conditions.contains(&"tracks_complete").then_some("artist_complete"),
-        conditions.contains(&"opposing_override").then_some("album_name_override"),
+        tracks_complete.then_some("artist_complete"),
+        (conditions.contains(&"opposing_override") || fallback_override).then_some("album_name_override"),
         (conditions.contains(&"incomplete_tracks") || fallback_error).then_some("album_name_error"),
     ]
     .into_iter()
@@ -27473,20 +27479,21 @@ fn artist_overview_ui_model_with_show_all(
                             })
                             && comp_track_pending_artwork(state, Path::new(&track.path))
                     }));
-            let incomplete_for_frame = !fallback
-                && !overridden
-                && !fully_complete
-                && matches!(
+            let incomplete = !overridden && !fully_complete && if fallback {
+                scoped_paths.iter().any(|path| comp_report_thumbnail_error(path))
+            } else {
+                matches!(
                     album.state,
                     AlbumState::Incomplete | AlbumState::TimeoutActive
-                );
+                )
+            };
             let frame_applicable = [
                 missing_album_art.then_some("frame_default"),
                 (overridden && state.config.media_classification.sharing_enabled).then_some("frame_override"),
                 (pending_comp_artwork && check_embedded).then_some("frame_comp_embedding"),
                 pending_comp_artwork.then_some("frame_comp_pending"),
                 check_embedded.then_some("frame_mismatched"),
-                incomplete_for_frame.then_some("frame_error"),
+                incomplete.then_some("frame_error"),
                 fully_complete.then_some("frame_complete"),
             ].into_iter().flatten().collect::<Vec<_>>();
             let frame_key = configured_media_choice(state, &frame_applicable, None);
@@ -27532,22 +27539,17 @@ fn artist_overview_ui_model_with_show_all(
                 && matches!(embedded_status, Some(None))
                 && processed
                 && has_cover;
-            let incomplete = !fallback
-                && !overridden
-                && !fully_complete
-                && matches!(
-                    album.state,
-                    AlbumState::Incomplete | AlbumState::TimeoutActive
-                );
-            let (has_webp, _) = if fallback { (false, false) } else { canonical_webp_status(snapshot) };
+            let (has_webp, _) = canonical_webp_status(snapshot);
             let settings = &state.config.media_classification;
             let dot_evidence = [
                 ("dot_default", missing_album_art),
                 ("dot_override", overridden),
                 ("dot_comp_pending", pending_comp_artwork),
                 ("dot_mismatched", check_embedded),
-                ("dot_cover_present", !fully_complete && (has_cover || settings.webp.get("dot_cover_present") == Some(&true) && has_webp)),
-                ("dot_animated_webp", include_artwork && has_webp && canonical_cover_has_animation(snapshot)),
+                ("dot_cover_present", !fully_complete && (has_cover || !fallback
+                    && settings.webp.get("dot_cover_present") == Some(&true) && has_webp)),
+                ("dot_animated_webp", include_artwork && has_webp && settings.enabled["dot_animated_webp"]
+                    && canonical_cover_has_animation(snapshot)),
                 ("dot_error", incomplete),
                 ("dot_complete", fully_complete),
             ];
@@ -34699,6 +34701,16 @@ mod tests {
         let album = &app.library.albums[0].snapshot;
         let key = album.album_key.clone();
         let cover = std::path::Path::new(&album.path).join("cover.jpg");
+        fs::create_dir_all(&album_path).unwrap();
+        let webp = album_path.join("cover.webp");
+        assert!(!super::canonical_cover_has_animation(album));
+        let mut header = *b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0";
+        fs::write(&webp, header).unwrap();
+        assert!(!super::canonical_cover_has_animation(album));
+        header[20] = 2;
+        fs::write(&webp, header).unwrap();
+        assert!(super::canonical_cover_has_animation(album));
+        fs::remove_file(webp).unwrap();
         let mut rows = ["album-child", "album", "fallback-album"].map(|kind| super::LibraryRow {
             key: key.clone(),
             kind: kind.into(),

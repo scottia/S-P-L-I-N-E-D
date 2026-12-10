@@ -1345,7 +1345,7 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.complete) conditions.push("tracks_complete");
     if (evidence?.overridden) conditions.push("opposing_override");
-    if (evidence?.error || ["error", "timeout"].includes(status)) conditions.push("incomplete_tracks");
+    if (!evidence?.complete && (evidence?.error || ["error", "timeout"].includes(status))) conditions.push("incomplete_tracks");
   } else {
     const indexedCover = album.static_cover_found;
     const coverSource = String(album.cover_path || album.cover || "");
@@ -1654,6 +1654,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   // Missing cover art is yellow evidence. An unprocessed label alone
   // cannot manufacture the independent red Incomplete/Error state.
   const incomplete = fallback ? album.comp_report_error === true
+    || compTracks.some(track => normalizedCompTrackStatus(track) === "check-error" || track.checkError)
     : ["incomplete", "timeout", "error"].includes(rawStatus);
   // cover_found is current filesystem evidence. It must outrank an old
   // unprocessed database label, while verified embedded-track evidence still

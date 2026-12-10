@@ -3947,7 +3947,7 @@ class Catalog:
                     or row["album_name"].casefold().endswith(" ost")
                 ),
                 "webp_found": not fallback and bool(row["webp_found"]),
-                "animated_webp": not fallback and bool(row["webp_found"]) and animated_canonical_cover(folder),
+                "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
@@ -4062,7 +4062,7 @@ class Catalog:
             "cover_found": cover is not None,
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
             "webp_found": not fallback and bool(row["webp_found"]),
-            "animated_webp": not fallback and bool(row["webp_found"]) and animated_canonical_cover(folder),
+            "animated_webp": bool(row["webp_found"]) and animated_canonical_cover(folder),
             **artist_art,
             "cover": self.image(cover),
             "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,
