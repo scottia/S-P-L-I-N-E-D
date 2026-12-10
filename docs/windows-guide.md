@@ -75,6 +75,43 @@ separate PostgreSQL database. See
 5. Select **Save & Open Settings**. SPLINED places `config.toml` and `ui.toml`
    in `_config/windows`, validates the library, and reopens the workspace.
 
+### How portable Windows remembers the Storage Root
+
+At launch, SPLINED checks `SPLINED_STORAGE_ROOT` first, then the Storage
+Root saved for this Windows user and the folder containing `splined.exe`.
+If neither applies, it uses `v2_common` beside the executable. A usable
+Config v5 at the resolved root opens the existing workspace.
+
+**Save & Open Settings**, **Open Existing Configuration**, and **Use on
+Next Launch** save the selection under
+`HKEY_CURRENT_USER\Software\SPLINED\Installations`. **Use on Next Launch**
+saves it when SPLINED closes. A saved selection uses one key named for a
+hash of the executable folder path. Saving another root from the same
+folder replaces that key's `StorageRoot` value. Opening
+Setup or browsing without completing one of these actions adds zero
+`StorageRoot` values. An environment override applies to that launch
+without saving a new selection.
+
+Deleting and recreating an executable folder at the same path leaves its
+registry entry available. If the remembered root still contains a usable
+config, launching there opens the existing workspace. Moving or extracting
+to a never-used path looks up a different key. For a fresh
+Setup test, use a never-used folder with no `v2_common` beside the executable
+and no `SPLINED_STORAGE_ROOT` override.
+
+To count saved Storage Root selections for your current Windows user, run
+this read-only PowerShell command.
+
+```powershell
+$installationKeys = 'HKCU:\Software\SPLINED\Installations'
+if (Test-Path -LiteralPath $installationKeys) {
+    @(Get-ChildItem -LiteralPath $installationKeys |
+        Where-Object { $_.GetValueNames() -contains 'StorageRoot' }).Count
+} else {
+    0
+}
+```
+
 ### Setup path reference
 
 The installation root determines application directories. Setup displays the
@@ -106,8 +143,8 @@ Open Settings** succeeds.
 
 #### Music Library
 
-This is the collection root and Album authority. Selecting it unlocks the
-remaining Setup paths; classification roots and Scan Library do not replace it.
+This is the collection root and Album authority. Choose it before saving
+Setup. Classification roots and Scan Library have their own Browse controls.
 
 #### Various Artist category
 

@@ -34,9 +34,11 @@ edits. For a fresh root, browse to the Music Library, optionally load a
 portable `.SPL` from Windows or WebGUI, and select **Save & Open Settings**.
 Portable `.SPL` files leave storage paths and the SQLite sharing choice
 local to this installation. Setup writes `_config/windows/config.toml` and
-`_config/windows/ui.toml`. SPLINED remembers the selected root.
-A launch with `SPLINED_STORAGE_ROOT` uses that explicit selection. See
-[Storage Architecture v2](storage-architecture-v2.md).
+`_config/windows/ui.toml`. The saved Storage Root is tied to your Windows
+user and the executable's folder path, so a recreated folder at the same
+path can reopen the existing config. A launch with `SPLINED_STORAGE_ROOT`
+uses that explicit selection.
+[Portable Storage Root lookup and first-run testing](windows-guide.md#how-portable-windows-remembers-the-storage-root)
 
 ### Windows first-run checklist
 
