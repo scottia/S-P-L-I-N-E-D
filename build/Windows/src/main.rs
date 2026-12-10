@@ -13792,61 +13792,87 @@ fn bind_callbacks(
         });
     }
     {
+        use slint::winit_030::WinitWindowAccessor;
+
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         let layout = Rc::clone(&workspace_layout);
         let appearance = Rc::clone(&appearance);
         let custom_window = custom_window_state.clone();
         ui.on_export_portable_settings(move || {
-            let result = (|| {
-                let ui = weak
-                    .upgrade()
-                    .ok_or_else(|| "The SPLINED Settings window is unavailable.".to_string())?;
-                let preferences =
-                    capture_ui_preferences(&ui, &state, &layout, &appearance, &custom_window)
-                        .ok_or_else(|| {
-                            "Unable to capture portable interface preferences.".to_string()
-                        })?;
-                let config = state
-                    .lock()
-                    .map_err(|_| "The SPLINED application state is unavailable.".to_string())?
-                    .config
-                    .clone();
-                let interface =
-                    splined_core::media_classification_settings::portable_interface(&preferences)?;
-                let text =
-                    splined_core::media_classification_settings::export_spl(&config, interface)?;
-                let Some(mut path) = rfd::FileDialog::new()
-                    .set_title("Export SPLINED Portable Config v5 Settings")
-                    .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
-                    .set_file_name(concat!("SPLINED-Settings-v", env!("CARGO_PKG_VERSION"), ".SPL"))
-                    .save_file()
-                else {
-                    return Ok(());
-                };
-                if path.extension().is_none() {
-                    path.set_extension("SPL");
-                }
-                splined_core::safe_write::replace_text_file(
-                    &path,
-                    &text,
-                    "portable settings",
-                    |candidate| {
-                        splined_core::media_classification_settings::import_spl(candidate)
-                            .map(|_| ())
-                    },
-                )?;
-                if let Ok(mut app) = state.lock() {
-                    app.service_status = format!(
-                        "Exported portable Config v5 Settings to {}.",
-                        path.display()
-                    );
-                    app.operation_tone = "green".into();
-                }
-                Ok(())
-            })();
-            record_action_result(&state, result);
-            refresh_weak(&weak, &state);
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if ui.get_portable_settings_export_busy() {
+                return;
+            }
+            let Some(preferences) =
+                capture_ui_preferences(&ui, &state, &layout, &appearance, &custom_window)
+            else {
+                record_action_result(
+                    &state,
+                    Err("Unable to capture portable interface preferences.".into()),
+                );
+                refresh_weak(&weak, &state);
+                return;
+            };
+            let config = state.lock().ok().map(|app| app.config.clone());
+            let Some(config) = config else {
+                record_action_result(
+                    &state,
+                    Err("The SPLINED application state is unavailable.".into()),
+                );
+                refresh_weak(&weak, &state);
+                return;
+            };
+            let dialog = ui
+                .window()
+                .with_winit_window(|window| rfd::FileDialog::new().set_parent(window))
+                .unwrap_or_default()
+                .set_title("Export SPLINED Portable Config v5 Settings")
+                .add_filter("SPLINED Portable Settings", &["SPL", "spl"])
+                .set_file_name(concat!("SPLINED-Settings-v", env!("CARGO_PKG_VERSION"), ".SPL"));
+
+            ui.set_portable_settings_export_busy(true);
+            let worker_ui = weak.clone();
+            let worker_state = Arc::clone(&state);
+            // Keep Slint available for repaint while the Windows shell opens
+            // the dialog and the selected destination is being written.
+            let worker = std::thread::Builder::new()
+                .name("portable-settings-export".into())
+                .spawn(move || {
+                    let result = export_portable_settings_file(&config, &preferences, || {
+                        dialog.save_file()
+                    });
+                    let _ = slint::invoke_from_event_loop(move || {
+                        let Some(ui) = worker_ui.upgrade() else {
+                            return;
+                        };
+                        ui.set_portable_settings_export_busy(false);
+                        match result {
+                            Ok(None) => return,
+                            Ok(Some(path)) => {
+                                if let Ok(mut app) = worker_state.lock() {
+                                    app.service_status = format!(
+                                        "Exported portable Config v5 Settings to {}.",
+                                        path.display()
+                                    );
+                                    app.operation_tone = "green".into();
+                                }
+                            }
+                            Err(error) => record_action_result(&worker_state, Err(error)),
+                        }
+                        refresh_weak(&worker_ui, &worker_state);
+                    });
+                });
+            if let Err(error) = worker {
+                ui.set_portable_settings_export_busy(false);
+                record_action_result(
+                    &state,
+                    Err(format!("Unable to start Portable Settings export: {error}")),
+                );
+                refresh_weak(&weak, &state);
+            }
         });
     }
     {
@@ -22204,6 +22230,26 @@ fn record_action_result(state: &Arc<Mutex<ApplicationState>>, result: Result<(),
         app.operation_tone = "red".to_string();
         app.push_log(format!("ERROR: {error}"));
     }
+}
+
+fn export_portable_settings_file(
+    config: &Config,
+    preferences: &UiPreferences,
+    choose_path: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>, String> {
+    use splined_core::media_classification_settings::{export_spl, import_spl, portable_interface};
+
+    let text = export_spl(config, portable_interface(preferences)?)?;
+    let Some(mut path) = choose_path() else {
+        return Ok(None);
+    };
+    if path.extension().is_none() {
+        path.set_extension("SPL");
+    }
+    splined_core::safe_write::replace_text_file(&path, &text, "portable settings", |candidate| {
+        import_spl(candidate).map(|_| ())
+    })?;
+    Ok(Some(path))
 }
 
 fn step_adjustment(app: &mut ApplicationState, name: &str, delta: i32) {
@@ -31415,6 +31461,24 @@ fn trim_large_raw_image_cache(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portable_settings_export_cancels_without_writing_and_validates_saved_file() {
+        let fixture = tempfile::tempdir().unwrap();
+        let config = splined_core::config::Config::default();
+        let preferences = splined_core::settings::UiPreferences::default();
+        let canceled = super::export_portable_settings_file(&config, &preferences, || None);
+        assert_eq!(canceled.unwrap(), None);
+        assert!(std::fs::read_dir(fixture.path()).unwrap().next().is_none());
+
+        let target = fixture.path().join("portable-settings");
+        let saved = super::export_portable_settings_file(&config, &preferences, || Some(target))
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved, fixture.path().join("portable-settings.SPL"));
+        let text = std::fs::read_to_string(saved).unwrap();
+        splined_core::media_classification_settings::import_spl(&text).unwrap();
+    }
+
     #[test]
     fn media_index_notice_ignores_modified_files() {
         use splined_core::media_database::MediaIndexChanges;

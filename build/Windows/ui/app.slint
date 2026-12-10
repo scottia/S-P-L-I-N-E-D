@@ -2335,6 +2335,7 @@ export component AppWindow inherits Window {
     in-out property <string> max-snapshot-backup-files: "5";
     in-out property <bool> backup-prompt-dismissed: false;
     in-out property <bool> backup-first-run-prompt-visible: false;
+    in-out property <bool> portable-settings-export-busy: false;
     in-out property <[string]> archived-backup-files;
     in-out property <string> archived-backup-selection;
     in-out property <bool> restore-password-prompt-visible: false;
@@ -4590,7 +4591,7 @@ export component AppWindow inherits Window {
                     SettingsHeading { text: "Portable Settings (.SPL)"; height: (30px * AppTheme.ui-scale); }
                     Text { text: "Share compatible preferences with Windows or another WebGUI including classifications. Storage paths, connections, and credentials stay local."; color: AppTheme.violet; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (44px * AppTheme.ui-scale); wrap: word-wrap; }
                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                        NeonAction { label: "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running; clicked => root.export-portable-settings(); }
+                        NeonAction { label: root.portable-settings-export-busy ? "EXPORTING SETTINGS…" : "EXPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "cyan"; enabled: !root.running && !root.portable-settings-export-busy; clicked => root.export-portable-settings(); }
                         NeonAction { label: "IMPORT SETTINGS (.SPL)"; horizontal-stretch: 1; tone: "purple"; enabled: !root.running; clicked => root.import-portable-settings(); }
                     }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
@@ -4919,7 +4920,7 @@ export component AppWindow inherits Window {
                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                     NeonAction { width: (120px * AppTheme.ui-scale); label: "Later"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; } }
                     Rectangle { horizontal-stretch: 1; background: transparent; }
-                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Export Settings (.SPL)"; tone: "active"; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.export-portable-settings(); } }
+                    NeonAction { width: (220px * AppTheme.ui-scale); label: "Export Settings (.SPL)"; tone: "active"; enabled: !root.portable-settings-export-busy; clicked => { root.backup-prompt-dismissed = true; root.backup-first-run-prompt-visible = false; root.export-portable-settings(); } }
                 }
             }
         }
