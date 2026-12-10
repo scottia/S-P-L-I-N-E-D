@@ -144,7 +144,8 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertNotIn("Promise.all", choose_artist)
         self.assertNotIn('/api/artist?id=', choose_artist)
         self.assertNotIn('/api/artist/comp-albums?id=', choose_artist)
-        self.assertNotIn("probeArtistAlbumStatuses", choose_artist)
+        self.assertLess(choose_artist.index("renderAll()"), choose_artist.index("probeArtistAlbumStatuses"))
+        self.assertIn("if (select) void probeArtistAlbumStatuses", choose_artist)
         self.assertIn("requestArtistCompReport", open_report)
         self.assertIn("/api/artist/comp-report", report_loader)
 

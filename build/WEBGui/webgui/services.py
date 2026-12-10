@@ -1434,6 +1434,20 @@ class Services:
                 "SELECT details_json FROM db_maintenance_state WHERE action_name=?",
                 ("artist-credit-separator",),
             ).fetchone()
+            earlier_albums = set()
+            if lease.mode == "full":
+                current_major = core.VERSION.split(".", 1)[0] + ".%"
+                earlier_albums = {
+                    str(row["album_key"])
+                    for row in db.execute(
+                        "SELECT albums.album_key FROM albums JOIN artists USING(artist_key) "
+                        "WHERE (albums.splined_version<>'' AND albums.splined_version NOT LIKE ?) "
+                        "OR (artists.splined_version<>'' AND artists.splined_version NOT LIKE ?) "
+                        "UNION SELECT album_key FROM tracks "
+                        "WHERE splined_version<>'' AND splined_version NOT LIKE ?",
+                        (current_major, current_major, current_major),
+                    )
+                }
         indexed_separator = ""
         separator_details = {}
         if separator_state is not None:
@@ -1455,7 +1469,7 @@ class Services:
             separator_details.get("managed_track_credit_refresh", 0) or 0
         )
         force_track_credit_read = (
-            mode == "full"
+            lease.mode in {"initial", "full"}
             and managed_credit_refresh < MANAGED_TRACK_CREDIT_REFRESH_VERSION
         )
         if indexed_separator and indexed_separator != separator_regex:
@@ -1491,8 +1505,11 @@ class Services:
                 raise ValueError("Unsupported catalog lookup")
             row = lookup_db.execute(
                 f"SELECT albums.*,artists.artist_name,artists.artist_sort,"
-                f"artists.musicbrainz_artistid,artists.primary_path "
+                f"artists.musicbrainz_artistid,artists.primary_path,"
+                f"manifest.artwork_signature AS published_artwork_signature "
                 f"FROM albums JOIN artists ON artists.artist_key=albums.artist_key "
+                f"LEFT JOIN catalog_change_manifest manifest "
+                f"ON manifest.album_path=albums.path AND manifest.album_key=albums.album_key "
                 f"WHERE albums.{column}=? LIMIT 1",
                 (value,),
             ).fetchone()
@@ -1563,14 +1580,11 @@ class Services:
                 ).fetchone()
                 if staged is not None:
                     return str(staged["album_path"])
-                if mode == "incremental":
-                    prior = existing_album("album_key", key)
-                    # A published identity at a path which no longer exists
-                    # is available for this generation to reuse as a move.
-                    # Still-present paths remain reserved so a second physical
-                    # copy receives its deterministic :copy: identity.
-                    if prior is not None and Path(str(prior["path"])).is_dir():
-                        return str(prior["path"])
+                # Reserve a still-present published copy even if its
+                # unchanged checkpoint has not been staged yet.
+                prior = existing_album("album_key", key)
+                if prior is not None and Path(str(prior["path"])).is_dir():
+                    return str(prior["path"])
                 return default
 
             def __setitem__(self, key, path):
@@ -1615,6 +1629,14 @@ class Services:
             indexer.completed_checkpoints(r.database, lease) if lease.resumed else {}
         )
         recovery_batch = []
+        last_heartbeat = started
+
+        def renew_lease(path):
+            nonlocal last_heartbeat
+            now = time.perf_counter()
+            if now - last_heartbeat >= indexer.LEASE_SECONDS / 3:
+                indexer.heartbeat(r.database, lease, phase="indexing", current_path=path)
+                last_heartbeat = now
 
         def report_progress(phase, message="", *, published=False):
             if not progress:
@@ -1640,11 +1662,15 @@ class Services:
                 }
             )
 
-        report_progress("starting", "Preparing the PostgreSQL catalog generation")
+        if lease.resumed:
+            report_progress("recovering", "Checking saved Album checkpoints")
+        else:
+            report_progress("starting", "Preparing the PostgreSQL catalog generation")
 
         def flush():
             nonlocal batch, batch_payload_bytes, batch_started
             nonlocal checkpoint_seconds, checkpoint_commits
+            nonlocal last_heartbeat
             if not batch:
                 return
             payload_bytes = batch_payload_bytes
@@ -1662,6 +1688,7 @@ class Services:
                 current_path=str(batch[-1]["album_path"]),
             )
             checkpoint_elapsed = time.perf_counter() - checkpoint_started
+            last_heartbeat = time.perf_counter()
             checkpoint_seconds += checkpoint_elapsed
             checkpoint_commits += 1
             batch_controller.observe_checkpoint(
@@ -1681,6 +1708,7 @@ class Services:
 
         def flush_recovery():
             nonlocal recovery_batch, checkpoint_seconds, checkpoint_commits
+            nonlocal last_heartbeat
             if not recovery_batch:
                 return
             checkpoint_started = time.perf_counter()
@@ -1695,6 +1723,7 @@ class Services:
                 current_path=recovery_batch[-1][0],
             )
             checkpoint_seconds += time.perf_counter() - checkpoint_started
+            last_heartbeat = time.perf_counter()
             checkpoint_commits += 1
             recovery_batch = []
 
@@ -1741,8 +1770,12 @@ class Services:
                 if getattr(album, "deferred_large_album", False):
                     deferred_large_albums += 1
                 path = str(album.path)
+                renew_lease(path)
 
                 def track_progress(done, total):
+                    if cancelled and cancelled():
+                        raise core.InteractionCancelled()
+                    renew_lease(path)
                     if progress:
                         report_progress(
                             "indexing",
@@ -1772,8 +1805,10 @@ class Services:
                         prior_at_path = moved_prior
                 if lease.resumed:
                     recovered = recovered_checkpoints.get(path)
-                    if recovered is not None and recovered[0] == facts["inventory_signature"]:
-                        disposition = recovered[1]
+                    if recovered is not None and recovered[:2] == (
+                        facts["inventory_signature"], facts["artwork_signature"]
+                    ):
+                        disposition = recovered[2]
                         completed += 1
                         if disposition == "changed":
                             changed_albums += 1
@@ -1797,21 +1832,33 @@ class Services:
                     prior_at_path is not None
                     and str(prior_at_path["album_key"]) in managed_albums
                 )
-                unchanged = (
-                    mode == "incremental"
-                    and prior_at_path is not None
+                same_tracks = (
+                    prior_at_path is not None
+                    and str(prior_at_path["path"]) == path
                     and _indexed_album_unchanged(
                         prior_at_path, album, str(album.inventory_fingerprint)
                     )
                 )
+                unchanged = (
+                    same_tracks
+                    and prior_at_path.get("published_artwork_signature") == facts["artwork_signature"]
+                    and (lease.mode == "incremental" or (
+                        lease.mode == "full"
+                        and not force_track_credit_read
+                        and str(prior_at_path["inventory_fingerprint"] or "") == facts["inventory_signature"]
+                        and str(prior_at_path["album_key"]) not in earlier_albums
+                    ))
+                )
                 if managed:
                     disposition = "protected"
                     protected_albums += 1
-                    if not unchanged and str(prior_at_path["path"]) == path:
+                    if not same_tracks and str(prior_at_path["path"]) == path:
                         # Keep the observed paths with the existing checkpoint so
                         # a partial apply can compare them after reconciliation.
                         review = {"track_membership_observation": _track_membership_observation(album)}
-                    if mode == "full" and force_track_credit_read:
+                    if lease.mode in {"initial", "full"} and (
+                        force_track_credit_read or not same_tracks
+                    ):
                         with closing(r.database.connect()) as db:
                             old_tracks = {
                                 str(item["path"]): item
@@ -1825,7 +1872,7 @@ class Services:
                             album,
                             str(prior_at_path["album_key"]),
                             old_tracks,
-                            force_read=True,
+                            force_read=force_track_credit_read,
                             preserve_artist_positions=True,
                             capture_original_artist_credit=True,
                             artist_separator_regex=separator_regex,
@@ -1837,9 +1884,11 @@ class Services:
                         )
                         track_reads += reads
                         track_reuses += reuses
+                        records = [record for record in records if record.get("original_artist_credit")]
                 elif unchanged:
                     disposition = "unchanged"
                     unchanged_albums += 1
+                    used[str(prior_at_path["album_key"])] = path
                 else:
                     filesystem_started = time.perf_counter()
                     artist, row, review, reused_tags = tags.inspect_album(
@@ -2114,9 +2163,8 @@ class Services:
                 disposition = str(staged["disposition"])
                 album_key = str(staged["album_key"] or "")
                 artist_key = str(staged["artist_key"] or "")
-                if artist_key:
-                    touched_artists.add(artist_key)
                 if disposition == "changed":
+                    touched_artists.add(artist_key)
                     artist = dict(staged["artist_payload"] or {})
                     album = dict(staged["album_payload"] or {})
                     tracks_payload = list(staged["tracks_payload"] or [])
@@ -2137,6 +2185,8 @@ class Services:
                         "WHERE album_key=?",
                         (album_key,),
                     ).fetchone()
+                    if previous_by_key is not None:
+                        touched_artists.add(str(previous_by_key["artist_key"]))
                     moved_from = (
                         str(previous_by_key["path"])
                         if previous_by_key is not None
@@ -2298,8 +2348,7 @@ class Services:
                 "AND authority.entity_key=artists.artist_key "
                 "AND authority.authority='windows')"
             )
-            for artist in db.execute("SELECT artist_key FROM artists"):
-                artist_key = str(artist["artist_key"])
+            for artist_key in sorted(touched_artists):
                 self._update_artist_presentation(
                     db, artist_key, artist_key in managed_artists
                 )
@@ -2351,7 +2400,7 @@ class Services:
                             "artist_separator_profile": separator_profile,
                             "managed_track_credit_refresh": (
                                 MANAGED_TRACK_CREDIT_REFRESH_VERSION
-                                if lease.mode == "full"
+                                if lease.mode in {"initial", "full"}
                                 else managed_credit_refresh
                             ),
                         },

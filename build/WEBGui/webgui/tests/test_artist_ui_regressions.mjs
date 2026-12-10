@@ -836,11 +836,13 @@ test("Media Classification Table renders five columns, live settings and non-cou
   const settings = context.state.server.media_classification;
   settings.banners.compiled = {name: "New name", background: "#102030", frame: "#405060", letters: "#708090"};
   settings.colors.comp_error = ["#123ABC"];
+  context.state.server.album_status_key.baseline_colors = mediaClassificationContract.defaults.colors;
   settings.sharing_enabled = false;
   context.renderAlbumStatusKey([{}], {});
   assert.equal(entry(1, "dot_override"), undefined);
   assert.equal(entry(4, "comp_override"), undefined);
-  assert.equal(labels(4, "comp_error").at(-1).text, "#123ABC");
+  assert.equal(labels(4, "comp_error").at(-1).text, "RED");
+  assert.equal(labels(4, "comp_error").at(-1).title, "#123ABC");
   assert.deepEqual(labels(3, "compiled")[0].style, {
     backgroundColor: "#102030", borderColor: "#405060", color: "#708090",
   });
@@ -1061,7 +1063,7 @@ const albumSummaryFunctions = mediaStatusFunctions + "\n" + between(
 const albumCardPresentationFunctions = between(
   appSource,
   "function albumEmbedIsStaged",
-  "function selectedArtistAggregateStatus",
+  "function syncSelectedArtistStatus",
 );
 const artistAggregateFunctions = between(
   appSource,
@@ -4451,6 +4453,25 @@ test("Artist rank sees both missing art and embedding issues across selection", 
   assert.equal(context.mediaMatches(listed, "artist"), true);
 });
 
+test("Artist names use verified completion independently of the raw status and neutral toggle", () => {
+  const artist = {id: "artist", status: "incomplete", portrait: "artist.jpg",
+    has_albums_remaining: false, has_missing_album_art: false, missing_artist_art: false,
+    all_albums_complete_or_overridden: true};
+  const state = {artist, artists: [{...artist}], compAlbums: [], compGroups: []};
+  const context = load(artistAggregateFunctions, {
+    state, singleAlbumOverviewActive: () => false, albumPresentationGroup: () => 0,
+    compareAlbumTitles: () => 0,
+  });
+  const settings = state.server.media_classification;
+  assert.equal(context.artistFileListName(artist).hex, "#32DDA0");
+  settings.disabled.key_name = true;
+  assert.equal(context.artistFileListName(artist).hex, "");
+  assert.equal(context.artistFileListName(artist).key, "artist_complete");
+  settings.disabled.key_name = false;
+  assert.equal(context.syncSelectedArtistStatus(), "albumsComplete");
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#32DDA0");
+});
+
 test("selected Artist preserves indexed Green across load, select, and reselect", () => {
   const completeAlbum = {
     id: "album-1", album_mbid: "release-1", cover_found: true,
@@ -4499,7 +4520,7 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
     "current missing-art evidence selects the configured Yellow condition");
 });
 
-test("Artist overview lazily verifies unresolved regular Albums without touching COMP fallback", async () => {
+test("Artist overview lazily verifies previously processed Albums without touching COMP fallback", async () => {
   let renders = 0;
   const state = {
     selectionRequest: 4,
@@ -4508,14 +4529,17 @@ test("Artist overview lazily verifies unresolved regular Albums without touching
       {id: "various-album", album_mbid: "release-2", embedded: 0, embedded_validation: "unknown", various_artists: true},
       {id: "soundtrack-album", album_mbid: "release-3", embedded: 0, embedded_validation: "retry", soundtrack: true},
       {id: "featured-album", album_mbid: "release-4", embedded: 0, embedded_validation: "unknown", featured: true},
-      {id: "comp", album_mbid: "", embedded: 0, embedded_validation: "unknown"},
-    ]},
+      {id: "comp", album_mbid: "", fallback: true, embedded: 0, embedded_validation: "unknown"},
+      {id: "new", album_mbid: "release-5", status: "unprocessed", embedded: 0, embedded_validation: "unknown"},
+    ].map(album => ({status: "processed", static_cover_found: true, ...album}))},
     album: null,
   };
   const calls = [];
   const context = load(artistAlbumStatusFunction, {
     state,
-    api: async path => {
+    rawMediaStatusKey: album => album.status,
+    syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {},
+    coalescedLibraryApi: async path => {
       calls.push(path);
       const id = decodeURIComponent(path.split("id=")[1]);
       return {embedded_tracks: {
@@ -4540,6 +4564,7 @@ test("Artist overview lazily verifies unresolved regular Albums without touching
     ["soundtrack-album", 8, "verified"],
     ["featured-album", 6, "verified"],
     ["comp", 0, "unknown"],
+    ["new", 0, "unknown"],
   ]);
   assert.equal(renders, 2);
 });

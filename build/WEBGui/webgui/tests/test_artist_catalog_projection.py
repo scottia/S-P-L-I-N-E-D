@@ -473,7 +473,9 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
         self.assertIn("missing_artist_art", missing)
         self.assertNotIn("incomplete_or_error", missing)
         self.assertEqual(
-            PreviewApp._aggregate_album_status([{"status": "processed", "conditions": missing}]),
+            PreviewApp._artist_status_from_evidence(
+                PreviewApp._aggregate_album_evidence([{"status": "processed", "conditions": missing}])
+            ),
             "bypassed",
         )
         for filename in ("cover.webp", "COVER.WEBP"):
@@ -496,7 +498,9 @@ class ArtistCatalogProjectionTests(unittest.TestCase):
         )
         error = PreviewApp._artist_album_state_conditions({**album, "status": "error"})
         self.assertEqual(
-            PreviewApp._aggregate_album_status([{"status": "error", "conditions": error}]),
+            PreviewApp._artist_status_from_evidence(
+                PreviewApp._aggregate_album_evidence([{"status": "error", "conditions": error}])
+            ),
             "incomplete",
         )
 

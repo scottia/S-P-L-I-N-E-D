@@ -190,16 +190,17 @@ def completed_paths(database, lease: GenerationLease) -> dict[str, str]:
 
 def completed_checkpoints(
     database, lease: GenerationLease
-) -> dict[str, tuple[str, str]]:
+) -> dict[str, tuple[str, str, str]]:
     """Load recovered checkpoint identity once instead of querying per Album."""
     with closing(database.connect()) as db:
         return {
             str(row["album_path"]): (
                 str(row["inventory_signature"]),
+                str(row["artwork_signature"]),
                 str(row["disposition"]),
             )
             for row in db.execute(
-                "SELECT album_path,inventory_signature,disposition "
+                "SELECT album_path,inventory_signature,artwork_signature,disposition "
                 "FROM catalog_generation_albums WHERE generation_id=? "
                 "AND disposition<>'error'",
                 (lease.generation_id,),

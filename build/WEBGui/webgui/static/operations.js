@@ -2508,7 +2508,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   function refreshKeyPreview() {
     if (mediaContract?.status_key) {
       const artist = state.libraryMode === "artists" ? state.artist : null;
-      renderMediaClassificationTable(keyPreview, {...mediaContract.status_key, groups: mediaContract.groups},
+      renderMediaClassificationTable(keyPreview, {
+        ...mediaContract.status_key,
+        groups: mediaContract.groups,
+        baseline_colors: mediaContract.defaults.colors,
+      },
         classification, mediaStatusKeyProjection(artist ? artistOverviewAlbums(artist, false) : [], artist, classification));
     }
   }
@@ -2550,7 +2554,10 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   });
   layout.append(top, resize, paletteColumn); panel.append(layout);
   const swatches = [...paletteColumn.querySelectorAll(".graphical-color-input")];
-  (swatches.find(swatch => swatch.dataset.swatchKey === selectedSwatch && !swatch.disabled) || swatches[0])?.click();
+  const selection = swatches.find(swatch => !swatch.disabled
+    && (!selectedSwatch || swatch.dataset.swatchKey === selectedSwatch));
+  if (selection) selection.click();
+  else updatePreview();
   function wheelColor(event) {
     if (!selected) return;
     const box = wheel.getBoundingClientRect(), x = (event.clientX - box.left) / box.width * 2 - 1, y = (event.clientY - box.top) / box.height * 2 - 1;
@@ -3135,7 +3142,7 @@ async function renderCompReportPolicyEditor(host) {
 function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
   maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
-  maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
+  maintenance.append(node("p", "settings-warning", "A full refresh checks the complete music library and reuses unchanged index records. Normal added, changed, and removed files use the faster header update."));
   actionButton("Check Library Changes", async () => {
     $("workspaceDialog").close();
     await requestLibraryChangeProbe();

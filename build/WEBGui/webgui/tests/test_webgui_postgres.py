@@ -4679,6 +4679,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(timings["album_tag_reads"], 0)
         self.assertEqual(timings["track_tag_reads"], 0)
 
+    def test_repeat_full_refresh_reuses_verified_rows_and_detects_cover_changes(self):
+        initial = dict(self.row)
+        with patch("webgui.services.tags.inspect_album", side_effect=AssertionError("unchanged Album was reopened")):
+            result = self.services.refresh_index(mode="full")
+        self.assertEqual((result["changed_albums"], result["unchanged_albums"]), (0, 1))
+        with closing(self.db.connect()) as db:
+            self.assertEqual(initial, dict(db.execute("SELECT * FROM albums").fetchone()))
+            timings = db.execute(
+                "SELECT timings FROM catalog_generations WHERE generation_id=?",
+                (result["generation_id"],),
+            ).fetchone()[0]
+        self.assertEqual(timings["album_tag_reads"], 0)
+        self.assertEqual(timings["track_tag_reads"], 0)
+
+        Image.new("RGB", (240, 240), "pink").save(self.cover)
+        result = self.services.refresh_index(mode="full")
+        self.assertEqual((result["changed_albums"], result["unchanged_albums"]), (1, 0))
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT cover_width FROM albums").fetchone()[0], 240)
+        self.assertEqual(self.services.refresh_index(mode="full")["unchanged_albums"], 1)
+
     def test_incremental_generation_reconciles_multiple_changes_and_preserves_history(self):
         artist_root = self.root / "music" / "Incremental Artist"
 
@@ -5607,7 +5628,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertFalse(animated_canonical_cover(animated.parent))
         first.save(animated, save_all=True, append_images=[second], duration=160, loop=0)
         self.assertTrue(animated_canonical_cover(animated.parent))
+        with BytesIO() as image:
+            Image.new("RGB", (300, 300), "navy").save(image, format="JPEG")
+            for path in self.files:
+                audio = FLAC(path)
+                cover = Picture()
+                cover.type, cover.mime, cover.data = 3, "image/jpeg", image.getvalue()
+                cover.width = cover.height = 300
+                audio.add_picture(cover)
+                audio.save()
         self.services.refresh_index()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET status='processed', embedded_tracks=track_count WHERE album_key=?",
+                       (self.row["album_key"],))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -5646,6 +5679,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_enabled()
                     artist.click()
+                    expect(artist).to_have_attribute("data-media-status", "albumsComplete", timeout=20000)
+                    expect(artist.locator(".row-copy strong")).to_have_css("color", "rgb(50, 221, 160)")
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")
                     processed = indicators.filter(has_text="Processed Album Cover Art")
                     album_row = page.locator("#artistList .album-child", has_text="Test Album")
@@ -5685,6 +5720,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "Album Card Status FRAME Definition",
                         "Curated Compilations COMP Report Track Ranking Classification",
                     ])
+                    banner = page.locator(".graphical-album-card .album-type-banner")
+                    settings = page.locator(".settings-fields-media-classification")
+                    settings.locator('[data-banner-key="soundtrack"][data-color-key="background"]').click()
+                    expect(banner).to_have_text("SOUNDTRACK")
+                    banner_css = banner.evaluate("(element) => [getComputedStyle(element).color, getComputedStyle(element).backgroundColor, getComputedStyle(element).borderColor]")
+                    cyan = settings.locator('[data-swatch-key="artist_missing_art.0"]')
+                    cyan.click()
+                    wheel.click(position={"x": 28, "y": 28})
+                    cyan_label = preview.locator('[data-classification-id="artist_missing_art"] .album-key-name')
+                    expect(cyan_label).to_have_text("CYAN")
+                    self.assertNotEqual(cyan_label.locator("[title]").get_attribute("title"), "#21D8FF")
+                    disable_key = settings.get_by_role("checkbox", name="Disable Key Indicator Coloring")
+                    disable_key.check()
+                    expect(banner).to_have_text("SOUNDTRACK")
+                    self.assertEqual(
+                        banner.evaluate("(element) => [getComputedStyle(element).color, getComputedStyle(element).backgroundColor, getComputedStyle(element).borderColor]"),
+                        banner_css,
+                    )
+                    settings.locator('[data-rule-key="artist_missing_art"]').get_by_role("button", name="Reset").click()
+                    expect(cyan_label.locator("[title]")).to_have_attribute("title", "#21D8FF")
+                    expect(disable_key).to_be_checked()
+                    disable_key.uncheck()
+                    expect(banner).to_have_text("SOUNDTRACK")
                     if output:
                         page.screenshot(path=Path(output) / "webgui-media-classification-settings.png")
                     page.set_viewport_size({"width": 1024, "height": 620})
@@ -5735,6 +5793,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         page.get_by_role("button", name="Save Media Classification").click()
                     self.assertTrue(saved.value.ok, saved.value.text())
                     expect(target).to_have_value("ALBUM")
+                    expect(disable_key).not_to_be_checked()
+                    expect(artist).to_have_attribute("data-media-status", "albumsComplete")
+                    expect(artist.locator(".row-copy strong")).to_have_css("color", "rgb(50, 221, 160)")
                     if output:
                         summary.click()
                         page.screenshot(path=Path(output) / "webgui-media-classification-rows.png")

@@ -1338,7 +1338,7 @@ class Catalog:
         return source.read_bytes() if isinstance(source,Path) else source
 
     @staticmethod
-    def _aggregate_album_status(rows) -> str:
+    def _aggregate_album_evidence(rows) -> set[str]:
         evidence: set[str] = set()
         album_states = []
         for row in rows:
@@ -1359,6 +1359,10 @@ class Catalog:
             "complete_or_overridden" in conditions for conditions in album_states
         ):
             evidence.add("all_albums_complete_or_overridden")
+        return evidence
+
+    @staticmethod
+    def _artist_status_from_evidence(evidence) -> str:
         status = classify_media_state("artist", evidence)["ui_status_key"]
         # Catalog APIs retain the established terminal label. The browser
         # translates it to the shared albumsComplete UI key when filtering.
@@ -1382,6 +1386,7 @@ class Catalog:
             # Opposing ownership is authoritative presentation evidence. Do
             # not also inherit a stale pre-write incomplete label.
             return {"opposing_override", "complete_or_overridden"}
+        static_cover = True
         if "cover_path" in keys:
             # Read only indexed catalog evidence: a WebP may be previewable,
             # but only a qualifying static cover.* satisfies Artist Yellow.
@@ -1405,7 +1410,7 @@ class Catalog:
             if validation == "verified" and track_count > 0 and embedded < track_count:
                 conditions.add("embedding_issues")
             complete = validation == "verified" and track_count > 0 and embedded >= track_count
-            if complete and status not in {"bypassed", "timeout", "partial", "error"}:
+            if complete and static_cover and status not in {"bypassed", "timeout", "partial", "error"}:
                 conditions.add("complete_or_overridden")
         if status in {"timeout", "error"} or (status == "incomplete" and not complete):
             conditions.add("albums_remaining")
@@ -2657,8 +2662,12 @@ class Catalog:
         projected = self._projected_track_artists(db)
         featured: set[str] = set()
         paths: dict[str, set[str]] = {}
+        comp_statuses: dict[str, str] = {}
         for identity in identities:
             evidence = projected.get(identity, {})
+            for album, status in evidence.get("comp_statuses", {}).items():
+                if album not in comp_statuses or status == "incomplete":
+                    comp_statuses[album] = status
             for key, track_credits in evidence.get("track_credits", {}).items():
                 paths.setdefault(key, set()).update(track_credits)
                 _, owner_name = evidence["album_owners"][key]
@@ -2669,6 +2678,7 @@ class Catalog:
             "album_keys": set(paths),
             "featured_album_keys": featured,
             "song_paths": {key: sorted(values) for key, values in paths.items()},
+            "comp_statuses": comp_statuses,
         }
 
     def _artist_appearance_context(self, artist, aliases, db, *, refresh=False, token=None, indexed=None) -> dict[str, object]:
@@ -3028,10 +3038,12 @@ class Catalog:
                     }
                     for status in appearance.get("comp_statuses", {}).values()
                 )
-            has_albums_remaining = any(
-                "albums_remaining" in item.get("conditions", ())
-                for item in status_group
+            artist_evidence = self._aggregate_album_evidence(status_group)
+            artist_status = (
+                self._artist_status_from_evidence(artist_evidence)
+                if projected_statuses else self._aggregate_stored_artist_status(group)
             )
+            has_albums_remaining = "albums_remaining" in artist_evidence
             if not projected_statuses:
                 has_albums_remaining = any(
                     str(row["status"] or "").casefold() in {"incomplete", "timeout", "error"}
@@ -3050,13 +3062,14 @@ class Catalog:
                 "identity": normalized_artist_identity(display_name),
                 "identity_aliases": sorted(identities),
                 "albums": effective_album_count,
-                "status": (
-                    self._aggregate_album_status(status_group)
-                    if projected_statuses
-                    else self._aggregate_stored_artist_status(group)
-                ),
+                "status": artist_status,
                 "portrait": portrait_url,
                 "has_albums_remaining": has_albums_remaining,
+                "all_albums_complete_or_overridden": (
+                    "all_albums_complete_or_overridden" in artist_evidence
+                    if projected_statuses else artist_status == "complete"
+                ),
+                "has_missing_album_art": "missing_artist_art" in artist_evidence,
                 "has_embedding_issues": any(
                     "embedding_issues" in item.get("conditions", ()) for item in status_group
                 ) if projected_statuses else any(
@@ -3985,12 +3998,24 @@ class Catalog:
                 ),
             }
             for row in rows
+            if not self.is_fallback_album(row)
         ]
+        status_group.extend(
+            {
+                "status": status,
+                "conditions": {"complete_or_overridden"} if status == "complete" else {"albums_remaining"},
+            }
+            for status in indexed.get("comp_statuses", {}).values()
+        )
+        artist_evidence = self._aggregate_album_evidence(status_group)
         return {
             "id": artist["selection_id"], "name": artist["artist_name"],
             "mbid": artist["musicbrainz_artistid"] or "",
-            "status": self._aggregate_album_status(status_group), "albums": albums,
-            "has_embedding_issues": any("embedding_issues" in item["conditions"] for item in status_group),
+            "status": self._artist_status_from_evidence(artist_evidence), "albums": albums,
+            "all_albums_complete_or_overridden": "all_albums_complete_or_overridden" in artist_evidence,
+            "has_missing_album_art": "missing_artist_art" in artist_evidence,
+            "has_albums_remaining": "albums_remaining" in artist_evidence,
+            "has_embedding_issues": "embedding_issues" in artist_evidence,
             "top_tracks": top_tracks,
             "genres": list(appearance.get("genres", [])),
             "roles": list(appearance.get("roles", [])),

@@ -528,9 +528,11 @@ function artistFileListName(artist, settings = activeMediaClassification()) {
   const status = rawMediaStatusKey(artist);
   const evidence = [
     artist?.missing_artist_art === true && "missing_artist_art",
-    status === "albumsComplete" && "all_albums_complete_or_overridden",
+    artist.has_missing_album_art === true && "missing_art",
+    (artist.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
+      && "all_albums_complete_or_overridden",
     (artist.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
-    status === "incomplete" && "incomplete_tracks",
+    (artist.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
   ].filter(Boolean);
   return classifyMediaState("artist", evidence, settings);
 }
@@ -1729,7 +1731,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   const frameRule = frameKey ? {condition: frameKey, colors: frameColors, grayscale_thumbnail: frameKey === "frame_override"} : null;
   const frame = frameColors[0] || "transparent";
   const mixedFrame = frameColors.length === 2 ? frameColors.join("-") : "";
-  return {dots, frame, frameRule, frameOverridden, fullyComplete, processedEvidence: processed || fullyComplete || overridden, checkEmbedded, embeddingIssues: checkEmbedded || explicitReview, embeddedPending, embeddedRetry, validating, pendingArtwork, pendingProcessing, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, incomplete: incompleteEvidence, stateKey: nameRule.ui_status_key, nameColor: nameRule.hex};
+  return {dots, frame, frameRule, frameOverridden, fullyComplete, processedEvidence: processed || fullyComplete || overridden, checkEmbedded, embeddingIssues: checkEmbedded || explicitReview, embeddedPending, embeddedRetry, validating, pendingArtwork, pendingProcessing, mixedFrame, overridden, albumOverridden, compTrackOverridden, bypassed, missingArt, missingCover, incomplete: incompleteEvidence, stateKey: nameRule.ui_status_key, nameColor: nameRule.hex};
 }
 function albumEmbedIsStaged(albumId) {
   const id = String(albumId || "");
@@ -1745,45 +1747,35 @@ function albumCardPresentation(cardState, stagedForEmbedding) {
       : stagedForEmbedding ? "orange-purple" : cardState.mixedFrame,
   };
 }
-function selectedArtistAggregateStatus(artist = state.artist, listed, cards = null) {
-  if (!artist) return "";
-  cards ??= artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
-  if (!artist.portrait && !artist.banner) return "bypassed";
-  if (cards.some(card => card.embeddingIssues)) return "partial";
-  const remaining = cards.some(card => !card.overridden && (card.incomplete || card.pendingProcessing));
-  // The overview response already carries the current indexed Artist
-  // aggregate.  Album-card hydration is deliberately incremental, so an
-  // otherwise complete Artist can temporarily have no client-side completion
-  // condition even though PostgreSQL has verified it.  Preserve that indexed
-  // Green evidence until current card evidence establishes a higher-ranked
-  // Red, Yellow, or Purple condition.
-  const indexedComplete = rawMediaStatusKey(artist) === "albumsComplete"
-    || (listed && rawMediaStatusKey(listed) === "albumsComplete");
-  const cardsComplete = cards.length
-    && cards.every(card => card.fullyComplete || card.overridden);
-  if (cardsComplete || indexedComplete && !remaining) return "albumsComplete";
-  if (remaining) return "incomplete";
-  return artist.list_status_key || listed?.list_status_key || rawMediaStatusKey(artist);
-}
 function syncSelectedArtistStatus() {
   if (!state.artist) return "";
-  const listed = state.artists.find(item => String(item.id) === String(state.artist.id));
-  const cards = artistOverviewAlbums(state.artist, false).map(album => albumCardState(album, state.artist));
-  const status = selectedArtistAggregateStatus(state.artist, listed, cards);
-  const hasAlbumsRemaining = cards.some(card => !card.overridden && (card.incomplete || card.pendingProcessing));
-  const hasEmbeddingIssues = cards.some(card => card.embeddingIssues)
-    || (status !== "albumsComplete" && cards.some(card => card.embeddedPending || card.validating)
-      && Boolean(state.artist.has_embedding_issues ?? listed?.has_embedding_issues));
-  state.artist.status = status;
-  state.artist.missing_artist_art = !state.artist.portrait && !state.artist.banner;
-  state.artist.has_albums_remaining = hasAlbumsRemaining;
-  state.artist.has_embedding_issues = hasEmbeddingIssues;
-  if (listed) {
-    listed.status = status;
-    listed.has_albums_remaining = hasAlbumsRemaining;
-    listed.has_embedding_issues = hasEmbeddingIssues;
-    listed.missing_artist_art = !state.artist.portrait && !state.artist.banner;
-  }
+  const artist = state.artist;
+  const listed = state.artists.find(item => String(item.id) === String(artist.id));
+  const cards = artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
+  const relevant = cards.filter(card => !card.overridden);
+  const missingArtistArt = !artist.portrait && !artist.banner;
+  const missingAlbumArt = relevant.some(card => card.missingCover);
+  const hasAlbumsRemaining = relevant.some(card => card.incomplete || card.pendingProcessing);
+  const hasEmbeddingIssues = relevant.some(card => card.embeddingIssues)
+    || (relevant.some(card => card.embeddedPending || card.validating)
+      && Boolean(artist.has_embedding_issues ?? listed?.has_embedding_issues));
+  const indexedComplete = artist.all_albums_complete_or_overridden
+    ?? (rawMediaStatusKey(artist) === "albumsComplete"
+      || Boolean(listed && (listed.all_albums_complete_or_overridden ?? (rawMediaStatusKey(listed) === "albumsComplete"))));
+  const cardsComplete = cards.length > 0 && cards.every(card => card.fullyComplete || card.overridden);
+  const complete = !missingAlbumArt && !hasAlbumsRemaining && !hasEmbeddingIssues
+    && !relevant.some(card => card.bypassed)
+    && (indexedComplete || cardsComplete);
+  const status = missingArtistArt ? "bypassed" : hasEmbeddingIssues ? "partial"
+    : complete ? "albumsComplete" : hasAlbumsRemaining ? "incomplete"
+      : artist.list_status_key || listed?.list_status_key || rawMediaStatusKey(artist);
+  const evidence = {
+    status, missing_artist_art: missingArtistArt, has_missing_album_art: missingAlbumArt,
+    has_albums_remaining: hasAlbumsRemaining, has_embedding_issues: hasEmbeddingIssues,
+    all_albums_complete_or_overridden: complete,
+  };
+  Object.assign(artist, evidence);
+  if (listed) Object.assign(listed, evidence);
   return status;
 }
 function renderAlbumCountSummary(albums, artist = state.artist) {
@@ -1861,7 +1853,9 @@ function renderMediaClassificationTable(host, key, settings, counts) {
           marker.style.color = banner.letters;
           marker.textContent = "⚑";
         }
-        const caption = node("span", "", (banner?.name || key.color_names[color.toUpperCase()] || color).toUpperCase());
+        const baseline = key.baseline_colors?.[id]?.[index];
+        const caption = node("span", "", (banner?.name || key.color_names[baseline || color.toUpperCase()] || color).toUpperCase());
+        caption.title = color;
         caption.style.color = color;
         name.append(marker, caption);
       });
@@ -3785,17 +3779,20 @@ async function hydrateArtistThumbnails(request) {
   } catch { /* Local Artist Art remains available when Navidrome is offline. */ }
 }
 async function probeArtistAlbumStatuses(artistId, selectionRequest) {
+  const isCurrent = () => selectionRequest === state.selectionRequest && state.artist?.id === artistId;
+  if (!isCurrent()) return;
   const unresolved = (state.artist?.albums || []).filter(album =>
-    String(album.album_mbid || "").trim()
+    !album.fallback && String(album.album_mbid || "").trim()
+    && album.static_cover_found === true && rawMediaStatusKey(album) === "processed"
     && String(album.embedded_validation || "unknown").toLowerCase() !== "verified");
   for (let offset = 0; offset < unresolved.length; offset += 3) {
     const batch = unresolved.slice(offset, offset + 3);
     const results = await Promise.allSettled(batch.map(album =>
-      api("/api/album/embedded-status?id=" + encodeURIComponent(album.id))));
-    if (selectionRequest !== state.selectionRequest || state.artist?.id !== artistId) return;
+      coalescedLibraryApi("/api/album/embedded-status?id=" + encodeURIComponent(album.id))));
+    if (!isCurrent()) return;
     results.forEach((result, index) => {
       const current = state.artist.albums.find(album => album.id === batch[index].id);
-      if (!current) return;
+      if (!current || current.embedded_validation === "verified") return;
       if (result.status === "fulfilled") {
         current.embedded = Number(result.value.embedded_tracks || 0);
         current.embedded_validation = result.value.status || "unknown";
@@ -3804,6 +3801,8 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
         current.embedded_validation = "retry";
       }
     });
+    syncSelectedArtistStatus();
+    refreshLibraryArtistRow(artistId, {statusOnly: true});
     renderHero();
   }
 }
@@ -3858,8 +3857,9 @@ async function chooseArtist(id, select = true) {
     // provider refresh only after the selected Artist has painted instead of
     // competing with the Overview and COMP projection for the first frame.
     setTimeout(() => {
-      if (request === state.selectionRequest && state.artist?.id === artist.id)
-        scheduleArtistMetadata(artist.id);
+      if (request !== state.selectionRequest || state.artist?.id !== artist.id) return;
+      scheduleArtistMetadata(artist.id);
+      if (select) void probeArtistAlbumStatuses(artist.id, request);
     }, 0);
   } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
   finally {
