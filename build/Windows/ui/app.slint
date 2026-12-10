@@ -1,19 +1,20 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
 export struct UiLibraryRow { key: string, track-album-key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
-export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, banner: bool, banner-background: color, banner-frame: color }
+export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, control: bool, banner: bool, banner-background: color, banner-frame: color }
+export struct UiStatusKeyColumn { title: string, rows: [UiStateLegendRule] }
 export struct UiAlbumStatusBullet { key: string, color: color, secondary: color, blinking: bool, tip: string }
-export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string, overridden: bool }
+export struct UiArtistAlbumRow { key: string, title: string, display-title: string, year: string, artwork: image, has-artwork: bool, status-color: color, state-key: string, key-indicator: string, unprocessed-inventory: bool, selected: bool, bullets: [UiAlbumStatusBullet], check-embedded: bool, validating: bool, comp-loading: bool, processed: bool, fully-complete: bool, fallback: bool, fallback-complete: bool, featured: bool, soundtrack: bool, various-artists: bool, separator-before: bool, banner-key: string, banner-display: string, banner-background: color, banner-frame: color, banner-letters: color, frame-condition: string, frame-primary: color, frame-secondary: color, complete-frame: color, pending-frame: color, attention-frame: color, queue-locked: bool, queue-state: string, overridden: bool }
 export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
 export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
 export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
-export struct UiMediaClassificationRow { key: string, label: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, blinking: bool, webp-supported: bool, webp-enabled: bool }
+export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, blinking: bool, webp-supported: bool, webp-enabled: bool }
 export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, rows: [UiMediaClassificationRow] }
-export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int, red-dots: int, yellow-dots: int, orange-dots: int, green-dots: int, purple-dots: int, blue-dots: int, grey-dots: int, blue-frames: int, green-frames: int, yellow-frames: int, grey-frames: int, orange-purple-frames: int, green-purple-frames: int, comp-pending: int, comp-complete: int, feat: int, ost: int, various: int, artist: int, track-blue: int, track-green: int, track-purple: int, track-grey: int, dot-default: int, dot-override: int, dot-in-process-thumbnail: int, dot-comp-embedding: int, dot-mismatched: int, dot-cover-present: int, dot-animated-webp: int, dot-error: int, dot-complete-webp: int, dot-complete: int, frame-default: int, frame-override: int, frame-in-process-thumbnail: int, frame-comp-embedding: int, frame-mismatched: int, frame-cover-present: int, frame-error: int, frame-complete: int, track-default: int, track-cover-present: int, track-mismatched: int, track-complete: int, track-override: int, track-error: int }
+export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int }
 export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
 export struct UiBiographyWord { text: string, x: float, width: float }
 export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
-export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, completed: bool, selected: bool }
+export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, key-indicator: string, completed: bool, selected: bool }
 export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool }
 export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
 export struct UiCandidateRow { index: int, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
@@ -22,7 +23,7 @@ export struct UiMusicBrainzRow { index: int, title: string, artist: string, deta
 export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool }
 export struct UiAdjustmentRow { name: string, value: int, minimum: int, maximum: int, unit: string, primary: bool }
 export struct UiCandidateFilterRow { dimension: string, key: string, label: string, count: int, state: string }
-export struct UiStatusFilterRow { key: string, label: string, count: int, enabled: bool, semantic-color: color }
+export struct UiStatusFilterRow { key: string, label: string, indicator-type: string, count: int, enabled: bool, semantic-color: color }
 export struct UiWindowsEventRow { severity: string, text: string }
 
 export global AppTheme {
@@ -549,9 +550,74 @@ component ArtistStateLegendItem inherits VerticalLayout {
         if root.rule.secondary-label != "": Text { text: "/"; color: #d0d8db; horizontal-stretch: 0; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; }
         if root.rule.secondary-label != "": Text { text: root.rule.secondary-label; color: root.rule.secondary; horizontal-stretch: 0; overflow: elide; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
         Rectangle { horizontal-stretch: 1; }
-        Text { text: root.rule.count; color: #d0d8db; width: 31px * AppTheme.ui-scale; horizontal-alignment: right; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; }
+        if !root.rule.control: Text { text: root.rule.count; color: #d0d8db; width: 42px * AppTheme.ui-scale; horizontal-alignment: right; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; }
     }
     Text { text: root.rule.detail; color: #d0d8db; font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale; height: 23px * AppTheme.ui-scale; wrap: word-wrap; overflow: elide; }
+}
+component MediaClassificationTable inherits Rectangle {
+    in property <string> title;
+    in property <[UiStatusKeyColumn]> columns;
+    height: 456px * AppTheme.ui-scale;
+    background: AppTheme.quiet-surface;
+    border-color: AppTheme.border;
+    border-width: AppTheme.hairline;
+    border-radius: 6px * AppTheme.ui-scale;
+    VerticalLayout {
+        padding: 9px * AppTheme.ui-scale;
+        spacing: 5px * AppTheme.ui-scale;
+        SettingsHeading { text: root.title; height: 24px * AppTheme.ui-scale; }
+        ScrollView {
+            content-width: max(self.visible-width, 950px * AppTheme.ui-scale);
+            HorizontalLayout {
+                spacing: 12px * AppTheme.ui-scale;
+                for column in root.columns: VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 170px * AppTheme.ui-scale;
+                    alignment: start;
+                    Text { text: column.title; color: AppTheme.secondary-foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 25px * AppTheme.ui-scale; wrap: word-wrap; }
+                    for entry in column.rows: ArtistStateLegendItem { rule: entry; }
+                }
+            }
+        }
+    }
+}
+component MediaIndicatorTile inherits Rectangle {
+    in property <UiStatusFilterRow> row-data;
+    in property <bool> interactive;
+    callback activated;
+    height: max(55px, 55px * AppTheme.font-scale) * AppTheme.ui-scale;
+    border-radius: 4px * AppTheme.ui-scale;
+    border-width: AppTheme.hairline;
+    border-color: AppTheme.border;
+    background: root.row-data.enabled ? AppTheme.selected-surface : AppTheme.card;
+    accessible-role: button;
+    accessible-label: root.row-data.indicator-type + " " + root.row-data.label;
+    VerticalLayout {
+        padding: 5px * AppTheme.ui-scale;
+        spacing: 2px * AppTheme.ui-scale;
+        HorizontalLayout {
+            height: 15px * AppTheme.ui-scale * AppTheme.font-scale;
+            spacing: 4px * AppTheme.ui-scale;
+            Text { text: root.row-data.enabled ? "●" : "○"; color: root.row-data.semantic-color; font-size: 11px * AppTheme.ui-scale; }
+            Text { text: root.row-data.indicator-type; color: root.row-data.semantic-color; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; horizontal-stretch: 1; }
+            Text { text: root.row-data.count; color: root.row-data.semantic-color; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; }
+        }
+        Text { text: root.row-data.label; color: AppTheme.foreground; font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale; wrap: word-wrap; }
+    }
+    TouchArea { enabled: root.interactive; mouse-cursor: pointer; clicked => root.activated(); }
+    accessible-action-default => { if root.interactive { root.activated(); } }
+}
+component MediaIndicatorCountRow inherits Rectangle {
+    in property <string> caption;
+    in property <int> count;
+    height: 30px * AppTheme.ui-scale;
+    border-radius: 4px * AppTheme.ui-scale;
+    border-width: AppTheme.hairline;
+    border-color: AppTheme.border;
+    HorizontalLayout { padding-left: 8px * AppTheme.ui-scale; padding-right: 8px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+        Text { text: root.caption; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
+        Text { text: root.count; color: AppTheme.green; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
+    }
 }
 component FilterSelectionTile inherits Rectangle {
     in property <string> label;
@@ -670,7 +736,6 @@ component MediaLibraryPane inherits NeonPanel {
     in property <int> fallback-inventory-count;
     in-out property <length> list-scroll-y: (0px * AppTheme.ui-scale);
     in property <[UiStatusFilterRow]> status-filter-rows;
-    private property <int> status-filter-columns: self.width >= (280px * AppTheme.ui-scale) * AppTheme.font-scale ? 2 : 1;
     in property <int> artist-state-unprocessed-count: 0;
     in property <int> artist-state-album-count: 0;
     in property <[UiCandidateFilterRow]> candidate-type-filter-rows;
@@ -736,11 +801,6 @@ component MediaLibraryPane inherits NeonPanel {
             spacing: (7px * AppTheme.ui-scale);
             vertical-stretch: 1;
             HorizontalLayout { height: (42px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
-                WorkspaceButton { label: "Artists"; selected: !root.show-tracks && root.library-view-label == "Artists"; activated => { root.set-show-tracks(false); root.change-library-view(0); } }
-                WorkspaceButton { label: "V/A OST"; selected: !root.show-tracks && root.library-view-label == "V/A OST"; activated => { root.set-show-tracks(false); root.change-library-view(1); } }
-                WorkspaceButton { label: "Fallback"; selected: root.show-tracks; activated => root.set-show-tracks(true); }
-            }
-            HorizontalLayout { height: (42px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                 Rectangle {
                     horizontal-stretch: 1; border-radius: (7px * AppTheme.ui-scale); background: root.filter-expanded ? AppTheme.selected-surface : AppTheme.card;
                     border-color: AppTheme.border; border-width: AppTheme.hairline;
@@ -779,9 +839,9 @@ component MediaLibraryPane inherits NeonPanel {
                 }
             }
             if root.filter-expanded: Rectangle {
-                height: (430px * AppTheme.ui-scale); clip: true; border-radius: (7px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline;
+                height: (495px * AppTheme.ui-scale); clip: true; border-radius: (7px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline;
                 ScrollView {
-                    VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale); min-height: (410px * AppTheme.ui-scale);
+                    VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale); min-height: (475px * AppTheme.ui-scale);
                         Text { text: "Artist Search"; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; }
                         artist-filter-input := LineEdit {
                             property <int> focus-request: root.restore-focus-request;
@@ -806,31 +866,17 @@ component MediaLibraryPane inherits NeonPanel {
                             Rectangle { horizontal-stretch: 1; NeonAction { label: "Filtered"; width: parent.width; height: (38px * AppTheme.ui-scale); enabled: !root.media-filter-locked; clicked => root.select-filtered(); } }
                             Rectangle { horizontal-stretch: 1; NeonAction { label: "None"; width: parent.width; height: (38px * AppTheme.ui-scale); tone: "red"; enabled: !root.media-filter-locked; clicked => root.select-none(); } }
                         }
-                        HorizontalLayout { height: (24px * AppTheme.ui-scale); spacing: (0px * AppTheme.ui-scale);
-                            Text { text: "Artist State ("; color: AppTheme.foreground; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; }
-                            Text { text: root.artist-state-unprocessed-count; color: AppTheme.blue; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                            Text { text: ") > Unprocessed"; color: AppTheme.foreground; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; }
-                            Rectangle { horizontal-stretch: 1; background: transparent; }
-                        }
-                        GridLayout { spacing: (4px * AppTheme.ui-scale);
-                            for status[i] in root.status-filter-rows: FilterSelectionTile {
-                                row: i / root.status-filter-columns; col: mod(i, root.status-filter-columns);
-                                height: max(36px, 36px * AppTheme.font-scale) * AppTheme.ui-scale;
-                                label: status.label; count: status.count;
-                                label-color: status.semantic-color;
-                                count-color: status.semantic-color;
-                                selected: status.enabled;
+                        Text { text: "Artist, Album & Comp State"; color: AppTheme.foreground; font-size: 15px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 700; }
+                        GridLayout { spacing: 4px * AppTheme.ui-scale;
+                            for status[i] in root.status-filter-rows: MediaIndicatorTile {
+                                row: i / 2; col: mod(i, 2);
+                                row-data: status;
                                 interactive: !root.media-filter-locked;
-                                wrap-label: true;
                                 activated => root.status-filter-toggled(status.key);
                             }
                         }
-                        Rectangle { height: (34px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: AppTheme.hairline; border-color: AppTheme.border; background: transparent;
-                            HorizontalLayout { padding-left: (8px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                Text { text: "Artists Album Count"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 400; horizontal-stretch: 1; vertical-alignment: center; }
-                                Text { text: root.artist-state-album-count; color: AppTheme.green; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
-                            }
-                        }
+                        MediaIndicatorCountRow { caption: "Unprocessed"; count: root.artist-state-unprocessed-count; }
+                        MediaIndicatorCountRow { caption: "Artists Album Count"; count: root.artist-state-album-count; }
                     }
                 }
             }
@@ -870,6 +916,11 @@ component MediaLibraryPane inherits NeonPanel {
                     horizontal-alignment: right;
                     vertical-alignment: center;
                 }
+            }
+            HorizontalLayout { height: (42px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
+                WorkspaceButton { label: "Artists"; selected: !root.show-tracks && root.library-view-label == "Artists"; activated => { root.set-show-tracks(false); root.change-library-view(0); } }
+                WorkspaceButton { label: "V/A OST"; selected: !root.show-tracks && root.library-view-label == "V/A OST"; activated => { root.set-show-tracks(false); root.change-library-view(1); } }
+                WorkspaceButton { label: "Fallback"; selected: root.show-tracks; activated => root.set-show-tracks(true); }
             }
             if !root.show-tracks: ListView {
                 content-y <=> root.list-scroll-y;
@@ -1829,10 +1880,10 @@ export component AppWindow inherits Window {
     in-out property <string> settings-preset-status;
     in-out property <bool> enhancement-help-visible: false;
     in property <UiArtistOverviewLegendCounts> artist-overview-legend-counts;
-    in property <[UiStateLegendRule]> album-dot-legend;
-    in property <[UiStateLegendRule]> album-frame-legend;
-    in property <[UiStateLegendRule]> album-banner-legend;
-    in property <[UiStateLegendRule]> comp-track-legend;
+    in property <[UiStatusKeyColumn]> media-classification-columns;
+    in property <string> media-classification-title;
+    in property <string> media-status-key-title;
+    in-out property <bool> media-classification-top-expanded: true;
     in property <[UiCompilationTrackRow]> compilation-track-rows;
     in property <[UiSourceRow]> source-rows;
     in-out property <[UiSourceRow]> settings-source-rows;
@@ -2409,7 +2460,7 @@ export component AppWindow inherits Window {
         theme-picker-overlay.focus();
     }
     callback theme-color-target-changed(string); callback theme-color-picked(float, float, bool); callback theme-exact-color-changed(string); callback theme-color-channel-changed(int, string); callback theme-picker-color(float, float, float); callback theme-wheel-range-changed(string, float, bool); callback banner-theme-name-changed(string, string); callback banner-theme-sync-changed(bool); callback banner-theme-random-changed(bool); callback theme-style-reset(string);
-    callback media-classification-sharing-changed(bool); callback media-classification-enabled-changed(string, bool); callback media-classification-rank-moved(string, int); callback media-classification-webp-changed(string, bool); callback media-classification-reset(string); callback media-classification-disable-changed(string, bool);
+    callback media-classification-sharing-changed(bool); callback media-classification-enabled-changed(string, bool); callback media-classification-rank-moved(string, int); callback media-classification-webp-changed(string, bool); callback media-classification-reset(string); callback media-classification-disable-changed(string, bool); callback media-classification-type-changed(string, string);
     callback reload-shared-media-classification();
     callback pick-theme-screen-color();
     callback set-upscale-preview(bool); callback save-adjustments(); callback edit-existing-cover(bool);
@@ -3192,32 +3243,9 @@ export component AppWindow inherits Window {
                                                         }
                                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                                     }
-                                                    if root.artist-status-help-visible: Rectangle { width: min(parent.width, (1240px * AppTheme.ui-scale)); horizontal-stretch: 0; height: (470px * AppTheme.ui-scale); background: #050608; border-radius: (6px * AppTheme.ui-scale); border-color: AppTheme.cyan; border-width: AppTheme.hairline;
-                                                        VerticalLayout { padding: (9px * AppTheme.ui-scale); spacing: (0px * AppTheme.ui-scale);
-                                                            HorizontalLayout { height: 21px * AppTheme.ui-scale;
-                                                                Text { text: "ALBUM STATUS KEY"; color: #f1f3f4; font-size: 14px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; horizontal-stretch: 1; }
-                                                                Text { text: root.media-classification-sharing ? "SHARING ON · OVERRIDE SHARING ONLY" : "SHARING OFF"; color: #b9c5cd; font-size: 9px * AppTheme.ui-scale * AppTheme.font-scale; }
-                                                            }
-                                                            Rectangle { height: (7px * AppTheme.ui-scale); background: transparent; }
-                                                            HorizontalLayout { spacing: (18px * AppTheme.ui-scale); horizontal-stretch: 1;
-                                                                VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
-                                                                    Text { text: "STATUS DOTS"; color: #b9c5cd; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    for entry in root.album-dot-legend: ArtistStateLegendItem { rule: entry; }
-                                                                }
-                                                                VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
-                                                                    Text { text: "ALBUM CARD FRAMES"; color: #b9c5cd; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    for entry in root.album-frame-legend: ArtistStateLegendItem { rule: entry; }
-                                                                }
-                                                                VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
-                                                                    Text { text: "BANNERS"; color: #b9c5cd; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    for entry in root.album-banner-legend: ArtistStateLegendItem { rule: entry; }
-                                                                }
-                                                                VerticalLayout { spacing: (0px * AppTheme.ui-scale); horizontal-stretch: 1;
-                                                                    Text { text: "COMP TRACK ROWS"; color: #b9c5cd; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (20px * AppTheme.ui-scale); }
-                                                                    for entry in root.comp-track-legend: ArtistStateLegendItem { rule: entry; }
-                                                                }
-                                                            }
-                                                        }
+                                                    if root.artist-status-help-visible: MediaClassificationTable {
+                                                        title: root.media-classification-title;
+                                                        columns: root.media-classification-columns;
                                                     }
                                                     album-gallery := Rectangle {
                                                         property <int> column-count: max(1, floor((self.width - (6px * AppTheme.ui-scale)) / (174px * AppTheme.ui-scale)));
@@ -4088,138 +4116,142 @@ export component AppWindow inherits Window {
                             NeonAction { width: 170px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: root.media-classification-saving ? "Saving…" : "Save Media Classification"; label-font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; enabled: !root.media-classification-saving; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
                         Text { text: "Configure status colors, presentation conditions, rankings, banners, frames, dots, sharing, and portable settings transfer."; color: AppTheme.secondary-foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; height: self.preferred-height; wrap: word-wrap; }
-                        Rectangle {
-                            height: (max(145, min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) + 28) + 14) * 1px * AppTheme.ui-scale;
-                            border-width: AppTheme.hairline; border-color: AppTheme.border; border-radius: 5px * AppTheme.ui-scale;
-                            background: AppTheme.quiet-surface;
-                            HorizontalLayout { padding: 8px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
-                                VerticalLayout { width: max(152px * AppTheme.ui-scale, min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) * 1px * AppTheme.ui-scale); spacing: 5px * AppTheme.ui-scale; alignment: center;
-                                    Text { text: "OLED Chroma Wheel"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 19px * AppTheme.ui-scale; }
-                                    media-classification-wheel := Rectangle {
-                                        width: min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) * 1px * AppTheme.ui-scale; height: self.width; clip: true;
-                                        border-radius: self.width / 2; border-width: 1px; border-color: AppTheme.border;
-                                        Image { source: root.theme-wheel-image; width: parent.width; height: parent.height; }
-                                        Rectangle {
-                                            width: 20px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2;
-                                            x: media-classification-wheel.width * root.theme-wheel-marker-x - self.width / 2;
-                                            y: media-classification-wheel.height * root.theme-wheel-marker-y - self.height / 2;
-                                            border-color: #111111; border-width: 2px;
-                                            Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: self.width; border-radius: self.width / 2; border-width: 2px; border-color: white; }
-                                        }
-                                        TouchArea {
-                                            mouse-cursor: crosshair;
-                                            pointer-event(event) => {
-                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                                                    root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, false);
-                                                }
-                                            }
-                                            moved => { if (self.pressed) { root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, true); } }
-                                            clicked => root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, false);
-                                        }
-                                    }
-                                }
-                                VerticalLayout { horizontal-stretch: 1; vertical-stretch: 1; spacing: 3px * AppTheme.ui-scale; alignment: center;
-                                    Rectangle {
-                                        height: 30px * AppTheme.ui-scale; border-width: AppTheme.hairline; border-color: AppTheme.cyan; border-radius: 4px * AppTheme.ui-scale;
-                                        HorizontalLayout { spacing: 2px * AppTheme.ui-scale;
-                                            MediaClassificationCheck { label: "Share Media Classification Settings"; checked: root.media-classification-sharing; toggled(value) => root.media-classification-sharing-changed(value); }
-                                            Text { text: "Share Media Classification Settings"; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
-                                        }
-                                    }
-                                    HorizontalLayout { height: 27px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
-                                        Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-width: AppTheme.hairline; border-color: AppTheme.border; border-radius: 3px; }
-                                        Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                        NeonAction { label: "Edit Color"; width: 88px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.open-theme-picker(root.theme-color-target, self.absolute-position.x, self.absolute-position.y + self.height); }
-                                    }
-                                    Text { text: "Hue Range · " + root.theme-wheel-hue-shift + "°"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
-                                    SettingsRange { label: "Hue Range"; minimum: 0; maximum: 359; value: root.theme-wheel-hue-shift; changed(value, dragging) => root.theme-wheel-range-changed("hue", value / 359, dragging); }
-                                    Text { text: "Brightness · " + root.theme-wheel-brightness + "%"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
-                                    SettingsRange { label: "Brightness"; minimum: 30; maximum: 170; value: root.theme-wheel-brightness; changed(value, dragging) => root.theme-wheel-range-changed("brightness", (value - 30) / 140, dragging); }
-                                }
-                            }
-                        }
-                        classification-wheel-splitter := Rectangle {
-                            height: 16px * AppTheme.ui-scale;
-                            property <float> current-size: min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum);
-                            property <float> drag-size;
-                            property <length> drag-y;
-                            function resize(size: float) { root.media-classification-wheel-diameter = max(96, min(root.media-classification-wheel-maximum, size)); }
-                            background: wheel-resize-keys.has-focus || wheel-resize-touch.has-hover ? AppTheme.selected-surface : AppTheme.quiet-surface;
-                            border-color: AppTheme.border; border-width: AppTheme.hairline;
-                            forward-focus: wheel-resize-keys;
-                            accessible-role: slider;
-                            accessible-label: "Resize OLED Chroma Wheel";
-                            accessible-value: self.current-size;
-                            accessible-value-minimum: 96;
-                            accessible-value-maximum: root.media-classification-wheel-maximum;
-                            accessible-action-increment => { self.resize(self.current-size + 12); }
-                            accessible-action-decrement => { self.resize(self.current-size - 12); }
-                            Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 36px * AppTheme.ui-scale; height: 4px * AppTheme.ui-scale; border-color: AppTheme.secondary-foreground; border-width: AppTheme.hairline; }
-                            wheel-resize-touch := TouchArea {
-                                width: parent.width; height: parent.height;
-                                mouse-cursor: ns-resize;
-                                pointer-event(event) => {
-                                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                                        wheel-resize-keys.focus();
-                                        classification-wheel-splitter.drag-size = classification-wheel-splitter.current-size;
-                                        classification-wheel-splitter.drag-y = self.absolute-position.y + self.pressed-y;
-                                    }
-                                }
-                                moved => { if self.pressed {
-                                    classification-wheel-splitter.resize(classification-wheel-splitter.drag-size
-                                        + (self.absolute-position.y + self.mouse-y - classification-wheel-splitter.drag-y) / (1px * AppTheme.ui-scale));
-                                } }
-                            }
-                            wheel-resize-keys := FocusScope {
-                                focus-on-click: false;
-                                key-pressed(event) => {
-                                    if event.text == Key.UpArrow { classification-wheel-splitter.resize(classification-wheel-splitter.current-size - 12); return accept; }
-                                    if event.text == Key.DownArrow { classification-wheel-splitter.resize(classification-wheel-splitter.current-size + 12); return accept; }
-                                    reject
-                                }
-                            }
-                        }
                         classification-scroll := ScrollView { vertical-stretch: 1; content-width: self.visible-width;
                             VerticalLayout { spacing: 10px * AppTheme.ui-scale; padding-right: 6px * AppTheme.ui-scale;
-                                Rectangle {
-                                    min-height: max(298px, 98px + root.theme-banner-rows.length * 35px) * AppTheme.ui-scale;
-                                    background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
-                                    HorizontalLayout { padding: 9px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
-                                        VerticalLayout { horizontal-stretch: 1; max-width: 510px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
-                                            SettingsHeading { text: "Album Card Banner Customization"; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; height: 26px * AppTheme.ui-scale; }
-                                            HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
-                                                NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
-                                                NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
+                                NeonAction {
+                                    label: (root.media-classification-top-expanded ? "−  " : "+  ") + root.media-status-key-title + " / OLED Chroma Wheel + Share";
+                                    height: 30px * AppTheme.ui-scale;
+                                    clicked => { root.media-classification-top-expanded = !root.media-classification-top-expanded; }
+                                }
+                                if root.media-classification-top-expanded: VerticalLayout {
+                                    spacing: 7px * AppTheme.ui-scale;
+                                    MediaClassificationTable { title: root.media-classification-title; columns: root.media-classification-columns; }
+                                    Rectangle {
+                                        height: (max(145, min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) + 28) + 14) * 1px * AppTheme.ui-scale;
+                                        border-width: AppTheme.hairline; border-color: AppTheme.border; border-radius: 5px * AppTheme.ui-scale;
+                                        background: AppTheme.quiet-surface;
+                                        HorizontalLayout { padding: 8px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
+                                            VerticalLayout { width: max(152px * AppTheme.ui-scale, min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) * 1px * AppTheme.ui-scale); spacing: 5px * AppTheme.ui-scale; alignment: center;
+                                                Text { text: "OLED Chroma Wheel"; color: AppTheme.foreground; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800; height: 19px * AppTheme.ui-scale; }
+                                                media-classification-wheel := Rectangle {
+                                                    width: min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum) * 1px * AppTheme.ui-scale; height: self.width; clip: true;
+                                                    border-radius: self.width / 2; border-width: 1px; border-color: AppTheme.border;
+                                                    Image { source: root.theme-wheel-image; width: parent.width; height: parent.height; }
+                                                    Rectangle {
+                                                        width: 20px * AppTheme.ui-scale; height: self.width; border-radius: self.width / 2;
+                                                        x: media-classification-wheel.width * root.theme-wheel-marker-x - self.width / 2;
+                                                        y: media-classification-wheel.height * root.theme-wheel-marker-y - self.height / 2;
+                                                        border-color: #111111; border-width: 2px;
+                                                        Rectangle { x: 2px; y: 2px; width: parent.width - 4px; height: self.width; border-radius: self.width / 2; border-width: 2px; border-color: white; }
+                                                    }
+                                                    TouchArea {
+                                                        mouse-cursor: crosshair;
+                                                        pointer-event(event) => {
+                                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                                                                root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, false);
+                                                            }
+                                                        }
+                                                        moved => { if (self.pressed) { root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, true); } }
+                                                        clicked => root.theme-color-picked(self.mouse-x / media-classification-wheel.width, self.mouse-y / media-classification-wheel.height, false);
+                                                    }
+                                                }
                                             }
-                                            HorizontalLayout { height: 18px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
-                                                Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                                Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                                for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                                Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                            }
-                                            for style in root.theme-banner-rows: HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
-                                                LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
-                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
-                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
-                                                SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
-                                                NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                            VerticalLayout { horizontal-stretch: 1; vertical-stretch: 1; spacing: 3px * AppTheme.ui-scale; alignment: center;
+                                                Rectangle {
+                                                    height: 30px * AppTheme.ui-scale; border-width: AppTheme.hairline; border-color: AppTheme.cyan; border-radius: 4px * AppTheme.ui-scale;
+                                                    HorizontalLayout { spacing: 2px * AppTheme.ui-scale;
+                                                        MediaClassificationCheck { label: "Share Media Classification Settings"; checked: root.media-classification-sharing; toggled(value) => root.media-classification-sharing-changed(value); }
+                                                        Text { text: "Share Media Classification Settings"; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
+                                                    }
+                                                }
+                                                HorizontalLayout { height: 27px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
+                                                    Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-width: AppTheme.hairline; border-color: AppTheme.border; border-radius: 3px; }
+                                                    Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                                    NeonAction { label: "Edit Color"; width: 88px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.open-theme-picker(root.theme-color-target, self.absolute-position.x, self.absolute-position.y + self.height); }
+                                                }
+                                                Text { text: "Hue Range · " + root.theme-wheel-hue-shift + "°"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                                SettingsRange { label: "Hue Range"; minimum: 0; maximum: 359; value: root.theme-wheel-hue-shift; changed(value, dragging) => root.theme-wheel-range-changed("hue", value / 359, dragging); }
+                                                Text { text: "Brightness · " + root.theme-wheel-brightness + "%"; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; }
+                                                SettingsRange { label: "Brightness"; minimum: 30; maximum: 170; value: root.theme-wheel-brightness; changed(value, dragging) => root.theme-wheel-range-changed("brightness", (value - 30) / 140, dragging); }
                                             }
                                         }
-                                        VerticalLayout { width: 165px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale; padding-top: 58px * AppTheme.ui-scale;
-                                            Text { text: "Sample Album Card"; color: AppTheme.foreground; font-weight: 800; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; height: 24px * AppTheme.ui-scale; }
-                                            ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; height: 190px * AppTheme.ui-scale; }
+                                    }
+                                    classification-wheel-splitter := Rectangle {
+                                        height: 16px * AppTheme.ui-scale;
+                                        property <float> current-size: min(root.media-classification-wheel-diameter, root.media-classification-wheel-maximum);
+                                        property <float> drag-size;
+                                        property <length> drag-y;
+                                        function resize(size: float) { root.media-classification-wheel-diameter = max(96, min(root.media-classification-wheel-maximum, size)); }
+                                        background: wheel-resize-keys.has-focus || wheel-resize-touch.has-hover ? AppTheme.selected-surface : AppTheme.quiet-surface;
+                                        border-color: AppTheme.border; border-width: AppTheme.hairline;
+                                        forward-focus: wheel-resize-keys;
+                                        accessible-role: slider;
+                                        accessible-label: "Resize OLED Chroma Wheel";
+                                        accessible-value: self.current-size;
+                                        accessible-value-minimum: 96;
+                                        accessible-value-maximum: root.media-classification-wheel-maximum;
+                                        accessible-action-increment => { self.resize(self.current-size + 12); }
+                                        accessible-action-decrement => { self.resize(self.current-size - 12); }
+                                        Rectangle { x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; width: 36px * AppTheme.ui-scale; height: 4px * AppTheme.ui-scale; border-color: AppTheme.secondary-foreground; border-width: AppTheme.hairline; }
+                                        wheel-resize-touch := TouchArea {
+                                            width: parent.width; height: parent.height;
+                                            mouse-cursor: ns-resize;
+                                            pointer-event(event) => {
+                                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                                    wheel-resize-keys.focus();
+                                                    classification-wheel-splitter.drag-size = classification-wheel-splitter.current-size;
+                                                    classification-wheel-splitter.drag-y = self.absolute-position.y + self.pressed-y;
+                                                }
+                                            }
+                                            moved => { if self.pressed {
+                                                classification-wheel-splitter.resize(classification-wheel-splitter.drag-size
+                                                    + (self.absolute-position.y + self.mouse-y - classification-wheel-splitter.drag-y) / (1px * AppTheme.ui-scale));
+                                            } }
                                         }
-                                        Rectangle { horizontal-stretch: 1; }
+                                        wheel-resize-keys := FocusScope {
+                                            focus-on-click: false;
+                                            key-pressed(event) => {
+                                                if event.text == Key.UpArrow { classification-wheel-splitter.resize(classification-wheel-splitter.current-size - 12); return accept; }
+                                                if event.text == Key.DownArrow { classification-wheel-splitter.resize(classification-wheel-splitter.current-size + 12); return accept; }
+                                                reject
+                                            }
+                                        }
                                     }
                                 }
                                 for group in root.media-classification-groups: VerticalLayout {
                                     spacing: 8px * AppTheme.ui-scale;
-                                    if group.key == "album_name": Text {
-                                        text: "Album File-List Colored Ranking Classification";
-                                        color: AppTheme.cyan; font-weight: 800; wrap: word-wrap;
-                                        font-size: 14px * AppTheme.ui-scale * AppTheme.font-scale;
+                                    if group.key == "banner": Rectangle {
+                                        min-height: max(298px, 98px + root.theme-banner-rows.length * 35px) * AppTheme.ui-scale;
+                                        background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
+                                        HorizontalLayout { padding: 9px * AppTheme.ui-scale; spacing: 14px * AppTheme.ui-scale;
+                                            VerticalLayout { horizontal-stretch: 1; max-width: 510px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
+                                                SettingsHeading { text: "Album Card Banner Customization"; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; height: 26px * AppTheme.ui-scale; }
+                                                HorizontalLayout { height: 30px * AppTheme.ui-scale; spacing: 7px * AppTheme.ui-scale;
+                                                    NeonAction { label: (root.theme-banner-sync-frame-letters ? "●  " : "○  ") + "Synchronize Frame & Letters"; width: 230px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-sync-changed(!root.theme-banner-sync-frame-letters); }
+                                                    NeonAction { label: (root.theme-banner-random-harmony ? "●  " : "○  ") + "Random Harmony"; width: 155px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.banner-theme-random-changed(!root.theme-banner-random-harmony); }
+                                                }
+                                                HorizontalLayout { height: 18px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                    Text { text: "Name"; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                    Text { text: "Background"; width: 82px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                    for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                    Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                }
+                                                for style in root.theme-banner-rows: HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                    LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
+                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
+                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
+                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
+                                                    NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                                }
+                                            }
+                                            VerticalLayout { width: 165px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale; padding-top: 58px * AppTheme.ui-scale;
+                                                Text { text: "Sample Album Card"; color: AppTheme.foreground; font-weight: 800; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; height: 24px * AppTheme.ui-scale; }
+                                                ArtistAlbumCard { item: root.theme-preview-album; preview-mode: true; height: 190px * AppTheme.ui-scale; }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
                                     }
-                                    Rectangle {
+                                    if group.key != "banner": Rectangle {
                                         height: classification-content.preferred-height;
                                         background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: AppTheme.hairline; border-radius: 5px * AppTheme.ui-scale;
                                         classification-content := VerticalLayout { padding: 10px * AppTheme.ui-scale; spacing: 3px * AppTheme.ui-scale;
@@ -4229,6 +4261,7 @@ export component AppWindow inherits Window {
                                                 Text { text: group.key == "album_dot" ? "Fixed" : "Rank"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
                                                 Text { text: "Color"; width: 86px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
+                                                if group.key == "key_name": Text { text: "Type"; width: 92px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 Text { text: group.definition-label; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                             }
                                             for row in group.rows: HorizontalLayout { height: max((row.blinking ? 42px : 31px) * AppTheme.ui-scale, classification-definition.height); spacing: 6px * AppTheme.ui-scale;
@@ -4247,6 +4280,7 @@ export component AppWindow inherits Window {
                                                     if row.blinking: Text { text: "Blinking"; color: AppTheme.blue; font-size: 9px * AppTheme.ui-scale; height: 12px * AppTheme.ui-scale; }
                                                 }
                                                 NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.media-classification-reset(row.key); }
+                                                if group.key == "key_name": LineEdit { width: 92px * AppTheme.ui-scale; text: row.indicator-type; accepted(value) => root.media-classification-type-changed(row.key, value); }
                                                 classification-definition := Rectangle {
                                                     horizontal-stretch: 1; min-width: 160px * AppTheme.ui-scale;
                                                     height: max(25px * AppTheme.ui-scale, definition-label.preferred-height) + (row.webp-supported ? 21px * AppTheme.ui-scale : 0px);
@@ -4267,9 +4301,10 @@ export component AppWindow inherits Window {
                                                 MediaClassificationCheck { label: group.disable-label; checked: group.disabled; toggled(value) => root.media-classification-disable-changed(group.key, value); }
                                                 Text { text: "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
                                                 HorizontalLayout { width: 86px * AppTheme.ui-scale;
-                                                    Rectangle { width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; border-radius: 3px; background: AppTheme.light ? #5f6670 : #454b52; }
+                                                    Rectangle { width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; border-radius: 3px; background: white; }
                                                 }
                                                 Rectangle { width: 62px * AppTheme.ui-scale; }
+                                                if group.key == "key_name": Text { text: "OPTION"; width: 92px * AppTheme.ui-scale; color: white; vertical-alignment: center; }
                                                 Text { text: group.disable-label; color: AppTheme.foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
                                             }
                                         }

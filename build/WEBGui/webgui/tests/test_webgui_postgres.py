@@ -49,7 +49,7 @@ from webgui.jobs import JobAdapter, JobQueue
 from webgui.library_reconciliation import library_reviews, review_library_removal
 from webgui.reconciliation import SQLiteReconciler
 from webgui.server import create_app
-from webgui.catalog import ARTIST_PROJECTION_CACHE_KEY, embedded_track_artwork_bytes, explicit_artist_credits, normalized_artist_identity, ordered_artist_mbids
+from webgui.catalog import ARTIST_PROJECTION_CACHE_KEY, animated_canonical_cover, embedded_track_artwork_bytes, explicit_artist_credits, normalized_artist_identity, ordered_artist_mbids
 from webgui.coordination import (
     current_rows, current_track_rows, new_track_event, record_event, record_track_event,
     save_comp_report_track_swaps,
@@ -170,7 +170,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
             saved = client.get("/api/settings").json()
             colors = saved["config"]["media_classification"]["colors"]
-            colors["artist_default"] = ["#123456"]
+            colors["artist_missing_art"] = ["#123456"]
             updated = client.post("/api/settings", json=saved, headers=headers)
             self.assertEqual(updated.status_code, 200, updated.text)
 
@@ -199,14 +199,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertNotIn("music_library", config["library"])
             self.assertNotIn("cache_dir", config["scan"])
 
-            colors["artist_default"] = ["#345678"]
+            colors["artist_missing_art"] = ["#345678"]
             updated = client.post("/api/settings", json=saved, headers=headers)
             self.assertEqual(updated.status_code, 200, updated.text)
             restored = client.post("/api/settings/import", content=exports[0], headers=headers)
             self.assertEqual(restored.status_code, 200, restored.text)
             restored_config = restored.json()["config"]
             self.assertEqual(
-                restored_config["media_classification"]["colors"]["artist_default"], ["#123456"],
+                restored_config["media_classification"]["colors"]["artist_missing_art"], ["#123456"],
             )
             self.assertEqual(
                 restored_config["library"]["music_library"], self.cfg["library"]["music_library"],
@@ -350,7 +350,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             headers = {"X-SPLINED-CSRF": client.get("/api/status").json()["csrf"]}
             settings = client.get("/api/settings").json()
             settings["config"]["media_classification"]["sharing_enabled"] = True
-            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#123456"]
+            settings["config"]["media_classification"]["colors"]["artist_missing_art"] = ["#123456"]
             settings["config"]["library"]["ignored_subs"] = ["Fixture ignored folder"]
             settings["config"]["output"]["embedded_thumbnail_size"] = 600
             updated = client.post("/api/settings", json=settings, headers=headers)
@@ -375,14 +375,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertTrue({f"contracts/{name}" for name in CONTRACTS} <= files.keys())
             self.assertIn("contracts/storage-paths.json", files)
             self.assertEqual(tomllib.loads(files["config.toml"])["library"]["ignored_subs"], ["Fixture ignored folder"])
-            self.assertEqual(json.loads(files["postgres/media-classification-settings.json"])["settings"]["colors"]["artist_default"], ["#123456"])
+            self.assertEqual(json.loads(files["postgres/media-classification-settings.json"])["settings"]["colors"]["artist_missing_art"], ["#123456"])
             self.assertEqual(json.loads(files["postgres/media-state-classification.json"])["policy"], media)
             self.assertEqual(json.loads(files["postgres/comp-report-policy.json"])["policy"], comp)
             self.assertEqual(json.loads(files["credentials/discogs.json"])["token"], "fixture-original-credential")
 
             settings["config"]["output"]["embedded_thumbnail_size"] = 900
             settings["config"]["library"]["ignored_subs"] = []
-            settings["config"]["media_classification"]["colors"]["artist_default"] = ["#554433"]
+            settings["config"]["media_classification"]["colors"]["artist_missing_art"] = ["#554433"]
             modified = client.post("/api/settings", json=settings, headers=headers)
             self.assertEqual(modified.status_code, 200, modified.text)
             changed_policy = json.loads(json.dumps(media))
@@ -424,7 +424,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             for before, after in zip(saved_policies, policies):
                 self.assertEqual(after["policy"], before["policy"])
                 self.assertGreater(after["revision"], before["revision"])
-            self.assertEqual(shared_snapshot(self.db)[1]["colors"]["artist_default"], ["#123456"])
+            self.assertEqual(shared_snapshot(self.db)[1]["colors"]["artist_missing_art"], ["#123456"])
 
             unprotected = client.post("/api/settings/backup", json={"browser": browser}, headers=headers)
             self.assertEqual(unprotected.status_code, 200, unprotected.text)
@@ -485,14 +485,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(revision, shared["media_classification_revision"])
             self.assertEqual(peer_settings["colors"]["comp_complete"], ["#126789"])
             self.assertEqual(peer_settings["colors"]["album_name_comp_pending"], ["#116688"])
-            self.assertEqual(peer_settings["colors"]["comp_default"], ["#21D8FF"])
+            self.assertEqual(peer_settings["colors"]["comp_default"], ["#FB46EC"])
             self.assertNotIn("media_classification_local", shared["config"])
 
             peer_settings["colors"]["comp_complete"] = ["#427ABC"]
             peer_settings["colors"]["album_name_comp_pending"] = ["#CC33BB"]
-            peer_settings["ranks"].update(album_name_default=2, album_name_comp_pending=1)
+            peer_settings["ranks"].update(artist_missing_art=2, album_name_comp_pending=1)
+            peer_settings["types"]["album_name_comp_pending"] = "ALBUM"
             peer_settings["enabled"]["album_name_comp_pending"] = False
-            peer_settings["ranks"].update(comp_complete=5, comp_error=4)
+            peer_settings["ranks"].update(comp_complete=3, comp_error=4)
             peer_settings["enabled"]["comp_error"] = False
             peer_settings["disabled"]["album_dot"] = True
             peer_settings["webp"]["dot_cover_present"] = True
@@ -523,6 +524,25 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertIsNone(disabled.json()["media_classification_revision"])
             self.assertEqual(shared_snapshot(self.db), (updated_revision, peer_settings))
             self.assertEqual(self._stored_shared_policies(), policies)
+
+    def test_media_classification_shared_rev5_upgrade_is_idempotent(self):
+        legacy = {
+            "version": 1, "sharing_enabled": True,
+            "colors": {"artist_default": ["#102030"]},
+            "banners": {"compiled": {"name": "CUSTOM"}},
+        }
+        with closing(self.db.connect()) as db, db:
+            db.raw.execute(
+                "INSERT INTO media_classification_settings (revision, settings) VALUES (5, %s)",
+                (Jsonb(legacy),),
+            )
+        revision, settings = shared_snapshot(self.db)
+        self.assertEqual(revision, 6)
+        self.assertEqual(settings["version"], 2)
+        self.assertEqual(settings["banners"]["compiled"]["name"], "CUSTOM")
+        self.assertNotIn("artist_default", settings["colors"])
+        self.assertTrue(settings["enabled"]["dot_animated_webp"])
+        self.assertEqual(shared_snapshot(self.db), (revision, settings))
 
     def test_startup_reconciles_persisted_media_state_once_and_preserves_comp(self):
         self._isolate_shared_policies()
@@ -5555,6 +5575,112 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(completion.get_by_text("Library changes still pending")).to_be_visible(timeout=85000)
                     expect(completion.get_by_text("The shared music inventory is unavailable or cannot be verified")).to_be_visible()
                     expect(notice).to_be_visible()
+                    browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(timeout=10)
+
+    def test_browser_rev5_media_classification(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        animated = self.cover.with_suffix(".webp")
+        first = Image.new("RGB", (48, 48), "navy")
+        second = Image.new("RGB", (48, 48), "teal")
+        first.save(animated)
+        self.assertFalse(animated_canonical_cover(animated.parent))
+        first.save(animated, save_all=True, append_images=[second], duration=160, loop=0)
+        self.assertTrue(animated_canonical_cover(animated.parent))
+        self.services.refresh_index()
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(
+                create_app(self.config, self.url, token="", start_worker=False),
+                host="127.0.0.1", port=port, log_level="warning",
+            ))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                    }
+                    browser = playwright.chromium.launch(**options)
+                    page = browser.new_page(viewport={"width": 1720, "height": 1080})
+                    page.goto(f"http://127.0.0.1:{port}")
+                    artist = page.locator("#artistList .library-row[data-artist-id]").first
+                    expect(artist).to_contain_text("Test Artist", timeout=20000)
+                    page.locator("#mediaFilterToggle").click()
+                    filter_panel = page.locator("#mediaFilter")
+                    indicators = filter_panel.locator("button.media-status")
+                    expect(indicators).to_have_count(8)
+                    self.assertEqual(indicators.locator(".filter-count").all_text_contents(), ["0"] * 8)
+                    self.assertEqual(indicators.evaluate_all("(rows) => rows.map(row => row.getAttribute('aria-pressed'))"), ["true"] * 8)
+                    expect(filter_panel.locator(".media-unprocessed-count")).to_have_text("0")
+                    expect(filter_panel.locator(".artist-album-total-count")).to_have_text("0")
+                    page.locator("#mediaFilterLock").click()
+                    expect(indicators.first).to_be_disabled()
+                    page.locator("#mediaFilterLock").click()
+                    expect(indicators.first).to_be_enabled()
+                    artist.click()
+                    expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")
+                    processed = indicators.filter(has_text="Processed Album Cover Art")
+                    album_row = page.locator("#artistList .album-child", has_text="Test Album")
+                    expect(album_row).to_be_visible()
+                    processed.click()
+                    expect(album_row).to_have_count(0)
+                    processed.click()
+                    expect(album_row).to_be_visible()
+                    expect(page.locator("#albumGrid .classification-dot.blinking[title='Animated Album Cover.webp present']")).to_be_visible()
+                    page.locator("#albumStatusHelp").click()
+                    status_key = page.locator("#albumStatusKey")
+                    expect(status_key.get_by_role("heading", name="Media Classification Table")).to_be_visible()
+                    self.assertEqual(
+                        status_key.locator(".album-key-column").first.locator(".album-key-row > b").all_text_contents(),
+                        indicators.locator(".filter-count").all_text_contents(),
+                    )
+                    output = os.environ.get("SPLINED_TEST_SCREENSHOT_DIR")
+                    if output:
+                        status_key.evaluate("(key) => { document.querySelector('#hero').scrollTop += key.getBoundingClientRect().top - document.querySelector('#hero').getBoundingClientRect().top - 8; }")
+                        page.screenshot(path=Path(output) / "webgui-media-status-key.png")
+                    page.locator("#settingsButton").click()
+                    page.locator(".settings-nav").get_by_role("button", name="Media Classification").click()
+                    preview = page.locator(".classification-settings-key")
+                    expect(preview.locator(".album-key-column")).to_have_count(5)
+                    summary = page.locator(".classification-top-container summary")
+                    summary.click()
+                    expect(preview).to_be_hidden()
+                    summary.click()
+                    expect(preview).to_be_visible()
+                    groups = page.locator(".graphical-palette-column h4").filter(has_not_text="Sample Album Card")
+                    self.assertEqual(groups.all_text_contents(), [
+                        "Artist, Album & Comp Key Name/Track Status Indicators",
+                        "Album Card Banner Customization", "Album Card Status DOT Definition",
+                        "Album Card Status FRAME Definition",
+                        "Curated Compilations COMP Report Track Ranking Classification",
+                    ])
+                    if output:
+                        page.screenshot(path=Path(output) / "webgui-media-classification-settings.png")
+                    target = page.get_by_role("textbox", name="Type for Missing ONLY COMP Track Art")
+                    expect(target).to_have_value("COMP")
+                    target.fill("ALBUM")
+                    target.press("Tab")
+                    with page.expect_response(lambda result: result.request.method == "POST" and result.url.endswith("/api/settings")) as saved:
+                        page.get_by_role("button", name="Save Media Classification").click()
+                    self.assertTrue(saved.value.ok, saved.value.text())
+                    expect(target).to_have_value("ALBUM")
+                    if output:
+                        summary.click()
+                        page.screenshot(path=Path(output) / "webgui-media-classification-rows.png")
                     browser.close()
             finally:
                 server.should_exit = True

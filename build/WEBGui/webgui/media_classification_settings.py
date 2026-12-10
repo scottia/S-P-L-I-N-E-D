@@ -20,17 +20,10 @@ from webgui import source_root
 
 CONTRACT_FILE = source_root() / "schema/media-classification-settings.json"
 SPL_HEADER = "SPLINED-SETTINGS/1"
-SETTINGS_VERSION = 1
+SETTINGS_VERSION = 2
 CONFIG_VERSION = 5
 NEUTRAL = {"dark": "#454B52", "light": "#5F6670"}
-COMP_ALBUM_NAME = "album_name_comp_pending"
-RANK_GROUPS = (
-    ("artist_default", "artist_missing_art", "artist_mismatched", "artist_complete"),
-    ("album_name_default", COMP_ALBUM_NAME, "album_name_missing_art", "album_name_cover_present", "album_name_mismatched", "album_name_complete", "album_name_error"),
-    ("frame_default", "frame_in_process_thumbnail", "frame_comp_embedding", "frame_mismatched", "frame_cover_present", "frame_error", "frame_complete"),
-    ("comp_default", "comp_cover_present", "comp_mismatched", "comp_complete", "comp_error"),
-)
-OVERRIDES = {"album_name_override", "frame_override", "dot_override", "comp_override"}
+KEY_TARGETS = {"ARTIST", "ALBUM", "COMP"}
 HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 PORTABLE_PATHS = (
     "mode", "verbosity", "library.ignored_subs", "samples.sample_write",
@@ -75,11 +68,18 @@ def contract() -> dict:
 
 
 def status_key() -> dict:
-    return deepcopy(_read_contract()["status_key"])
+    definition = _read_contract()
+    return deepcopy(definition["status_key"] | {"groups": definition["groups"]})
 
 
 def defaults() -> dict:
     return deepcopy(_read_contract()["defaults"])
+
+
+def rank_groups():
+    ranks = _read_contract()["defaults"]["ranks"]
+    return [tuple(row["key"] for row in group["rows"] if row["key"] in ranks)
+            for group in _read_contract()["groups"] if group["rankable"]]
 
 
 def normalize(value: object) -> dict:
@@ -89,14 +89,22 @@ def normalize(value: object) -> dict:
     for key in ("sharing_enabled", "banner_sync_frame_letters", "banner_random_harmony"):
         if key in source:
             result[key] = bool(source[key])
-    for table in ("disabled", "enabled", "ranks", "colors", "webp", "banners"):
+    tables = ("disabled", "webp", "banners") if source.get("version", 1) == 1 else (
+        "disabled", "enabled", "ranks", "colors", "webp", "banners", "types",
+    )
+    for table in tables:
         if isinstance(source.get(table), dict):
-            result[table].update(deepcopy(source[table]))
+            result[table].update({key: deepcopy(item) for key, item in source[table].items() if key in baseline[table]})
+    if source.get("version", 1) == 1 and isinstance(old := source.get("disabled"), dict):
+        result["disabled"]["key_name"] = bool(old.get("artist_name") and old.get("album_name"))
+    for key, default in baseline["types"].items():
+        target = str(result["types"][key]).strip().upper()
+        result["types"][key] = target if target in KEY_TARGETS else default
     result["version"] = SETTINGS_VERSION
 
     for key, fallback in baseline["colors"].items():
         colors = result["colors"].get(key)
-        if not valid_color_components(key, colors, fallback):
+        if not valid_color_components(colors, fallback):
             result["colors"][key] = deepcopy(fallback)
         else:
             result["colors"][key] = [color.upper() for color in colors[:len(fallback)]]
@@ -109,29 +117,16 @@ def normalize(value: object) -> dict:
         for color_key in ("background", "frame", "letters"):
             color = str(banner.get(color_key, fallback[color_key]))
             result["banners"][key][color_key] = color.upper() if HEX_COLOR.fullmatch(color) else fallback[color_key]
-    saved_ranks = source.get("ranks")
-    ranks = saved_ranks if isinstance(saved_ranks, dict) else {}
-    insert_comp_album = COMP_ALBUM_NAME not in ranks
-    for group in RANK_GROUPS:
-        order = {key: position for position, key in enumerate(
-            (key for key in group if not insert_comp_album or key != COMP_ALBUM_NAME), 1
-        )}
-        ordered = sorted(order, key=lambda key: (integer_rank(ranks.get(key), order[key]), order[key]))
-        if insert_comp_album and COMP_ALBUM_NAME in group:
-            ordered.insert(ordered.index("album_name_default") + 1, COMP_ALBUM_NAME)
-        for index, key in enumerate(ordered, 1):
-            result["ranks"][key] = index
-    for key in list(result["ranks"]):
-        if key in OVERRIDES or key.startswith("dot_"):
-            result["ranks"].pop(key, None)
+    for group in rank_groups():
+        order = sorted(group, key=lambda key: (integer_rank(result["ranks"].get(key), baseline["ranks"][key]), baseline["ranks"][key]))
+        result["ranks"].update({key: position for position, key in enumerate(order, 1)})
     return result
 
 
-def valid_color_components(key: str, colors: object, baseline: list[str]) -> bool:
-    # Older settings and .SPL exports stored a secondary Override dot color.
+def valid_color_components(colors: object, baseline: list[str]) -> bool:
     return (
         isinstance(colors, list)
-        and (len(colors) == len(baseline) or key == "dot_override" and len(colors) == 2)
+        and len(colors) == len(baseline)
         and all(isinstance(color, str) and HEX_COLOR.fullmatch(color) for color in colors)
     )
 
@@ -145,14 +140,17 @@ def validate_portable_settings(value: object) -> dict:
     unknown_top = set(value) - allowed_top
     if unknown_top:
         raise ValueError(f"Portable Media Classification contains unknown field: {sorted(unknown_top)[0]}")
-    if value.get("version", SETTINGS_VERSION) != SETTINGS_VERSION:
+    version = value.get("version", 1)
+    if type(version) is not int or version not in (1, SETTINGS_VERSION):
         raise ValueError(f"Portable Media Classification requires settings version {SETTINGS_VERSION}")
     for key in ("sharing_enabled", "banner_sync_frame_letters", "banner_random_harmony"):
         if key in value and not isinstance(value[key], bool):
             raise ValueError(f"Portable Media Classification field {key} must be boolean")
-    for table in ("disabled", "enabled", "ranks", "colors", "webp", "banners"):
+    for table in ("disabled", "enabled", "ranks", "colors", "webp", "banners", "types"):
         if table in value and not isinstance(value[table], dict):
             raise ValueError(f"Portable Media Classification field {table} must be a table")
+        if version == 1 and table in ("disabled", "enabled", "ranks", "colors"):
+            continue
         unknown = set(value.get(table, {})) - set(baseline[table])
         if unknown:
             raise ValueError(f"Portable Media Classification contains unknown {table} key: {sorted(unknown)[0]}")
@@ -161,8 +159,11 @@ def validate_portable_settings(value: object) -> dict:
             raise ValueError(f"Portable Media Classification {table} values must be boolean")
     if any(not isinstance(item, int) or isinstance(item, bool) or item < 1 for item in value.get("ranks", {}).values()):
         raise ValueError("Portable Media Classification ranks must be positive integers")
+    if any(not isinstance(item, str) or item not in KEY_TARGETS for item in value.get("types", {}).values()):
+        raise ValueError("Indicator Type must be ARTIST, ALBUM or COMP")
     for key, colors in value.get("colors", {}).items():
-        if not valid_color_components(key, colors, baseline["colors"][key]):
+        expected = baseline["colors"][key] if version == SETTINGS_VERSION else colors
+        if not isinstance(expected, list) or not 1 <= len(expected) <= 2 or not valid_color_components(colors, expected):
             raise ValueError(f"Portable Media Classification has invalid color components for {key}")
     for key, banner in value.get("banners", {}).items():
         if not isinstance(banner, dict) or set(banner) - set(baseline["banners"][key]):
@@ -206,6 +207,21 @@ def shared_snapshot_in_transaction(db, seed=None, revision=None):
     settings = validate_portable_settings(row["settings"])
     if not settings["sharing_enabled"]:
         raise ValueError("Invalid shared Media Classification record")
+    if row["settings"].get("version", 1) == 1:
+        upgraded = db.raw.execute(
+            "UPDATE media_classification_settings SET settings=%s::jsonb, revision=revision+1 "
+            "WHERE singleton AND revision=%s RETURNING revision",
+            (json.dumps(settings), row["revision"]),
+        ).fetchone()
+        if upgraded is None:
+            row = db.raw.execute("SELECT settings, revision FROM media_classification_settings WHERE singleton").fetchone()
+            if row is None:
+                return None
+            settings = validate_portable_settings(row["settings"])
+            if not settings["sharing_enabled"]:
+                raise ValueError("Invalid shared Media Classification record")
+            return int(row["revision"]), settings
+        return int(upgraded["revision"]), settings
     return int(row["revision"]), settings
 
 
@@ -222,7 +238,7 @@ def from_config(config: dict) -> dict:
         if isinstance(saved, dict):
             result["banners"][key].update({name: saved[name] for name in ("name", "background", "frame", "letters") if name in saved})
     frames = legacy.get("frame_styles", {}) if isinstance(legacy, dict) else {}
-    for old, new in (("complete", "frame_complete"), ("in_process", "frame_cover_present"), ("thumbnail", "frame_mismatched")):
+    for old, new in (("complete", "frame_complete"), ("thumbnail", "frame_mismatched")):
         color = frames.get(old, {}).get("color") if isinstance(frames.get(old), dict) else None
         if isinstance(color, str):
             result["colors"][new] = [color]
@@ -238,7 +254,7 @@ def integer_rank(value: object, fallback: int) -> int:
 
 def move_rank(settings: dict, key: str, target: int) -> dict:
     result = normalize(settings)
-    group = next((group for group in RANK_GROUPS if key in group), None)
+    group = next((group for group in rank_groups() if key in group), None)
     if group is None:
         raise ValueError(f"{key} is not rankable")
     ordered = sorted(group, key=lambda candidate: result["ranks"][candidate])
@@ -252,7 +268,7 @@ def ranked_choice(settings: dict, applicable: set[str], override_key: str | None
     value = normalize(settings)
     if value["sharing_enabled"] and override_key in applicable and value["enabled"].get(override_key, True):
         return override_key
-    candidates = [key for key in applicable if key not in OVERRIDES and value["enabled"].get(key, True)]
+    candidates = [key for key in applicable if key in value["ranks"] and value["enabled"].get(key, True)]
     return min(candidates, key=lambda key: value["ranks"].get(key, 255), default=None)
 
 

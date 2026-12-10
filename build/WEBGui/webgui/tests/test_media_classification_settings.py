@@ -14,82 +14,68 @@ from webgui.media_classification_settings import (
 )
 
 
-def test_rev3_contract_has_exact_surface_and_nonrankable_rules():
+def test_rev5_contract_has_exact_surface_and_nonrankable_rules():
     value = defaults()
-    assert len(value["enabled"]) == 36
-    assert len(value["banners"]) == 6
-    assert len(value["disabled"]) == 5
+    schema = contract()
+    assert schema["sections"] == ["status_key", "chroma", "key_name", "banner", "album_dot", "album_frame", "comp_track"]
+    assert schema["status_key"]["columns"] == ["key_name", "album_dot", "album_frame", "banner", "comp_track"]
+    assert [len(group["rows"]) for group in schema["groups"]] == [8, 6, 8, 7, 5]
+    assert len(value["disabled"]) == 4
     assert value["ranks"]["comp_complete"] == 4
     assert "comp_override" not in value["ranks"]
     assert not any(key.startswith("dot_") for key in value["ranks"])
-    assert contract()["non_rankable_kinds"] == ["banner", "dot", "override"]
-    assert value["ranks"]["album_name_comp_pending"] == 2
-    assert value["colors"]["album_name_comp_pending"] == ["#FB46EC"]
-    assert value["colors"]["comp_default"] == ["#21D8FF"]
+    assert value["ranks"]["album_name_error"] == 7
+    assert value["types"]["album_name_comp_pending"] == "COMP"
+    assert value["colors"]["comp_default"] == ["#FB46EC"]
+    assert value["enabled"]["dot_animated_webp"] is True
 
 
-def test_legacy_comp_album_name_rank_and_single_dot_round_trip():
-    legacy = """SPLINED-SETTINGS/1
-config_version = 5
-[config.media_classification.enabled]
-album_name_complete = false
-dot_override = false
-[config.media_classification.ranks]
-album_name_error = 1
-album_name_missing_art = 2
-album_name_cover_present = 3
-album_name_default = 4
-album_name_mismatched = 5
-album_name_complete = 6
-[config.media_classification.colors]
-dot_override = ['#123abc', '#EFA54E']
-"""
-    settings = import_spl(legacy)["config"]["media_classification"]
-    assert settings["ranks"]["album_name_error"] == 1
-    assert settings["ranks"]["album_name_default"] == 4
-    assert settings["ranks"]["album_name_comp_pending"] == 5
-    assert settings["ranks"]["album_name_mismatched"] == 6
-    assert settings["enabled"]["album_name_complete"] is False
-    assert settings["enabled"]["dot_override"] is False
-    assert settings["colors"]["dot_override"] == ["#123ABC"]
-    settings["enabled"]["album_name_comp_pending"] = False
-    settings["colors"]["album_name_comp_pending"] = ["#102030"]
-    settings = move_rank(settings, "album_name_comp_pending", 1)
-    exported = export_spl({"media_classification": settings})
-    assert import_spl(exported)["config"]["media_classification"] == settings
+def test_v1_migration_replaces_old_rules_and_keeps_banner_and_sharing():
+    old = defaults()
+    old["version"] = 1
+    old["sharing_enabled"] = True
+    old["ranks"]["album_name_error"] = 1
+    old["colors"]["dot_override"] = ["#123ABC"]
+    old["colors"]["artist_default"] = ["#123ABC"]
+    old["banners"]["compiled"]["name"] = "CUSTOM"
+    migrated = normalize(old)
+    assert migrated["ranks"] == defaults()["ranks"]
+    assert migrated["colors"] == defaults()["colors"]
+    assert migrated["sharing_enabled"] is True
+    assert migrated["banners"]["compiled"]["name"] == "CUSTOM"
+    assert normalize(migrated) == migrated
 
 
-def test_comp_green_rank_four_can_move_to_five_and_change_result():
+def test_comp_rank_uses_configured_order():
     value = defaults()
     evidence = {"comp_complete", "comp_error"}
-    assert ranked_choice(value, evidence, "comp_override") == "comp_complete"
-    value = move_rank(value, "comp_complete", 5)
-    assert value["ranks"]["comp_complete"] == 5
     assert ranked_choice(value, evidence, "comp_override") == "comp_error"
+    value = move_rank(value, "comp_complete", 3)
+    assert ranked_choice(value, evidence, "comp_override") == "comp_complete"
 
 
-def test_override_visibility_needs_sharing_and_keeps_saved_evidence_preferences():
+def test_override_visibility_needs_sharing_and_preserves_preferences():
     value = defaults()
-    evidence = {"album_name_default", "album_name_override"}
-    assert ranked_choice(value, evidence, "album_name_override") == "album_name_default"
+    evidence = {"comp_default", "comp_override"}
+    assert ranked_choice(value, evidence, "comp_override") == "comp_default"
     value["sharing_enabled"] = True
-    assert ranked_choice(value, evidence, "album_name_override") == "album_name_override"
+    assert ranked_choice(value, evidence, "comp_override") == "comp_override"
     value["sharing_enabled"] = False
-    assert normalize(value)["enabled"]["album_name_override"] is True
+    assert normalize(value)["enabled"]["comp_override"] is True
 
 
 def test_disable_color_is_presentation_only_and_theme_aware():
     value = defaults()
-    saved = value["colors"]["artist_default"][:]
-    value["disabled"]["artist_name"] = True
-    assert presentation(value, "artist_default", "artist_name", theme="dark") == [NEUTRAL["dark"]]
-    assert presentation(value, "artist_default", "artist_name", theme="light") == [NEUTRAL["light"]]
-    assert value["colors"]["artist_default"] == saved
+    saved = value["colors"]["artist_missing_art"][:]
+    value["disabled"]["key_name"] = True
+    assert presentation(value, "artist_missing_art", "key_name", theme="dark") == [NEUTRAL["dark"]]
+    assert presentation(value, "artist_missing_art", "key_name", theme="light") == [NEUTRAL["light"]]
+    assert value["colors"]["artist_missing_art"] == saved
 
 
 def test_portable_spl_round_trip_is_versioned_non_json_and_secret_free():
     value = defaults()
-    value["colors"]["artist_default"] = ["#123456"]
+    value["colors"]["artist_missing_art"] = ["#123456"]
     config = {
         "mode": "read",
         "library": {"music_library": "/private/music", "ignored_subs": ["Booklets"]},
@@ -120,7 +106,7 @@ def test_portable_spl_round_trip_is_versioned_non_json_and_secret_free():
     assert "configuration_path" not in text
     assert "/private/backups" not in text
     imported = import_spl(text)
-    assert imported["config"]["media_classification"]["colors"]["artist_default"] == ["#123456"]
+    assert imported["config"]["media_classification"]["colors"]["artist_missing_art"] == ["#123456"]
     assert imported["config"]["sources"]["cover_sources"] == ["deezer", "itunes"]
     assert imported["interface"]["appearance"] == "Chalk"
     assert imported["interface"]["workspace_mode"] == 1
@@ -155,7 +141,7 @@ def test_portable_spl_rejects_malformed_or_unknown_classification_values():
     else:
         raise AssertionError("malformed sharing value was accepted")
 
-    unknown = "SPLINED-SETTINGS/1\nconfig_version = 5\n[config.media_classification]\nversion = 1\n[config.media_classification.colors]\ninjected = ['#123456']\n"
+    unknown = "SPLINED-SETTINGS/1\nconfig_version = 5\n[config.media_classification]\nversion = 2\n[config.media_classification.colors]\ninjected = ['#123456']\n"
     try:
         import_spl(unknown)
     except ValueError as error:
@@ -170,10 +156,10 @@ def load_tests(loader, tests, pattern):
     return unittest.TestSuite(
         unittest.FunctionTestCase(case)
         for case in (
-            test_rev3_contract_has_exact_surface_and_nonrankable_rules,
-            test_legacy_comp_album_name_rank_and_single_dot_round_trip,
-            test_comp_green_rank_four_can_move_to_five_and_change_result,
-            test_override_visibility_needs_sharing_and_keeps_saved_evidence_preferences,
+            test_rev5_contract_has_exact_surface_and_nonrankable_rules,
+            test_v1_migration_replaces_old_rules_and_keeps_banner_and_sharing,
+            test_comp_rank_uses_configured_order,
+            test_override_visibility_needs_sharing_and_preserves_preferences,
             test_disable_color_is_presentation_only_and_theme_aware,
             test_portable_spl_round_trip_is_versioned_non_json_and_secret_free,
             test_portable_spl_rejects_local_interface_fields,

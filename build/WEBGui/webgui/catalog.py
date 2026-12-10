@@ -413,6 +413,19 @@ def relative_coordination_path(path: Path, root: Path) -> str:
     return str(relative).replace("\\", "/").strip("/").casefold()
 
 
+def animated_canonical_cover(folder: Path) -> bool:
+    try:
+        path = folder / "cover.webp"
+        if path.is_symlink():
+            return False
+        with path.open("rb") as stream:
+            header = stream.read(21)
+        return (len(header) == 21 and header[:4] == b"RIFF"
+                and header[8:16] == b"WEBPVP8X" and bool(header[20] & 2))
+    except OSError:
+        return False
+
+
 def image_metadata(path: Path) -> dict[str, object]:
     with Image.open(path) as image:
         width, height = image.size
@@ -3934,6 +3947,7 @@ class Catalog:
                     or row["album_name"].casefold().endswith(" ost")
                 ),
                 "webp_found": not fallback and bool(row["webp_found"]),
+                "animated_webp": not fallback and bool(row["webp_found"]) and animated_canonical_cover(folder),
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
@@ -4048,6 +4062,7 @@ class Catalog:
             "cover_found": cover is not None,
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
             "webp_found": not fallback and bool(row["webp_found"]),
+            "animated_webp": not fallback and bool(row["webp_found"]) and animated_canonical_cover(folder),
             **artist_art,
             "cover": self.image(cover),
             "comp_thumbnail": self.album_thumbnail_url(album_id) if fallback else None,
