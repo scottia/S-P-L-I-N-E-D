@@ -1159,6 +1159,25 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         track = self.services.hydrate_tracks(row["album_key"])[0]
         return row, track, target
 
+    def test_comp_status_reports_existing_front_art_without_recording_completion(self):
+        album, track, target = self.make_comp_track("Compilation with unrecorded artwork")
+        self.set_flac_embedded_cover(target, 1200)
+        args = album["album_key"], track["track_key"]
+        status = self.services.catalog.comp_track_status(*args, include_coordination=True)
+        self.assertEqual(status["status"], "blue")
+        self.assertTrue(status["artwork_present"])
+        self.assertEqual((status["width"], status["height"]), (1200, 1200))
+        self.assertFalse(status["repairable"])
+        with closing(self.db.connect()) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM compilation_track_artwork WHERE track_path=?", (str(target),)
+            ).fetchone())
+
+        self.set_flac_embedded_cover(target, None)
+        status = self.services.catalog.comp_track_status(*args, include_coordination=True)
+        self.assertEqual(status["status"], "blue")
+        self.assertFalse(status["artwork_present"])
+
     def test_multivalue_id3_artist_is_safe_in_postgresql_job_progress(self):
         path = self.root / "multi-credit.mp3"
         tags = ID3()
@@ -5785,6 +5804,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("0")
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_disabled()
+                    expect(page.locator("#selectNoMedia")).to_be_disabled()
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_enabled()
                     with page.expect_response("**/api/album/embedded-status?*", timeout=20000) as probe:
@@ -5793,9 +5813,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(artist).to_have_attribute("data-media-status", "albumsComplete", timeout=20000)
                     expect(artist_name).to_have_css("color", "rgb(50, 221, 160)")
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")
-                    page.locator("#selectNoMedia").click()
-                    expect(artist.locator(".status-orbit")).to_have_text("○")
+                    for index in range(6):
+                        indicators.nth(index).click()
+                    self.assertEqual(indicators.locator("xpath=self::button[@aria-pressed='true']").count(), 2)
                     page.locator("#selectAllMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='true']")).to_have_count(8)
+                    page.locator("#selectNoMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='false']")).to_have_count(8)
+                    expect(artist).to_have_count(0)
+                    page.locator("#selectAllMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='true']")).to_have_count(8)
                     expect(artist.locator(".status-orbit")).to_have_text("●")
                     missing_artist_art = indicators.filter(has_text="Missing Artist Art")
                     complete_artist = indicators.filter(has_text="ALL Artist Albums & COMP Complete")
@@ -8427,6 +8454,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     filters_toggle.click()
                     page.locator("#findTab").click()
                     self.assertTrue(page.locator("#searchButton").is_disabled())
+                    expect(artist_row).to_have_count(0)
+                    page.locator("#selectAllMedia").click()
                     artist_row.click()
                     expect(page.locator("#searchButton")).to_be_enabled()
                     portrait = "#artistList [data-artist-id] img.library-thumb"

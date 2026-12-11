@@ -1263,14 +1263,45 @@ test("Artist selection verifies recorded COMP frames with the report closed", as
   });
 
   const preload = context.precompileArtistCompReport("artist-1", 7);
-  const reportProbe = context.probeArtistCompStatuses();
+  const concurrentPreload = context.probeArtistCompStatuses({overview: true});
   assert.deepEqual(requested, ["/api/fallback/track-status?id=comp-1&key=recorded"]);
   release({status: "green"});
-  await Promise.all([preload, reportProbe]);
+  await Promise.all([preload, concurrentPreload]);
 
   assert.deepEqual(rendered.at(-1), ["green", "blue"]);
   assert.equal(state.compReportVisible, false);
   assert.deepEqual(statuses, []);
+});
+
+test("opening an Artist COMP report checks unrecorded tracks during an overview probe", async () => {
+  let release;
+  const overviewReply = new Promise(resolve => { release = resolve; });
+  const requested = [];
+  const pending = {key: "pending", status: "blue", completed: false};
+  const state = {
+    selectionRequest: 7, compStatusRequest: 0, compReportRequest: 1, artist: {id: "artist-1"},
+    compReportVisible: true, compGroups: [{id: "comp-1", tracks: [
+      {key: "recorded", status: "checking", completed: true}, pending,
+    ]}],
+  };
+  const context = load(artistCompReportFunction + between(
+    appSource, "async function probeArtistCompStatuses", "async function selectArtistCompTrack",
+  ), {
+    state,
+    api: async url => {
+      requested.push(url);
+      if (requested.length === 1) return overviewReply;
+      return url.endsWith("pending") ? {status: "blue", artwork_present: true} : {status: "green"};
+    },
+    applyCompTrackStatus: Object.assign,
+    syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {}, renderLibrary() {}, renderArtistCompReport() {}, renderHero() {}, setStatus() {},
+  });
+  const overview = context.probeArtistCompStatuses({overview: true});
+  await context.probeArtistCompStatuses();
+  release({status: "green"});
+  await overview;
+  assert.equal(requested.filter(url => url.endsWith("pending")).length, 1);
+  assert.deepEqual(pending, {key: "pending", status: "blue", completed: false, artwork_present: true});
 });
 
 test("completed projected Album refreshes the visible Artist state", async () => {
@@ -2552,8 +2583,11 @@ test("COMP repair keeps full-Fallback and Artist membership validation independe
 
 test("COMP report colors only validated artwork as complete or repairable", () => {
   assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
-  assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
-  assert.match(appSource, /\["green", "purple"\]\.includes\(track\.status\) \? "Recorded" : "Blue"/);
+  const context = load(compTrackStatusFunction, {});
+  assert.equal(context.compTrackStatusLabel({status: "blue", image: "/verified-front"}), "Artwork present · completion unrecorded");
+  assert.equal(context.compTrackStatusLabel({status: "blue", artwork_present: false}), "Pending artwork");
+  assert.equal(context.compTrackStatusLabel({status: "green"}), "Artwork complete");
+  assert.equal(context.compTrackStatusLabel({status: "purple"}), "Embedded thumbnail needs attention");
 });
 
 test("completed COMP work chains only within an explicit Artist scope", async () => {
@@ -4263,10 +4297,24 @@ test("Album file-list and COMP tracks use typed settings with retained Fallback 
     assert.equal(context.albumFileListName(withoutCover).key, "album_name_missing_art");
     assert.equal(context.albumFileListName(withoutCover).hex, "#F4CC4D");
   }
+  const artist = {id: "adam", missing_artist_art: false, all_albums_complete_or_overridden: false};
+  const ordinary = {...cover, id: "antics", override_writer: "windows", library_group: "artist",
+    embedded_validation: "verified", embedded: 1};
+  settings.sharing_enabled = true;
+  settings.ranks.album_name_mismatched = 1;
+  assert.equal(context.albumCardState(ordinary, artist).overridden, true);
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_mismatched");
+  assert.equal(context.artistFileListName(artist).key, "");
+  settings.ranks.album_name_override = 0;
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_override");
+  ordinary.override_writer = "webgui";
+  assert.equal(context.albumCardState(ordinary, artist).overridden, false);
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_mismatched");
+
   const album = {...cover, id: "comp", library_group: "fallback", status: "incomplete"};
   state.album = album;
-  state.fallbackTracks = [{status: "green"}, {status: "blue"}];
-  assert.equal(context.albumFileListName(album).key, "");
+  state.fallbackTracks = [{status: "green"}, {status: "blue", artwork_present: false}];
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
   const pending = state.fallbackTracks[1];
   assert.equal(context.compFileListName(pending).key, "album_name_comp_pending");
   assert.equal(context.compFileListName(pending).hex, "#FB46EC");
@@ -4276,8 +4324,15 @@ test("Album file-list and COMP tracks use typed settings with retained Fallback 
   assert.equal(context.classificationColor(context.compClassificationKey(pending), "comp_track"), "#FB46EC");
   settings.types.album_name_comp_pending = "ALBUM";
   assert.equal(context.compFileListName(pending).key, "");
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
+  settings.ranks.album_name_comp_pending = 0;
   assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+  settings.colors.comp_default = ["#998877"];
+  assert.equal(context.albumFileListName(album).hex, "#112233");
   settings.enabled.album_name_comp_pending = false;
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
+  settings.types.album_name_missing_art = "COMP";
+  assert.equal(context.compFileListName(pending).key, "album_name_missing_art");
   assert.equal(context.albumFileListName(album).key, "");
   pending.status = "check-error";
   assert.equal(context.albumFileListName(album).key, "album_name_error");
@@ -4467,7 +4522,12 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   assert.equal(card().frame, grey, "an unswapped override still owns the frame");
   state.compGroups[0].tracks.pop();
   local.status = "blue";
+  local.artwork_present = false;
   assert.equal(card().frame, "#FB46EC", "pending COMP evidence uses the configured magenta frame");
+  local.artwork_present = true;
+  assert.equal(card().frame, "transparent", "embedded art without a record does not get a missing-art frame");
+  assert.equal(card().fullyComplete, false);
+  assert.equal(context.compTrackStatusLabel(local), "Artwork present · completion unrecorded");
   local.status = "green";
   local.status = "purple";
   assert.equal(card().frameRule.condition, "frame_mismatched");
@@ -5290,13 +5350,14 @@ test("the COMP pending filter displays the counted pending track and restores al
   for (const opposing of [0, 94]) {
     report.children.length = 0;
     const tracks = [...local.map((track, index) => ({...track, opposing: index < opposing})),
-      {file: pendingFile, status: "blue"}];
-    const {green, blue, overridden} = context.compTrackStatusCounts(tracks);
-    assert.deepEqual([green, blue, overridden], [99 - opposing, 1, opposing]);
+      {file: pendingFile, status: "blue", artwork_present: false}];
+    tracks[98] = {...tracks[98], status: "blue", artwork_present: true};
+    const {green, missing, unrecorded, overridden} = context.compTrackStatusCounts(tracks);
+    assert.deepEqual([green, missing, unrecorded, overridden], [98 - opposing, 1, 1, opposing]);
     context.state.server.media_classification.enabled.comp_cover_present = false;
     const render = () => {
       report.children.length = 0;
-      report.append(context.compPendingCount(report, blue, render));
+      report.append(context.compPendingCount(report, missing, render));
       context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
         isCollapsed: () => false, toggle() {}, activate() {},
       });
@@ -5322,7 +5383,9 @@ test("the COMP pending filter displays the counted pending track and restores al
 test("Fallback file-list tracks use the same COMP status palette as report tracks", () => {
   const context = load(compTrackStatusFunction, {});
   assert.equal(context.compTrackStatusClass({status: "green"}), "complete");
-  assert.equal(context.compTrackStatusClass({status: "blue"}), "pending");
+  assert.equal(context.compTrackStatusClass({status: "blue"}), "checking");
+  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: true}), "");
+  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: false}), "pending");
   assert.equal(context.compTrackStatusClass({status: "purple"}), "purple");
   assert.equal(context.compTrackStatusClass({status: "checking"}), "checking");
   assert.equal(context.compTrackStatusClass({status: "check-error"}), "error");

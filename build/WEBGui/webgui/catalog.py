@@ -4525,7 +4525,7 @@ class Catalog:
                     "FROM comp_track_write_coordination WHERE track_identity=?",
                     (canonical_track_identity(album_id, relative),),
                 ).fetchone()
-        artwork = embedded_track_artwork_bytes(path, strict=True) if recorded or event else None
+        artwork = embedded_track_artwork_bytes(path, strict=True)
         verified_event = {}
         if event and artwork and hashlib.sha256(artwork).hexdigest() == event["artwork_sha256"]:
             verified_event["coordination"] = {
@@ -4537,7 +4537,16 @@ class Catalog:
         if not recorded:
             if verified_event.get("coordination", {}).get("writer") == "webgui":
                 verified_event["unresolved_write"] = True
-            return {"status": states["pending_artwork"], "repairable": False, "width": 0, "height": 0,
+            width = height = 0
+            if artwork:
+                try:
+                    with Image.open(BytesIO(artwork)) as opened:
+                        width, height = opened.size
+                        opened.verify()
+                except (OSError, ValueError):
+                    width = height = 0
+            return {"status": states["pending_artwork"], "repairable": False,
+                    "artwork_present": bool(width and height), "width": width, "height": height,
                     "side": self.comp_thumbnail_side, **verified_event}
         if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
             return {"status": "checking", "repairable": False, "width": 0, "height": 0,

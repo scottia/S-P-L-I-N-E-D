@@ -15,7 +15,7 @@ export struct UiSimilarArtistRow { name: string, artwork: image, available: bool
 export struct UiBiographyWord { text: string, x: float, width: float }
 export struct UiBiographyLine { words: [UiBiographyWord], justified: bool, extent: float }
 export struct UiCompilationTrackRow { album-key: string, path: string, file-name: string, status-color: color, classification: string, key-indicator: string, completed: bool, selected: bool }
-export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool }
+export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool, recorded: bool }
 export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
 export struct UiCandidateRow { index: int, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
 export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }

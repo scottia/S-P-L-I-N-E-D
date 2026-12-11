@@ -143,6 +143,8 @@ fn single_artist_album_actions_reach_review() {
     {
         events.lock().unwrap().clear();
         ui.invoke_select_none();
+        assert_eq!(ui.get_library_rows().row_count(), 0);
+        ui.invoke_select_all();
         ui.invoke_library_row_activated(ARTIST.into(), false);
         if from_album_card {
             let albums = ui.get_artist_overview_albums();
