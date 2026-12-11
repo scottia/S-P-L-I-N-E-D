@@ -6092,6 +6092,79 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     if output:
                         summary.click()
                         page.screenshot(path=Path(output) / "webgui-media-classification-rows.png")
+
+                    # The same PostgreSQL catalog serves Artists and both category tabs.
+                    for directory, title, width in (
+                        ("Soundtracks", "Fixture Soundtrack", 1800),
+                        ("Compilations", "Fixture Curated Mix", 1200),
+                    ):
+                        folder = self.root / "music" / directory / title
+                        folder.mkdir(parents=True)
+                        track = folder / "1.flac"
+                        shutil.copyfile(self.files[0], track)
+                        tags = FLAC(track)
+                        tags["album"] = title
+                        tags["albumartist"] = "Various Artists"
+                        tags["musicbrainz_albumid"] = str(uuid4())
+                        tags.save()
+                        Image.new("RGB", (width, width), "navy").save(folder / "cover.jpg")
+                    self.services.refresh_index()
+                    page.reload()
+                    page.locator("#mediaFilterToggle").click()
+                    album_search = page.locator("#albumSearch")
+                    album_search.fill("Test Album")
+                    page.locator("#artistList .album-search-result", has_text="Test Album").click()
+                    missing_artist_art.click()
+                    expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
+                    page.locator("#mediaFilterLock").click()
+
+                    page.locator("#candidateFilterToggle").click()
+                    chips = page.locator("#candidateFilter .filter-chip")
+                    dispositions = "(chips) => chips.map(chip => chip.className)"
+                    locked_choices = chips.evaluate_all(dispositions)
+                    sources = page.locator("#sourceStrip .source-card")
+                    sources.filter(has_text="Local Files").click()
+                    page.locator("#candidateFilterLock").click()
+                    expect(chips.first).to_be_disabled()
+                    expect(sources.filter(has_text="MusicBrainz")).to_have_attribute("aria-disabled", "true")
+
+                    # Vary the available candidates without calling a live artwork provider.
+                    page.route("**/api/search/album", lambda route: route.fulfill(json={
+                        "candidates": [{
+                            "name": "Provider Artwork", "source": "MusicBrainz",
+                            "width": 1600, "height": 1600, "kind": "cover",
+                        }],
+                        "warnings": [],
+                    }))
+                    launch = page.locator("#searchButton")
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+                    expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
+
+                    page.locator("#albumsTab").click()
+                    expect(album_search).to_have_value("")
+                    expect(album_search).to_be_disabled()
+                    page.locator("#artistList .library-category", has_text="Soundtracks").click()
+                    page.locator("#artistList .album-row", has_text="Fixture Soundtrack").click()
+                    expect(page.locator("#overviewArtist")).to_contain_text("Fixture Soundtrack")
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+                    expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
+
+                    page.locator("#fallbackTab").click()
+                    expect(page.locator("#artistList .album-row", has_text="Fixture Curated Mix")).to_be_visible()
+                    expect(page.locator("#albumGrid")).to_contain_text("Select an Album in the Fallback list")
+                    expect(chips.first).to_be_disabled()
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+
+                    page.locator("#artistsTab").click()
+                    expect(album_search).to_have_value("Test Album")
+                    expect(album_search).to_be_disabled()
+                    page.locator("#mediaFilterToggle").click()
+                    expect(missing_artist_art).to_be_disabled()
+                    expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
                     browser.close()
             finally:
                 server.should_exit = True

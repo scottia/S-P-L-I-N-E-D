@@ -1227,7 +1227,8 @@ async function presentQueuedCandidates(job, prompt, options) {
   state.candidates = candidatesUnchanged ? state.candidates : candidates;
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
   if (!samePrompt || !candidatesUnchanged) {
-    state.activeSource = ""; state.compare.clear(); resetCandidateFilters();
+    if (!state.candidateFilterLocked) state.activeSource = "";
+    state.compare.clear(); resetCandidateFilters();
   }
   if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
@@ -1274,7 +1275,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   state.workspace = "find";
   state.candidates = [];
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
-  state.activeSource = ""; state.compare.clear(); resetCandidateFilters();
+    if (!state.candidateFilterLocked) state.activeSource = "";
+    state.compare.clear(); resetCandidateFilters();
   if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();
@@ -3865,7 +3867,7 @@ async function chooseMusicBrainz(signal = null) {
   state.workspace = "find";
   state.candidates = [];
   state.sourceDiagnostics = [];
-  state.activeSource = "";
+  if (!state.candidateFilterLocked) state.activeSource = "";
   state.compare.clear();
   resetCandidateFilters();
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();

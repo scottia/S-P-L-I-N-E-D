@@ -2836,7 +2836,7 @@ export component AppWindow inherits Window {
                                         for source in root.source-rows: SourceCard {
                                             height: (130px * AppTheme.ui-scale); source-row: source;
                                             selected: source.name == "musicbrainz";
-                                            chosen(name) => { root.selected-source-name = name; root.candidate-source-filter(name); }
+                                            chosen(name) => { if (!root.candidate-filter-locked) { root.selected-source-name = name; root.candidate-source-filter(name); } }
                                             reorder(name, direction) => root.source-action(name, direction);
                                         }
                                     }
@@ -2998,7 +2998,7 @@ export component AppWindow inherits Window {
                                     HorizontalLayout { padding-left: (6px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                         for source in root.source-rows: SourceCard {
                                             height: (130px * AppTheme.ui-scale); source-row: source; selected: root.selected-source-name == source.name;
-                                            chosen(name) => { root.selected-source-name = name; root.candidate-source-filter(name); }
+                                            chosen(name) => { if (!root.candidate-filter-locked) { root.selected-source-name = name; root.candidate-source-filter(name); } }
                                             reorder(name, direction) => root.source-action(name, direction);
                                         }
                                     }

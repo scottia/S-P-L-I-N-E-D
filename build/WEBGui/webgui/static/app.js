@@ -66,6 +66,7 @@ const state = {
   artists: [], artistTotal: null, albumsIndex: [], artist: null, artistMetadata: null, album: null,
   biographyArtistId: null, biographyExpanded: false, biographyText: "",
   libraryMode: "artists", libraryCategory: "", editorMode: "artist", workspace: "find",
+  libraryAlbumQueries: {artists: "", albums: "", fallback: ""},
   candidates: [], selectedPortrait: null, selectedBanner: null, selectedCover: null, reviewCleared: false,
   upscalePreview: null, renderedPreview: {}, compThumbnailPreview: null, pendingCompWrite: null,
   fallbackTracks: [], fallbackTrack: null, fallbackPreviewOnly: false, fallbackRun: false, fallbackTrackRequest: 0, fallbackStatusRequest: 0,
@@ -724,8 +725,8 @@ function candidateMatches(candidate, dimension, key) {
   return false;
 }
 function candidateFilterKey(dimension, key) { return dimension + ":" + key; }
-function resetCandidateFilters(force = false) {
-  if (state.candidateFilterLocked && !force) return;
+function resetCandidateFilters() {
+  if (state.candidateFilterLocked) return;
   state.candidateFilters.clear();
   for (const [dimension, rows] of [["type", CANDIDATE_TYPES], ["policy", [["Acceptable"], ["Strict"]]], ["range", CANDIDATE_RANGES]]) {
     for (const [key] of rows) if (state.candidates.some(candidate => candidateMatches(candidate, dimension, key))) state.candidateFilters.set(candidateFilterKey(dimension, key), "included");
@@ -1065,6 +1066,12 @@ function renderLibraryContents() {
     }
   } else {
     const visibleAlbums = state.albumsIndex.filter(album => mediaMatches(album, "album")).sort(compareAlbumTitles);
+    if (!visibleAlbums.length) {
+      const message = state.albumsIndex.length ? "No Albums match the Media Filter."
+        : $("albumSearch").value.trim() ? "No Albums match this search."
+        : state.libraryMode === "fallback" ? "No Albums in the Fallback library." : "No Albums in the V/A OST library.";
+      list.append(node("p", "empty-copy", message));
+    }
     if (state.libraryMode === "albums") {
       const categoryRows = [
         ["various-artists", "Various Artists"],
@@ -1096,10 +1103,7 @@ function renderLibraryContents() {
       }
     }
   }
-  if (!list.childElementCount) list.append(node("p", "empty-copy",
-    state.libraryMode === "fallback" && !state.albumsIndex.length
-      ? "No albums in the Fallback library."
-      : "No items match this filter."));
+  if (!list.childElementCount) list.append(node("p", "empty-copy", "No items match this filter."));
   renderMediaStatusChips();
 }
 
@@ -1242,6 +1246,7 @@ function renderMediaStatusChips() {
       node("span", "filter-count", String(projection.counts.get(key) || 0)));
     button.append(header, node("span", "media-indicator-label", row.label));
     button.addEventListener("click", () => {
+      if (state.mediaFilterLocked) return;
       if (state.mediaExcludedStates.has(key)) state.mediaExcludedStates.delete(key);
       else state.mediaExcludedStates.add(key);
       renderLibrary();
@@ -1410,7 +1415,14 @@ function renderCandidateTypeChips() {
       const button = node("button", "filter-chip " + disposition); button.type = "button"; button.disabled = state.candidateFilterLocked;
       button.title = label + ": " + disposition + ". Click to cycle Included, Disregarded, Neutral.";
       button.append(node("span", "filter-dot", disposition === "included" ? "●" : "○"), node("span", "filter-label", label), node("span", "filter-count", String(count)));
-      button.addEventListener("click", () => { const next = disposition === "neutral" ? "included" : disposition === "included" ? "disregarded" : "neutral"; if (next === "neutral") state.candidateFilters.delete(filterKey); else state.candidateFilters.set(filterKey, next); renderCandidates(); }); host.append(button);
+      button.addEventListener("click", () => {
+        if (state.candidateFilterLocked) return;
+        const next = disposition === "neutral" ? "included" : disposition === "included" ? "disregarded" : "neutral";
+        if (next === "neutral") state.candidateFilters.delete(filterKey);
+        else state.candidateFilters.set(filterKey, next);
+        renderCandidates();
+      });
+      host.append(button);
     }
   }
   const sourceChosen = !!state.activeSource;
@@ -2328,7 +2340,7 @@ function renderFallbackOverview() {
     renderAlbumCountSummary([], state.artist);
     const grid = $("albumGrid"); clear(grid);
     grid.append(node("p", "empty-copy fallback-empty-copy",
-      state.albumsIndex.length ? "Select an album to open its COMP Report." : "No albums in the Fallback library."));
+      state.libraryLoading ? "Loading Fallback Albums…" : "Select an Album in the Fallback list to open its COMP Report."));
     const report = $("fallbackReport"); clear(report); report.hidden = true;
     $("topSongs").textContent = "";
     return;
@@ -2854,7 +2866,13 @@ function renderSources() {
     const status = node("span", `source-status mode-${modeClass}`); status.title = modeTitle;
     const radio = node("span", "source-status-radio"); radio.setAttribute("aria-hidden", "true");
     status.append(radio, node("span", "source-state", mode)); button.append(status);
-    button.addEventListener("click", () => { state.activeSource = state.activeSource === key ? "" : key; renderSources(); renderCandidates(); }); strip.append(button);
+    button.setAttribute("aria-disabled", String(state.candidateFilterLocked));
+    button.addEventListener("click", () => {
+      if (state.candidateFilterLocked) return;
+      state.activeSource = state.activeSource === key ? "" : key;
+      renderSources(); renderCandidates();
+    });
+    strip.append(button);
   }
 }
 function musicBrainzFamilyKey(option) {
@@ -3739,6 +3757,7 @@ function coalescedLibraryApi(path) {
   return request;
 }
 function scheduleLibrarySearch(kind, query) {
+  if (state.mediaFilterLocked) return;
   const value = String(query || "");
   if (kind === "artist") {
     state.artistQuery = value;
@@ -3830,6 +3849,7 @@ async function loadLibrary(query = "", {announce = true} = {}) {
     state.libraryLoading = false;
     state.libraryReady = true;
     renderLibrary();
+    if (mode === "fallback" && !state.album) renderHero();
     if (["albums", "fallback"].includes(mode))
       void hydrateAlbumArtistArt(request, state.albumsIndex);
     if (mode === "artists" && state.artists.some(item => item.projection_pending === true)) {
@@ -3840,11 +3860,12 @@ async function loadLibrary(query = "", {announce = true} = {}) {
     // all Artist folders in a second bulk request defeats the viewport queue
     // and blocks large libraries on NAS metadata I/O.
     if (mode === "artists" && !state.artist && state.artists.length) await chooseArtist(state.artists[0].id, false, announce);
-    else if (announce) setStatus(mode === "fallback" && !state.albumsIndex.length ? "No albums in the Fallback library" : "Library ready · WebGUI ready");
+    else if (announce) setStatus("Library ready · WebGUI ready");
   } catch (error) {
     if (isCurrent()) {
       state.libraryLoading = false;
       renderLibrary();
+      if (mode === "fallback" && !state.album) renderHero();
       if (!announce) throw error;
       setStatus(error.message, "error");
     }
@@ -4075,13 +4096,7 @@ async function chooseAlbum(id, toggleFallback = false) {
     if (fallback) state.fallbackReportExpanded = true;
     markSelectedAlbum(album);
     state.candidates = fallback ? [] : album.candidates || [];
-    // An Album click is an explicit request to inspect that folder's artwork.
-    // Start the new Album with its complete cover.* inventory visible, even if
-    // a locked filter from the prior Album rejected a lower-resolution source.
-    // The operator can immediately narrow this new inventory again with
-    // Candidate Filter. This changes display only: range classification and
-    // the configured preferred embedded-thumbnail size remain authoritative.
-    resetCandidateFilters(!fallback);
+    resetCandidateFilters();
     if (!fallback) updateSourceCounts("cover", state.candidates);
     renderAll();
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
@@ -4286,9 +4301,17 @@ $("albumSearch").addEventListener("input", event => {
   scheduleLibrarySearch("album", event.target.value);
 });
 $("candidateSearch").addEventListener("input", renderCandidates);
-$("clearCandidateFilter").addEventListener("click", () => { $("candidateSearch").value = ""; state.activeSource = ""; resetCandidateFilters(); renderSources(); renderCandidates(); });
+$("clearCandidateFilter").addEventListener("click", () => {
+  if (state.candidateFilterLocked) return;
+  $("candidateSearch").value = ""; state.activeSource = "";
+  resetCandidateFilters(); renderSources(); renderCandidates();
+});
 for (const [buttonId, disposition] of [["candidateIncludeSource", "included"], ["candidateDisregardSource", "disregarded"]]) {
-  $(buttonId).addEventListener("click", () => { if (!state.activeSource) return; state.candidateFilters.set(candidateFilterKey("source", state.activeSource), disposition); state.activeSource = ""; renderSources(); renderCandidates(); });
+  $(buttonId).addEventListener("click", () => {
+    if (state.candidateFilterLocked || !state.activeSource) return;
+    state.candidateFilters.set(candidateFilterKey("source", state.activeSource), disposition);
+    state.activeSource = ""; renderSources(); renderCandidates();
+  });
 }
 for (const [buttonId, mode] of [["selectAllMedia", "all"], ["selectFilteredMedia", "filtered"], ["selectNoMedia", "none"]]) {
   $(buttonId).addEventListener("click", () => {
@@ -4304,6 +4327,7 @@ for (const [kind, id] of [["media", "mediaFilterLock"], ["candidate", "candidate
     state[key] = !state[key]; $(id).textContent = state[key] ? "🔒" : "🔓"; $(id).setAttribute("aria-pressed", String(state[key]));
     for (const field of (kind === "media" ? ["artistSearch", "albumSearch", "selectAllMedia", "selectFilteredMedia", "selectNoMedia"] : ["candidateSearch", "clearCandidateFilter", "candidateIncludeSource", "candidateDisregardSource"])) $(field).disabled = state[key];
     renderMediaStatusChips(); renderCandidateTypeChips();
+    if (kind === "candidate") renderSources();
   });
 }
 async function changeLibraryMode(mode) {
@@ -4315,8 +4339,13 @@ async function changeLibraryMode(mode) {
     return;
   }
   await cancelActiveCompWork();
+  if (state.libraryMode === mode) return;
   ++state.selectionRequest; ++state.searchRequest; ++state.artistMetadataRequest;
+  window.clearTimeout(albumSearchTimer);
+  state.libraryAlbumQueries[state.libraryMode] = $("albumSearch").value;
+  $("albumSearch").value = state.libraryAlbumQueries[mode];
   state.libraryLoading = true;
+  state.albumsIndex = [];
   state.libraryMode = mode; state.libraryCategory = ""; state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = []; state.mediaSelected.clear();
   state.editorMode = mode === "fallback" ? "fallback" : "artist"; state.workspace = "find";
   auditEvent("navigation", "library-view", {details: {from: document.querySelector(".library-tabs .active")?.id || "", to: mode}});

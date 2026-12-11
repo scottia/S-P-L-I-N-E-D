@@ -5738,6 +5738,9 @@ impl ApplicationState {
     }
 
     pub fn set_candidate_source_filter(&mut self, source: &str) {
+        if self.candidate_filter_locked {
+            return;
+        }
         self.candidate_source_filter = if source.eq_ignore_ascii_case("all") {
             None
         } else {
@@ -5746,6 +5749,9 @@ impl ApplicationState {
     }
 
     pub fn set_candidate_range_filter(&mut self, range: &str) {
+        if self.candidate_filter_locked {
+            return;
+        }
         self.candidate_range_filter = if range.eq_ignore_ascii_case("all") {
             None
         } else {

@@ -282,7 +282,7 @@ test("Album lists and search hydrate applicable Artist Art after the database-fi
       }
       return albums.map(album => ({...album}));
     },
-    renderLibrary() {}, chooseArtist: async () => {}, setStatus() {},
+    renderLibrary() {}, renderHero() {}, chooseArtist: async () => {}, setStatus() {},
     window: {setTimeout() { return 1; }, clearTimeout() {}},
   });
 
@@ -5493,7 +5493,7 @@ test("selecting a different Artist Art candidate clears its prior crop", () => {
   assert.match(source, /state\.fx\.artist = \{\}; state\.fit\.artist = \{zoom: 1, x: 0, y: 0\}/);
 });
 
-test("Album inspection begins with all local cover files and keeps filters operational", () => {
+test("Candidate filters stay locked across different Album inventories", () => {
   const candidateFunctions = sourceKeyFunction + "\n" + between(
     appSource,
     "function candidateKind",
@@ -5509,7 +5509,7 @@ test("Album inspection begins with all local cover files and keeps filters opera
   );
   const state = {
     editorMode: "album",
-    activeSource: "",
+    activeSource: "local",
     artworkRange: {min: 1200, ideal: 1800, max: 2400, ladder: 3600},
     candidateFilters: new Map([["range:BelowMinimum", "disregarded"], ["policy:Acceptable", "disregarded"]]),
     candidateFilterLocked: true,
@@ -5517,15 +5517,21 @@ test("Album inspection begins with all local cover files and keeps filters opera
   };
   const context = load(candidateFunctions, {state});
   const webp = {name: "cover.webp", source: "Album folder", kind: "cover", width: 1080, height: 1080};
-  state.candidates = [webp];
-  context.resetCandidateFilters(true);
+  const ideal = {name: "cover.jpg", source: "Album folder", kind: "cover", width: 1800, height: 1800};
+  const locked = [...state.candidateFilters];
+  for (const candidate of [ideal, webp]) {
+    state.candidates = [candidate];
+    context.resetCandidateFilters();
+    assert.deepEqual([...state.candidateFilters], locked);
+    assert.equal(state.activeSource, "local");
+    assert.equal(context.candidateVisible(candidate), false);
+  }
+  state.candidateFilterLocked = false;
+  context.resetCandidateFilters();
   assert.equal(state.candidateFilters.get("range:BelowMinimum"), "included");
   assert.equal(context.candidateVisible(webp), true);
-  state.candidateFilters.set("range:BelowMinimum", "disregarded");
-  assert.equal(context.candidateVisible(webp), false);
   assert.equal(state.artworkRange.min, 1200);
   assert.match(appSource, /Animated WebP/);
-  assert.match(appSource, /resetCandidateFilters\(!fallback\)/);
 });
 
 test("completed status notices dismiss while busy and error states remain", () => {

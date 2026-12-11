@@ -8014,6 +8014,8 @@ fn preserve_filter_state(replacement: &mut ApplicationState, previous: &Applicat
             .set_show_tracks(previous.library.show_tracks);
     }
     if previous.candidate_filter_locked {
+        replacement.candidate_source_filter = previous.candidate_source_filter.clone();
+        replacement.candidate_range_filter = previous.candidate_range_filter.clone();
         replacement.candidate_included_sources = previous.candidate_included_sources.clone();
         replacement.candidate_included_types = previous.candidate_included_types.clone();
         replacement.candidate_included_policies = previous.candidate_included_policies.clone();
@@ -25935,11 +25937,26 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_selected_artwork_is_sample(
         preview_candidate.is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples")),
     );
-    ui.set_artist_artwork_mode(state.artist_artwork_mode && !report_preview_active);
-    let compilation_context = report_previewing || (!state.artist_artwork_mode && compilation_artwork_context(&state));
-    let current_album_queue_locked = state
-        .embed_locked_album_paths
-        .contains(&state.current_album_path.to_lowercase());
+    let artist_artwork_mode = state.artist_artwork_mode && !report_preview_active;
+    ui.set_artist_artwork_mode(artist_artwork_mode);
+    let compilation_context = report_preview_active
+        || (!artist_artwork_mode && compilation_artwork_context(&state));
+    let current_album_queue_locked = if report_preview_active {
+        !state.embed_locked_album_paths.is_empty()
+            && state.library.albums.iter().any(|album| {
+                album
+                    .snapshot
+                    .album_key
+                    .eq_ignore_ascii_case(&state.compilation_report_preview_album_key)
+                    && state
+                        .embed_locked_album_paths
+                        .contains(&album.snapshot.path.to_lowercase())
+            })
+    } else {
+        state
+            .embed_locked_album_paths
+            .contains(&state.current_album_path.to_lowercase())
+    };
     ui.set_selected_artwork_queue_locked(current_album_queue_locked);
     let selected_artwork_write_ready = if state.artist_artwork_mode {
         (state.artist_portrait_radio_active && !state.artist_artwork_draft_path.trim().is_empty())
@@ -25981,7 +25998,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     });
     ui.set_selected_artwork_write_label(
         selected_artwork_write_label(
-            state.artist_artwork_mode,
+            artist_artwork_mode,
             compilation_context,
             existing_preview_source.is_some()
                 || (state.phase == RunPhase::AwaitingCandidate
@@ -38616,6 +38633,8 @@ mod tests {
         };
         let mut previous = ApplicationState::new(Config::default(), snapshot.clone()).unwrap();
         previous.media_filter_locked = true;
+        previous.set_candidate_source_filter("discogs");
+        previous.set_candidate_range_filter("lower");
         previous.candidate_filter_locked = true;
         previous.library.set_artist_filter("Brenton Wood");
         previous.library.set_album_filter("Oogum Boogum");
@@ -38623,6 +38642,9 @@ mod tests {
         previous
             .candidate_included_types
             .insert("FrontCover".to_string());
+        previous.set_candidate_source_filter("all");
+        previous.set_candidate_range_filter("all");
+        previous.activate_available_candidate_filters();
         let mut replacement = ApplicationState::new(Config::default(), snapshot).unwrap();
         preserve_filter_state(&mut replacement, &previous);
         assert!(replacement.media_filter_locked);
@@ -38636,6 +38658,11 @@ mod tests {
                 .contains(&StatusFilter::Processed)
         );
         assert!(replacement.candidate_included_types.contains("FrontCover"));
+        assert_eq!(
+            replacement.candidate_source_filter.as_deref(),
+            Some("discogs")
+        );
+        assert_eq!(replacement.candidate_range_filter.as_deref(), Some("lower"));
     }
 
     #[test]
