@@ -100,7 +100,7 @@ const state = {
   compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
-  indexStatus: null, indexJobId: null, indexActionPending: "",
+  indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
   mediaStatePolicy: null,
 };
 function applyGraphicalEnhancement(value) {
@@ -311,14 +311,33 @@ function pumpLibraryThumbnailQueue() {
       if (missing) missingLibraryThumbnails.add(element.dataset.thumbnailSrc);
       pumpLibraryThumbnailQueue();
     };
-    element.addEventListener("load", () => finished(false), {once: true});
-    element.addEventListener("error", () => finished(true), {once: true});
-    element.src = element.dataset.thumbnailSrc;
+    if (element.applyArtistArt) {
+      const controller = new AbortController();
+      element.artistArtRequest = controller;
+      void api(element.dataset.thumbnailSrc + "&evidence=true", {signal: controller.signal})
+        .then(result => {
+          if (!libraryThumbnailActive.has(element) || !element.isConnected) return;
+          element.applyArtistArt(result.missing_artist_art);
+          if (!result.portrait) {
+            element.dispatchEvent(new Event("error"));
+            return;
+          }
+          element.src = imageSource(result.portrait);
+        }).catch(() => {
+          if (libraryThumbnailActive.has(element) && element.isConnected)
+            element.dispatchEvent(new Event("error"));
+        }).finally(() => finished(false));
+    } else {
+      element.addEventListener("load", () => finished(false), {once: true});
+      element.addEventListener("error", () => finished(true), {once: true});
+      element.src = element.dataset.thumbnailSrc;
+    }
   }
 }
 function observeLibraryThumbnail(element) {
   if (typeof IntersectionObserver === "undefined") {
-    element.src = element.dataset.thumbnailSrc;
+    libraryThumbnailQueue.push(element);
+    queueMicrotask(pumpLibraryThumbnailQueue);
     return;
   }
   if (!libraryThumbnailObserver) {
@@ -340,14 +359,16 @@ function resetLibraryThumbnailLoading() {
   libraryThumbnailObserver = null;
   libraryThumbnailQueue.length = 0;
   // Detached images can stop loading without a load or error event.
+  for (const element of libraryThumbnailActive) element.artistArtRequest?.abort();
   libraryThumbnailActive.clear();
 }
-function libraryThumbnail(src, className, alt, eager = false) {
+function libraryThumbnail(src, className, alt, eager = false, applyArtistArt = null) {
   const artistEndpoint = String(src).startsWith("/api/artist/thumbnail");
   if (!artistEndpoint) return image(src, className, alt, eager);
   if (missingLibraryThumbnails.has(src)) return node("span", className, String(alt || "?").slice(0, 1).toUpperCase());
-  if (eager) return image(src, className, alt, eager);
+  if (eager && !applyArtistArt) return image(src, className, alt, eager);
   const element = node("img", className);
+  element.applyArtistArt = applyArtistArt;
   element.alt = alt; element.loading = "lazy"; element.draggable = false;
   element.addEventListener("error", () => {
     if (!element.isConnected) return;
@@ -537,10 +558,12 @@ function artistFileListName(artist, settings = activeMediaClassification()) {
   return classifyMediaState("artist", evidence, settings);
 }
 function applyArtistFileListName(element, artist) {
-  const name = artistFileListName(artist);
+  const settings = activeMediaClassification();
+  const name = artistFileListName(artist, settings);
+  const fallback = settings.disabled?.key_name ? "var(--text)" : "var(--muted)";
   element.dataset.mediaStatus = name.ui_status_key;
-  element.style.setProperty("--status-color", name.hex || "var(--text)");
-  element.style.setProperty("--status-color-light", name.hex || "var(--text)");
+  element.style.setProperty("--status-color", name.hex || fallback);
+  element.style.setProperty("--status-color-light", name.hex || fallback);
 }
 function applyMediaStatePolicyPalette() {
   const root = document.documentElement;
@@ -1065,11 +1088,17 @@ function artistLibraryThumbnail(artist, previous) {
   const placeholder = () => node("span", "library-thumb", artist.name.slice(0, 1).toUpperCase());
   if (!source) return placeholder();
   const alt = artist.name + " artist image";
-  if (previous?.naturalWidth > 0 && previous.getAttribute("src") === imageSource(source)) {
+  if (previous?.naturalWidth > 0 && (previous.getAttribute("src") === imageSource(source)
+      || (previous.dataset.thumbnailSrc === source && artist.missing_artist_art === false))) {
     previous.alt = alt;
     return previous;
   }
-  const thumb = libraryThumbnail(source, "library-thumb", alt, focused);
+  const thumb = libraryThumbnail(source, "library-thumb", alt, focused, missing => {
+    if (typeof missing !== "boolean" || !state.artists.includes(artist) || state.artist?.id === artist.id) return;
+    if (artist.missing_artist_art === missing) return;
+    artist.missing_artist_art = missing;
+    refreshLibraryArtistRow(artist.id, {statusOnly: true});
+  });
   thumb.addEventListener("error", () => thumb.replaceWith(placeholder()), {once: true});
   return thumb;
 }
@@ -3541,7 +3570,7 @@ function renderAll() {
   renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
 }
 
-function scheduleArtistProjectionRefresh(query, request) {
+function scheduleArtistProjectionRefresh(query, request, announce = true) {
   const attempt = ++state.artistProjectionRetry;
   const delay = Math.min(15000, 1000 * (2 ** Math.min(attempt, 4)));
   window.setTimeout(async () => {
@@ -3550,24 +3579,32 @@ function scheduleArtistProjectionRefresh(query, request) {
       const refreshed = await coalescedLibraryApi(artistLibraryPath(query));
       if (request !== state.listRequest || state.libraryMode !== "artists" || state.artistQuery !== String(query || "")) return;
       if (refreshed.projection_pending === true) {
-        scheduleArtistProjectionRefresh(query, request);
+        scheduleArtistProjectionRefresh(query, request, announce);
         return;
       }
-      state.artists = refreshed.artists;
+      state.artists = preserveArtistArtEvidence(refreshed.artists);
       state.artistTotal = refreshed.artist_total;
       state.libraryLoading = false;
       state.libraryReady = true;
       renderLibrary();
-      if (!state.artist && state.artists.length) await chooseArtist(state.artists[0].id, false);
-      if (state.artists.some(item => item.projection_pending === true)) scheduleArtistProjectionRefresh(query, request);
+      if (!state.artist && state.artists.length) await chooseArtist(state.artists[0].id, false, announce);
+      if (state.artists.some(item => item.projection_pending === true)) scheduleArtistProjectionRefresh(query, request, announce);
       else state.artistProjectionRetry = 0;
     } catch {
-      if (request === state.listRequest && state.libraryMode === "artists") scheduleArtistProjectionRefresh(query, request);
+      if (request === state.listRequest && state.libraryMode === "artists") scheduleArtistProjectionRefresh(query, request, announce);
     }
   }, delay);
 }
 const LIBRARY_SEARCH_DEBOUNCE_MS = 250;
 const libraryListRequests = new Map();
+function preserveArtistArtEvidence(artists) {
+  const previous = new Map(state.artists.map(artist => [artist.id, artist]));
+  return artists.map(artist => {
+    const prior = previous.get(artist.id);
+    return artist.portrait && prior?.portrait === artist.portrait && typeof prior.missing_artist_art === "boolean"
+      ? {...artist, missing_artist_art: prior.missing_artist_art} : artist;
+  });
+}
 let artistSearchTimer = null, albumSearchTimer = null;
 function artistLibraryPath(query) {
   return "/api/artists?include_total=true&q=" + encodeURIComponent(query);
@@ -3646,7 +3683,7 @@ function publishAlbumStatus(album) {
   if (Array.isArray(state.artist?.albums)) state.artist.albums = state.artist.albums.map(update);
   if (state.album?.id === album.id) state.album = update(state.album);
 }
-async function loadLibrary(query = "") {
+async function loadLibrary(query = "", {announce = true} = {}) {
   const request = ++state.listRequest;
   const mode = state.libraryMode;
   if (mode === "artists") state.artistQuery = String(query || "");
@@ -3664,11 +3701,11 @@ async function loadLibrary(query = "") {
     if (!isCurrent()) return;
     if (mode === "artists" && results.projection_pending === true) {
       state.artistProjectionRetry = 0;
-      scheduleArtistProjectionRefresh(query, request);
+      scheduleArtistProjectionRefresh(query, request, announce);
       return;
     }
     if (mode === "artists") {
-      state.artists = results.artists;
+      state.artists = preserveArtistArtEvidence(results.artists);
       state.artistTotal = results.artist_total;
     } else state.albumsIndex = preserveAlbumArtistArtEvidence(results, state.albumsIndex);
     state.libraryLoading = false;
@@ -3678,17 +3715,18 @@ async function loadLibrary(query = "") {
       void hydrateAlbumArtistArt(request, state.albumsIndex);
     if (mode === "artists" && state.artists.some(item => item.projection_pending === true)) {
       state.artistProjectionRetry = 0;
-      scheduleArtistProjectionRefresh(query, request);
+      scheduleArtistProjectionRefresh(query, request, announce);
     } else state.artistProjectionRetry = 0;
     // Artist rows already carry lazy, authenticated thumbnail URLs. Resolving
     // all Artist folders in a second bulk request defeats the viewport queue
     // and blocks large libraries on NAS metadata I/O.
-    if (mode === "artists" && !state.artist && state.artists.length) await chooseArtist(state.artists[0].id, false);
-    else setStatus(mode === "fallback" && !state.albumsIndex.length ? "No albums in the Fallback library" : "Library ready · WebGUI ready");
+    if (mode === "artists" && !state.artist && state.artists.length) await chooseArtist(state.artists[0].id, false, announce);
+    else if (announce) setStatus(mode === "fallback" && !state.albumsIndex.length ? "No albums in the Fallback library" : "Library ready · WebGUI ready");
   } catch (error) {
     if (isCurrent()) {
       state.libraryLoading = false;
       renderLibrary();
+      if (!announce) throw error;
       setStatus(error.message, "error");
     }
   }
@@ -3806,11 +3844,11 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
     renderHero();
   }
 }
-async function chooseArtist(id, select = true) {
+async function chooseArtist(id, select = true, announce = true) {
   if (!select && (state.artist || state.pendingArtistSelection?.request === state.selectionRequest)) return;
   if (state.launchActive || state.queuedDecision?.jobKind === "comp"
     || (typeof activeLaunchJobs === "function" && activeLaunchJobs().some(job => job.kind === "comp"))) {
-    setStatus("COMP processing is active · press STOP PROCESS before selecting another Artist", "busy");
+    if (announce) setStatus("COMP processing is active · press STOP PROCESS before selecting another Artist", "busy");
     renderCandidateLaunchControl();
     return;
   }
@@ -3831,7 +3869,7 @@ async function chooseArtist(id, select = true) {
     if (select) state.workspace = "find";
     // Preserve the file-list DOM and its decoded thumbnails during loading.
     renderHero(); renderSources(); renderCandidates(); renderWorkspace();
-    setStatus("Loading artist and existing artwork…", "busy");
+    if (announce) setStatus("Loading artist and existing artwork…", "busy");
     const overview = await api("/api/artist/overview?id=" + encodeURIComponent(id));
     if (request !== state.selectionRequest) return;
     const artist = overview.artist, compAlbums = overview.comp_albums;
@@ -3848,7 +3886,7 @@ async function chooseArtist(id, select = true) {
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     renderAll();
     if (select) requestAnimationFrame(() => focusLibraryArtistRow(artist.id));
-    setStatus("Loaded " + state.artist.name + " · " + state.artist.albums.length + " albums");
+    if (announce) setStatus("Loaded " + state.artist.name + " · " + state.artist.albums.length + " albums");
     auditEvent("selection-change", "artist", {scope: {artist_id: artist.id}, details: {library_mode: state.libraryMode}});
     // Compile the Artist's track-scoped COMP projection in the background so
     // COMP Report remains closed until requested but opens immediately later.
@@ -3861,7 +3899,7 @@ async function chooseArtist(id, select = true) {
       scheduleArtistMetadata(artist.id);
       if (select) void probeArtistAlbumStatuses(artist.id, request);
     }, 0);
-  } catch (error) { if (request === state.selectionRequest) setStatus(error.message, "error"); }
+  } catch (error) { if (request === state.selectionRequest && announce) setStatus(error.message, "error"); }
   finally {
     if (pending && state.pendingArtistSelection === pending) {
       state.pendingArtistSelection = null;

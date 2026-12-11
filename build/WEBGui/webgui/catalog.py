@@ -70,6 +70,10 @@ ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 13
 
 
+class ArtistArtMissing(KeyError):
+    "No applicable saved or provider Artist Artwork could be found."
+
+
 class ArtistProjectionPending(RuntimeError):
     """The requested inventory's local Artist projection is still warming."""
 
@@ -3368,7 +3372,8 @@ class Catalog:
                     key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
                     portrait = store.artwork(store.provider_for(document, key)["portrait"])
         else:
-            portrait = saved_package(targets).portrait
+            package = saved_package(targets)
+            portrait = package.portrait or package.banner
         if portrait is None:
             for candidate in candidates:
                 portrait = self.artist_thumbnail_path(candidate)
@@ -3406,6 +3411,12 @@ class Catalog:
                         delay = min(300.0, 5.0 * (2 ** min(failures - 1, 6)))
                         self.portrait_retry_at[artist_key] = time.monotonic() + delay
         if portrait is None:
+            with self.lock:
+                directory_verified = not (
+                    self.navidrome_directory_loading or self.navidrome_directory_failures
+                ) and self.navidrome_directory_retry_at > now
+            if self.music.is_dir() and (not credential_path.is_file() or (remote is None and directory_verified)):
+                raise ArtistArtMissing("Saved Artist Art is unavailable")
             raise KeyError("Saved Artist Art is unavailable")
         return portrait
 

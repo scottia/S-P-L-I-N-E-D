@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 import splined as core
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
-from webgui.catalog import ASSETS, ArtistProjectionPending
+from webgui.catalog import ASSETS, ArtistArtMissing, ArtistProjectionPending
 from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
@@ -1352,11 +1352,24 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         }
 
     @app.get("/api/artist/thumbnail")
-    def artist_thumbnail(id: str):
-        return FileResponse(
-            context.require().catalog.artist_thumbnail(id),
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+    def artist_thumbnail(id: str, evidence: bool = False):
+        catalog = context.require().catalog
+        try:
+            portrait = catalog.artist_thumbnail(id)
+        except KeyError as error:
+            if not evidence:
+                raise
+            missing = True if isinstance(error, ArtistArtMissing) else None
+            return JSONResponse(
+                {"portrait": "", "missing_artist_art": missing},
+                headers={"Cache-Control": "no-store"},
+            )
+        if evidence:
+            return JSONResponse(
+                {"portrait": catalog.image(portrait), "missing_artist_art": False},
+                headers={"Cache-Control": "no-store"},
+            )
+        return FileResponse(portrait, headers={"Cache-Control": "private, max-age=300"})
 
     @app.post("/api/artist/unknown-profile")
     def unknown_artist_profile(payload: dict):

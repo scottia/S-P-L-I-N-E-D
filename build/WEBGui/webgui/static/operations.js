@@ -336,11 +336,11 @@ async function showWindowsLibraryChanges(savedOnly = false) {
   }
 }
 
-async function refreshLibraryAfterReconciliation() {
+async function refreshLibraryAfterReconciliation(options) {
   const selection = state.selectionRequest;
   const artistId = state.artist?.id;
   const albumId = state.album?.id;
-  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value);
+  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value, options);
   if (selection !== state.selectionRequest) return;
   if (artistId) {
     try {
@@ -1771,7 +1771,7 @@ function renderIndexProgress() {
       if (button.dataset) button.dataset.action = "resume";
       button.textContent = resuming ? "RESUMING…" : "RESUME INDEX";
       button.disabled = Boolean(state.indexActionPending);
-      setStatus(resuming
+      state.indexStatusRevision = setStatus(resuming
         ? `Resuming PostgreSQL index · ${completed} Albums checkpointed`
         : `PostgreSQL index paused · ${completed} Albums checkpointed · Resume to continue`, "busy");
     } else {
@@ -1794,21 +1794,31 @@ function renderIndexProgress() {
     Number(progress.percentage ?? (generation?.state === "published" ? 100 : Math.min(99, Math.floor(completed * 100 / total))))));
   const message = String(progress.message || generation?.current_path || "Preparing catalog generation");
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
+  if (progress.phase === "published" && job.payload?.mode !== "incremental") {
+    button.hidden = true;
+    status.classList?.remove?.("index-progress");
+    status.style?.removeProperty?.("--index-progress");
+    if (state.publishedIndexJobId !== job.id) {
+      state.publishedIndexJobId = job.id;
+      state.indexStatusRevision = setStatus(`PostgreSQL catalog published · ${completed} Albums · ${errors} errors`, "ready");
+    }
+    return;
+  }
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
   if (phase === "windows-reconciliation") {
-    setStatus(message, "busy");
+    state.indexStatusRevision = setStatus(message, "busy");
     status.classList?.remove?.("index-progress");
     status.style?.removeProperty?.("--index-progress");
     return;
   }
   if (!totalKnown) {
-    setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
+    state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
     status.classList?.remove?.("index-progress");
     status.style?.removeProperty?.("--index-progress");
     return;
   }
-  setStatus(`PostgreSQL ${phase} · ${percentage}% · ${completed}/~${total} Albums · ${errors} errors · ${message}`, "busy");
+  state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${percentage}% · ${completed}/~${total} Albums · ${errors} errors · ${message}`, "busy");
   status.classList?.add?.("index-progress");
   status.style?.setProperty?.("--index-progress", `${percentage}%`);
 }
@@ -1826,6 +1836,52 @@ async function runIndexControl() {
     renderIndexProgress();
   }
 }
+function indexTerminalState(job) {
+  return ["done", "failed", "cancelled"].includes(job.state);
+}
+function reportIndexOutcome(job) {
+  const reviewed = state.reviewJobId === job.id;
+  if (reviewed) {
+    state.reviewJobId = null;
+    state.reviewJobState = "";
+  }
+  if (state.submittedIndexJobId === job.id) state.submittedIndexJobId = null;
+
+  const result = job.result || {};
+  const mode = (result.mode || job.payload?.mode) === "incremental" ? "incremental" : "full";
+  if (!activeIndexJob() && state.indexStatusRevision === state.statusRevision) {
+    if (job.state === "failed") {
+      setStatus(job.error || `PostgreSQL ${mode} refresh failed`, "error");
+    } else if (job.state === "cancelled") {
+      setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
+    } else if (result.library_sync && mode === "incremental") {
+      setStatus(...indexReconciliationStatus(job));
+    } else {
+      const details = [];
+      const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
+      if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
+        const seconds = Math.round((finished - started) / 1000), minutes = Math.floor(seconds / 60);
+        details.push(`elapsed ${minutes ? minutes + "m " : ""}${seconds % 60}s`);
+      }
+      if (result.changed_albums !== undefined) details.push(`${result.changed_albums} changed`);
+      if (result.removed_albums !== undefined) details.push(`${result.removed_albums} removed`);
+      const counts = `${result.artists ?? 0} Artists · ${result.identified_albums ?? 0} Albums · ${result.fallback_albums ?? 0} Fallback`;
+      setStatus(`PostgreSQL ${mode} refresh complete · ${counts}${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+    }
+  }
+  if (job.state === "done") {
+    const query = state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value;
+    const reconciled = result.library_sync?.applied || result.library_sync?.changed_albums?.length;
+    const refresh = reconciled ? refreshLibraryAfterReconciliation({announce: false})
+      : loadLibrary(query || "", {announce: false});
+    void refresh.catch(error => auditEvent("index-library-view-refresh", "failed", {
+      severity: "warning", error: error.message,
+    }));
+    void checkLibraryChanges().catch(libraryChangeProbeFailed);
+  }
+  if (reviewed && state.libraryApplyJobId === job.id && !$("workspaceDialog").open)
+    void renderJob(job).catch(setErrorStatus);
+}
 async function performJobsPoll() {
   try {
     const priorJobs = new Map((state.jobs || []).map(job => [job.id, job]));
@@ -1839,8 +1895,12 @@ async function performJobsPoll() {
       api("/api/jobs"),
       api("/api/jobs/control-state"),
     ]);
+    const finishedIndex = jobs.find(job => job.kind === "index" && !job.payload?.deferred_library_review
+      && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
+        || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
     renderIndexProgress();
+    if (finishedIndex) reportIndexOutcome(finishedIndex);
     const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
     if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
@@ -1907,10 +1967,10 @@ async function performJobsPoll() {
       if (job && key !== lastPrompt && (job.state === "waiting" || (job.kind !== "index" && $("workspaceDialog").open))) {
         lastPrompt = key; await renderJob(job);
       }
-      if (job && job.state !== state.reviewJobState) {
+      if (job && job.kind !== "index" && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
         if (job.state === "done") {
-          if (job.kind !== "index") await refreshQueuedAlbumAfterSave(job);
+          await refreshQueuedAlbumAfterSave(job);
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
             && String(item.payload?.artist_id || "") === scopeArtistId && !["done", "failed", "cancelled"].includes(item.state))
@@ -1920,42 +1980,14 @@ async function performJobsPoll() {
           if (job.kind === "embed-album") {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
-          } else if (job.kind === "index") {
-            const query = state.libraryMode === "artists" ? ($("artistSearch").value || "") : ($("albumSearch").value || "");
-            if (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
-              await refreshLibraryAfterReconciliation();
-            else await loadLibrary(query);
-            const mode = job.result?.mode === "incremental" ? "incremental" : "full";
-            const details = [];
-            const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
-            if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
-              const seconds = Math.round((finished - started) / 1000), minutes = Math.floor(seconds / 60);
-              details.push(`elapsed ${minutes ? minutes + "m " : ""}${seconds % 60}s`);
-            }
-            if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
-            if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
-            if (job.result?.library_sync && mode === "incremental") {
-              const [message, tone] = indexReconciliationStatus(job);
-              setStatus(message, tone);
-            } else {
-              setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
-            }
-            void checkLibraryChanges().catch(libraryChangeProbeFailed);
-            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
-          }
-          else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
+          } else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
           else setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") + (nextComp ? " · continuing this Artist's next COMP album" : ""));
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
           setStatus(job.error || "Queued artwork failed", "error");
-          if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
         } else if (job.state === "cancelled") {
-          if (job.kind === "index") {
-            const mode = job.payload?.mode === "incremental" ? "incremental" : "full";
-            setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
-            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
-          } else setStatus("Queued artwork cancelled", "ready");
+          setStatus("Queued artwork cancelled", "ready");
         }
       }
     }
@@ -3151,10 +3183,11 @@ function renderCatalogMaintenance(host, advanced = false) {
   actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
-    setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
+    state.indexStatusRevision = setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
     $("workspaceDialog").close();
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "full"}});
-    await reviewJob(job.id);
+    state.submittedIndexJobId = job.id;
+    await pollJobs();
   }));
   maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Choose a server-side SQLite v2 or v3 snapshot to seed an empty PostgreSQL catalog. The import maps media paths and leaves conflicts for review."));
   const path = field(maintenance, "SQLite snapshot file on server"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
@@ -3852,7 +3885,9 @@ async function applyLibraryChanges() {
   state.libraryApplyPending = true;
   renderApplyLibraryChanges();
   try {
+    state.indexStatusRevision = state.statusRevision;
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
+    state.submittedIndexJobId = job.id;
     state.libraryApplyJobId = job.id;
     state.reviewJobId = job.id;
     state.reviewJobState = job.state || "queued";

@@ -205,6 +205,23 @@ test("Artist search debounces input and coalesces an identical request", async (
   assert.equal(state.artistQuery, "abba");
 });
 
+test("a refresh of the published library preserves its completion notice", async () => {
+  const statuses = [], selections = [];
+  const state = {
+    libraryMode: "artists", artistQuery: "", listRequest: 0, libraryLoading: false,
+    libraryReady: true, artists: [], artist: null, artistProjectionRetry: 0,
+  };
+  const context = load(librarySearchFunctions, {
+    state, api: async () => ({artists: [{id: "first"}], artist_total: 1149}),
+    renderLibrary() {}, chooseArtist: async (...args) => selections.push(args),
+    setStatus: (...args) => statuses.push(args),
+  });
+  await context.loadLibrary("", {announce: false});
+  assert.equal(state.artistTotal, 1149);
+  assert.deepEqual(selections, [["first", false, false]]);
+  assert.deepEqual(statuses, []);
+});
+
 test("a superseded library response cannot commit stale rows", async () => {
   const releases = new Map();
   const state = {
@@ -709,6 +726,31 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   await context.runIndexControl();
   assert.equal(requests[1].body.action, "cancel");
   assert.equal(requests[1].body.id, "index-1");
+});
+
+test("a published Full Refresh displays ready before the index worker returns", () => {
+  const statuses = [];
+  const button = {dataset: {}};
+  const status = {classList: {remove() {}}, style: {removeProperty() {}}};
+  const state = {jobs: [{
+    id: "index", kind: "index", state: "running", payload: {mode: "full"},
+    progress: {phase: "published", completed: 3894, total: 3894, percentage: 100, total_known: true, errors: 0},
+  }]};
+  const context = load(indexProgressFunctions, {
+    state, renderApplyLibraryChanges() {},
+    $: id => id === "indexStopProcess" ? button : status,
+    setStatus: (...args) => statuses.push(args),
+  });
+
+  context.renderIndexProgress();
+  context.renderIndexProgress();
+  assert.deepEqual(statuses, [["PostgreSQL catalog published · 3894 Albums · 0 errors", "ready"]]);
+  assert.equal(button.hidden, true);
+
+  state.jobs[0].payload.mode = "incremental";
+  context.renderIndexProgress();
+  assert.equal(statuses.at(-1)[1], "busy");
+  assert.equal(button.hidden, false, "shared reconciliation can still be in progress");
 });
 
 test("opposing Album overrides use their own dark-grey filter and never inflate Bypassed", () => {
@@ -2556,14 +2598,16 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
   assert.match(completedScoped.statuses.at(-1)[0], /^COMP track artwork work complete/);
 });
 
-test("PostgreSQL refresh completion reloads the library and reports exact projections", async () => {
-  const job = {id: "index-1", kind: "index", state: "waiting", payload: {mode: "full"}, created_at: "2026-11-09T12:00:00Z", updated_at: "2026-11-09T12:00:00Z"};
+test("index completion survives leaving its review and publishes while library reads are pending", async () => {
+  const job = {id: "index-1", kind: "index", state: "running", payload: {mode: "full"}, created_at: "2026-11-09T12:00:00Z", updated_at: "2026-11-09T12:00:00Z"};
   const state = {
     server: {authenticated: true, setup_required: false}, libraryReady: true,
-    embedQueue: [],
-    jobs: [job], reviewJobId: job.id, reviewJobState: "waiting", libraryMode: "artists",
+    embedQueue: [], jobs: [job], reviewJobId: null, indexJobId: job.id,
+    statusRevision: 12, indexStatusRevision: 12, libraryMode: "artists",
   };
   const loaded = [], statuses = [], noticeRefreshes = [];
+  let finishLibrary;
+  const libraryRead = new Promise(resolve => { finishLibrary = resolve; });
   const context = load(pollJobsFunction, {
     state,
     api: async path => path === "/api/jobs" ? [{...job, state: "done", progress: {}, result: {
@@ -2572,22 +2616,49 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     }, updated_at: "2026-11-09T12:04:47Z"}] : {pause_after_album: false, pause_all_albums: false},
     renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
     renderHero() {}, renderReview() {}, renderJob: async () => {},
-    loadLibrary: async query => { loaded.push(query); },
+    loadLibrary: (query, options) => { loaded.push([query, options.announce]); return libraryRead; },
     checkLibraryChanges: async () => { noticeRefreshes.push(true); },
     libraryChangeProbeFailed(error) { throw error; },
-    setStatus: (...values) => { statuses.push(values); },
+    setStatus: (...values) => { statuses.push(values); ++state.statusRevision; },
     applyAlbumCoordination() { return []; }, applyCompTrackCoordination() { return []; },
     $: id => ({open: false, value: id === "artistSearch" ? "adam" : ""}),
   });
 
   await context.pollJobs();
+  await context.pollJobs();
 
-  assert.deepEqual(loaded, ["adam"]);
+  assert.deepEqual(loaded, [["adam", false]]);
   assert.deepEqual(noticeRefreshes, [true]);
-  assert.deepEqual(statuses.at(-1), [
+  assert.deepEqual(statuses, [[
     "PostgreSQL full refresh complete · 51 Artists · 210 Albums · 6 Fallback · elapsed 4m 47s · 4 changed · 1 removed",
     "ready",
-  ]);
+  ]]);
+  finishLibrary();
+});
+
+test("a fast submitted index is announced once and an old index cannot replace newer status", async () => {
+  const job = {id: "index-1", kind: "index", state: "done", progress: {}, payload: {mode: "full"}, result: {}};
+  for (const statusRevision of [8, 9]) {
+    const state = {
+      server: {authenticated: true, setup_required: false}, libraryReady: true,
+      embedQueue: [], jobs: [], submittedIndexJobId: job.id, statusRevision, indexStatusRevision: 8,
+    };
+    const statuses = [], loaded = [];
+    const context = load(pollJobsFunction, {
+      state, api: async path => path === "/api/jobs" ? [job] : {},
+      renderQueue() {}, loadLibrary: async () => { loaded.push(true); },
+      checkLibraryChanges: async () => {}, libraryChangeProbeFailed(error) { throw error; },
+      applyAlbumCoordination: () => [], applyCompTrackCoordination: () => [],
+      setStatus: (...values) => { statuses.push(values); },
+      $: () => ({value: ""}),
+    });
+    await context.pollJobs();
+    await context.pollJobs();
+    assert.deepEqual(loaded, [true]);
+    assert.equal(state.submittedIndexJobId, null);
+    assert.equal(statuses.length, statusRevision === 8 ? 1 : 0);
+    if (statusRevision === 8) assert.match(statuses[0][0], /PostgreSQL full refresh complete/);
+  }
 });
 
 test("PostgreSQL refresh cancellation reports preserved published catalog", async () => {
@@ -4013,6 +4084,31 @@ test("shared COMP changes verify an unopened Fallback album and repaint the file
   assert.equal(renders, 1);
   await context.refreshNextFallbackName();
   assert.equal(calls.length, 2);
+});
+
+test("Artist names use Cyan for verified missing Art and reserve the normal foreground for disabled coloring", () => {
+  const style = new Map();
+  const row = {dataset: {}, style: {setProperty: (key, value) => style.set(key, value)}};
+  const settings = {
+    disabled: {key_name: false},
+    types: {artist_missing_art: "ARTIST"},
+    ranks: {artist_missing_art: 1},
+    colors: {artist_missing_art: ["#21D8FF"]},
+  };
+  const source = between(appSource, "function activeMediaClassification", "function applyMediaStatePolicyPalette");
+  const context = load(source, {
+    state: {server: {media_classification: settings}},
+    rawMediaStatusKey: () => "unprocessed",
+  });
+  context.applyArtistFileListName(row, {missing_artist_art: true});
+  assert.equal(row.dataset.mediaStatus, "bypassed");
+  assert.equal(style.get("--status-color"), "#21D8FF");
+  context.applyArtistFileListName(row, {missing_artist_art: false});
+  assert.equal(style.get("--status-color"), "var(--muted)");
+  assert.equal(row.dataset.mediaStatus, "");
+  settings.disabled.key_name = true;
+  context.applyArtistFileListName(row, {missing_artist_art: true});
+  assert.equal(style.get("--status-color"), "var(--text)");
 });
 
 test("unclassified and disabled album names use the normal foreground", () => {

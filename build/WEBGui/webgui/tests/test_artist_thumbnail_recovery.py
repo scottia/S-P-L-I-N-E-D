@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import requests
 
-from webgui.catalog import Catalog
+from webgui.catalog import ArtistArtMissing, Catalog
 from splined_artist_art import saved_package
 from webgui.server import create_app
 
@@ -410,6 +410,28 @@ class ArtistThumbnailEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()[0]["id"], "artist-1")
         catalog.artist_thumbnails.assert_called_once_with()
+
+    def test_visible_thumbnail_returns_verified_art_evidence_without_a_second_lookup(self) -> None:
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app, catalog = self._app(root, token="")
+            portrait = root / "artist.png"
+            catalog.artist_thumbnail = mock.Mock(side_effect=[
+                portrait, ArtistArtMissing("No saved Artist Art"), KeyError("Index maintenance"),
+            ])
+            catalog.image = mock.Mock(return_value="/api/image/verified-portrait")
+            with TestClient(app) as client:
+                evidence = [
+                    client.get("/api/artist/thumbnail", params={"id": artist, "evidence": True}).json()
+                    for artist in ("present", "missing", "deferred")
+                ]
+        self.assertEqual(evidence, [
+            {"portrait": "/api/image/verified-portrait", "missing_artist_art": False},
+            {"portrait": "", "missing_artist_art": True},
+            {"portrait": "", "missing_artist_art": None},
+        ])
+        self.assertEqual(catalog.artist_thumbnail.call_count, 3)
+        catalog.image.assert_called_once_with(portrait)
 
     def test_thumbnail_list_endpoint_requires_authenticated_session(self) -> None:
         with TemporaryDirectory() as temporary:
