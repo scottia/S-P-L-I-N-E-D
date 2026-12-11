@@ -71,6 +71,7 @@ ARTIST_CREDIT_EVIDENCE_VERSION = 13
 ARTIST_SEARCH_NAVIDROME_VARIANT = "web-artist-search-native-v1"
 WEB_ARTIST_CLASSIFICATION = "webgui-artist-classification-v1"
 WEB_ALBUM_CLASSIFICATION = "webgui-album-classification-v1"
+WEB_COVER_CLASSIFICATION = "webgui-album-cover-classification-v1"
 WEB_COMP_CLASSIFICATION = "webgui-comp-classification-v1"
 
 
@@ -637,18 +638,24 @@ class Catalog:
     image_key: bytes = field(default_factory=lambda: secrets.token_bytes(32),repr=False)
 
     def _remember_classification(self, kind, identity, evidence, album_key=None):
-        if not isinstance(self.database, Database):
+        self._remember_classifications(kind, [(identity, evidence, album_key)])
+
+    def _remember_classifications(self, kind, entries):
+        if not entries or not isinstance(self.database, Database):
             return
-        payload = json.dumps(evidence, separators=(",", ":"), sort_keys=True)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
             with closing(self.connect()) as db, db:
-                db.execute(
+                db.executemany(
                     "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
                     "VALUES(?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
                     "payload_json=excluded.payload_json,updated_at=excluded.updated_at "
                     "WHERE cache_entries.payload_json IS DISTINCT FROM excluded.payload_json",
-                    (f"{kind}:{identity}", kind, album_key, payload, now, now),
+                    [
+                        (f"{kind}:{identity}", kind, album_key,
+                         json.dumps(evidence, separators=(",", ":"), sort_keys=True), now, now)
+                        for identity, evidence, album_key in entries
+                    ],
                 )
         except Exception as error:
             LOGGER.debug("WebGUI classification cache write unavailable: %s", type(error).__name__)
@@ -667,7 +674,7 @@ class Catalog:
             return rows
         pending = {
             str(row["album_key"]): row for row in rows
-            if row["embedded_validation_status"] == "retry" and row["inventory_fingerprint"]
+            if row["embedded_validation_status"] != "verified" and row["inventory_fingerprint"]
         }
         if not pending:
             return rows
@@ -694,14 +701,46 @@ class Catalog:
                 continue
         return [saved.get(str(row["album_key"]), row) for row in rows]
 
-    def _saved_comp_classifications(self, db, album_ids=None, *, mismatches_only=False):
+    @staticmethod
+    def _static_cover_for_classification(row):
+        if "static_cover_classification" in row.keys():
+            return row["static_cover_classification"]
+        if "cover_path" not in row.keys():
+            return "cover_found" in row.keys() and bool(row["cover_found"])
+        return bool(row["cover_path"] and Path(row["cover_path"]).suffix.casefold() != ".webp"
+                    and ("cover_found" not in row.keys() or row["cover_found"]))
+
+    def _cover_classification_basis(self, row):
+        return [str(row["path"]), str(row["cover_path"] or ""), bool(row["cover_found"]),
+                (self.cover_stem or "cover").strip().casefold()]
+
+    def _restore_cover_classifications(self, db, rows):
+        if not rows or not isinstance(self.database, Database):
+            return rows
+        saved = {
+            str(item["album_key"]): item["payload_json"]
+            for item in db.execute(
+                "SELECT album_key,payload_json FROM cache_entries WHERE cache_type=?",
+                (WEB_COVER_CLASSIFICATION,),
+            )
+        }
+        restored = []
+        for row in rows:
+            try:
+                evidence = json.loads(saved.get(str(row["album_key"]), "null"))
+                if (evidence and type(evidence["present"]) is bool
+                        and evidence["basis"] == self._cover_classification_basis(row)):
+                    row = {**dict(row), "static_cover_classification": evidence["present"]}
+            except (TypeError, ValueError, KeyError):
+                pass
+            restored.append(row)
+        return restored
+
+    def _saved_comp_classifications(self, db, album_ids=None):
         if not isinstance(self.database, Database) or album_ids == []:
             return {}
         scope = "" if album_ids is None else " AND tracks.album_key IN (" + ",".join("?" for _ in album_ids) + ")"
         parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
-        if mismatches_only:
-            scope += " AND cache_entries.payload_json LIKE ?"
-            parameters += ('%"status":"purple"%',)
         rows = db.execute(
             "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,cache_entries.payload_json "
             "FROM cache_entries JOIN tracks ON cache_entries.cache_key=?||tracks.track_key "
@@ -734,9 +773,12 @@ class Catalog:
 
     @staticmethod
     def _comp_rollup_conditions(status, track_paths, saved):
-        if any(saved.get(path.replace("\\", "/").strip("/")) == "purple" for path in track_paths):
+        known = [saved.get(path.replace("\\", "/").strip("/")) for path in track_paths]
+        if "purple" in known:
             return {"embedding_issues"}
-        return {"complete_or_overridden"} if status == "complete" else {"albums_remaining"}
+        return ({"complete_or_overridden"} if status == "complete" or (known and all(
+            value == "green" for value in known
+        )) else {"albums_remaining"})
 
     def invalidate_artist_projection(self, *, discard_persisted: bool = True) -> None:
         """Discard the published-generation Artist credit projection.
@@ -1496,10 +1538,7 @@ class Catalog:
         if "cover_path" in keys:
             # Read only indexed catalog evidence: a WebP may be previewable,
             # but only a qualifying static cover.* satisfies Artist Yellow.
-            cover_path = str(row["cover_path"] or "").strip()
-            static_cover = bool(cover_path and Path(cover_path).suffix.casefold() != ".webp")
-            if "cover_found" in keys:
-                static_cover = static_cover and bool(row["cover_found"])
+            static_cover = Catalog._static_cover_for_classification(row)
             if not static_cover:
                 conditions.add("missing_artist_art")
         if status == "partial":
@@ -1548,7 +1587,7 @@ class Catalog:
         }.issubset(keys):
             track_count = int(row["track_count"] or 0)
             if (
-                bool(row["cover_found"])
+                Catalog._static_cover_for_classification(row)
                 and track_count > 0
                 and str(row["embedded_validation_status"] or "").casefold()
                 == "verified"
@@ -3042,10 +3081,11 @@ class Catalog:
                 }
             comp_by_path = {
                 entry["path"]: entry["status"]
-                for entry in self._saved_comp_classifications(db, mismatches_only=True).values()
+                for entry in self._saved_comp_classifications(db).values()
             }
             try:
                 status_rows = self._restore_album_classifications(db, self._artist_owner_inputs(db))
+                status_rows = self._restore_cover_classifications(db, status_rows)
                 eligible_status_rows = [
                     row for row in status_rows if self.artist_album_allowed(row)
                 ]
@@ -3739,6 +3779,7 @@ class Catalog:
             ).fetchall()
             coordination = self._album_write_coordination(db, rows)
             rows = self._restore_album_classifications(db, rows)
+            rows = self._restore_cover_classifications(db, rows)
             fallback_ids = (
                 [str(row["album_key"]) for row in rows if self.is_fallback_album(row)]
                 if requested_view == "fallback" else []
@@ -3765,7 +3806,8 @@ class Catalog:
             indexed_cover = not fallback and (
                 bool(row["cover_found"]) if "cover_found" in row_keys else bool(row["cover_path"])
             )
-            cover_url = self.album_thumbnail_url(album_key) if indexed_cover else None
+            static_cover = not fallback and self._static_cover_for_classification(row)
+            cover_url = self.album_thumbnail_url(album_key) if indexed_cover or static_cover else None
             album_coordination = coordination.get(album_key, {})
             cover_path = "" if fallback else str(row["cover_path"] or "")
             artist_art_applicable = self._album_artist_art_applicable(str(row["artist_name"] or ""), group)
@@ -3793,9 +3835,7 @@ class Catalog:
                 "embedded_classification_cached": "embedded_classification_cached" in row_keys,
                 "cover_found": indexed_cover,
                 "cover_path": cover_path,
-                "static_cover_found": bool(
-                    indexed_cover and Path(cover_path).suffix.casefold() != ".webp"
-                ),
+                "static_cover_found": static_cover,
                 "webp_found": bool(row["webp_found"])
                     if not fallback and "webp_found" in row_keys else False,
                 # Artist Art is deliberately hydrated after first paint. An
@@ -3993,6 +4033,7 @@ class Catalog:
             if album_inputs is None:
                 album_inputs = self._artist_owner_inputs(db, sorted(primary_keys | appearance_keys))
             album_inputs = self._restore_album_classifications(db, album_inputs)
+            album_inputs = self._restore_cover_classifications(db, album_inputs)
             primary_rows = [
                 {**row, "album_artist": row["artist_name"]}
                 for row in album_inputs
@@ -4096,7 +4137,8 @@ class Catalog:
                                    "image": handle, **(candidate_meta.get(path) or image_metadata(path))})
         albums = []
         card_albums = {}
-        for row in rows:
+        cover_evidence = []
+        for position, row in enumerate(rows):
             folder = Path(row["path"])
             if not inside(folder, self.music):
                 continue
@@ -4121,6 +4163,19 @@ class Catalog:
                     }
             else:
                 cover = None if fallback else self.album_cover_path(row)
+            album_id = str(row["album_key"])
+            cover_confirmed = not fallback and (
+                cover is not None or (art["directory_stamp"] is not None if materialize else folder.is_dir())
+            )
+            known_static = not fallback and self._static_cover_for_classification(row)
+            static_cover = (cover is not None and cover.suffix.casefold() != ".webp"
+                            if cover_confirmed else known_static)
+            if cover_confirmed:
+                rows[position] = {**row, "static_cover_classification": static_cover}
+                if isinstance(self.database, Database) and static_cover != known_static:
+                    cover_evidence.append((album_id, {
+                        "basis": self._cover_classification_basis(row), "present": static_cover,
+                    }, album_id))
             albums.append({
                 "id": row["album_key"], "name": title,
                 "tracks": row["track_count"], "status": row["status"],
@@ -4152,13 +4207,14 @@ class Catalog:
                 "cover_found": cover is not None,
                 # A readable cover.webp remains previewable but cannot satisfy
                 # ordinary static cover.* completeness.
-                "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
+                "static_cover_found": static_cover,
                 "cover": self.image(cover),
                 "comp_thumbnail": self.album_thumbnail_url(str(row["album_key"])) if fallback else None,
                 "override_writer": override.get("writer", ""),
                 "override_operation": override.get("operation", ""),
                 "override_revision": int(override.get("revision", 0) or 0),
             })
+        self._remember_classifications(WEB_COVER_CLASSIFICATION, cover_evidence)
         albums.sort(
             key=lambda album: (
                 str(album["name"] or "").casefold(),

@@ -4335,6 +4335,10 @@ pub struct LastKnownClassification {
     pub artist_art: HashMap<String, bool>,
     pub albums: HashMap<String, AlbumEmbeddedCheck>,
     pub compilation_thumbs: HashMap<String, Option<(u32, u32)>>,
+    #[serde(default)]
+    pub shared_comp_thumbs: HashSet<String>,
+    #[serde(default)]
+    pub static_covers: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]

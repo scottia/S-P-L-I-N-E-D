@@ -1224,6 +1224,83 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertTrue(listed["has_embedding_issues"])
             self.assertFalse(listed["all_albums_complete_or_overridden"])
 
+    def test_browser_restores_classification_before_reselecting_artist(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        first = self.root / "music" / "AAA" / "First"
+        first.mkdir(parents=True)
+        first_track = first / "01.flac"
+        shutil.copyfile(self.files[0], first_track)
+        tags = FLAC(first_track)
+        tags["albumartist"] = tags["artist"] = "AAA"
+        tags["album"] = "First"
+        for key in ("musicbrainz_albumid", "musicbrainz_albumartistid", "musicbrainz_artistid"):
+            del tags[key]
+        tags.save()
+        _, _, target = self.make_comp_track("Recorded Billboard COMP")
+        artist_id, album_id = self.row["artist_key"], self.row["album_key"]
+        side = self.services.catalog.comp_thumbnail_side
+        for path in [*self.files, target]:
+            self.set_flac_embedded_cover(path, side)
+        # The cover is readable in the Overview, but an older catalog never saw it.
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET cover_found=0,cover_path='',embedded_validation_status='unknown' "
+                       "WHERE album_key=?", (album_id,))
+            db.execute(
+                "INSERT INTO compilation_track_artwork "
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-existing', now(), 'test')",
+                (str(target), "a" * 64),
+            )
+        self.services.catalog.invalidate_artist_projection()
+
+        with socket.socket() as listener, sync_playwright() as playwright:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(
+                create_app(self.config, self.url, token="", start_worker=False),
+                host="127.0.0.1", port=port, log_level="warning",
+            ))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                options = {"executable_path": executable} if executable else {
+                    "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                }
+                browser = playwright.chromium.launch(**options)
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{port}")
+                name = page.locator(f'#artistList [data-artist-id="{artist_id}"]')
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                name.click()
+                expect(name).to_have_attribute("data-media-status", "albumsComplete")
+                # Prevent a fresh thumbnail check from masking a failed restoration.
+                page.route("**/api/fallback/track-status?**", lambda route: route.abort())
+                page.reload()
+                expect(name).to_have_attribute("data-media-status", "albumsComplete")
+                self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
+                name.click()
+                page.wait_for_function(
+                    "id => state.artist?.albums.some(album => album.id === id && "
+                    "albumFileListName(album, state.artist).key === 'album_name_cover_present') && "
+                    "state.compAlbums.some(group => albumCardState({id: group.id, fallback: true}, state.artist)"
+                    ".frameRule?.condition === 'frame_complete')",
+                    arg=album_id,
+                )
+                browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(10)
+
     def test_save_comp_records_existing_artwork_without_writing_media_or_coordination(self):
         album, track, target = self.make_comp_track("Existing COMP Artwork")
         side = self.services.catalog.comp_thumbnail_side
