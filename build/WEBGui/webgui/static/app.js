@@ -78,6 +78,7 @@ const state = {
   fallbackAlbumNameEvidence: new Map(),
   compRepairEnabled: false, compBusy: false,
   activeSource: "", radioCurrent: true, radioArtist: false, radioBanner: false, themedPackaging: false,
+  quickCandidateSource: null, artistArtPage: null,
   mediaExcludedStates: new Set(),
   mediaSelected: new Set(), fallbackTrackSelection: null, candidateFilters: new Map(), mediaFilterLocked: false, candidateFilterLocked: false,
   sourceDiagnostics: [],
@@ -391,8 +392,9 @@ function artistSourceConfigured(key) {
 function updateSourceCounts(kind, candidates) {
   const counts = {};
   for (const candidate of candidates || []) {
-    const key = sourceKey(candidate.source);
-    counts[key] = (counts[key] || 0) + 1;
+    for (const key of new Set([candidate.source, ...(candidate.other_sources || [])].map(sourceKey))) {
+      counts[key] = (counts[key] || 0) + 1;
+    }
   }
   state.sourceCounts[kind] = counts;
 }
@@ -400,6 +402,7 @@ function clearFocusCandidates() {
   state.queuedDecision = null; state.reviewJobId = null;
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
   state.candidates = [];
+  state.quickCandidateSource = null; state.artistArtPage = null;
   state.selectedPortrait = null; state.selectedBanner = null; state.selectedCover = null;
   state.upscalePreview = null; state.renderedPreview = {}; state.compThumbnailPreview = null; state.pendingCompWrite = null; state.fallbackTracks = []; state.fallbackTrack = null;
   state.fallbackPreviewOnly = false; state.fallbackRun = false; ++state.fallbackTrackRequest; ++state.fallbackStatusRequest;
@@ -733,13 +736,23 @@ function resetCandidateFilters() {
   }
 }
 function candidateVisible(candidate) {
-  if (state.activeSource && sourceKey(candidate.source) !== state.activeSource) return false;
+  const source = state.quickCandidateSource ?? state.activeSource;
+  if (source && !candidateFromSource(candidate, source)) return false;
   for (const [filter, disposition] of state.candidateFilters) {
     if (disposition !== "disregarded") continue;
     const separator = filter.indexOf(":");
     if (candidateMatches(candidate, filter.slice(0, separator), filter.slice(separator + 1))) return false;
   }
   return true;
+}
+function candidateFromSource(candidate, source) {
+  return sourceKey(candidate.source) === source
+    || (candidate.other_sources || []).some(provider => sourceKey(provider) === source);
+}
+
+function chooseQuickCandidateSource(source) {
+  state.quickCandidateSource = source;
+  renderSources(); renderCandidates();
 }
 function activeFxTarget() {
   if (activeArtworkDecision()?.jobKind === "comp" || state.editorMode === "fallback" || state.editorMode === "artist" && state.compReportVisible) return "comp";
@@ -2836,7 +2849,7 @@ function renderSources() {
     discogs: "💿", lastfm: "📻", navidrome: "🧑‍🎨", deezer: "🎧",
   })[key] || "✨";
   for (const [label, key] of orderedSources.filter(Boolean)) {
-    const currentCount = candidates.filter(candidate => sourceKey(candidate.source) === key).length;
+    const currentCount = candidates.filter(candidate => key && candidateFromSource(candidate, key)).length;
     const artistCount = Number(state.sourceCounts.artist?.[key] || 0);
     const coverCount = Number(state.sourceCounts.cover?.[key] || 0);
     const navidromeMetadata = key === "navidrome" && state.artistMetadata?.source === "Navidrome";
@@ -2845,7 +2858,8 @@ function renderSources() {
     const searchable = state.editorMode === "album" ? configured : artistEnabled;
     const runtime = sourceDiagnosticStatus(diagnostics, key);
     const runtimeClass = !currentCount && runtime.status ? " " + runtime.status : "";
-    const button = node("button", "source-card" + runtimeClass + (state.activeSource === key && key ? " active" : "")); button.type = "button";
+    const selected = !!key && (state.quickCandidateSource ?? state.activeSource) === key;
+    const button = node("button", "source-card" + runtimeClass + (selected ? " active" : "")); button.type = "button";
     button.title = currentCount ? "Show " + label + " candidates"
       : runtime.message ? label + " · " + runtime.message
       : label + (searchable ? " · ready for artist search" : " · unavailable for this selection");
@@ -2866,13 +2880,78 @@ function renderSources() {
     const status = node("span", `source-status mode-${modeClass}`); status.title = modeTitle;
     const radio = node("span", "source-status-radio"); radio.setAttribute("aria-hidden", "true");
     status.append(radio, node("span", "source-state", mode)); button.append(status);
-    button.setAttribute("aria-disabled", String(state.candidateFilterLocked));
+    const canQuickFilter = currentCount > 0 && ["artist", "album"].includes(state.editorMode) && !artistCompPreviewActive();
+    button.setAttribute("aria-disabled", String(state.candidateFilterLocked && !canQuickFilter));
+    button.setAttribute("aria-pressed", String(selected));
     button.addEventListener("click", () => {
+      if (canQuickFilter && state.candidateFilterLocked) { chooseQuickCandidateSource(selected ? "" : key); return; }
       if (state.candidateFilterLocked) return;
-      state.activeSource = state.activeSource === key ? "" : key;
+      state.quickCandidateSource = null;
+      state.activeSource = selected ? "" : key;
       renderSources(); renderCandidates();
     });
     strip.append(button);
+  }
+}
+function artistCompPreviewActive() {
+  return state.editorMode === "artist" && state.compReportVisible;
+}
+
+function artistArtCandidatePage(candidates, page, source) {
+  const more = new Set();
+  if (!page) return {visible: candidates, more};
+  const counts = new Map();
+  const visible = candidates.filter(candidate => {
+    if (!page.remote.has(candidate)) return true;
+    const role = candidate.kind;
+    const key = role + ":" + (source || sourceKey(candidate.source));
+    const count = (counts.get(key) || 0) + 1;
+    counts.set(key, count);
+    if (count <= page.limits[role] * page.pages[role]) return true;
+    more.add(role);
+    return false;
+  });
+  return {visible, more};
+}
+
+function renderCandidateResultControls(candidates, more) {
+  const controls = $("candidateResultControls");
+  clear(controls);
+  controls.hidden = !candidates.length;
+  if (controls.hidden) return;
+  const sources = new Map();
+  for (const candidate of candidates) {
+    for (const source of [candidate.source, ...(candidate.other_sources || [])]) {
+      const key = sourceKey(source);
+      if (key && !sources.has(key)) sources.set(key, SOURCES.find(([, value]) => value === key)?.[0] || source);
+    }
+  }
+  const group = node("div", "candidate-source-radios");
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", "Filter artwork by source");
+  for (const [key, name] of [["", "All Sources"], ...sources]) {
+    const label = node("label", "candidate-source-radio");
+    const input = node("input"); input.type = "radio"; input.name = "candidate-result-source";
+    input.checked = (state.quickCandidateSource ?? state.activeSource) === key;
+    input.addEventListener("change", () => {
+      chooseQuickCandidateSource(key);
+      $("candidateResultControls").querySelector("input:checked")?.focus();
+    });
+    label.append(input, node("span", "", name));
+    group.append(label);
+  }
+  controls.append(group);
+  for (const [role, name] of [["artist", "Show More Portraits"], ["banner", "Show More Banners"]]) {
+    if (!more.has(role)) continue;
+    const button = node("button", "minor-button", name); button.type = "button";
+    button.addEventListener("click", () => {
+      ++state.artistArtPage.pages[role];
+      renderCandidates();
+      const buttons = Array.from($("candidateResultControls").querySelectorAll("button"));
+      (buttons.find(candidate => candidate.textContent === name)
+        || $("candidateResultControls").querySelector("input:checked"))?.focus();
+    });
+    controls.append(button);
   }
 }
 function musicBrainzFamilyKey(option) {
@@ -3246,6 +3325,7 @@ function renderCandidates() {
   renderQueuedCompTools();
   const query = $("candidateSearch").value.trim().toLowerCase();
   if (musicBrainzResults) {
+    renderCandidateResultControls([], new Set());
     $("compareButton").disabled = true;
     $("candidateHint").textContent = [decision.context?.track_artist, decision.context?.track_title].filter(Boolean).join(" — ")
       + " · release families are shown in the main MusicBrainz workspace";
@@ -3255,8 +3335,14 @@ function renderCandidates() {
     return;
   }
   const candidateItems = staleDecision ? [] : state.candidates;
-  const visible = candidateItems.filter(candidate => candidateVisible(candidate) && (!query || ((candidate.name || "") + " " + (candidate.source || "")).toLowerCase().includes(query)));
-  $("candidateCount").textContent = candidateItems.length + (candidateItems.length === 1 ? " candidate" : " candidates");
+  const filtered = candidateItems.filter(candidate => candidateVisible(candidate) && (!query || ((candidate.name || "") + " " + (candidate.source || "")).toLowerCase().includes(query)));
+  const {visible, more} = artistArtCandidatePage(filtered,
+    !decision && state.editorMode === "artist" && !artistCompLaunch ? state.artistArtPage : null,
+    state.quickCandidateSource ?? state.activeSource);
+  const sourceControls = ["artist", "album"].includes(state.editorMode) && !artistCompLaunch && (!decision || decision.jobKind !== "comp");
+  renderCandidateResultControls(sourceControls ? candidateItems : [], more);
+  $("candidateCount").textContent = more.size ? visible.length + " of " + filtered.length + " candidates"
+    : candidateItems.length + (candidateItems.length === 1 ? " candidate" : " candidates");
   $("compareButton").disabled = state.compare.size < 2;
   $("candidateHint").textContent = decision ? "Select a candidate to preview; save from Selected Artwork"
     : artistCompLaunch ? "Select one report track for immediate review; LAUNCH COMP reviews this Artist's full pending queue"
@@ -3274,6 +3360,7 @@ function renderCandidates() {
     const picture = node("div", "candidate-picture");
     const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + candidate.name);
     if (candidate.image) main.append(image(candidate.image, "", candidate.name));
+    if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
     main.append(node("span", "candidate-source-label", candidate.source));
     main.addEventListener("click", () => selectCandidate(candidate, kind === "banner" ? "banner" : "artist")); picture.append(main);
     if (state.editorMode === "artist" && !decision) {
@@ -4190,20 +4277,25 @@ async function searchArtist(signal = null) {
   if (!state.artist) return;
   const id = state.artist.id;
   const request = ++state.searchRequest;
-  state.sourceDiagnostics = [];
+  state.sourceDiagnostics = []; state.quickCandidateSource = null;
   $("searchButton").disabled = true;
   setStatus("Searching configured artist-image sources for " + state.artist.name + "…", "busy");
   try {
     const result = await api("/api/search/artist", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id}), signal});
     if (request !== state.searchRequest || state.artist?.id !== id || state.editorMode !== "artist") return;
     state.candidates = [...(state.artist.local_candidates || []), ...result.candidates]; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
+    state.artistArtPage = {
+      limits: result.page_sizes || {artist: 10, banner: 10},
+      pages: {artist: 1, banner: 1},
+      remote: new Set(result.candidates),
+    };
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates(); renderPanes(); renderReview();
     setStatus(result.candidates.length + " online candidates found" + (result.warnings.length ? " · " + result.warnings.length + " source warnings" : ""));
   } catch (error) {
     if (error?.name === "AbortError") return;
     if (request !== state.searchRequest) return;
-    state.candidates = state.artist?.local_candidates || []; resetCandidateFilters();
+    state.candidates = state.artist?.local_candidates || []; state.artistArtPage = null; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates();
     setStatus("Online artist search failed · local art remains available", "error");
@@ -4303,7 +4395,7 @@ $("albumSearch").addEventListener("input", event => {
 $("candidateSearch").addEventListener("input", renderCandidates);
 $("clearCandidateFilter").addEventListener("click", () => {
   if (state.candidateFilterLocked) return;
-  $("candidateSearch").value = ""; state.activeSource = "";
+  $("candidateSearch").value = ""; state.activeSource = ""; state.quickCandidateSource = null;
   resetCandidateFilters(); renderSources(); renderCandidates();
 });
 for (const [buttonId, disposition] of [["candidateIncludeSource", "included"], ["candidateDisregardSource", "disregarded"]]) {

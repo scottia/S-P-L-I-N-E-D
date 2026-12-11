@@ -54,7 +54,11 @@
       "description": "Choose provider order, exclusions, and per-provider candidate quality policy.",
       "fields": [
         {"path": "sources.cover_sources", "label": "Source Priority", "type": "list", "runtimes": ["windows", "webgui"]},
-        {"path": "sources.exclude_cover_sources", "label": "Excluded Sources", "type": "list", "runtimes": ["windows", "webgui"]}
+        {"path": "sources.exclude_cover_sources", "label": "Excluded Sources", "type": "list", "runtimes": ["windows", "webgui"]},
+        {"path": "sources.artist_art_rank_native_resolution", "label": "Prefer Higher Native Resolution", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"]},
+        {"path": "sources.artist_art_group_duplicates", "label": "Group Duplicate Artist Artwork", "type": "boolean", "default": true, "runtimes": ["windows", "webgui"]},
+        {"path": "sources.artist_art_portrait_limit", "label": "Portraits per Source", "type": "integer", "default": 10, "min": 1, "max": 100, "runtimes": ["windows", "webgui"]},
+        {"path": "sources.artist_art_banner_limit", "label": "Banners per Source", "type": "integer", "default": 10, "min": 1, "max": 100, "runtimes": ["windows", "webgui"]}
       ],
       "repeater": {
         "path": "source_policies",

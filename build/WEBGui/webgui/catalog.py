@@ -31,13 +31,13 @@ from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.flac import Picture
 import requests
 
-from splined import atomic_write, valid_mbid
+from splined import artist_art_result_settings, atomic_write, valid_mbid
 from splined_artist_art import ArtistAlbum, ArtistArtTarget, artist_targets, local_candidates, saved_package
 import splined_artist_unicode as artist_unicode
 from splined_artist_separator import ArtistSeparator, parse as parse_artist_separator
 from splined_compilation_authority_policy import replace_embedded_artwork
 from splined_media_tags import first_artist_value, read_album_tags
-from interaction.artist_search import discover_artist_images, discover_artist_profile
+from interaction.artist_search import ArtistImage, discover_artist_images, discover_artist_profile, order_artist_images
 from webgui.artist_overview import (
     Store as OverviewStore, file_stamp, observation, overview, portable_reference,
     provider_key, resolve_reference,
@@ -68,6 +68,7 @@ ARTIST_CREDIT_SEPARATOR = "\x1f"
 FALLBACK_LIBRARY_GROUPS = frozenset({"fallback", "misc-curated"})
 ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 13
+ARTIST_SEARCH_NAVIDROME_VARIANT = "web-artist-search-native-v1"
 
 
 class ArtistProjectionPending(RuntimeError):
@@ -604,6 +605,7 @@ class Catalog:
     artist_sources: tuple[str, ...] = (
         "fanarttv", "deezer", "lastfm", "discogs", "itunes", "navidrome"
     )
+    artist_art_settings: dict[str, bool | int] = field(default_factory=lambda: artist_art_result_settings({}))
     images: dict[str, Path | bytes] = field(default_factory=dict)
     metadata_cache: dict[str, dict[str, object]] = field(default_factory=dict)
     metadata_locks: dict[str, Lock] = field(default_factory=dict, repr=False)
@@ -2292,10 +2294,11 @@ class Catalog:
             return None
         def download():
             base = str(credential["server_url"]).strip().rstrip("/")
+            params = {**self._navidrome_auth_query(credential), "id": str(remote_artist["coverArt"]).strip()}
+            if size:
+                params["size"] = str(size)
             return requests.get(
-                base + "/rest/getCoverArt.view",
-                params={**self._navidrome_auth_query(credential),
-                        "id": str(remote_artist["coverArt"]).strip(), "size": str(size)},
+                base + "/rest/getCoverArt.view", params=params,
                 timeout=10, allow_redirects=False,
             )
         return self._publish_navidrome_thumbnail(path, download)
@@ -2371,7 +2374,7 @@ class Catalog:
             remote = self.navidrome_artist_directory.get(normalized_artist_identity(artist["artist_name"]))
             if remote is None:
                 return None
-            size = 1500 if variant == "web-artist-search-v1" else 192
+            size = 0 if variant == ARTIST_SEARCH_NAVIDROME_VARIANT else 192
             path = self._shared_navidrome_path(credential, remote, size)
             return self._existing_shared_navidrome_path(path)
         # Bind persistent provider pixels to both the durable row and visible
@@ -2411,9 +2414,12 @@ class Catalog:
             cached = self._navidrome_thumbnail_path(artist, variant)
             if cached is not None:
                 return cached
+            params = {**self._navidrome_auth_query(credential), "id": cover_id}
+            if size:
+                params["size"] = str(size)
             response = requests.get(
                 base + "/rest/getCoverArt.view",
-                params={**self._navidrome_auth_query(credential), "id": cover_id, "size": str(size)},
+                params=params,
                 timeout=20,
                 allow_redirects=False,
             )
@@ -5229,6 +5235,7 @@ class Catalog:
         )
 
     def search_artist(self, artist_id: str) -> dict[str, object]:
+        settings = self.artist_art_settings
         artist = self.artist(artist_id, require_eligible=True)
         with closing(self._connect_artist_catalog()) as db:
             artist_row, _aliases = self._artist_identity_rows(db, artist_id, require_eligible=True)
@@ -5241,21 +5248,10 @@ class Catalog:
         found, warnings = discover_artist_images(
             str(artist["name"]), artist_mbid, self.credentials, enabled=self.artist_sources,
         )
-        candidates = []
-        for label, data in found:
-            with Image.open(BytesIO(data)) as image:
-                width, height = image.size
-            candidates.append({
-                "source": label.split()[0],
-                "kind": "banner" if "banner" in label.casefold() else "artist", "acceptable": True,
-                "name": label, "width": width, "height": height,
-                "bytes": len(data), "digest": sha256(data).hexdigest(),
-                "image": self.image(data),
-            })
         if "navidrome" in self.artist_sources:
             try:
                 navidrome = self._navidrome_thumbnail_path(
-                    artist_row, "web-artist-search-v1"
+                    artist_row, ARTIST_SEARCH_NAVIDROME_VARIANT,
                 )
                 if navidrome is None:
                     remote = self._navidrome_artists_by_name().get(
@@ -5268,26 +5264,32 @@ class Catalog:
                             artist_row,
                             credential,
                             remote,
-                            size=1500,
-                            variant="web-artist-search-v1",
+                            size=0,
+                            variant=ARTIST_SEARCH_NAVIDROME_VARIANT,
                         )
                 if navidrome is not None:
-                    with Image.open(navidrome) as image:
-                        width, height = image.size
-                    candidates.append({
-                        "source": "Navidrome",
-                        "kind": "artist",
-                        "acceptable": True,
-                        "name": "Navidrome portrait",
-                        "width": width,
-                        "height": height,
-                        "bytes": navidrome.stat().st_size,
-                        "digest": sha256(navidrome.read_bytes()).hexdigest(),
-                        "image": self.image(navidrome),
-                    })
-            except (OSError, ValueError, KeyError, TypeError, requests.RequestException, json.JSONDecodeError) as error:
+                    found.append(ArtistImage.read("Navidrome portrait", navidrome))
+            except (OSError, ValueError, KeyError, TypeError, Image.DecompressionBombError, requests.RequestException) as error:
                 warnings.append(f"Navidrome: request failed ({type(error).__name__})")
-        return {"candidates": candidates, "warnings": warnings}
+        ranked = order_artist_images(
+            found, rank=bool(settings["rank_native_resolution"]), group=bool(settings["group_duplicates"]),
+        )
+        candidates = []
+        for art in ranked:
+            image = self.image(art.data)
+            if image is None:
+                continue
+            data = art.data.read_bytes() if isinstance(art.data, Path) else art.data
+            candidates.append({
+                "source": art.source, "kind": art.kind, "acceptable": True,
+                "name": art.label, "width": art.width, "height": art.height,
+                "bytes": len(data), "digest": sha256(data).hexdigest(),
+                "image": image, "other_sources": sorted(art.providers - {art.source}),
+            })
+        return {
+            "candidates": candidates, "warnings": warnings,
+            "page_sizes": {"artist": settings["portrait_limit"], "banner": settings["banner_limit"]},
+        }
 
 
 

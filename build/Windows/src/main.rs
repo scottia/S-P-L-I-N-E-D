@@ -5,7 +5,7 @@ mod biography_layout;
 mod single_album_launch_tests;
 
 use futures_util::{StreamExt, stream};
-use image::AnimationDecoder;
+use image::{AnimationDecoder, ImageDecoder};
 use sha2::{Digest, Sha256};
 use slint::{
     Color, ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, Timer,
@@ -45,7 +45,7 @@ use splined_core::credential_store::{
     load_album_coordination_database_url, load_editor, resolve_masked_editor, save_editor,
     test_album_coordination_policy, test_editor,
 };
-use splined_core::download::DownloadCache;
+use splined_core::download::{DownloadCache, DownloadedCandidate};
 use splined_core::embed_queue;
 use splined_core::embedded_artwork::{
     embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
@@ -8760,6 +8760,135 @@ struct ArtistArtworkSearchResult {
     failed_sources: Vec<String>,
 }
 
+const ARTIST_ART_OTHER_SOURCES: &str = " · also on ";
+
+struct ArtistArtworkDownload {
+    label: String,
+    file: DownloadedCandidate,
+    fingerprint: Vec<u8>,
+    dimensions: (u32, u32),
+    other_sources: BTreeSet<String>,
+}
+
+impl ArtistArtworkDownload {
+    fn new(
+        label: String,
+        file: DownloadedCandidate,
+        group: bool,
+    ) -> Result<Self, image::ImageError> {
+        let mut dimensions = (file.candidate.width, file.candidate.height);
+        let fingerprint = if group {
+            let mut decoder = image::ImageReader::open(file.path())?
+                .with_guessed_format()?
+                .into_decoder()?;
+            let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+            let mut image = image::DynamicImage::from_decoder(decoder)?;
+            image.apply_orientation(orientation);
+            dimensions = (image.width(), image.height());
+            image
+                .resize_exact(16, 16, image::imageops::FilterType::Lanczos3)
+                .into_rgb8()
+                .into_raw()
+        } else {
+            Vec::new()
+        };
+        Ok(Self { label, file, fingerprint, dimensions, other_sources: BTreeSet::new() })
+    }
+
+    fn pixels(&self) -> u64 {
+        u64::from(self.dimensions.0) * u64::from(self.dimensions.1)
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        if artist_art_banner(&self.label) != artist_art_banner(&other.label) {
+            return false;
+        }
+        let left = u64::from(self.dimensions.0) * u64::from(other.dimensions.1);
+        let right = u64::from(other.dimensions.0) * u64::from(self.dimensions.1);
+        if left.max(right) * 100 > left.min(right) * 102 {
+            return false;
+        }
+        let mut total = 0;
+        let mut different = 0;
+        for (&a, &b) in self.fingerprint.iter().zip(&other.fingerprint) {
+            let difference = a.abs_diff(b);
+            total += usize::from(difference);
+            different += usize::from(difference > 16);
+        }
+        total <= 4 * self.fingerprint.len() && different * 20 <= self.fingerprint.len()
+    }
+}
+
+fn order_artist_artwork(
+    downloads: Vec<ArtistArtworkDownload>,
+    settings: &splined_core::config::SourcesConfig,
+) -> Vec<ArtistArtworkDownload> {
+    let mut ranked: Vec<ArtistArtworkDownload> = Vec::new();
+    for mut artwork in downloads {
+        let duplicate = ranked.iter_mut().find(|existing| {
+            settings.artist_art_group_duplicates && existing.matches(&artwork)
+        });
+        if let Some(existing) = duplicate {
+            if artwork.pixels() > existing.pixels() {
+                std::mem::swap(existing, &mut artwork);
+            }
+            existing.other_sources.insert(artwork.file.candidate.source.clone());
+            existing.other_sources.append(&mut artwork.other_sources);
+        } else {
+            ranked.push(artwork);
+        }
+    }
+    if settings.artist_art_rank_native_resolution {
+        ranked.sort_by_key(|artwork| std::cmp::Reverse(artwork.pixels()));
+    }
+    ranked
+}
+
+fn artist_art_banner(label: &str) -> bool {
+    let role = label.to_ascii_lowercase();
+    role.contains("background") || role.contains("banner")
+}
+
+fn candidate_result_sources<'a>(candidate: &'a CandidateState) -> impl Iterator<Item = &'a str> + 'a {
+    let other_sources = candidate.policy_reason.split_once(ARTIST_ART_OTHER_SOURCES)
+        .map(|(_, sources)| sources);
+    std::iter::once(if candidate.is_local() { "local" } else { candidate.source.as_str() })
+        .chain(other_sources.into_iter().flat_map(|sources| {
+            sources.split(", ").map(|source| -> &'a str { artist_art_candidate_source(source) })
+        }))
+}
+
+fn page_artist_art_candidates<'a>(
+    state: &ApplicationState,
+    candidates: Vec<&'a CandidateState>,
+) -> (Vec<&'a CandidateState>, [bool; 2]) {
+    let limits = [
+        state.config.sources.artist_art_portrait_limit,
+        state.config.sources.artist_art_banner_limit,
+    ];
+    let mut counts = HashMap::new();
+    let mut more = [false; 2];
+    let visible = candidates.into_iter().filter(|candidate| {
+        if candidate.is_local() {
+            return true;
+        }
+        let role = match candidate.image_type.as_str() {
+            "ArtistImage" => 0,
+            "ArtistBanner" => 1,
+            _ => return true,
+        };
+        let source = state.quick_candidate_source.as_deref()
+            .filter(|source| !source.is_empty())
+            .unwrap_or(&candidate.source);
+        let count = counts.entry((source, role)).or_insert(0);
+        *count += 1;
+        let visible = *count <= limits[role].saturating_mul(state.artist_art_pages[role]);
+        more[role] |= !visible;
+        visible
+    }).collect();
+    (visible, more)
+}
+
 fn is_artist_art_source(source: &str) -> bool {
     [
         "local",
@@ -8869,33 +8998,7 @@ fn discover_remote_artist_artwork(
                 .and_then(|path| FanartTv::new(&path.to_string_lossy()));
             match provider {
                 Ok(provider) => match provider.discover_artist(artist_mbid).await {
-                    Ok(found) => {
-                        // Fanart lists thumbnails before backgrounds. Reserve a
-                        // slot for an actual banner even with many portraits.
-                        let mut backgrounds = found
-                            .iter()
-                            .filter(|reference| {
-                                reference
-                                    .types
-                                    .iter()
-                                    .any(|kind| kind == "Artist Background")
-                            })
-                            .take(2)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        backgrounds.extend(
-                            found
-                                .into_iter()
-                                .filter(|reference| {
-                                    !reference
-                                        .types
-                                        .iter()
-                                        .any(|kind| kind == "Artist Background")
-                                })
-                                .take(10),
-                        );
-                        references.extend(backgrounds);
-                    }
+                    Ok(found) => references.extend(found),
                     Err(error) => {
                         warnings.push(error);
                         failed_sources.push("fanarttv".to_string());
@@ -8989,40 +9092,34 @@ fn discover_remote_artist_artwork(
 
         let mut downloaded = Vec::new();
         let mut seen_urls = HashSet::new();
-        for (index, reference) in references.into_iter().enumerate() {
-            if !seen_urls.insert(reference.url.to_ascii_lowercase()) {
-                continue;
+        let unique = references.into_iter().filter(|reference| {
+            seen_urls.insert((reference.url.clone(), reference.source.clone(), reference.types.clone()))
+        });
+        let group = config.sources.artist_art_group_duplicates;
+        let pending = stream::iter(unique.enumerate()).map(|(index, reference)| {
+            let cache = &cache;
+            async move {
+                let kind = reference.types.iter()
+                    .find(|value| !value.eq_ignore_ascii_case("ArtistImage"))
+                    .map_or("Artist Image", String::as_str);
+                let label = format!("{} {kind}", source_display_name(&reference.source));
+                let result = cache.download_candidate(reference.source.clone(), &reference.url, index)
+                    .await
+                    .and_then(|file| ArtistArtworkDownload::new(label, file, group).map_err(|error| error.to_string()));
+                (reference.source, result)
             }
-            let kind = reference
-                .types
-                .iter()
-                .find(|value| !value.eq_ignore_ascii_case("ArtistImage"))
-                .cloned()
-                .unwrap_or_else(|| "Artist Image".to_string());
-            match cache
-                .download_candidate(reference.source.clone(), &reference.url, index)
-                .await
-            {
-                Ok(mut candidate) => match candidate.retain_persistent_path() {
-                    Ok(path) => downloaded.push((
-                        format!("{} {kind}", source_display_name(&reference.source)),
-                        path.to_string_lossy().into_owned(),
-                    )),
-                    Err(error) => warnings.push(format!(
-                        "{} Artist Art cache retention failed: {error}",
-                        source_display_name(&reference.source)
-                    )),
-                },
+        }).buffered(4);
+        futures_util::pin_mut!(pending);
+        while let Some((source, result)) = pending.next().await {
+            match result {
+                Ok(artwork) => downloaded.push(artwork),
                 Err(error) => {
                     warnings.push(format!(
                         "{} Artist Art download failed: {error}",
-                        source_display_name(&reference.source)
+                        source_display_name(&source)
                     ));
-                    if !failed_sources
-                        .iter()
-                        .any(|source| source == &reference.source)
-                    {
-                        failed_sources.push(reference.source);
+                    if !failed_sources.contains(&source) {
+                        failed_sources.push(source);
                     }
                 }
             }
@@ -9041,13 +9138,21 @@ fn discover_remote_artist_artwork(
                             let cache_directory =
                                 processing_directory(config, "artist_search", "artist-search");
                             match companion
-                                .cache_artist_art(selected, &cache_directory, 1500)
+                                .cache_artist_art(selected, &cache_directory, 0)
                                 .await
                             {
-                                Ok(Some(path)) => downloaded.push((
-                                    "Navidrome portrait".to_string(),
-                                    path.to_string_lossy().into_owned(),
-                                )),
+                                Ok(Some(path)) => {
+                                    let result = DownloadedCandidate::from_existing_path("navidrome", path, 0, "")
+                                        .and_then(|file| ArtistArtworkDownload::new("Navidrome portrait".to_string(), file, group)
+                                            .map_err(|error| error.to_string()));
+                                    match result {
+                                        Ok(artwork) => downloaded.push(artwork),
+                                        Err(error) => {
+                                            warnings.push(error);
+                                            failed_sources.push("navidrome".to_string());
+                                        }
+                                    }
+                                }
                                 Ok(None) => {}
                                 Err(error) => {
                                     warnings.push(error);
@@ -9067,11 +9172,20 @@ fn discover_remote_artist_artwork(
                 }
             }
         }
-        Ok(ArtistArtworkSearchResult {
-            candidates: downloaded,
-            warnings,
-            failed_sources,
-        })
+        let mut candidates = Vec::new();
+        for mut artwork in order_artist_artwork(downloaded, &config.sources) {
+            artwork.other_sources.remove(&artwork.file.candidate.source);
+            if !artwork.other_sources.is_empty() {
+                let names = artwork.other_sources.iter().map(|source| source_display_name(source)).collect::<Vec<_>>();
+                artwork.label.push_str(ARTIST_ART_OTHER_SOURCES);
+                artwork.label.push_str(&names.join(", "));
+            }
+            match artwork.file.retain_persistent_path() {
+                Ok(path) => candidates.push((artwork.label, path.to_string_lossy().into_owned())),
+                Err(error) => warnings.push(error),
+            }
+        }
+        Ok(ArtistArtworkSearchResult { candidates, warnings, failed_sources })
     })
 }
 
@@ -9088,6 +9202,7 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
         .ok_or_else(|| "Select an artist before opening Artists Art Enhancements.".to_string())?;
     app.artist_artwork_mode = true;
     app.candidates.clear();
+    app.quick_candidate_source = None;
     app.selected_candidate = None;
     app.comparison_candidates.clear();
     app.edit_preview_path.clear();
@@ -9130,7 +9245,6 @@ fn artist_art_candidate(
 ) -> CandidateState {
     let range_class = format!("{:?}", range.classify(width.min(height)));
     let source = artist_art_candidate_source(label);
-    let role = label.to_ascii_lowercase();
     CandidateState {
         index: 800_000 + offset,
         source: source.to_string(),
@@ -9143,7 +9257,7 @@ fn artist_art_candidate(
         range_class,
         policy_status: "accept".to_string(),
         policy_reason: label.to_string(),
-        image_type: if role.contains("background") || role.contains("banner") {
+        image_type: if artist_art_banner(label) {
             "ArtistBanner"
         } else {
             "ArtistImage"
@@ -9190,6 +9304,8 @@ fn load_artist_art_candidates(
     }
     let range = candidate_resolution_range(&app.config);
     app.candidates.clear();
+    app.quick_candidate_source = None;
+    app.artist_art_pages = [1, 1];
     app.artist_artwork_mode = true;
     app.selected_candidate = None;
     app.comparison_candidates.clear();
@@ -9221,7 +9337,7 @@ fn load_artist_art_candidates(
         source.candidate_count = app
             .candidates
             .iter()
-            .filter(|candidate| candidate.source.eq_ignore_ascii_case(&source.name))
+            .filter(|candidate| candidate_result_sources(candidate).any(|name| name.eq_ignore_ascii_case(&source.name)))
             .count();
         source.artist_candidate_count = source.candidate_count;
         if source.name.eq_ignore_ascii_case("samples") {
@@ -14781,6 +14897,27 @@ fn bind_callbacks(
                 && let Err(error) = controller.start()
             {
                 record_action_result(&state, Err(error));
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_quick_candidate_source_changed(move |source| {
+            if let Ok(mut app) = state.lock() {
+                app.quick_candidate_source = Some(source.to_string());
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_artist_art_show_more(move |banner| {
+            if let Ok(mut app) = state.lock() {
+                let page = &mut app.artist_art_pages[usize::from(banner)];
+                *page = page.saturating_add(1);
             }
             refresh_weak(&weak, &state);
         });
@@ -21885,6 +22022,10 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_range_ladder(config.range.ladder.to_string().into());
     set_settings_source_order_and_cards(ui, &config.sources.cover_sources);
     ui.set_settings_source_exclusions(config.sources.exclude_cover_sources.join(", ").into());
+    ui.set_settings_artist_art_rank_resolution(config.sources.artist_art_rank_native_resolution);
+    ui.set_settings_artist_art_group_duplicates(config.sources.artist_art_group_duplicates);
+    ui.set_settings_artist_art_portrait_limit(config.sources.artist_art_portrait_limit.to_string().into());
+    ui.set_settings_artist_art_banner_limit(config.sources.artist_art_banner_limit.to_string().into());
     ui.set_settings_history_enabled(config.history.enabled);
     ui.set_settings_history_retention(config.history.retention_days.to_string().into());
     ui.set_settings_log_retention(config.logging.retention_days.to_string().into());
@@ -22078,6 +22219,7 @@ fn apply_settings_ui(
     config.sources.cover_sources = split_values(ui.get_settings_source_order().as_str());
     config.sources.exclude_cover_sources =
         split_values(ui.get_settings_source_exclusions().as_str());
+    apply_artist_art_result_settings(ui, config)?;
     config.history.enabled = ui.get_settings_history_enabled();
     config.history.retention_days =
         parse_setting(&ui.get_settings_history_retention(), "History retention")?;
@@ -22166,6 +22308,7 @@ fn apply_settings_section_ui(
             config.sources.cover_sources = split_values(ui.get_settings_source_order().as_str());
             config.sources.exclude_cover_sources =
                 split_values(ui.get_settings_source_exclusions().as_str());
+            apply_artist_art_result_settings(ui, config)?;
             update_source_policy_from_ui(ui, config)?;
         }
         "Runtime" => {
@@ -22378,6 +22521,19 @@ fn split_values(value: &str) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+fn apply_artist_art_result_settings(ui: &AppWindow, config: &mut Config) -> Result<(), String> {
+    let sources = &mut config.sources;
+    sources.artist_art_rank_native_resolution = ui.get_settings_artist_art_rank_resolution();
+    sources.artist_art_group_duplicates = ui.get_settings_artist_art_group_duplicates();
+    sources.artist_art_portrait_limit = parse_setting(
+        &ui.get_settings_artist_art_portrait_limit(), "Portraits per Source",
+    )?;
+    sources.artist_art_banner_limit = parse_setting(
+        &ui.get_settings_artist_art_banner_limit(), "Banners per Source",
+    )?;
+    sources.validate_artist_art_limits()
 }
 
 fn parse_setting<T>(value: &SharedString, label: &str) -> Result<T, String>
@@ -25330,13 +25486,40 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .collect(),
     ));
 
-    let candidates = if local_artist_cards.is_empty() {
+    let mut candidate_results = if local_artist_cards.is_empty() {
         state.visible_candidates()
     } else {
         local_artist_cards.iter()
             .filter(|candidate| state.candidate_is_visible(candidate))
             .collect()
-    }.into_iter()
+    };
+    let can_quick_filter = !report_visible && !state.compilation_report_preview_mode
+        && !state.operation_busy && state.phase != RunPhase::AwaitingMusicBrainz;
+    let mut result_sources = BTreeSet::new();
+    if can_quick_filter {
+        for candidate in if local_artist_cards.is_empty() { &state.candidates } else { local_artist_cards } {
+            result_sources.extend(candidate_result_sources(candidate).filter(|source| !source.is_empty()));
+        }
+    }
+    let quick_source = state.quick_candidate_source.as_deref().filter(|source| result_sources.contains(source));
+    if let Some(quick_source) = quick_source {
+        candidate_results.retain(|candidate| candidate_result_sources(candidate).any(|source| source == quick_source));
+    }
+    let displayed_source = state.quick_candidate_source.as_deref()
+        .or(state.candidate_source_filter.as_deref()).unwrap_or("");
+    ui.set_quick_candidate_source(displayed_source.into());
+    ui.set_candidate_result_sources(model(result_sources.into_iter().map(|source| UiCandidateResultSource {
+        key: source.into(),
+        label: source_display_name(source).into(),
+    }).collect::<Vec<_>>()));
+    let (candidate_results, more) = if can_quick_filter && state.artist_artwork_mode {
+        page_artist_art_candidates(&state, candidate_results)
+    } else {
+        (candidate_results, [false; 2])
+    };
+    ui.set_show_more_artist_portraits(more[0]);
+    ui.set_show_more_artist_banners(more[1]);
+    let candidates = candidate_results.into_iter()
         .map(|candidate| UiCandidateRow {
             index: candidate.index as i32,
             source: SharedString::from(source_display_name(&candidate.source)),
@@ -32674,6 +32857,63 @@ mod tests {
         assert_eq!(app.candidates.len(), 1);
         assert!(app.artist_artwork_mode);
         assert!(app.operation_status.contains("3 Doors Down"));
+    }
+
+    #[test]
+    fn artist_art_rank_and_duplicate_groups_preserve_each_roles_later_pages() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut artwork = Vec::new();
+        let mut add = |label: &str, source: &str, width, height, color| {
+            let path = directory.path().join(format!("{}.png", artwork.len()));
+            image::RgbImage::from_pixel(width, height, image::Rgb(color))
+                .save(&path).unwrap();
+            let file = super::DownloadedCandidate::from_existing_path(source, path, 0, "").unwrap();
+            artwork.push(super::ArtistArtworkDownload::new(label.to_string(), file, true).unwrap());
+        };
+        add("iTunes Artist Background", "itunes", 40, 20, [240, 50, 20]);
+        for index in 0..23 {
+            add("Fanart.tv Artist Background", "fanarttv", 60, 30, [20 + index * 8, index * 10, 100]);
+        }
+        for index in 0..12 {
+            add("Fanart.tv Artist Image", "fanarttv", 40, 40, [20 + index * 8, index * 12, 100]);
+        }
+        add("Fanart.tv Artist Background", "fanarttv", 120, 60, [240, 49, 20]);
+        add("Fanart.tv Artist Image", "fanarttv", 80, 40, [240, 50, 20]);
+
+        let mut app = ApplicationState::new(Config::default(), MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        }).unwrap();
+        let ranked = super::order_artist_artwork(artwork, &app.config.sources);
+        assert_eq!(ranked.len(), 37);
+        assert_eq!(ranked[0].dimensions, (120, 60));
+        assert!(ranked[0].other_sources.contains("itunes"));
+        let range = super::candidate_resolution_range(&app.config);
+        let candidates = ranked.iter().enumerate().map(|(offset, item)| {
+            let (width, height) = item.dimensions;
+            let label = if item.other_sources.contains("itunes") {
+                format!("{}{}iTunes", item.label, super::ARTIST_ART_OTHER_SOURCES)
+            } else {
+                item.label.clone()
+            };
+            super::artist_art_candidate(range, offset, &label, "", width, height)
+        }).collect::<Vec<_>>();
+        let page = |app: &ApplicationState| {
+            let (visible, more) = super::page_artist_art_candidates(app, candidates.iter().collect());
+            (visible.len(), more)
+        };
+        assert_eq!(page(&app), (20, [true, true]));
+        app.artist_art_pages[1] += 1;
+        assert_eq!(page(&app).0, 30);
+        app.artist_art_pages[1] += 1;
+        assert_eq!(page(&app), (34, [true, false]));
+        assert!(super::candidate_result_sources(&candidates[0]).any(|source| source == "itunes"));
+        app.artist_art_pages[0] += 1;
+        assert_eq!(page(&app).0, 37);
     }
 
     #[test]

@@ -664,7 +664,7 @@ async function searchAlbum(releaseId = null, signal = null) {
   if (!state.album) return;
   const id = state.album.id, request = ++state.searchRequest;
   clearAlbumSearchSession(false);
-  state.sourceDiagnostics = [];
+  state.sourceDiagnostics = []; state.quickCandidateSource = null;
   setStatus("Searching configured artwork sources…", "busy");
   const result = await post("/api/search/album", {id, release_id: releaseId}, {signal});
   if (request !== state.searchRequest || state.album?.id !== id) return;
@@ -3717,6 +3717,7 @@ async function openSettings(resetDefault = false) {
       }
       for (const descriptor of section.fields || []) {
         if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
+        if (descriptor.path.startsWith("sources.artist_art_")) continue;
         if (section.id === "artwork-enhancement" &&
             (descriptor.path === "output.upscale_tint_color" || ENHANCEMENT_VALUE_FIELDS.some(([, path]) => path === descriptor.path))) continue;
         if (section.id === "artwork-embedding" && descriptor.path === "range.min") {
@@ -3772,6 +3773,14 @@ async function openSettings(resetDefault = false) {
           input.disabled = true;
           input.closest(".setting-field")?.classList.add("disqualified-setting");
           input.closest(".setting-field")?.append(node("strong", "source-disqualified", "Disqualified · Album-Only source"));
+        }
+        if (descriptor.path === "include_in_artist_art_search") {
+          fields.append(node("h4", "settings-group-heading", "Artist Art Results for All Sources"));
+          for (const setting of section.fields.filter(item => item.path.startsWith("sources.artist_art_"))) {
+            settingsInput(fields, setting, setting.path, draft, bindings, saved);
+          }
+          fields.append(node("p", "settings-subcopy", "Each Show More button loads another page of its artwork type from the current results."));
+          fields.append(node("h4", "settings-group-heading", "Selected Source Range Policy"));
         }
       }
     }

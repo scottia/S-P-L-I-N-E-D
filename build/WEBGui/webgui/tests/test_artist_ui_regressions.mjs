@@ -5534,6 +5534,42 @@ test("Candidate filters stay locked across different Album inventories", () => {
   assert.match(appSource, /Animated WebP/);
 });
 
+test("Artist Art pages expand each role independently and a grouped source can be selected", () => {
+  const state = {
+    candidateFilterLocked: true, candidateFilters: new Map([["source:deezer", "disregarded"]]),
+    quickCandidateSource: "", activeSource: "",
+  };
+  const context = load(sourceKeyFunction + "\n"
+    + between(appSource, "function candidateVisible", "function activeFxTarget") + "\n"
+    + between(appSource, "function artistArtCandidatePage", "function renderCandidateResultControls"), {
+    state,
+    candidateMatches: (candidate, _dimension, source) => candidate.source.toLowerCase() === source,
+    renderSources() {}, renderCandidates() {},
+  });
+  const images = (source, kind, count) => Array.from({length: count}, (_, index) => ({source, kind, index}));
+  const portraits = images("Fanart", "artist", 12);
+  const banners = images("Fanart", "banner", 23);
+  const iTunes = images("iTunes", "artist", 2);
+  const local = {source: "Local Files", kind: "banner"};
+  banners[0].other_sources = ["iTunes"];
+  const results = [local, ...portraits, ...banners, ...iTunes];
+  const page = {remote: new Set(results.slice(1)), limits: {artist: 10, banner: 10}, pages: {artist: 1, banner: 1}};
+  const visible = () => context.artistArtCandidatePage(results.filter(context.candidateVisible), page, state.quickCandidateSource);
+  assert.equal(visible().visible.length, 23);
+  assert.deepEqual([...visible().more], ["artist", "banner"]);
+  page.pages.banner++;
+  assert.equal(visible().visible.length, 33);
+  assert.ok(visible().more.has("artist"));
+  page.pages.banner++;
+  assert.ok(visible().visible.includes(banners[22]));
+  assert.ok(!visible().visible.includes(portraits[11]));
+  context.chooseQuickCandidateSource("itunes");
+  assert.deepEqual(Array.from(visible().visible), [banners[0], ...iTunes]);
+  assert.equal(state.candidateFilters.get("source:deezer"), "disregarded");
+  context.chooseQuickCandidateSource("");
+  assert.ok(visible().visible.includes(local));
+});
+
 test("completed status notices dismiss while busy and error states remain", () => {
   const source = between(appSource, "let statusDismissTimer", "function setErrorStatus");
   const preview = {dataset: {}, firstElementChild: {}};

@@ -694,3 +694,14 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
 .classification-has-type .classification-row:not(.classification-column-header){grid-template-areas:"enable rank color reset type label"}
 .classification-type{grid-area:type;min-width:0;width:100%;font-size:11px}
 .classification-neutral,html[data-theme=light] .classification-neutral{background:#fff}
+
+.candidate-dock:has(.candidate-result-controls:not([hidden])){display:flex;flex-direction:column}
+.candidate-dock[hidden]{display:none}
+.candidate-result-controls{display:flex;flex:none;gap:6px;padding:3px 6px;overflow-x:auto;align-items:center}
+.candidate-result-controls[hidden]{display:none}
+.candidate-source-radios{display:flex;gap:4px;align-items:center}
+.candidate-source-radio{display:flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--text);white-space:nowrap;cursor:pointer}
+.candidate-source-radio:has(:checked){border-color:var(--cyan)}
+.candidate-source-radio input{margin:0;accent-color:var(--cyan)}
+.candidate-result-controls button{white-space:nowrap}
+.candidate-result-controls:not([hidden]) ~ .candidate-grid{flex:1;min-height:0}

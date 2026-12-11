@@ -4472,6 +4472,8 @@ pub struct ApplicationState {
     pub candidates: Vec<CandidateState>,
     pub selected_candidate: Option<usize>,
     pub candidate_source_filter: Option<String>,
+    pub quick_candidate_source: Option<String>,
+    pub artist_art_pages: [usize; 2],
     pub candidate_range_filter: Option<String>,
     pub candidate_included_sources: BTreeSet<String>,
     pub candidate_included_types: BTreeSet<String>,
@@ -4755,6 +4757,8 @@ impl ApplicationState {
             candidates: Vec::new(),
             selected_candidate: None,
             candidate_source_filter: None,
+            quick_candidate_source: None,
+            artist_art_pages: [1, 1],
             candidate_range_filter: None,
             candidate_included_sources: BTreeSet::new(),
             candidate_included_types: BTreeSet::new(),
@@ -5398,6 +5402,7 @@ impl ApplicationState {
         let artist_overview_has_pending_albums =
             focused_artist.is_some() && self.artist_overview_has_pending_work();
         self.candidates.clear();
+        self.quick_candidate_source = None;
         self.selected_candidate = None;
         self.comparison_candidates.clear();
         self.hovered_candidate = None;
@@ -5479,13 +5484,13 @@ impl ApplicationState {
     }
 
     pub fn candidate_is_visible(&self, candidate: &CandidateState) -> bool {
-        self.candidate_source_filter.as_ref().is_none_or(|source| {
+        (self.quick_candidate_source.is_some() || self.candidate_source_filter.as_ref().is_none_or(|source| {
             if source.eq_ignore_ascii_case("local") {
                 candidate.is_local()
             } else {
                 candidate.source.eq_ignore_ascii_case(source)
             }
-        }) && self.candidate_range_filter
+        })) && self.candidate_range_filter
             .as_ref()
             .is_none_or(|range| range_filter_matches(&candidate.range_class, range))
             && ["source", "type", "policy", "range"]
@@ -5613,6 +5618,7 @@ impl ApplicationState {
 
     pub fn clear_candidate_filters(&mut self) {
         self.candidate_source_filter = None;
+        self.quick_candidate_source = None;
         self.candidate_range_filter = None;
         self.candidate_included_sources.clear();
         self.candidate_included_types.clear();
@@ -5741,6 +5747,7 @@ impl ApplicationState {
         if self.candidate_filter_locked {
             return;
         }
+        self.quick_candidate_source = None;
         self.candidate_source_filter = if source.eq_ignore_ascii_case("all") {
             None
         } else {
@@ -6512,6 +6519,7 @@ impl ApplicationState {
     fn apply_candidates(&mut self, event: &Value) {
         self.comparison_candidates.clear();
         self.hovered_candidate = None;
+        self.quick_candidate_source = None;
         let items = event
             .get("items")
             .and_then(Value::as_array)

@@ -40,6 +40,7 @@ import tomlkit
 import uvicorn
 import splined as core
 import splined_compilation_authority_policy as compilation
+from interaction.artist_search import ArtistImage
 
 from webgui.database import Database
 from webgui.catalog_authority import WINDOWS_SYNCHRONIZED_FIELDS, mark_windows_authority
@@ -2431,12 +2432,83 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             db.execute("UPDATE artists SET musicbrainz_artistid=NULL WHERE artist_key=?", (artist_key,))
         catalog.artist_sources = ("fanarttv",)
         with patch("webgui.catalog.discover_artist_images", return_value=(
-            [("Fanart portrait", self.artist_portrait.read_bytes())], [],
+            [ArtistImage.read("Fanart portrait", self.artist_portrait)], [],
         )) as search:
             result = catalog.search_artist(artist_key)
         search.assert_called_once_with("Test Artist", mbid, catalog.credentials, enabled=("fanarttv",))
         self.assertEqual([item["name"] for item in result["candidates"]], ["Fanart portrait"])
         self.assertEqual(catalog.artist(artist_key)["mbid"], "")
+
+    def test_browser_artist_art_pages_and_quick_source_filter(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        images = []
+        for role, count, dimensions, blue in (
+            ("portrait", 12, (64, 64), 50),
+            ("banner", 23, (80, 40), 200),
+        ):
+            for index in range(count):
+                with BytesIO() as output:
+                    Image.new("RGB", dimensions, (11 * index, 40 + 8 * index, blue)).save(output, format="PNG")
+                    images.append(ArtistImage.read(f"Fanart {role} {index + 1}", output.getvalue()))
+        images.append(ArtistImage.read("iTunes portrait", images[0].data))
+        lookup = self.enterContext(patch("webgui.catalog.discover_artist_images", return_value=(images, [])))
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(
+                create_app(self.config, self.url, token="", start_worker=False),
+                host="127.0.0.1", port=port, log_level="warning",
+            ))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                    }
+                    browser = playwright.chromium.launch(**options)
+                    page = browser.new_page(viewport={"width": 1500, "height": 1000})
+                    page.goto(f"http://127.0.0.1:{port}")
+                    page.locator("#artistList .library-row[data-artist-id]").first.click()
+                    page.locator("#artistArtEntry").click()
+                    page.locator("#searchButton").click()
+                    controls = page.locator("#candidateResultControls")
+                    cards = page.locator("#candidateGrid .candidate-card")
+                    expect(cards.filter(has_text="Fanart banner")).to_have_count(10)
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(10)
+                    controls.get_by_role("button", name="Show More Banners").click()
+                    expect(cards.filter(has_text="Fanart banner")).to_have_count(20)
+                    controls.get_by_role("button", name="Show More Banners").click()
+                    expect(cards.filter(has_text="Fanart banner 23")).to_have_count(1)
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(10)
+                    controls.get_by_role("button", name="Show More Portraits").click()
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(12)
+                    page.locator("#candidateFilterLock").click()
+                    controls.get_by_role("radio", name="iTunes").check()
+                    expect(cards).to_have_count(1)
+                    expect(cards.first).to_contain_text("Fanart portrait 1")
+                    controls.get_by_role("radio", name="Fanart.tv").check()
+                    expect(controls.get_by_role("radio", name="Fanart.tv")).to_be_checked()
+                    expect(cards).to_have_count(35)
+                    controls.get_by_role("radio", name="All Sources").check()
+                    expect(cards.filter(has_text="Local")).not_to_have_count(0)
+                    expect(page.locator("#candidateFilterLock")).to_have_attribute("aria-pressed", "true")
+                    browser.close()
+                lookup.assert_called_once()
+            finally:
+                server.should_exit = True
+                thread.join(10)
 
     def test_unknown_artist_biographies_and_original_art_survive_reload(self):
         audio = FLAC(self.files[0])
@@ -6157,6 +6229,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(launch).to_have_text("SKIP ALBUM")
                     self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
                     expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
+                    controls = page.locator("#candidateResultControls")
+                    sources.filter(has_text="MusicBrainz").click()
+                    expect(controls.get_by_role("radio", name="MusicBrainz")).to_be_checked()
+                    expect(page.locator("#candidateGrid .candidate-card")).to_have_count(1)
+                    expect(page.locator("#candidateGrid")).to_contain_text("Provider Artwork")
+                    expect(sources.filter(has_text="MusicBrainz")).to_have_attribute("aria-pressed", "true")
+                    controls.get_by_role("radio", name="All Sources").check()
+                    expect(page.locator("#candidateGrid")).to_contain_text("cover.jpg")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
 
                     page.locator("#albumsTab").click()
                     expect(album_search).to_have_value("")

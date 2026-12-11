@@ -18,6 +18,7 @@ export struct UiCompilationTrackRow { album-key: string, path: string, file-name
 export struct UiCompilationReportRow { album-key: string, album-title: string, path: string, file-name: string, status: string, name-color: color, error-color: color, album-header: bool, expanded: bool, overridden: bool, recorded: bool }
 export struct UiSourceRow { name: string, label: string, icon: string, count: int, artist-count: int, cover-count: int, status: string, mode: string, enabled: bool, artist-enabled: bool }
 export struct UiCandidateRow { index: int, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
+export struct UiCandidateResultSource { key: string, label: string }
 export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
 export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int }
 export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool }
@@ -1886,6 +1887,10 @@ export component AppWindow inherits Window {
     in-out property <bool> media-classification-top-expanded: true;
     in property <[UiCompilationTrackRow]> compilation-track-rows;
     in property <[UiSourceRow]> source-rows;
+    in property <[UiCandidateResultSource]> candidate-result-sources;
+    in property <string> quick-candidate-source;
+    in property <bool> show-more-artist-portraits;
+    in property <bool> show-more-artist-banners;
     in-out property <[UiSourceRow]> settings-source-rows;
     in property <[string]> source-options: ["All"];
     in property <[UiCandidateRow]> candidate-rows;
@@ -2301,6 +2306,10 @@ export component AppWindow inherits Window {
     in-out property <string> settings-policy-source: "deezer";
     in-out property <bool> settings-policy-enabled: true;
     in-out property <bool> settings-policy-artist-enabled: false;
+    in-out property <bool> settings-artist-art-rank-resolution: true;
+    in-out property <bool> settings-artist-art-group-duplicates: true;
+    in-out property <string> settings-artist-art-portrait-limit: "10";
+    in-out property <string> settings-artist-art-banner-limit: "10";
     in-out property <bool> settings-policy-artist-capable: false;
     in-out property <bool> settings-policy-strict: false;
     in-out property <bool> settings-policy-override: false;
@@ -2423,6 +2432,8 @@ export component AppWindow inherits Window {
     callback select-filtered(); callback select-none(); callback refresh-library(bool); callback cancel-media-refresh();
     callback set-scan-scope(bool); callback set-launch-mode(bool); callback launch(); callback stop();
     callback candidate-selected(int); callback candidate-action(string); callback candidate-source-filter(string);
+    callback quick-candidate-source-changed(string);
+    callback artist-art-show-more(bool);
     callback candidate-portrait-preview(int);
     callback artist-preview-pane-selected(string);
     callback artist-current-package-selected();
@@ -2997,8 +3008,17 @@ export component AppWindow inherits Window {
                                 ScrollView { height: (136px * AppTheme.ui-scale);
                                     HorizontalLayout { padding-left: (6px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                         for source in root.source-rows: SourceCard {
-                                            height: (130px * AppTheme.ui-scale); source-row: source; selected: root.selected-source-name == source.name;
-                                            chosen(name) => { if (!root.candidate-filter-locked) { root.selected-source-name = name; root.candidate-source-filter(name); } }
+                                            height: (130px * AppTheme.ui-scale); source-row: source;
+                                            selected: root.quick-candidate-source == source.name || (root.candidate-result-sources.length == 0 && root.selected-source-name == source.name);
+                                            chosen(name) => {
+                                                if (root.candidate-result-sources.length > 0 && source.count > 0) {
+                                                    if (!root.candidate-filter-locked) { root.selected-source-name = name; }
+                                                    root.quick-candidate-source-changed(root.quick-candidate-source == name ? "" : name);
+                                                } else if (!root.candidate-filter-locked) {
+                                                    root.selected-source-name = name;
+                                                    root.candidate-source-filter(name);
+                                                }
+                                            }
                                             reorder(name, direction) => root.source-action(name, direction);
                                         }
                                     }
@@ -3818,6 +3838,50 @@ export component AppWindow inherits Window {
                                 }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                             }
+                            if root.candidate-result-sources.length > 0: ScrollView {
+                                height: (36px * AppTheme.ui-scale);
+                                content-width: max(self.visible-width, (root.candidate-result-sources.length + 1) * (116px * AppTheme.ui-scale)
+                                    + (root.show-more-artist-portraits ? (138px * AppTheme.ui-scale) : 0px)
+                                    + (root.show-more-artist-banners ? (138px * AppTheme.ui-scale) : 0px));
+                                content-height: (27px * AppTheme.ui-scale);
+                                mouse-drag-pan-enabled: true;
+                                HorizontalLayout {
+                                    spacing: (4px * AppTheme.ui-scale);
+                                    NeonAction {
+                                        label: (root.quick-candidate-source == "" ? "● " : "○ ") + "All Sources";
+                                        width: (112px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale);
+                                        label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                        tone: root.quick-candidate-source == "" ? "active" : "default";
+                                        accessible-role: radio-button; accessible-label: "All Sources";
+                                        accessible-checked: root.quick-candidate-source == "";
+                                        accessible-action-default => { root.quick-candidate-source-changed(""); }
+                                        clicked => root.quick-candidate-source-changed("");
+                                    }
+                                    for source in root.candidate-result-sources: NeonAction {
+                                        label: (root.quick-candidate-source == source.key ? "● " : "○ ") + source.label;
+                                        width: (112px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale);
+                                        label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                        tone: root.quick-candidate-source == source.key ? "active" : "default";
+                                        accessible-role: radio-button; accessible-label: source.label;
+                                        accessible-checked: root.quick-candidate-source == source.key;
+                                        accessible-action-default => { root.quick-candidate-source-changed(source.key); }
+                                        clicked => root.quick-candidate-source-changed(source.key);
+                                    }
+                                    if root.show-more-artist-portraits: NeonAction {
+                                        label: "Show More Portraits"; width: (134px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale);
+                                        label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                        accessible-role: button; accessible-label: "Show More Portraits";
+                                        clicked => root.artist-art-show-more(false);
+                                    }
+                                    if root.show-more-artist-banners: NeonAction {
+                                        label: "Show More Banners"; width: (134px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale);
+                                        label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                        accessible-role: button; accessible-label: "Show More Banners";
+                                        clicked => root.artist-art-show-more(true);
+                                    }
+                                    Rectangle { horizontal-stretch: 1; background: transparent; }
+                                }
+                            }
                             if root.confirm-clear-bypass: Rectangle { height: (38px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d1520; border-color: AppTheme.danger; border-width: (1px * AppTheme.ui-scale);
                                 HorizontalLayout { padding-left: (9px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                     Text { text: "Remove this album's bypass and return it to Unprocessed?"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; }
@@ -4500,6 +4564,12 @@ export component AppWindow inherits Window {
                                 }
                                 SettingToggle { label: "Include in Album Art Search"; value <=> root.settings-policy-enabled; }
                                 SettingToggle { label: "Include in Artist Art Search"; value <=> root.settings-policy-artist-enabled; enabled: root.settings-policy-artist-capable; }
+                                Heading { text: "Artist Art Results for All Sources"; }
+                                SettingToggle { label: "Prefer Higher Native Resolution"; value <=> root.settings-artist-art-rank-resolution; }
+                                SettingToggle { label: "Group Duplicate Artist Artwork"; value <=> root.settings-artist-art-group-duplicates; }
+                                SettingField { label: "Portraits per Source"; value <=> root.settings-artist-art-portrait-limit; hint: "1–100"; }
+                                SettingField { label: "Banners per Source"; value <=> root.settings-artist-art-banner-limit; hint: "1–100"; }
+                                Heading { text: "Selected Source Range Policy"; }
                                 if !root.settings-policy-artist-capable: Text { text: "Disqualified · Album-Only source"; color: AppTheme.danger; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (24px * AppTheme.ui-scale); }
                                 SettingToggle { label: "Strict Range Override"; value <=> root.settings-policy-strict; }
                                 SettingToggle { label: "Custom Source Policy"; value <=> root.settings-policy-override; }

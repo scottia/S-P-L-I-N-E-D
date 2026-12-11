@@ -314,6 +314,7 @@ class Services:
         )
         self.catalog.cache = runtime.cache
         self.catalog.artist_sources = tuple(core.resolve_artist_sources(runtime.cfg))
+        self.catalog.artist_art_settings = core.artist_art_result_settings(runtime.cfg)
         self.catalog.reload_category_overrides()
         self.lock = threading.RLock()
         self._audit_events_written = 0
@@ -738,6 +739,7 @@ class Services:
         app.allow_comp_repairs = r.cfg.get("mode") == "write"
         app.cover_stem = str(r.cfg.get("output", {}).get("file_name", "cover"))
         app.artist_sources = tuple(core.resolve_artist_sources(r.cfg))
+        app.artist_art_settings = core.artist_art_result_settings(r.cfg)
         app.metadata_cache.clear()
         app.appearance_cache.clear()
         app.invalidate_artist_projection()
