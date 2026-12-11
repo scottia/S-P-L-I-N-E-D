@@ -19,11 +19,12 @@ use crate::settings::{
     default_banner_theme_styles,
 };
 use crate::source_policy::default_artist_art_search;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -3718,7 +3719,7 @@ impl LibraryState {
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         let explicit_artist_reprocess = self.view == LibraryView::Artists
-            && self.artist_run_scope_active
+            && self.focused_artist.is_some()
             && self.focused_album_key.is_none();
         self.select_none();
         if explicit_artist_reprocess {
@@ -3755,7 +3756,7 @@ impl LibraryState {
             .map(|(index, _)| index)
             .collect::<BTreeSet<_>>();
         let explicit_artist_reprocess = self.view == LibraryView::Artists
-            && self.artist_run_scope_active
+            && self.focused_artist.is_some()
             && self.focused_album_key.is_none();
         self.select_none();
         if explicit_artist_reprocess {
@@ -3789,6 +3790,7 @@ impl LibraryState {
             && self.album_filter.trim().is_empty()
             && self.status_filters == all_status_filters()
             && !self.show_tracks
+            && !(self.view == LibraryView::Artists && self.focused_artist.is_some())
             && eligible.is_none()
         {
             return Err(
@@ -4313,9 +4315,53 @@ pub struct ArtistOverviewCacheEntry {
     pub top_songs: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct AlbumEmbeddedCheck {
+    pub tracks: usize,
+    pub missing: usize,
+    pub wrong_size: usize,
+}
+
+impl AlbumEmbeddedCheck {
+    pub fn needs_attention(self) -> bool {
+        self.missing + self.wrong_size > 0
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct LastKnownClassification {
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
+    pub artist_art: HashMap<String, bool>,
+    pub albums: HashMap<String, AlbumEmbeddedCheck>,
+    pub compilation_thumbs: HashMap<String, Option<(u32, u32)>>,
+    #[serde(default)]
+    pub shared_comp_thumbs: HashSet<String>,
+    #[serde(default)]
+    pub static_covers: HashSet<String>,
+    #[serde(default)]
+    pub artist_names: HashMap<String, SavedArtistName>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ArtistNameEvidence {
+    pub missing_artist_art: bool,
+    pub missing_album_art: bool,
+    pub embedding_issues: bool,
+    pub incomplete_tracks: bool,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SavedArtistName {
+    pub scope: String,
+    pub evidence: ArtistNameEvidence,
+}
+
 #[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
+    pub last_known_classification: LastKnownClassification,
     pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
     pub media_classification_dirty: bool,
     pub media_classification_saving: bool,
@@ -4471,6 +4517,8 @@ pub struct ApplicationState {
     pub candidates: Vec<CandidateState>,
     pub selected_candidate: Option<usize>,
     pub candidate_source_filter: Option<String>,
+    pub quick_candidate_source: Option<String>,
+    pub artist_art_pages: [usize; 2],
     pub candidate_range_filter: Option<String>,
     pub candidate_included_sources: BTreeSet<String>,
     pub candidate_included_types: BTreeSet<String>,
@@ -4754,6 +4802,8 @@ impl ApplicationState {
             candidates: Vec::new(),
             selected_candidate: None,
             candidate_source_filter: None,
+            quick_candidate_source: None,
+            artist_art_pages: [1, 1],
             candidate_range_filter: None,
             candidate_included_sources: BTreeSet::new(),
             candidate_included_types: BTreeSet::new(),
@@ -4819,6 +4869,7 @@ impl ApplicationState {
             media_filter_locked: false,
             media_indicator_exclusions: BTreeSet::new(),
             artist_indicator_keys: HashMap::new(),
+            last_known_classification: LastKnownClassification::default(),
             candidate_filter_locked: false,
             animate_webp_preview: false,
             artwork_editing_expanded: true,
@@ -5190,7 +5241,8 @@ impl ApplicationState {
                     && self
                         .compilation_report_preview_track_path
                         .eq_ignore_ascii_case(&self.compilation_track_preview_owner))
-                || (self.library.show_tracks
+                || ((self.library.show_tracks
+                    || self.compilation_report_preview_mode && self.library.view == LibraryView::Artists)
                     && self
                         .library
                         .focused_album_key
@@ -5396,6 +5448,7 @@ impl ApplicationState {
         let artist_overview_has_pending_albums =
             focused_artist.is_some() && self.artist_overview_has_pending_work();
         self.candidates.clear();
+        self.quick_candidate_source = None;
         self.selected_candidate = None;
         self.comparison_candidates.clear();
         self.hovered_candidate = None;
@@ -5477,13 +5530,13 @@ impl ApplicationState {
     }
 
     pub fn candidate_is_visible(&self, candidate: &CandidateState) -> bool {
-        self.candidate_source_filter.as_ref().is_none_or(|source| {
+        (self.quick_candidate_source.is_some() || self.candidate_source_filter.as_ref().is_none_or(|source| {
             if source.eq_ignore_ascii_case("local") {
                 candidate.is_local()
             } else {
                 candidate.source.eq_ignore_ascii_case(source)
             }
-        }) && self.candidate_range_filter
+        })) && self.candidate_range_filter
             .as_ref()
             .is_none_or(|range| range_filter_matches(&candidate.range_class, range))
             && ["source", "type", "policy", "range"]
@@ -5611,6 +5664,7 @@ impl ApplicationState {
 
     pub fn clear_candidate_filters(&mut self) {
         self.candidate_source_filter = None;
+        self.quick_candidate_source = None;
         self.candidate_range_filter = None;
         self.candidate_included_sources.clear();
         self.candidate_included_types.clear();
@@ -5736,6 +5790,10 @@ impl ApplicationState {
     }
 
     pub fn set_candidate_source_filter(&mut self, source: &str) {
+        if self.candidate_filter_locked {
+            return;
+        }
+        self.quick_candidate_source = None;
         self.candidate_source_filter = if source.eq_ignore_ascii_case("all") {
             None
         } else {
@@ -5744,6 +5802,9 @@ impl ApplicationState {
     }
 
     pub fn set_candidate_range_filter(&mut self, range: &str) {
+        if self.candidate_filter_locked {
+            return;
+        }
         self.candidate_range_filter = if range.eq_ignore_ascii_case("all") {
             None
         } else {
@@ -6504,6 +6565,7 @@ impl ApplicationState {
     fn apply_candidates(&mut self, event: &Value) {
         self.comparison_candidates.clear();
         self.hovered_candidate = None;
+        self.quick_candidate_source = None;
         let items = event
             .get("items")
             .and_then(Value::as_array)

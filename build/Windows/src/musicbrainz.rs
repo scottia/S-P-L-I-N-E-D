@@ -828,6 +828,19 @@ impl MusicBrainzClient {
         &self,
         recording_mbid: &str,
     ) -> Result<RecordingLookup, String> {
+        self.lookup_recording(recording_mbid, "artist-credits+releases+release-groups+work-rels")
+            .await.map(recording_lookup_from_api)
+    }
+
+    pub async fn lookup_recording_artist_ids(&self, recording_mbid: &str) -> Result<Vec<String>, String> {
+        let recording = self.lookup_recording(recording_mbid, "artist-credits").await?;
+        if !recording.id.eq_ignore_ascii_case(recording_mbid) {
+            return Err("MusicBrainz returned a different Recording ID".into());
+        }
+        Ok(render_artist_mbids(&recording.artist_credit))
+    }
+
+    async fn lookup_recording(&self, recording_mbid: &str, includes: &str) -> Result<ApiRecording, String> {
         self.ensure_enabled()?;
         validate_mbid(recording_mbid)?;
         let url = format!("{API_BASE_URL}/recording/{recording_mbid}");
@@ -846,7 +859,7 @@ impl MusicBrainzClient {
                 .timeout(self.recording_timeout())
                 .query(&[
                     ("fmt", "json"),
-                    ("inc", "artist-credits+releases+release-groups+work-rels"),
+                    ("inc", includes),
                 ]);
             if let Some(token) = access_token.as_deref() {
                 request = request.bearer_auth(token);
@@ -899,7 +912,7 @@ impl MusicBrainzClient {
                 )
             })?;
 
-            return Ok(recording_lookup_from_api(recording));
+            return Ok(recording);
         }
 
         unreachable!("MusicBrainz retry loop always performs at least one attempt")

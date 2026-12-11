@@ -40,13 +40,14 @@ import tomlkit
 import uvicorn
 import splined as core
 import splined_compilation_authority_policy as compilation
+from interaction.artist_search import ArtistImage
 
 from webgui.database import Database
 from webgui.catalog_authority import WINDOWS_SYNCHRONIZED_FIELDS, mark_windows_authority
 from webgui.runtime import Runtime
 from webgui.services import Services
 from webgui.jobs import JobAdapter, JobQueue
-from webgui.library_reconciliation import library_reviews, review_library_removal
+from webgui.library_reconciliation import has_saved_library_reviews, library_reviews, review_library_removal
 from webgui.reconciliation import SQLiteReconciler
 from webgui.snap_purge import preview_postgres_only
 from webgui.server import create_app
@@ -1159,6 +1160,323 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         track = self.services.hydrate_tracks(row["album_key"])[0]
         return row, track, target
 
+    def test_comp_status_reports_existing_front_art_without_recording_completion(self):
+        album, track, target = self.make_comp_track("Compilation with unrecorded artwork")
+        self.set_flac_embedded_cover(target, 1200)
+        args = album["album_key"], track["track_key"]
+        status = self.services.catalog.comp_track_status(*args, include_coordination=True)
+        self.assertEqual(status["status"], "blue")
+        self.assertTrue(status["artwork_present"])
+        self.assertEqual((status["width"], status["height"]), (1200, 1200))
+        self.assertFalse(status["repairable"])
+        with closing(self.db.connect()) as db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM compilation_track_artwork WHERE track_path=?", (str(target),)
+            ).fetchone())
+
+        self.set_flac_embedded_cover(target, None)
+        status = self.services.catalog.comp_track_status(*args, include_coordination=True)
+        self.assertEqual(status["status"], "blue")
+        self.assertFalse(status["artwork_present"])
+
+    def test_webgui_restores_artist_album_and_comp_classification_from_previous_runtime(self):
+        comp_album, comp_track, target = self.make_comp_track("Recorded COMP")
+        catalog = self.services.catalog
+        side = catalog.comp_thumbnail_side
+        self.set_flac_embedded_cover(target, side)
+        for path in self.files:
+            self.set_flac_embedded_cover(path, side)
+        artist_id = self.row["artist_key"]
+        album_id = self.row["album_key"]
+        track_keys = (comp_album["album_key"], comp_track["track_key"])
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO compilation_track_artwork "
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-existing', now(), 'test')",
+                (str(target), "a" * 64),
+            )
+        self.assertEqual(catalog.artist_thumbnail(artist_id, include_evidence=True), (self.artist_portrait, False))
+        self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+        self.assertEqual(catalog.comp_track_status(*track_keys)["status"], "green")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET embedded_validation_status='retry' WHERE album_key=?", (album_id,))
+
+        with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+            with patch("webgui.catalog.embedded_track_artwork_bytes", side_effect=AssertionError("startup must use indexed evidence")):
+                listed = next(item for item in client.get("/api/artists").json() if item["id"] == artist_id)
+                self.assertIs(listed["missing_artist_art"], False)
+                self.assertTrue(listed["all_albums_complete_or_overridden"])
+                overview = client.get("/api/artist/overview", params={"id": artist_id}).json()
+                ordinary = next(item for item in overview["artist"]["albums"] if item["id"] == album_id)
+                self.assertEqual(ordinary["embedded_validation"], "verified")
+                self.assertTrue(ordinary["embedded_classification_cached"])
+                track = next(group for group in overview["comp_albums"] if group["id"] == track_keys[0])["tracks"][0]
+                self.assertEqual((track["status"], track["width"], track["height"]), ("green", side, side))
+            fallback = next(item for item in catalog.albums("", "fallback") if item["id"] == track_keys[0])
+            self.assertTrue(fallback["last_known_comp"]["complete"])
+            with closing(self.db.connect()) as db, db:
+                db.execute("UPDATE tracks SET file_mtime_ns=file_mtime_ns+1 WHERE track_key=?", (track_keys[1],))
+            self.assertEqual(catalog.fallback_tracks(track_keys[0])[0]["status"], "checking")
+            self.set_flac_embedded_cover(target, side // 2)
+            self.assertEqual(catalog.comp_track_status(*track_keys)["status"], "purple")
+            listed = next(item for item in client.get("/api/artists").json() if item["id"] == artist_id)
+            self.assertTrue(listed["has_embedding_issues"])
+            self.assertFalse(listed["all_albums_complete_or_overridden"])
+
+    def test_browser_restores_classification_before_reselecting_artist(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        first = self.root / "music" / "AAA" / "First"
+        first.mkdir(parents=True)
+        first_track = first / "01.flac"
+        shutil.copyfile(self.files[0], first_track)
+        tags = FLAC(first_track)
+        tags["albumartist"] = tags["artist"] = "AAA"
+        tags["album"] = "First"
+        for key in ("musicbrainz_albumid", "musicbrainz_albumartistid", "musicbrainz_artistid"):
+            del tags[key]
+        tags.save()
+        _, _, target = self.make_comp_track("Recorded Billboard COMP")
+        artist_id, album_id = self.row["artist_key"], self.row["album_key"]
+        side = self.services.catalog.comp_thumbnail_side
+        for path in [*self.files, target]:
+            self.set_flac_embedded_cover(path, side)
+        # The cover is readable in the Overview, but an older catalog never saw it.
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET cover_found=0,cover_path='',embedded_validation_status='unknown' "
+                       "WHERE album_key=?", (album_id,))
+            db.execute(
+                "INSERT INTO compilation_track_artwork "
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-existing', now(), 'test')",
+                (str(target), "a" * 64),
+            )
+        self.services.catalog.invalidate_artist_projection()
+
+        with socket.socket() as listener, sync_playwright() as playwright:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(
+                create_app(self.config, self.url, token="", start_worker=False),
+                host="127.0.0.1", port=port, log_level="warning",
+            ))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                options = {"executable_path": executable} if executable else {
+                    "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                }
+                browser = playwright.chromium.launch(**options)
+                page = browser.new_page()
+                page.goto(f"http://127.0.0.1:{port}")
+                name = page.locator(f'#artistList [data-artist-id="{artist_id}"]')
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                def classification_response(response, **expected):
+                    if urlsplit(response.url).path != "/api/artist/classification":
+                        return False
+                    data = response.request.post_data_json
+                    return data["id"] == artist_id and all(
+                        data["classification"].get(key) == value for key, value in expected.items()
+                    )
+
+                with page.expect_response(lambda response: classification_response(
+                    response, all_albums_complete_or_overridden=True,
+                )) as saved:
+                    name.click()
+                self.assertTrue(saved.value.ok)
+                expect(name).to_have_attribute("data-media-status", "albumsComplete")
+                def stale_index(route):
+                    response = route.fetch()
+                    body = response.json()
+                    item = next(row for row in body["artists"] if row["id"] == artist_id)
+                    self.assertTrue(item["last_known_classification"]["all_albums_complete_or_overridden"])
+                    item.update(status="incomplete", has_albums_remaining=True, all_albums_complete_or_overridden=False)
+                    route.fulfill(response=response, json=body)
+
+                # Prevent a fresh thumbnail check from masking a failed restoration.
+                page.route("**/api/fallback/track-status?**", lambda route: route.abort())
+                page.route("**/api/artists?**", stale_index)
+                page.reload()
+                expect(name).to_have_attribute("data-media-status", "albumsComplete")
+                self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
+                name.click()
+                page.wait_for_function(
+                    "id => state.artist?.albums.some(album => album.id === id && "
+                    "albumFileListName(album, state.artist).key === 'album_name_cover_present') && "
+                    "state.compAlbums.some(group => albumCardState({id: group.id, fallback: true}, state.artist)"
+                    ".frameRule?.condition === 'frame_complete')",
+                    arg=album_id,
+                )
+                page.unroute("**/api/artists?**")
+                page.unroute("**/api/fallback/track-status?**")
+                self.set_flac_embedded_cover(self.files[0], None)
+                with closing(self.db.connect()) as db, db:
+                    db.execute("UPDATE albums SET embedded_validation_status='unknown' WHERE album_key=?", (album_id,))
+                self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+                page.reload()
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
+                with page.expect_response(lambda response: classification_response(
+                    response, has_embedding_issues=True, all_albums_complete_or_overridden=False,
+                )) as updated:
+                    name.click()
+                self.assertTrue(updated.value.ok)
+                page.reload()
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                self.assertTrue(page.evaluate(
+                    "id => state.artists.find(row => row.id === id).last_known_classification.has_embedding_issues",
+                    artist_id,
+                ))
+                page.evaluate("""() => {
+                    const settings = activeMediaClassification();
+                    settings.types.album_name_mismatched = "ARTIST";
+                    settings.colors.album_name_mismatched = ["#123456"];
+                    renderLibrary();
+                }""")
+                expect(name).to_have_attribute("data-media-status", "partial")
+                self.assertEqual(name.evaluate("row => row.style.getPropertyValue('--status-color')"), "#123456")
+                browser.close()
+            finally:
+                server.should_exit = True
+                thread.join(10)
+
+    def test_save_comp_records_existing_artwork_without_writing_media_or_coordination(self):
+        album, track, target = self.make_comp_track("Existing COMP Artwork")
+        side = self.services.catalog.comp_thumbnail_side
+        self.set_flac_embedded_cover(target, side + 1)
+        keys = album["album_key"], track["track_key"]
+        wrong_size = self.services.catalog.comp_track_status(*keys)
+        self.assertTrue(wrong_size["artwork_present"])
+        self.assertFalse(wrong_size["save_existing_sha256"])
+        self.set_flac_embedded_cover(target, side)
+        status = self.services.catalog.comp_track_status(*keys)
+        self.assertEqual(status["status"], "blue")
+        selection = {"album_id": keys[0], "track_key": keys[1], "sha256": status["save_existing_sha256"]}
+        original = target.read_bytes()
+        catalog_ids = track["musicbrainz_recordingid"], track["musicbrainz_artistid"]
+        copies = []
+        for title in ("Same Recording in Another COMP Album", "Use Saved COMP Identity"):
+            other, other_track, other_path = self.make_comp_track(title)
+            self.set_flac_embedded_cover(other_path, side)
+            other_status = self.services.catalog.comp_track_status(other["album_key"], other_track["track_key"])
+            copies.append({
+                "album_id": other["album_key"], "track_key": other_track["track_key"],
+                "sha256": other_status["save_existing_sha256"],
+            })
+        # Remove the independent tagged album match to exercise the cold lookup.
+        audio = FLAC(self.files[0])
+        audio["musicbrainz_trackid"] = "55555555-5555-4555-8555-555555555555"
+        audio.save()
+        self.services.hydrate_tracks(self.row["album_key"])
+        self.cfg["mode"] = "read"
+        self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
+
+        with (
+            patch.object(core, "mb_headers", return_value=({}, "anonymous")),
+            patch.object(core, "compilation_credential_options", return_value=compilation.MusicBrainzOptions(1, 1.0, 10.0)),
+            patch.object(compilation, "lookup_recording_artist_ids", return_value=set()) as verify,
+            TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client,
+        ):
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            url = "/api/fallback/save-existing-artwork"
+            response = client.post(url, json={"tracks": [{**selection, "sha256": "0" * 64}]})
+            self.assertEqual(response.status_code, 200, response.text)
+            stale = response.json()
+            self.assertFalse(stale[0]["saved"])
+            self.assertIn("Artwork changed", stale[0]["reason"])
+            verify.assert_not_called()
+            invalid = client.post(url, json={"tracks": [selection]}).json()
+            self.assertFalse(invalid[0]["saved"])
+            self.assertIn("IDs could not be verified", invalid[0]["reason"])
+            self.assertEqual(self.services.catalog.comp_track_status(*keys)["status"], "blue")
+            with closing(self.db.connect()) as db, db:
+                db.execute(
+                    "INSERT INTO compilation_track_artwork "
+                    "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                    "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-unresolved', now(), 'test')",
+                    (str(target), selection["sha256"]),
+                )
+            verify.reset_mock()
+            verify.return_value = compilation._mbids(catalog_ids[1])
+            response = client.post(url, json={"tracks": [selection, copies[0]]})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual([result["saved"] for result in response.json()], [True, True], response.text)
+            verify.assert_called_once()
+            verify.reset_mock()
+            verify.return_value = set()
+            self.assertTrue(client.post(url, json={"tracks": [copies[1]]}).json()[0]["saved"])
+            self.assertFalse(client.post(url, json={"tracks": [selection]}).json()[0]["saved"])
+            verify.assert_not_called()
+
+        self.assertEqual(self.services.catalog.comp_track_status(*keys)["status"], "green")
+        self.assertEqual(target.read_bytes(), original)
+        with closing(self.db.connect()) as db:
+            ledger = db.execute(
+                "SELECT outcome,source_kind,artwork_sha256 FROM compilation_track_artwork WHERE track_path=?",
+                (str(target),),
+            ).fetchone()
+            self.assertEqual((ledger["outcome"], ledger["source_kind"], ledger["artwork_sha256"]),
+                             ("embedded-existing", "existing-embedded-artwork", selection["sha256"]))
+            self.assertEqual(db.execute("SELECT count(*) FROM comp_track_write_coordination").fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT completed_tracks FROM compilation_album_progress WHERE album_path=?", (str(target.parent),)
+            ).fetchone()[0], 1)
+        indexed = self.services.indexed_tracks(keys[0], [keys[1]])[0]
+        self.assertEqual((indexed["musicbrainz_recordingid"], indexed["musicbrainz_artistid"]), catalog_ids)
+
+    def test_save_comp_uses_local_library_and_operator_override_skips_identity_entirely(self):
+        album, track, target = self.make_comp_track("Local Recording Proof")
+        manual_album, manual_track, manual_file = self.make_comp_track("Operator COMP Artwork", recording_id=False)
+        side = self.services.catalog.comp_thumbnail_side
+        for path in (target, manual_file):
+            self.set_flac_embedded_cover(path, side)
+        keys = (album["album_key"], track["track_key"])
+        manual_keys = (manual_album["album_key"], manual_track["track_key"])
+        url = "/api/fallback/save-existing-artwork"
+        with patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("local proof is available")):
+            with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+                client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+                status = client.get("/api/fallback/track-status", params={"id": keys[0], "key": keys[1]}).json()
+                result = client.post(url, json={"tracks": [
+                    {"album_id": keys[0], "track_key": keys[1], "sha256": status["save_existing_sha256"]},
+                ]})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertTrue(result.json()[0]["saved"], result.text)
+
+        original = manual_file.read_bytes()
+        self.cfg["output"]["skip_save_comp_identity_verification"] = True
+        self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
+        with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+            app_status = client.get("/api/status").json()
+            self.assertTrue(app_status["skip_save_comp_identity_verification"])
+            client.headers["X-SPLINED-CSRF"] = app_status["csrf"]
+            status = client.get("/api/fallback/track-status", params={"id": manual_keys[0], "key": manual_keys[1]}).json()
+            with patch.object(core, "read_track", side_effect=AssertionError("identity read with override enabled")):
+                result = client.post(url, json={"tracks": [
+                    {"album_id": manual_keys[0], "track_key": manual_keys[1], "sha256": status["save_existing_sha256"]},
+                ]})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()[0]["saved"], result.text)
+        with closing(self.db.connect()) as db:
+            saved = db.execute(
+                "SELECT outcome, source_kind, recording_mbid, artist_mbid FROM compilation_track_artwork WHERE track_path=?",
+                (str(manual_file),),
+            ).fetchone()
+        self.assertEqual(saved["outcome"], "embedded-existing")
+        self.assertEqual(saved["source_kind"], "operator-accepted-existing-artwork")
+        self.assertEqual((saved["recording_mbid"], saved["artist_mbid"]), ("", ""))
+        self.assertEqual(manual_file.read_bytes(), original)
+
     def test_multivalue_id3_artist_is_safe_in_postgresql_job_progress(self):
         path = self.root / "multi-credit.mp3"
         tags = ID3()
@@ -2209,11 +2527,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         )
         provider_portrait = storage.path("navidrome") / "navidrome-192-fixture.png"
         Image.new("RGB", (192, 192), "purple").save(provider_portrait)
+        provider_banner = storage.path("navidrome") / "navidrome-banner-fixture.png"
+        Image.new("RGB", (320, 180), "blue").save(provider_banner)
+        local_banner = self.artist_portrait.with_name("banner.png")
+        Image.new("RGB", (320, 180), "yellow").save(local_banner)
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=NULL WHERE album_key=?", (self.row["album_key"],))
         artist_id = str(self.row["artist_key"])
         store = Store(storage, "Test Artist")
         provider = provider_key(server)
         attempt = store.begin(provider, False)
-        store.finish(provider, attempt, overview(portrait=store.reference(provider_portrait)))
+        store.finish(provider, attempt, overview(
+            portrait=store.reference(provider_portrait), banner=store.reference(provider_banner),
+        ))
         config = tomlkit.parse(self.config.read_text(encoding="utf-8"))
         storage.apply_to(config)
         storage.config_file.parent.mkdir(parents=True)
@@ -2224,6 +2550,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 TestClient(create_app(storage.config_file, self.url, token="", start_worker=False)) as client:
             detail = client.get("/api/artist/overview", params={"id": artist_id})
             self.assertEqual(detail.status_code, 200, detail.text)
+            artist = detail.json()["artist"]
+            self.assertEqual(client.get(artist["portrait"]).content, self.artist_portrait.read_bytes())
+            self.assertEqual(client.get(artist["banner"]).content, local_banner.read_bytes())
             self.assertTrue(store.read()["card"]["art"]["images"])
             with patch("webgui.catalog.local_candidates",
                        side_effect=AssertionError("unchanged thumbnail rediscovered Artist Art")):
@@ -2236,6 +2565,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(updated.content, self.artist_portrait.read_bytes())
 
             self.artist_portrait.unlink()
+            local_banner.unlink()
             fallback = client.get("/api/artist/thumbnail", params={"id": artist_id})
             self.assertEqual(fallback.status_code, 200, fallback.text[:160])
             self.assertEqual(fallback.content, provider_portrait.read_bytes())
@@ -2263,6 +2593,93 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         featured = [album for album in artist["albums"] if album["name"] == "Guest Release"]
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
+
+    def test_artist_art_search_uses_the_catalog_key_when_artist_mbid_is_blank(self):
+        catalog = self.services.catalog
+        artist_key = self.row["artist_key"]
+        mbid = "22222222-2222-4222-8222-222222222222"
+        self.assertEqual(artist_key, f"mbid:{mbid}")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE artists SET musicbrainz_artistid=NULL WHERE artist_key=?", (artist_key,))
+        catalog.artist_sources = ("fanarttv",)
+        with patch("webgui.catalog.discover_artist_images", return_value=(
+            [ArtistImage.read("Fanart portrait", self.artist_portrait)], [],
+        )) as search:
+            result = catalog.search_artist(artist_key)
+        search.assert_called_once_with("Test Artist", mbid, catalog.credentials, enabled=("fanarttv",))
+        self.assertEqual([item["name"] for item in result["candidates"]], ["Fanart portrait"])
+        self.assertEqual(catalog.artist(artist_key)["mbid"], "")
+
+    def test_browser_artist_art_pages_and_quick_source_filter(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        images = []
+        for role, count, dimensions, blue in (
+            ("portrait", 12, (64, 64), 50),
+            ("banner", 23, (80, 40), 200),
+        ):
+            for index in range(count):
+                with BytesIO() as output:
+                    Image.new("RGB", dimensions, (11 * index, 40 + 8 * index, blue)).save(output, format="PNG")
+                    images.append(ArtistImage.read(f"Fanart {role} {index + 1}", output.getvalue()))
+        images.append(ArtistImage.read("iTunes portrait", images[0].data))
+        lookup = self.enterContext(patch("webgui.catalog.discover_artist_images", return_value=(images, [])))
+
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            server = uvicorn.Server(uvicorn.Config(
+                create_app(self.config, self.url, token="", start_worker=False),
+                host="127.0.0.1", port=port, log_level="warning",
+            ))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                    }
+                    browser = playwright.chromium.launch(**options)
+                    page = browser.new_page(viewport={"width": 1500, "height": 1000})
+                    page.goto(f"http://127.0.0.1:{port}")
+                    page.locator("#artistList .library-row[data-artist-id]").first.click()
+                    page.locator("#artistArtEntry").click()
+                    page.locator("#searchButton").click()
+                    controls = page.locator("#candidateResultControls")
+                    cards = page.locator("#candidateGrid .candidate-card")
+                    expect(cards.filter(has_text="Fanart banner")).to_have_count(10)
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(10)
+                    controls.get_by_role("button", name="Show More Banners").click()
+                    expect(cards.filter(has_text="Fanart banner")).to_have_count(20)
+                    controls.get_by_role("button", name="Show More Banners").click()
+                    expect(cards.filter(has_text="Fanart banner 23")).to_have_count(1)
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(10)
+                    controls.get_by_role("button", name="Show More Portraits").click()
+                    expect(cards.filter(has_text="Fanart portrait")).to_have_count(12)
+                    page.locator("#candidateFilterLock").click()
+                    controls.get_by_role("radio", name="iTunes").check()
+                    expect(cards).to_have_count(1)
+                    expect(cards.first).to_contain_text("Fanart portrait 1")
+                    controls.get_by_role("radio", name="Fanart.tv").check()
+                    expect(controls.get_by_role("radio", name="Fanart.tv")).to_be_checked()
+                    expect(cards).to_have_count(35)
+                    controls.get_by_role("radio", name="All Sources").check()
+                    expect(cards.filter(has_text="Local")).not_to_have_count(0)
+                    expect(page.locator("#candidateFilterLock")).to_have_attribute("aria-pressed", "true")
+                    browser.close()
+                lookup.assert_called_once()
+            finally:
+                server.should_exit = True
+                thread.join(10)
 
     def test_unknown_artist_biographies_and_original_art_survive_reload(self):
         audio = FLAC(self.files[0])
@@ -2973,6 +3390,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_unidentified_artist_album_reports_missing_identity_without_comp_routing(self):
         album_id = self.row["album_key"]
+        for path in self.files:
+            audio = FLAC(path)
+            del audio["musicbrainz_albumid"]
+            audio.save()
         before = [path.read_bytes() for path in self.files]
         with closing(self.db.connect()) as db, db:
             db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
@@ -2981,6 +3402,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Release ID in the indexed Album"):
                 embed({"album_id": album_id})
         self.assertEqual([path.read_bytes() for path in self.files], before)
+
+    def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
+        album_id = self.row["album_key"]
+        audio = FLAC(self.files[1])
+        audio["artist"] = ["Test Artist", "Guest Artist"]
+        audio.save()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
+        album = self.services.catalog.album(album_id)
+        self.assertEqual(album["library_group"], "artist")
+        self.assertFalse(album["fallback"])
+        self.assertEqual(album["album_mbid"], self.row["musicbrainz_albumid"])
+        before = [path.read_bytes() for path in self.files]
+        staged = self.services.stage_album(self.payload())
+        self.assertEqual(staged["album_mbid"], album["album_mbid"])
+        self.services.validate_staged_album(staged)
+        self.assertEqual(self.services.album_row(album_id)["musicbrainz_albumid"], "")
+        self.assertEqual([path.read_bytes() for path in self.files], before)
+        audio = FLAC(self.files[1])
+        audio["musicbrainz_albumid"] = str(uuid4())
+        audio.save()
+        self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
+        with self.assertRaisesRegex(ValueError, "no longer has a valid MusicBrainz Release ID"):
+            self.services.validate_staged_album(staged)
 
     def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -4679,6 +5124,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(timings["album_tag_reads"], 0)
         self.assertEqual(timings["track_tag_reads"], 0)
 
+    def test_repeat_full_refresh_reuses_verified_rows_and_detects_cover_changes(self):
+        initial = dict(self.row)
+        with patch("webgui.services.tags.inspect_album", side_effect=AssertionError("unchanged Album was reopened")):
+            result = self.services.refresh_index(mode="full")
+        self.assertEqual((result["changed_albums"], result["unchanged_albums"]), (0, 1))
+        with closing(self.db.connect()) as db:
+            self.assertEqual(initial, dict(db.execute("SELECT * FROM albums").fetchone()))
+            timings = db.execute(
+                "SELECT timings FROM catalog_generations WHERE generation_id=?",
+                (result["generation_id"],),
+            ).fetchone()[0]
+        self.assertEqual(timings["album_tag_reads"], 0)
+        self.assertEqual(timings["track_tag_reads"], 0)
+
+        Image.new("RGB", (240, 240), "pink").save(self.cover)
+        result = self.services.refresh_index(mode="full")
+        self.assertEqual((result["changed_albums"], result["unchanged_albums"]), (1, 0))
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.execute("SELECT cover_width FROM albums").fetchone()[0], 240)
+        self.assertEqual(self.services.refresh_index(mode="full")["unchanged_albums"], 1)
+
     def test_incremental_generation_reconciles_multiple_changes_and_preserves_history(self):
         artist_root = self.root / "music" / "Incremental Artist"
 
@@ -5403,6 +5869,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(completed["error"], "")
 
     def test_full_refresh_revalidates_existing_windows_managed_track_tags(self):
+        from webgui import services as services_module
+
+        opaque_key = "sqlite-track-key"
         with closing(self.db.connect()) as db, db:
             track = db.execute(
                 "SELECT * FROM tracks WHERE album_key=? ORDER BY path LIMIT 1",
@@ -5415,10 +5884,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "fixture-album-fingerprint",
                 "fixture-windows",
             )
+            db.execute(
+                "UPDATE tracks SET track_key=? WHERE track_key=?", (opaque_key, track["track_key"])
+            )
+            db.execute(
+                "UPDATE albums SET inventory_fingerprint=?, representative_mtime_ns=0 WHERE album_key=?",
+                ("windows-inventory-identity", self.row["album_key"]),
+            )
             mark_windows_authority(
                 db.raw,
                 "tracks",
-                track["track_key"],
+                opaque_key,
                 "fixture-track-fingerprint",
                 "fixture-windows",
             )
@@ -5431,16 +5907,52 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         ]
         audio.save()
 
-        self.services.refresh_index(mode="full")
+        unowned = self.files[0].with_name("unindexed.flac")
+        shutil.copy2(self.files[1], unowned)
+        original_read = services_module.tags.read_track_identity_tags
+        with patch.object(services_module.tags, "read_track_identity_tags", wraps=original_read) as read:
+            result = self.services.refresh_index(mode="full")
+            self.assertEqual([call.args[0] for call in read.call_args_list], [self.files[0]])
+            # Replay a completed generation from the deployed build. It staged
+            # the exact tag evidence under a file path, then missed the opaque key.
+            with closing(self.db.connect()) as db, db:
+                lease_row = db.execute(
+                    "SELECT tracks_payload FROM catalog_generation_albums WHERE generation_id=?",
+                    (result["generation_id"],),
+                ).fetchone()
+                cached, = lease_row["tracks_payload"]
+                cached["track_key"] = cached["path"]
+                cached.pop("prior_updated_at")
+                db.raw.execute(
+                    "UPDATE catalog_generation_albums SET tracks_payload=%s WHERE generation_id=%s",
+                    (Jsonb([cached]), result["generation_id"]),
+                )
+                db.execute(
+                    "UPDATE tracks SET file_mtime_ns=?,updated_at=? WHERE track_key=?",
+                    (track["file_mtime_ns"], track["updated_at"], opaque_key),
+                )
+            read.reset_mock()
+            self.services.refresh_index(mode="full")
+            repeat = self.services.refresh_index(mode="full")
+            read.assert_not_called()
+
+        self.assertEqual(result["protected_albums"], 1)
+        self.assertEqual(repeat["protected_albums"], 1)
+        self.assertEqual(self.services.index_changes(refresh=False)["membership"]["added"], 1)
+        self.assertEqual(index_coordinator.status(self.db)["generation"]["timings"]["track_tag_reads"], 0)
 
         with closing(self.db.connect()) as db:
             refreshed = db.execute(
                 "SELECT artist_name,musicbrainz_artistid,file_size,file_mtime_ns "
                 "FROM tracks WHERE track_key=?",
-                (track["track_key"],),
+                (opaque_key,),
+            ).fetchone()
+            evidence = db.execute(
+                "SELECT payload_json FROM cache_entries WHERE cache_key=?",
+                ("art004:track:" + opaque_key,),
             ).fetchone()
             album = db.execute(
-                "SELECT album_key,artist_key,album_name FROM albums WHERE album_key=?",
+                "SELECT album_key,artist_key,album_name,inventory_fingerprint FROM albums WHERE album_key=?",
                 (self.row["album_key"],),
             ).fetchone()
             track_count = db.execute(
@@ -5460,6 +5972,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(refreshed["file_mtime_ns"], self.files[0].stat().st_mtime_ns)
         self.assertEqual(album["artist_key"], self.row["artist_key"])
         self.assertEqual(album["album_name"], self.row["album_name"])
+        self.assertEqual(album["inventory_fingerprint"], "windows-inventory-identity")
+        self.assertIn("Featured Artist", json.loads(evidence["payload_json"])["artist"])
         self.assertEqual(track_count, 2)
         self.assertIn(
             "Featured Artist",
@@ -5519,6 +6033,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db, db:
             mark_windows_authority(db.raw, "albums", self.row["album_key"], "fixture", "windows")
             db.execute("DELETE FROM catalog_change_manifest WHERE album_path=?", (self.row["path"],))
+            credit = db.execute(
+                "SELECT cache_key,payload_json FROM cache_entries WHERE cache_type='art004-track' LIMIT 1"
+            ).fetchone()
+            legacy = json.dumps(dict(json.loads(credit["payload_json"]), artist="First Artist\0Guest Artist"))
+            db.execute("UPDATE cache_entries SET payload_json=? WHERE cache_key=?", (legacy, credit["cache_key"]))
+            # A TEXT row can contain an escaped NUL that PostgreSQL JSONB
+            # cannot materialize. Review reads may only parse review rows.
+            self.assertIsNone(db.raw.execute(
+                f"SELECT {index_coordinator.LIBRARY_REVIEW_JSON} AS review "
+                "FROM cache_entries entry WHERE entry.cache_key=%s", (credit["cache_key"],),
+            ).fetchone()["review"])
 
         # A newly reconciled and still present Album can have no local manifest.
         observed = self.services.index_changes()
@@ -5530,10 +6055,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual((missing["count"], missing["windows_removed"]), (0, 1))
         self.assertEqual(missing["windows_examples"], [{"kind": "removed", "path": self.row["path"]}])
 
-        self.services.refresh_index(mode="incremental")
+        self.services.refresh_index(mode="full")
         self.assertEqual(self.services.index_changes(refresh=False)["windows_removed"], 1)
+        self.assertFalse(has_saved_library_reviews(self.db))
         with closing(self.db.connect()) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM albums").fetchone()[0], 1)
+            self.assertEqual(db.execute(
+                "SELECT payload_json FROM cache_entries WHERE cache_key=?", (credit["cache_key"],)
+            ).fetchone()[0], legacy)
             self.assertEqual(db.execute("SELECT count(*) FROM tracks").fetchone()[0], 2)
         self.runtime.cfg["library"]["ignored_subs"].remove("Test Artist")
         shutil.rmtree(self.files[0].parent)
@@ -5607,7 +6136,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertFalse(animated_canonical_cover(animated.parent))
         first.save(animated, save_all=True, append_images=[second], duration=160, loop=0)
         self.assertTrue(animated_canonical_cover(animated.parent))
+        with BytesIO() as image:
+            Image.new("RGB", (300, 300), "navy").save(image, format="JPEG")
+            for path in self.files:
+                audio = FLAC(path)
+                cover = Picture()
+                cover.type, cover.mime, cover.data = 3, "image/jpeg", image.getvalue()
+                cover.width = cover.height = 300
+                audio.add_picture(cover)
+                audio.save()
         self.services.refresh_index()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET status='unprocessed', embedded_tracks=0, "
+                       "embedded_validation_status='unknown' WHERE album_key=?",
+                       (self.row["album_key"],))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -5630,8 +6172,25 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     }
                     browser = playwright.chromium.launch(**options)
                     page = browser.new_page(viewport={"width": 1720, "height": 1080})
+                    saved = self.artist_portrait.read_bytes()
+                    self.runtime.artist_art.mkdir(parents=True, exist_ok=True)
+                    self.artist_portrait.unlink()
                     page.goto(f"http://127.0.0.1:{port}")
                     artist = page.locator("#artistList .library-row[data-artist-id]").first
+                    artist_name = artist.locator(".row-copy strong")
+                    expect(artist_name).to_have_css("color", "rgb(33, 216, 255)", timeout=20000)
+                    with page.expect_response("**/api/album/embedded-status?*", timeout=20000) as first_probe:
+                        artist.click()
+                    self.assertEqual(first_probe.value.json()["status"], "verified")
+                    expect(artist.locator(".expand-mark")).to_have_text("−")
+                    expect(artist_name).to_have_css("color", "rgb(33, 216, 255)")
+                    self.artist_portrait.write_bytes(saved)
+                    with closing(self.db.connect()) as db, db:
+                        db.execute(
+                            "UPDATE albums SET embedded_tracks=0, embedded_validation_status='unknown' WHERE album_key=?",
+                            (self.row["album_key"],),
+                        )
+                    page.reload()
                     expect(artist).to_contain_text("Test Artist", timeout=20000)
                     page.locator("#mediaFilterToggle").click()
                     filter_panel = page.locator("#mediaFilter")
@@ -5643,10 +6202,37 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("0")
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_disabled()
+                    expect(page.locator("#selectNoMedia")).to_be_disabled()
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_enabled()
-                    artist.click()
+                    with page.expect_response("**/api/album/embedded-status?*", timeout=20000) as probe:
+                        artist.click()
+                    self.assertEqual(probe.value.json()["embedded_tracks"], len(self.files))
+                    expect(artist).to_have_attribute("data-media-status", "albumsComplete", timeout=20000)
+                    expect(artist_name).to_have_css("color", "rgb(50, 221, 160)")
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")
+                    for index in range(6):
+                        indicators.nth(index).click()
+                    self.assertEqual(indicators.locator("xpath=self::button[@aria-pressed='true']").count(), 2)
+                    page.locator("#selectAllMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='true']")).to_have_count(8)
+                    page.locator("#selectNoMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='false']")).to_have_count(8)
+                    expect(artist).to_have_count(0)
+                    page.locator("#selectAllMedia").click()
+                    expect(indicators.locator("xpath=self::button[@aria-pressed='true']")).to_have_count(8)
+                    expect(artist.locator(".status-orbit")).to_have_text("●")
+                    missing_artist_art = indicators.filter(has_text="Missing Artist Art")
+                    complete_artist = indicators.filter(has_text="ALL Artist Albums & COMP Complete")
+                    missing_artist_art.click()
+                    complete_artist.click()
+                    expect(artist).to_have_count(0)
+                    page.locator("#selectFilteredMedia").click()
+                    complete_artist.click()
+                    expect(artist.locator(".status-orbit")).to_have_text("○")
+                    missing_artist_art.click()
+                    page.locator("#selectFilteredMedia").click()
+                    expect(artist.locator(".status-orbit")).to_have_text("●")
                     processed = indicators.filter(has_text="Processed Album Cover Art")
                     album_row = page.locator("#artistList .album-child", has_text="Test Album")
                     expect(album_row).to_be_visible()
@@ -5685,6 +6271,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "Album Card Status FRAME Definition",
                         "Curated Compilations COMP Report Track Ranking Classification",
                     ])
+                    banner = page.locator(".graphical-album-card .album-type-banner")
+                    settings = page.locator(".settings-fields-media-classification")
+                    settings.locator('[data-banner-key="soundtrack"][data-color-key="background"]').click()
+                    expect(banner).to_have_text("SOUNDTRACK")
+                    banner_css = banner.evaluate("(element) => [getComputedStyle(element).color, getComputedStyle(element).backgroundColor, getComputedStyle(element).borderColor]")
+                    cyan = settings.locator('[data-swatch-key="artist_missing_art.0"]')
+                    cyan.click()
+                    wheel.click(position={"x": 28, "y": 28})
+                    cyan_label = preview.locator('[data-classification-id="artist_missing_art"] .album-key-name')
+                    expect(cyan_label).to_have_text("ARTIST")
+                    self.assertNotEqual(cyan_label.locator("[title]").get_attribute("title"), "#21D8FF")
+                    disable_key = settings.get_by_role("checkbox", name="Disable Key Indicator Coloring")
+                    disable_key.check()
+                    expect(banner).to_have_text("SOUNDTRACK")
+                    self.assertEqual(
+                        banner.evaluate("(element) => [getComputedStyle(element).color, getComputedStyle(element).backgroundColor, getComputedStyle(element).borderColor]"),
+                        banner_css,
+                    )
+                    settings.locator('[data-rule-key="artist_missing_art"]').get_by_role("button", name="Reset").click()
+                    expect(cyan_label.locator("[title]")).to_have_attribute("title", "#21D8FF")
+                    expect(disable_key).to_be_checked()
+                    disable_key.uncheck()
+                    expect(banner).to_have_text("SOUNDTRACK")
                     if output:
                         page.screenshot(path=Path(output) / "webgui-media-classification-settings.png")
                     page.set_viewport_size({"width": 1024, "height": 620})
@@ -5731,13 +6340,99 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(target).to_have_value("COMP")
                     target.fill("ALBUM")
                     target.press("Tab")
+                    expect(preview.locator('[data-classification-id="album_name_comp_pending"] .album-key-name')).to_have_text("ALBUM")
                     with page.expect_response(lambda result: result.request.method == "POST" and result.url.endswith("/api/settings")) as saved:
                         page.get_by_role("button", name="Save Media Classification").click()
                     self.assertTrue(saved.value.ok, saved.value.text())
                     expect(target).to_have_value("ALBUM")
+                    expect(disable_key).not_to_be_checked()
+                    expect(artist).to_have_attribute("data-media-status", "albumsComplete")
+                    expect(artist.locator(".row-copy strong")).to_have_css("color", "rgb(50, 221, 160)")
                     if output:
                         summary.click()
                         page.screenshot(path=Path(output) / "webgui-media-classification-rows.png")
+
+                    # The same PostgreSQL catalog serves Artists and both category tabs.
+                    for directory, title, width in (
+                        ("Soundtracks", "Fixture Soundtrack", 1800),
+                        ("Compilations", "Fixture Curated Mix", 1200),
+                    ):
+                        folder = self.root / "music" / directory / title
+                        folder.mkdir(parents=True)
+                        track = folder / "1.flac"
+                        shutil.copyfile(self.files[0], track)
+                        tags = FLAC(track)
+                        tags["album"] = title
+                        tags["albumartist"] = "Various Artists"
+                        tags["musicbrainz_albumid"] = str(uuid4())
+                        tags.save()
+                        Image.new("RGB", (width, width), "navy").save(folder / "cover.jpg")
+                    self.services.refresh_index()
+                    page.reload()
+                    page.locator("#mediaFilterToggle").click()
+                    album_search = page.locator("#albumSearch")
+                    album_search.fill("Test Album")
+                    page.locator("#artistList .album-search-result", has_text="Test Album").click()
+                    missing_artist_art.click()
+                    expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
+                    page.locator("#mediaFilterLock").click()
+
+                    page.locator("#candidateFilterToggle").click()
+                    chips = page.locator("#candidateFilter .filter-chip")
+                    dispositions = "(chips) => chips.map(chip => chip.className)"
+                    locked_choices = chips.evaluate_all(dispositions)
+                    sources = page.locator("#sourceStrip .source-card")
+                    sources.filter(has_text="Local Files").click()
+                    page.locator("#candidateFilterLock").click()
+                    expect(chips.first).to_be_disabled()
+                    expect(sources.filter(has_text="MusicBrainz")).to_have_attribute("aria-disabled", "true")
+
+                    # Vary the available candidates without calling a live artwork provider.
+                    page.route("**/api/search/album", lambda route: route.fulfill(json={
+                        "candidates": [{
+                            "name": "Provider Artwork", "source": "MusicBrainz",
+                            "width": 1600, "height": 1600, "kind": "cover",
+                        }],
+                        "warnings": [],
+                    }))
+                    launch = page.locator("#searchButton")
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+                    expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
+                    controls = page.locator("#candidateResultControls")
+                    sources.filter(has_text="MusicBrainz").click()
+                    expect(controls.get_by_role("radio", name="MusicBrainz")).to_be_checked()
+                    expect(page.locator("#candidateGrid .candidate-card")).to_have_count(1)
+                    expect(page.locator("#candidateGrid")).to_contain_text("Provider Artwork")
+                    expect(sources.filter(has_text="MusicBrainz")).to_have_attribute("aria-pressed", "true")
+                    controls.get_by_role("radio", name="All Sources").check()
+                    expect(page.locator("#candidateGrid")).to_contain_text("cover.jpg")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+
+                    page.locator("#albumsTab").click()
+                    expect(album_search).to_have_value("")
+                    expect(album_search).to_be_disabled()
+                    page.locator("#artistList .library-category", has_text="Soundtracks").click()
+                    page.locator("#artistList .album-row", has_text="Fixture Soundtrack").click()
+                    expect(page.locator("#overviewArtist")).to_contain_text("Fixture Soundtrack")
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+                    expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
+
+                    page.locator("#fallbackTab").click()
+                    expect(page.locator("#artistList .album-row", has_text="Fixture Curated Mix")).to_be_visible()
+                    expect(page.locator("#albumGrid")).to_contain_text("Select an Album in the Fallback list")
+                    expect(chips.first).to_be_disabled()
+                    self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
+
+                    page.locator("#artistsTab").click()
+                    expect(album_search).to_have_value("Test Album")
+                    expect(album_search).to_be_disabled()
+                    page.locator("#mediaFilterToggle").click()
+                    expect(missing_artist_art).to_be_disabled()
+                    expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
                     browser.close()
             finally:
                 server.should_exit = True
@@ -5748,7 +6443,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         anchor = self.files[0].parent
         moved = anchor.with_name("Album to Move")
         removed = anchor.with_name("Album to Remove")
-        for folder in (moved, removed):
+        for offset, folder in enumerate((moved, removed), 1):
             folder.mkdir()
             track = folder / "1.flac"
             shutil.copy2(self.files[0], track)
@@ -5757,6 +6452,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             audio["musicbrainz_albumid"] = str(uuid4())
             audio.pop("musicbrainz_trackid", None)
             audio.save()
+            # Padded FLAC copies can have the same size and fall within one
+            # filesystem clock tick. Give the intended move unique evidence.
+            stamp = (1_700_000_000 + offset) * 1_000_000_000
+            os.utime(track, ns=(stamp, stamp))
         self.services.refresh_index(mode="incremental")
         with closing(self.db.connect()) as db, db:
             albums = {row["path"]: dict(row) for row in db.execute("SELECT * FROM albums")}
@@ -8235,6 +8934,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     filters_toggle.click()
                     page.locator("#findTab").click()
                     self.assertTrue(page.locator("#searchButton").is_disabled())
+                    expect(artist_row).to_have_count(0)
+                    page.locator("#selectAllMedia").click()
                     artist_row.click()
                     expect(page.locator("#searchButton")).to_be_enabled()
                     portrait = "#artistList [data-artist-id] img.library-thumb"
@@ -8693,6 +9394,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "760 × 620"
                     )
                     self.assertEqual(embedded_track_artwork_bytes(target), initial_target_art)
+                    candidate_search.click()
+                    preferred = page.locator("#candidateGrid .candidate-image-button").first
+                    expect(preferred).to_be_visible(timeout=15000)
+                    preferred.click()
                     page.locator("#upscaleButton").click()
                     expect(page.locator("#selectedDimensions")).to_have_text("300 × 300")
                     expect(page.locator("#selectedQuality")).to_have_text("Postgres")
@@ -8701,7 +9406,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     )
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
-                        and "webgui-embed-release" in (response.request.post_data or ""),
+                        and "webgui-embed-track" in (response.request.post_data or ""),
                         timeout=15000,
                     ) as action_response:
                         page.locator("#writeButton").click()
@@ -8713,6 +9418,22 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         re.compile(r"COMP (track artwork work complete|report ready)"),
                         timeout=15000,
                     )
+                    page.wait_for_function(
+                        "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
+                    )
+                    expect(page.locator("#selectedSource")).to_have_text("Embedded track")
+                    expect(page.locator("#musicbrainzButton")).to_be_enabled()
+                    expect(page.locator("#upscaleButton")).to_be_enabled()
+                    page.locator("#upscaleButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Embedded Thumb Ready")
+                    with page.expect_response(
+                        lambda response: response.url.endswith("/api/artist/comp-embed"),
+                        timeout=15000,
+                    ) as reembed_response:
+                        page.locator("#writeButton").click()
+                    self.assertTrue(reembed_response.value.ok, reembed_response.value.text())
+                    expect(page.locator("#statusText")).to_contain_text("Embedded COMP track")
+                    target_art = embedded_track_artwork_bytes(target)
                     self.assertIsNone(embedded_track_artwork_bytes(other))
 
                     # Full Fallback: the lower LAUNCH processes the remaining

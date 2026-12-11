@@ -730,6 +730,91 @@ fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() 
 }
 
 #[test]
+fn windows_comp_report_preview_enables_selected_artwork_actions() {
+    if !in_gui_fixture_process("windows_comp_report_preview_enables_selected_artwork_actions") {
+        return;
+    }
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, events) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window, sender))).unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let (mut config, _) = fixture_config(root.path());
+    config.mode = Mode::Write;
+    config.output.embedded_thumbnail_size = 300;
+    config.media_classification.sharing_enabled = true;
+    let curated = root.path().join("music").join("Curated");
+    let album = curated.join("Fixture Compilation");
+    config.library.curated_compilations_path = curated.to_string_lossy().into_owned();
+    fs::create_dir_all(&album).unwrap();
+    let track = album.join("01 Track.mp3");
+    let mut frame = [0; 417];
+    frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
+    fs::write(&track, frame.repeat(8)).unwrap();
+    let mut artwork = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(300, 300)
+        .write_to(&mut artwork, image::ImageFormat::Png)
+        .unwrap();
+    replace_embedded_front(&track, artwork.get_ref()).unwrap();
+
+    let album_key = "fixture-compilation";
+    let track_path = track.to_string_lossy().into_owned();
+    let compiled_album = serde_json::from_value(serde_json::json!({
+        "album_key": album_key, "artist": "Various Artists", "tagged_artist": "Various Artists",
+        "title": "Fixture Compilation", "path": album, "representative_file": track_path,
+        "status": "processed", "compilation": true, "compilation_track_art_eligible": true,
+        "compilation_tracks": [{
+            "path": track_path, "title": "Track", "artist": ARTIST, "embedded_artwork_recorded": true
+        }],
+        "track_count": 1, "compilation_completed_tracks": 1, "release_year": "2003",
+        "artist_mbid": "", "album_mbid": "", "release_group_mbid": "", "has_local_artwork": false,
+        "local_artwork_files": [], "cover_path": "", "cover_name": "", "cover_format": "",
+        "cover_width": 0, "cover_height": 0, "root_files": 1, "cover_files": 0
+    })).unwrap();
+    let (ui, state) = open_overview_with_albums(&config, vec![compiled_album]);
+    {
+        let mut app = state.lock().unwrap();
+        app.intro_dismissed = true;
+        app.library.focused_artist = Some(ARTIST.into());
+        app.compilation_report_artist = ARTIST.into();
+        app.artist_overview_album_keys.insert(album_key.into());
+        app.current_album_path = root.path().join("Queued Album").to_string_lossy().into_owned();
+        let unrelated_album = app.current_album_path.to_lowercase();
+        app.embed_locked_album_paths.insert(unrelated_album);
+        app.comp_track_override_writers
+            .insert(track_path.to_lowercase(), "webgui".into());
+    }
+    sync_ui(&ui, &state);
+    ui.invoke_set_compilation_report_preview(true);
+    ui.invoke_compilation_report_track_activated(album_key.into(), track_path.as_str().into(), false);
+    wait_for(&events, || ui.get_selected_artwork_has_track_preview());
+    let assert_preview_actions = || {
+        assert!(ui.get_compilation_report_preview_mode());
+        assert!(ui.get_selected_artwork_has_track_preview());
+        assert!(!ui.get_intro_active());
+        assert!(!ui.get_operation_busy());
+        assert!(!ui.get_selected_artwork_queue_locked());
+        assert_eq!(ui.get_selected_artwork_write_label(), "EMBED Comp");
+        assert!(ui.get_selected_artwork_write_ready());
+        assert!(!ui.get_selected_artwork_embed_available());
+    };
+    let report_rows = ui.get_compilation_report_rows();
+    assert!((0..report_rows.row_count())
+        .filter_map(|index| report_rows.row_data(index))
+        .any(|row| row.overridden));
+    assert_preview_actions();
+
+    state.lock().unwrap().comp_track_override_writers.remove(&track_path.to_lowercase());
+    sync_ui(&ui, &state);
+    assert_preview_actions();
+
+    state.lock().unwrap().embed_locked_album_paths.insert(album.to_string_lossy().to_lowercase());
+    sync_ui(&ui, &state);
+    assert!(ui.get_selected_artwork_queue_locked());
+    assert!(!ui.get_selected_artwork_write_ready());
+}
+
+#[test]
 fn renders_local_artwork_candidates_and_biography_across_provider_changes() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (sender, events) = mpsc::channel();

@@ -190,16 +190,17 @@ def completed_paths(database, lease: GenerationLease) -> dict[str, str]:
 
 def completed_checkpoints(
     database, lease: GenerationLease
-) -> dict[str, tuple[str, str]]:
+) -> dict[str, tuple[str, str, str]]:
     """Load recovered checkpoint identity once instead of querying per Album."""
     with closing(database.connect()) as db:
         return {
             str(row["album_path"]): (
                 str(row["inventory_signature"]),
+                str(row["artwork_signature"]),
                 str(row["disposition"]),
             )
             for row in db.execute(
-                "SELECT album_path,inventory_signature,disposition "
+                "SELECT album_path,inventory_signature,artwork_signature,disposition "
                 "FROM catalog_generation_albums WHERE generation_id=? "
                 "AND disposition<>'error'",
                 (lease.generation_id,),
@@ -350,8 +351,8 @@ def stage_batch(
         ).rowcount
         if owned != 1:
             raise GenerationLeaseLost("Catalog index generation lease was lost")
-        for row in rows:
-            db.raw.execute(
+        with db.raw.cursor() as cursor:
+            cursor.executemany(
                 "INSERT INTO catalog_generation_albums("
                 "generation_id,album_path,scan_token,album_key,artist_key,"
                 "inventory_signature,artwork_signature,tag_signature,"
@@ -374,7 +375,7 @@ def stage_batch(
                 "tracks_payload=excluded.tracks_payload,"
                 "review_payload=excluded.review_payload,error=excluded.error,"
                 "completed_at=now()",
-                (
+                [(
                     lease.generation_id,
                     row["album_path"],
                     lease.owner_token,
@@ -400,8 +401,16 @@ def stage_batch(
                     if row.get("review_payload") is not None
                     else None,
                     row.get("error", ""),
-                ),
+                ) for row in rows],
             )
+
+
+# PostgreSQL can evaluate a cast before the filters in WHERE. Legacy Artist
+# credits in this TEXT column can contain JSON escapes that JSONB rejects.
+LIBRARY_REVIEW_JSON = (
+    "(CASE WHEN entry.cache_type='webgui-library-review' "
+    "THEN entry.payload_json::jsonb END)"
+)
 
 
 def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *, include_saved=False, generation=None):
@@ -440,10 +449,10 @@ def _windows_inventory_difference(raw, inventory: str, root: Path, projection, *
             " UNION ALL SELECT 'removed', a.path,COALESCE(baseline.inventory_signature,'') FROM owned a "
             " LEFT JOIN catalog_change_manifest baseline ON baseline.album_path=a.path "
             " WHERE NOT EXISTS (SELECT 1 FROM observed o WHERE o.album_path=a.path) "
-            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries review "
-            " WHERE review.cache_key='webgui:library-review:'||a.album_key "
-            " AND review.payload_json::jsonb->>'path'=a.path "
-            " AND review.payload_json::jsonb->>'saved'='true'))"
+            " AND (%s OR NOT EXISTS (SELECT 1 FROM cache_entries entry "
+            " WHERE entry.cache_key='webgui:library-review:'||a.album_key "
+            f" AND {LIBRARY_REVIEW_JSON}->>'path'=a.path "
+            f" AND {LIBRARY_REVIEW_JSON}->>'saved'='true'))"
             ") {projection}"
         ).format(observed=observed, projection=projection),
         (str(root).rstrip("/\\") + os.sep, include_saved),

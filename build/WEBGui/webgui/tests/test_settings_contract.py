@@ -82,6 +82,11 @@ class SettingsContractTests(unittest.TestCase):
         self.assertEqual(fields["output.file_name"]["display"], "cover · artist · banner")
         self.assertEqual(fields["output.file_formats"]["type"], "statement")
         self.assertIn("banner.*", fields["output.preserve_file"]["label"])
+        paths = list(fields)
+        override = "output.skip_save_comp_identity_verification"
+        self.assertEqual(paths[paths.index("output.preserve_file") + 1], override)
+        self.assertEqual(fields[override]["runtimes"], ["windows", "webgui"])
+        self.assertFalse(fields[override]["default"])
         self.assertTrue(fields["output.upscale_below_ideal"]["default"])
         operations = (REPOSITORY / "build/WEBGui/webgui/static/operations.js").read_text(encoding="utf-8")
         self.assertIn("Settings HELP", operations)

@@ -5463,6 +5463,28 @@ def enhancement_output_values(output: dict[str, Any]) -> tuple[list[int], str]:
     return values, tint_color
 
 
+def artist_art_result_settings(cfg: dict[str, Any]) -> dict[str, bool | int]:
+    sources = section(cfg, "sources")
+    return {
+        "rank_native_resolution": _bool_value(
+            sources.get("artist_art_rank_native_resolution", True),
+            "[sources].artist_art_rank_native_resolution",
+        ),
+        "group_duplicates": _bool_value(
+            sources.get("artist_art_group_duplicates", True),
+            "[sources].artist_art_group_duplicates",
+        ),
+        "portrait_limit": _bounded_int(
+            sources.get("artist_art_portrait_limit", 10), 1, 100,
+            "[sources].artist_art_portrait_limit",
+        ),
+        "banner_limit": _bounded_int(
+            sources.get("artist_art_banner_limit", 10), 1, 100,
+            "[sources].artist_art_banner_limit",
+        ),
+    }
+
+
 def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separator: bool = False) -> None:
     logging_verbosity(cfg)
     mode = str(cfg.get("mode", "read")).strip().lower()
@@ -5530,6 +5552,7 @@ def validate_config_v5(cfg: dict[str, Any], *, allow_incompatible_artist_separat
         "configured exclude_cover_sources",
         True,
     )
+    artist_art_result_settings(cfg)
 
     policies = section(cfg, "source_policies")
     for raw_source in policies:

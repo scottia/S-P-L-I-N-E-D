@@ -29,6 +29,19 @@ class CompReportPolicyTests(unittest.TestCase):
         )
         self.assertTrue(policy.artist_names_compatible("*NSYNC/Gloria Estefan", "NSYNC"))
 
+    def test_save_existing_uses_only_exact_recording_credits(self) -> None:
+        recording = "7578ce92-8b92-4232-b754-84bc1cb47bf4"
+        artist = "66c662b6-6e2f-4930-8610-912e24c63ed1"
+        core = SimpleNamespace(MB_BASE="https://musicbrainz.test/ws/2")
+        http, options = object(), authority.MusicBrainzOptions(1, 1.0, 10.0)
+        payload = {"id": recording, "artist-credit": [{"artist": {"id": artist}}]}
+        with patch.object(authority, "_request_musicbrainz_entity", return_value=(payload, "")) as request:
+            self.assertEqual(authority.lookup_recording_artist_ids(core, http, {}, options, recording), {artist})
+            request.assert_called_once_with(http, f"{core.MB_BASE}/recording/{recording}",
+                {"fmt": "json", "inc": "artist-credits"}, {}, options, "Recording")
+            payload["id"] = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+            self.assertEqual(authority.lookup_recording_artist_ids(core, http, {}, options, recording), set())
+
     def test_comp_lookup_preserves_full_verified_artist_credit_with_slash(self) -> None:
         artist_id = "66c662b6-6e2f-4930-8610-912e24c63ed1"
         recording_id = "7578ce92-8b92-4232-b754-84bc1cb47bf4"

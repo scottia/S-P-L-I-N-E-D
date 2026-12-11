@@ -69,7 +69,10 @@ def contract() -> dict:
 
 def status_key() -> dict:
     definition = _read_contract()
-    return deepcopy(definition["status_key"] | {"groups": definition["groups"]})
+    return deepcopy(definition["status_key"] | {
+        "groups": definition["groups"],
+        "baseline_colors": definition["defaults"]["colors"],
+    })
 
 
 def defaults() -> dict:

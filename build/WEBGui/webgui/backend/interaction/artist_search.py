@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from io import BytesIO
 from html import unescape
 from pathlib import Path
@@ -132,19 +134,73 @@ def _allowed_image_url(url: str) -> bool:
     )
 
 
-def _image_png(response: requests.Response) -> bytes:
-    response.raise_for_status()
-    raw = response.content
-    if len(raw) > 8 * 1024 * 1024:
-        raise ValueError("Artist image exceeds the 8 MB preview limit")
-    with Image.open(BytesIO(raw)) as source:
-        if source.width * source.height > 24_000_000:
-            raise ValueError("Artist image exceeds the preview pixel limit")
-        image = ImageOps.exif_transpose(source)
-        image.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
-        output = BytesIO()
-        image.save(output, format="PNG")
-        return output.getvalue()
+@dataclass
+class ArtistImage:
+    label: str
+    data: bytes | Path
+    width: int
+    height: int
+    fingerprint: bytes
+    providers: set[str] = field(default_factory=set)
+
+    @property
+    def kind(self) -> str:
+        return "banner" if "banner" in self.label.casefold() else "artist"
+
+    @property
+    def source(self) -> str:
+        return self.label.split()[0]
+
+    @property
+    def pixels(self) -> int:
+        return self.width * self.height
+
+    @classmethod
+    def read(cls, label: str, data: bytes | Path) -> ArtistImage:
+        with Image.open(BytesIO(data) if isinstance(data, bytes) else data) as source:
+            if source.width * source.height > 24_000_000:
+                raise ValueError("Artist image exceeds the preview pixel limit")
+            image = ImageOps.exif_transpose(source)
+            fingerprint = image.convert("RGB").resize((16, 16), Image.Resampling.LANCZOS).tobytes()
+            if isinstance(data, bytes) and (
+                source.format not in {"JPEG", "PNG", "WEBP"} or source.getexif().get(274, 1) != 1
+            ):
+                output = BytesIO()
+                image.convert("RGBA" if image.has_transparency_data else "RGB").save(output, format="PNG")
+                data = output.getvalue()
+            return cls(label, data, image.width, image.height, fingerprint)
+
+
+def _same_artwork(left: ArtistImage, right: ArtistImage) -> bool:
+    if left.kind != right.kind:
+        return False
+    ratios = (left.width * right.height, right.width * left.height)
+    if max(ratios) * 100 > min(ratios) * 102:
+        return False
+    differences = [abs(a - b) for a, b in zip(left.fingerprint, right.fingerprint, strict=True)]
+    return (sum(differences) <= 4 * len(differences)
+            and sum(value > 16 for value in differences) * 20 <= len(differences))
+
+
+def order_artist_images(
+    images: list[ArtistImage], *, rank: bool, group: bool,
+) -> list[ArtistImage]:
+    results: list[ArtistImage] = []
+    for image in images:
+        if group:
+            for index, existing in enumerate(results):
+                if _same_artwork(image, existing):
+                    best = image if image.pixels > existing.pixels else existing
+                    best.providers.update(existing.providers | image.providers | {existing.source, image.source})
+                    results[index] = best
+                    break
+            else:
+                results.append(image)
+        else:
+            results.append(image)
+    if rank:
+        results.sort(key=lambda image: image.pixels, reverse=True)
+    return results
 
 
 def _fanart_references(artist_mbid: str, credential_dir: Path, http: requests.Session) -> list[tuple[str, str]]:
@@ -176,14 +232,10 @@ def _fanart_references(artist_mbid: str, credential_dir: Path, http: requests.Se
     if not isinstance(payload, dict):
         raise ValueError("Fanart.tv returned an invalid Artist Art response")
     result: list[tuple[str, str]] = []
-    # Keep the browser and native clients on the same bounded Fanart result
-    # contract. Windows reserves two backgrounds and retains up to ten
-    # portraits; the former WebGUI limit of three portraits made identical
-    # provider selections return fewer usable Artist Art candidates.
-    for key, label, limit in (("artistbackground", "Fanart banner", 2), ("artistthumb", "Fanart portrait", 10)):
+    for key, label in (("artistbackground", "Fanart banner"), ("artistthumb", "Fanart portrait")):
         values = payload.get(key, [])
         if isinstance(values, list):
-            result.extend((label, str(item.get("url", ""))) for item in values[:limit] if isinstance(item, dict))
+            result.extend((label, str(item.get("url", ""))) for item in values if isinstance(item, dict))
     return result
 
 
@@ -389,8 +441,8 @@ def discover_artist_images(
     artist: str, artist_mbid: str, credential_dir: Path,
     *, http: requests.Session | None = None,
     enabled=("fanarttv", "deezer", "lastfm", "discogs", "itunes"),
-) -> tuple[list[tuple[str, bytes]], list[str]]:
-    """Download provider-bounded verified images; caller owns their preview life."""
+) -> tuple[list[ArtistImage], list[str]]:
+    """Download verified images in discovery order with bounded concurrency."""
     session = http or requests.Session()
     session.headers.update({"User-Agent": core.USER_AGENT})
     references: list[tuple[str, str]] = []
@@ -409,15 +461,34 @@ def discover_artist_images(
             references.extend(search())
         except (OSError, ValueError, requests.RequestException) as error:
             warnings.append(f"{source}: request failed ({type(error).__name__})")
-    candidates: list[tuple[str, bytes]] = []
-    seen: set[str] = set()
+    downloads: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for label, url in references:
-        if not _allowed_image_url(url) or url in seen:
+        reference = (label, url)
+        if not _allowed_image_url(url) or reference in seen:
             continue
-        seen.add(url)
+        seen.add(reference)
+        downloads.append(reference)
+
+    def download(reference: tuple[str, str]) -> ArtistImage | str:
+        label, url = reference
         try:
-            response = session.get(url, timeout=20)
-            candidates.append((label, _image_png(response)))
-        except (OSError, ValueError, requests.RequestException) as error:
-            warnings.append(f"{label}: image request failed ({type(error).__name__})")
+            if http is None:
+                response = requests.get(url, headers={"User-Agent": core.USER_AGENT}, timeout=20)
+            else:
+                response = http.get(url, timeout=20)
+            response.raise_for_status()
+            if len(response.content) > 8 * 1024 * 1024:
+                raise ValueError("Artist image exceeds the 8 MB preview limit")
+            return ArtistImage.read(label, response.content)
+        except (OSError, ValueError, Image.DecompressionBombError, requests.RequestException) as error:
+            return f"{label}: image request failed ({type(error).__name__})"
+
+    candidates: list[ArtistImage] = []
+    with ThreadPoolExecutor(max_workers=4 if http is None else 1) as workers:
+        for result in workers.map(download, downloads):
+            if isinstance(result, ArtistImage):
+                candidates.append(result)
+            else:
+                warnings.append(result)
     return candidates, warnings
