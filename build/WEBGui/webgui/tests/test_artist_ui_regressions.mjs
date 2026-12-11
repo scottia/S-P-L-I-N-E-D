@@ -205,6 +205,23 @@ test("Artist search debounces input and coalesces an identical request", async (
   assert.equal(state.artistQuery, "abba");
 });
 
+test("a refresh of the published library preserves its completion notice", async () => {
+  const statuses = [], selections = [];
+  const state = {
+    libraryMode: "artists", artistQuery: "", listRequest: 0, libraryLoading: false,
+    libraryReady: true, artists: [], artist: null, artistProjectionRetry: 0,
+  };
+  const context = load(librarySearchFunctions, {
+    state, api: async () => ({artists: [{id: "first"}], artist_total: 1149}),
+    renderLibrary() {}, chooseArtist: async (...args) => selections.push(args),
+    setStatus: (...args) => statuses.push(args),
+  });
+  await context.loadLibrary("", {announce: false});
+  assert.equal(state.artistTotal, 1149);
+  assert.deepEqual(selections, [["first", false, false]]);
+  assert.deepEqual(statuses, []);
+});
+
 test("a superseded library response cannot commit stale rows", async () => {
   const releases = new Map();
   const state = {
@@ -265,7 +282,7 @@ test("Album lists and search hydrate applicable Artist Art after the database-fi
       }
       return albums.map(album => ({...album}));
     },
-    renderLibrary() {}, chooseArtist: async () => {}, setStatus() {},
+    renderLibrary() {}, renderHero() {}, chooseArtist: async () => {}, setStatus() {},
     window: {setTimeout() { return 1; }, clearTimeout() {}},
   });
 
@@ -711,6 +728,31 @@ test("catalog progress stays indeterminate and a paused index can be resumed", a
   assert.equal(requests[1].body.id, "index-1");
 });
 
+test("a published Full Refresh displays ready before the index worker returns", () => {
+  const statuses = [];
+  const button = {dataset: {}};
+  const status = {classList: {remove() {}}, style: {removeProperty() {}}};
+  const state = {jobs: [{
+    id: "index", kind: "index", state: "running", payload: {mode: "full"},
+    progress: {phase: "published", completed: 3894, total: 3894, percentage: 100, total_known: true, errors: 0},
+  }]};
+  const context = load(indexProgressFunctions, {
+    state, renderApplyLibraryChanges() {},
+    $: id => id === "indexStopProcess" ? button : status,
+    setStatus: (...args) => statuses.push(args),
+  });
+
+  context.renderIndexProgress();
+  context.renderIndexProgress();
+  assert.deepEqual(statuses, [["PostgreSQL catalog published · 3894 Albums · 0 errors", "ready"]]);
+  assert.equal(button.hidden, true);
+
+  state.jobs[0].payload.mode = "incremental";
+  context.renderIndexProgress();
+  assert.equal(statuses.at(-1)[1], "busy");
+  assert.equal(button.hidden, false, "shared reconciliation can still be in progress");
+});
+
 test("opposing Album overrides use their own dark-grey filter and never inflate Bypassed", () => {
   const album = {id: "album-1", album_mbid: "release-1", status: "partial"};
   const state = {albumOverrides: new Map([["album-1", {writer: "windows"}]])};
@@ -836,11 +878,13 @@ test("Media Classification Table renders five columns, live settings and non-cou
   const settings = context.state.server.media_classification;
   settings.banners.compiled = {name: "New name", background: "#102030", frame: "#405060", letters: "#708090"};
   settings.colors.comp_error = ["#123ABC"];
+  context.state.server.album_status_key.baseline_colors = mediaClassificationContract.defaults.colors;
   settings.sharing_enabled = false;
   context.renderAlbumStatusKey([{}], {});
   assert.equal(entry(1, "dot_override"), undefined);
   assert.equal(entry(4, "comp_override"), undefined);
-  assert.equal(labels(4, "comp_error").at(-1).text, "#123ABC");
+  assert.equal(labels(4, "comp_error").at(-1).text, "RED");
+  assert.equal(labels(4, "comp_error").at(-1).title, "#123ABC");
   assert.deepEqual(labels(3, "compiled")[0].style, {
     backgroundColor: "#102030", borderColor: "#405060", color: "#708090",
   });
@@ -894,7 +938,7 @@ const hydrateFunction = between(
 );
 const artistAlbumStatusFunction = between(
   appSource,
-  "async function probeArtistAlbumStatuses",
+  "function artistAlbumNeedsEmbeddingCheck",
   "async function chooseArtist",
 );
 const queuedAlbumFunction = between(
@@ -1023,6 +1067,10 @@ const pollJobsFunction = between(
   operationsSource,
   "let jobsPolling",
   "async function reviewJob",
+) + between(
+  operationsSource,
+  "function finishQueuedCompWrite",
+  "async function prepareCompThumbnail",
 );
 const sharedStatePollFunctions = between(
   operationsSource,
@@ -1061,7 +1109,7 @@ const albumSummaryFunctions = mediaStatusFunctions + "\n" + between(
 const albumCardPresentationFunctions = between(
   appSource,
   "function albumEmbedIsStaged",
-  "function selectedArtistAggregateStatus",
+  "function syncSelectedArtistStatus",
 );
 const artistAggregateFunctions = between(
   appSource,
@@ -1219,14 +1267,45 @@ test("Artist selection verifies recorded COMP frames with the report closed", as
   });
 
   const preload = context.precompileArtistCompReport("artist-1", 7);
-  const reportProbe = context.probeArtistCompStatuses();
+  const concurrentPreload = context.probeArtistCompStatuses({overview: true});
   assert.deepEqual(requested, ["/api/fallback/track-status?id=comp-1&key=recorded"]);
   release({status: "green"});
-  await Promise.all([preload, reportProbe]);
+  await Promise.all([preload, concurrentPreload]);
 
   assert.deepEqual(rendered.at(-1), ["green", "blue"]);
   assert.equal(state.compReportVisible, false);
   assert.deepEqual(statuses, []);
+});
+
+test("opening an Artist COMP report checks unrecorded tracks during an overview probe", async () => {
+  let release;
+  const overviewReply = new Promise(resolve => { release = resolve; });
+  const requested = [];
+  const pending = {key: "pending", status: "blue", completed: false};
+  const state = {
+    selectionRequest: 7, compStatusRequest: 0, compReportRequest: 1, artist: {id: "artist-1"},
+    compReportVisible: true, compGroups: [{id: "comp-1", tracks: [
+      {key: "recorded", status: "checking", completed: true}, pending,
+    ]}],
+  };
+  const context = load(artistCompReportFunction + between(
+    appSource, "async function probeArtistCompStatuses", "async function selectArtistCompTrack",
+  ), {
+    state,
+    api: async url => {
+      requested.push(url);
+      if (requested.length === 1) return overviewReply;
+      return url.endsWith("pending") ? {status: "blue", artwork_present: true} : {status: "green"};
+    },
+    applyCompTrackStatus: Object.assign,
+    syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {}, renderLibrary() {}, renderArtistCompReport() {}, renderHero() {}, setStatus() {},
+  });
+  const overview = context.probeArtistCompStatuses({overview: true});
+  await context.probeArtistCompStatuses();
+  release({status: "green"});
+  await overview;
+  assert.equal(requested.filter(url => url.endsWith("pending")).length, 1);
+  assert.deepEqual(pending, {key: "pending", status: "blue", completed: false, artwork_present: true});
 });
 
 test("completed projected Album refreshes the visible Artist state", async () => {
@@ -2211,7 +2290,7 @@ test("ordinary queued scan work also stays in the status area without a modal", 
   assert.equal(renders, 0);
 });
 
-test("Artist COMP renders all album groups and previews only the selected current track", () => {
+test("Artist COMP renders all album groups and previews only the selected current track", async () => {
   const report = {
     children: [], hidden: true,
     replaceChildren() { this.children = []; },
@@ -2243,12 +2322,22 @@ test("Artist COMP renders all album groups and previews only the selected curren
     compCollapsed: new Set(), compTrackOverrides: new Map(), compBusy: false, compRepairEnabled: true,
     artist: {id: "artist-1", name: "Selected Artist"}, server: {mode: "write"},
   };
+  const savedRequests = [];
   const context = load(coordinationFunctions + "\n" + renderArtistCompReportFunction, {
     state, $: () => report, clear: element => element.replaceChildren(), node: makeNode,
     image: (src, className, alt) => ({tag: "img", src, className, alt}),
     compTrackIsReprocessable: track => ["blue", "purple", "green"].includes(track?.status),
     setStatus() {}, runAction() {}, repairArtistComp() {}, launchArtistComp() {},
     activeLaunchJobs: () => [], renderHero: () => context.renderArtistCompReport(), renderCandidates() {},
+    renderLibrary() {}, renderReview() {},
+    async post(path, payload) {
+      savedRequests.push([path, JSON.parse(JSON.stringify(payload))]);
+      return [{album_id: "comp-3", track_key: "three", saved: true}];
+    },
+    assignVisibleCompTrackStatus(albumId, trackKey, status) {
+      const track = state.compGroups.find(group => group.id === albumId).tracks.find(track => track.key === trackKey);
+      Object.assign(track, status, {completed: status.status === "green"});
+    },
     closeArtistCompReport() {}, selectArtistCompTrack() {},
   });
 
@@ -2261,6 +2350,24 @@ test("Artist COMP renders all album groups and previews only the selected curren
   const toolbar = report.children.find(item => item.className === "fallback-toolbar");
   const actions = toolbar.children.filter(item => item.tag === "button").slice(1);
   assert.deepEqual(actions.map(item => item.text), ["REPAIR COMP", "SWAP COMP", "LAUNCH COMP", "CLOSE REPORT"]);
+  const existing = state.compGroups[2].tracks[0];
+  Object.assign(existing, {status: "blue", completed: false, artwork_present: true, save_existing_sha256: "a".repeat(64)});
+  context.renderArtistCompReport();
+  const saveExisting = report.children[0].children.find(button => button.text === "SAVE COMP");
+  assert.ok(!saveExisting.disabled);
+  assert.match(saveExisting.title, /Record 1 existing COMP thumbnail/);
+  state.server.skip_save_comp_identity_verification = true;
+  context.renderArtistCompReport();
+  const ready = report.children.filter(row => row.className.startsWith("fallback-track")).at(-1);
+  assert.ok(ready.classList.values.includes("complete"));
+  assert.match(ready.children[2].text, /Ready to save existing artwork/);
+  assert.equal(existing.completed, false);
+  await saveExisting.listeners.click();
+  assert.deepEqual(savedRequests, [["/api/fallback/save-existing-artwork", {
+    artist_id: "artist-1", tracks: [{album_id: "comp-3", track_key: "three", sha256: "a".repeat(64)}],
+  }]]);
+  assert.equal(existing.status, "green");
+  assert.ok(!report.children[0].children.some(button => button.text === "SAVE COMP"));
   assert.equal(actions[1].className, "fallback-swap");
   assert.equal(actions[2].className, "fallback-launch");
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);
@@ -2508,8 +2615,11 @@ test("COMP repair keeps full-Fallback and Artist membership validation independe
 
 test("COMP report colors only validated artwork as complete or repairable", () => {
   assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
-  assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
-  assert.match(appSource, /\["green", "purple"\]\.includes\(track\.status\) \? "Recorded" : "Blue"/);
+  const context = load(compTrackStatusFunction, {});
+  assert.equal(context.compTrackStatusLabel({status: "blue", image: "/verified-front"}), "Artwork present · completion unrecorded");
+  assert.equal(context.compTrackStatusLabel({status: "blue", artwork_present: false}), "Pending artwork");
+  assert.equal(context.compTrackStatusLabel({status: "green"}), "Artwork complete");
+  assert.equal(context.compTrackStatusLabel({status: "purple"}), "Embedded thumbnail needs attention");
 });
 
 test("completed COMP work chains only within an explicit Artist scope", async () => {
@@ -2519,6 +2629,8 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
       embedQueue: [],
       jobs: [{...current, state: "waiting"}], reviewJobId: current.id,
       reviewJobState: "waiting",
+      pendingCompWrite: {jobId: current.id, preview: {prepared_id: "consumed"}},
+      compThumbnailPreview: {prepared_id: "consumed"}, upscalePreview: {image: "/preview"},
     };
     const statuses = [];
     const context = load(pollJobsFunction, {
@@ -2526,13 +2638,21 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
       api: async path => path === "/api/jobs" ? returned.map(job => ({progress: {}, ...job}))
         : {pause_after_album: false, pause_all_albums: false},
       renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
-      renderHero() {}, renderReview() {}, renderJob: async () => {},
+      renderHero() {}, renderReview() {}, renderPanes() {}, renderJob: async () => {},
+      clearCompDerivedPreview() {
+        state.pendingCompWrite = null;
+        state.compThumbnailPreview = null;
+        state.upscalePreview = null;
+      },
       setStatus: (...values) => { statuses.push(values); },
       applyAlbumCoordination() { return false; },
       applyCompTrackCoordination() { return []; },
       $: () => ({open: false}),
     });
     await context.pollJobs();
+    assert.equal(state.pendingCompWrite, null);
+    assert.equal(state.compThumbnailPreview, null);
+    assert.equal(state.upscalePreview, null);
     return {reviewJobId: state.reviewJobId, statuses};
   }
 
@@ -2554,14 +2674,16 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
   assert.match(completedScoped.statuses.at(-1)[0], /^COMP track artwork work complete/);
 });
 
-test("PostgreSQL refresh completion reloads the library and reports exact projections", async () => {
-  const job = {id: "index-1", kind: "index", state: "waiting", payload: {mode: "full"}, created_at: "2026-11-09T12:00:00Z", updated_at: "2026-11-09T12:00:00Z"};
+test("index completion survives leaving its review and publishes while library reads are pending", async () => {
+  const job = {id: "index-1", kind: "index", state: "running", payload: {mode: "full"}, created_at: "2026-11-09T12:00:00Z", updated_at: "2026-11-09T12:00:00Z"};
   const state = {
     server: {authenticated: true, setup_required: false}, libraryReady: true,
-    embedQueue: [],
-    jobs: [job], reviewJobId: job.id, reviewJobState: "waiting", libraryMode: "artists",
+    embedQueue: [], jobs: [job], reviewJobId: null, indexJobId: job.id,
+    statusRevision: 12, indexStatusRevision: 12, libraryMode: "artists",
   };
   const loaded = [], statuses = [], noticeRefreshes = [];
+  let finishLibrary;
+  const libraryRead = new Promise(resolve => { finishLibrary = resolve; });
   const context = load(pollJobsFunction, {
     state,
     api: async path => path === "/api/jobs" ? [{...job, state: "done", progress: {}, result: {
@@ -2570,22 +2692,49 @@ test("PostgreSQL refresh completion reloads the library and reports exact projec
     }, updated_at: "2026-11-09T12:04:47Z"}] : {pause_after_album: false, pause_all_albums: false},
     renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
     renderHero() {}, renderReview() {}, renderJob: async () => {},
-    loadLibrary: async query => { loaded.push(query); },
+    loadLibrary: (query, options) => { loaded.push([query, options.announce]); return libraryRead; },
     checkLibraryChanges: async () => { noticeRefreshes.push(true); },
     libraryChangeProbeFailed(error) { throw error; },
-    setStatus: (...values) => { statuses.push(values); },
+    setStatus: (...values) => { statuses.push(values); ++state.statusRevision; },
     applyAlbumCoordination() { return []; }, applyCompTrackCoordination() { return []; },
     $: id => ({open: false, value: id === "artistSearch" ? "adam" : ""}),
   });
 
   await context.pollJobs();
+  await context.pollJobs();
 
-  assert.deepEqual(loaded, ["adam"]);
+  assert.deepEqual(loaded, [["adam", false]]);
   assert.deepEqual(noticeRefreshes, [true]);
-  assert.deepEqual(statuses.at(-1), [
+  assert.deepEqual(statuses, [[
     "PostgreSQL full refresh complete · 51 Artists · 210 Albums · 6 Fallback · elapsed 4m 47s · 4 changed · 1 removed",
     "ready",
-  ]);
+  ]]);
+  finishLibrary();
+});
+
+test("a fast submitted index is announced once and an old index cannot replace newer status", async () => {
+  const job = {id: "index-1", kind: "index", state: "done", progress: {}, payload: {mode: "full"}, result: {}};
+  for (const statusRevision of [8, 9]) {
+    const state = {
+      server: {authenticated: true, setup_required: false}, libraryReady: true,
+      embedQueue: [], jobs: [], submittedIndexJobId: job.id, statusRevision, indexStatusRevision: 8,
+    };
+    const statuses = [], loaded = [];
+    const context = load(pollJobsFunction, {
+      state, api: async path => path === "/api/jobs" ? [job] : {},
+      renderQueue() {}, loadLibrary: async () => { loaded.push(true); },
+      checkLibraryChanges: async () => {}, libraryChangeProbeFailed(error) { throw error; },
+      applyAlbumCoordination: () => [], applyCompTrackCoordination: () => [],
+      setStatus: (...values) => { statuses.push(values); },
+      $: () => ({value: ""}),
+    });
+    await context.pollJobs();
+    await context.pollJobs();
+    assert.deepEqual(loaded, [true]);
+    assert.equal(state.submittedIndexJobId, null);
+    assert.equal(statuses.length, statusRevision === 8 ? 1 : 0);
+    if (statusRevision === 8) assert.match(statuses[0][0], /PostgreSQL full refresh complete/);
+  }
 });
 
 test("PostgreSQL refresh cancellation reports preserved published catalog", async () => {
@@ -2728,6 +2877,9 @@ test("queued EMBED Comp accepts an already prepared thumbnail identity and diges
   assert.equal(decisions[0].artwork.prepared_id, prepared.prepared_id);
   assert.equal(decisions[0].artwork.prepared_sha256, prepared.sha256);
   assert.equal(state.pendingCompWrite.preview.image, "/prepared");
+  state.queuedDecision = null;
+  await context.writeArtwork();
+  assert.equal(decisions.length, 1, "a consumed preview cannot submit a second write while the job is in flight");
 });
 
 test("selected existing library artwork embeds directly without a second candidate screen", async () => {
@@ -2906,7 +3058,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /const previewExisting = \(\) => \{[\s\S]*?clearCompDerivedPreview\(\);[\s\S]*?decision\.hoveredExisting = index; renderReview\(\);/);
   assert.match(appSource, /addEventListener\("mouseenter", previewExisting\)/);
   assert.doesNotMatch(appSource, /musicbrainz-release-actions[\s\S]*?const embed = node\("button", "primary", "EMBED Comp"\)/);
-  assert.match(operationsSource, /\$\("writeButton"\)\.textContent = decision\.jobKind === "comp" \? "EMBED Comp"/);
+  assert.match(operationsSource, /\$\("writeButton"\)\.textContent = decision\.jobKind === "comp"\s+\? \(compWritePending \|\| state\.writePending \? "EMBEDDING…" : "EMBED Comp"\)/);
   assert.match(appSource, /"Generate Candidate Artwork"/);
   assert.match(appSource, /Search every enabled artwork source for this selected MusicBrainz release/);
   assert.match(appSource, /candidates\.addEventListener\("click", \(\) => runAction\(\(\) => submitQueuedDecision\(resultIndex \+ 1\)\)\)/);
@@ -3622,6 +3774,25 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
   assert.equal(workspaceRenders, 1);
 });
 
+test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {
+  const calls = [];
+  const state = {compPreviewMode: true, pendingCompWrite: null};
+  const context = load(between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+    state, compContextActive: () => true,
+    activeArtworkDecision: () => state.queuedDecision,
+    compTargetScope: () => ({artist_id: "artist", album_id: "comp", track_key: "track"}),
+    activateCompTrackWork: async target => calls.push(target),
+    submitQueuedDecision: async value => calls.push(value),
+  });
+  await context.chooseMusicBrainz();
+  state.queuedDecision = {jobKind: "comp", kind: "candidates", context: {musicbrainz_back: true}};
+  await context.chooseMusicBrainz();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    {artistId: "artist", albumId: "comp", trackKey: "track"},
+    "__manual_mb_results__",
+  ]);
+});
+
 test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
   for (const scenario of ["matching", "superseded", "different Album"]) {
     const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
@@ -3634,7 +3805,7 @@ test("MusicBrainz, enhancement and staging return to the matching durable Artist
     };
     const submitted = [];
     const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
-      state,
+      state, compContextActive: () => false,
       post: async path => {
         if (path === "/api/musicbrainz") return [{id: "release", title: "Selected release"}];
         assert.equal(path, "/api/jobs");
@@ -4013,6 +4184,31 @@ test("shared COMP changes verify an unopened Fallback album and repaint the file
   assert.equal(calls.length, 2);
 });
 
+test("Artist names use Cyan for verified missing Art and reserve the normal foreground for disabled coloring", () => {
+  const style = new Map();
+  const row = {dataset: {}, style: {setProperty: (key, value) => style.set(key, value)}};
+  const settings = {
+    disabled: {key_name: false},
+    types: {artist_missing_art: "ARTIST"},
+    ranks: {artist_missing_art: 1},
+    colors: {artist_missing_art: ["#21D8FF"]},
+  };
+  const source = between(appSource, "function activeMediaClassification", "function applyMediaStatePolicyPalette");
+  const context = load(source, {
+    state: {server: {media_classification: settings}},
+    rawMediaStatusKey: () => "unprocessed",
+  });
+  context.applyArtistFileListName(row, {missing_artist_art: true});
+  assert.equal(row.dataset.mediaStatus, "bypassed");
+  assert.equal(style.get("--status-color"), "#21D8FF");
+  context.applyArtistFileListName(row, {missing_artist_art: false});
+  assert.equal(style.get("--status-color"), "var(--muted)");
+  assert.equal(row.dataset.mediaStatus, "");
+  settings.disabled.key_name = true;
+  context.applyArtistFileListName(row, {missing_artist_art: true});
+  assert.equal(style.get("--status-color"), "var(--text)");
+});
+
 test("unclassified and disabled album names use the normal foreground", () => {
   const style = new Map();
   const button = {dataset: {}, style: {setProperty: (key, color) => style.set(key, color)},
@@ -4165,10 +4361,24 @@ test("Album file-list and COMP tracks use typed settings with retained Fallback 
     assert.equal(context.albumFileListName(withoutCover).key, "album_name_missing_art");
     assert.equal(context.albumFileListName(withoutCover).hex, "#F4CC4D");
   }
+  const artist = {id: "adam", missing_artist_art: false, all_albums_complete_or_overridden: false};
+  const ordinary = {...cover, id: "antics", override_writer: "windows", library_group: "artist",
+    embedded_validation: "verified", embedded: 1};
+  settings.sharing_enabled = true;
+  settings.ranks.album_name_mismatched = 1;
+  assert.equal(context.albumCardState(ordinary, artist).overridden, true);
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_mismatched");
+  assert.equal(context.artistFileListName(artist).key, "");
+  settings.ranks.album_name_override = 0;
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_override");
+  ordinary.override_writer = "webgui";
+  assert.equal(context.albumCardState(ordinary, artist).overridden, false);
+  assert.equal(context.albumFileListName(ordinary, artist).key, "album_name_mismatched");
+
   const album = {...cover, id: "comp", library_group: "fallback", status: "incomplete"};
   state.album = album;
-  state.fallbackTracks = [{status: "green"}, {status: "blue"}];
-  assert.equal(context.albumFileListName(album).key, "");
+  state.fallbackTracks = [{status: "green"}, {status: "blue", artwork_present: false}];
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
   const pending = state.fallbackTracks[1];
   assert.equal(context.compFileListName(pending).key, "album_name_comp_pending");
   assert.equal(context.compFileListName(pending).hex, "#FB46EC");
@@ -4178,11 +4388,26 @@ test("Album file-list and COMP tracks use typed settings with retained Fallback 
   assert.equal(context.classificationColor(context.compClassificationKey(pending), "comp_track"), "#FB46EC");
   settings.types.album_name_comp_pending = "ALBUM";
   assert.equal(context.compFileListName(pending).key, "");
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
+  settings.ranks.album_name_comp_pending = 0;
   assert.equal(context.albumFileListName(album).key, "album_name_comp_pending");
+  settings.colors.comp_default = ["#998877"];
+  assert.equal(context.albumFileListName(album).hex, "#112233");
   settings.enabled.album_name_comp_pending = false;
+  assert.equal(context.albumFileListName(album).key, "album_name_missing_art");
+  settings.types.album_name_missing_art = "COMP";
+  assert.equal(context.compFileListName(pending).key, "album_name_missing_art");
   assert.equal(context.albumFileListName(album).key, "");
   pending.status = "check-error";
   assert.equal(context.albumFileListName(album).key, "album_name_error");
+});
+
+test("Album and COMP cards retain a neutral outline when no frame rule matches", () => {
+  assert.match(cssSource, /\.album-card\.windows-card\{[^}]*border:2px solid var\(--frame-color,var\(--muted\)\)/);
+  assert.match(cssSource, /\.album-card\.windows-card:hover[^}]*border-color:var\(--frame-color,var\(--muted\)\)/);
+  for (const card of ["button", "card"]) {
+    assert.ok(appSource.includes('if (cardState.frame !== "transparent") ' + card + '.style.setProperty("--frame-color", cardState.frame)'));
+  }
 });
 
 test("Album cards keep unknown validation separate from confirmed missing thumbnails", () => {
@@ -4212,7 +4437,7 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     assert.equal(unknown.validating, false, `${type.name} is processed, not actively validating`);
     assert.equal(unknown.checkEmbedded, false, `${type.name} is not falsely purple`);
     assert.equal(unknown.dots.some(([color]) => color === "#7c4dff"), false);
-    assert.equal(unknown.frame, "transparent", `${type.name} uses the configured Cover Present frame`);
+    assert.equal(unknown.frame, "transparent", `${type.name} has no classified frame before verification`);
     assert.equal(unknown.mixedFrame, "");
 
     const checking = context.albumCardState({...base, embedded_validation: "checking"}, artist);
@@ -4361,7 +4586,12 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   assert.equal(card().frame, grey, "an unswapped override still owns the frame");
   state.compGroups[0].tracks.pop();
   local.status = "blue";
+  local.artwork_present = false;
   assert.equal(card().frame, "#FB46EC", "pending COMP evidence uses the configured magenta frame");
+  local.artwork_present = true;
+  assert.equal(card().frame, "transparent", "embedded art without a record does not get a missing-art frame");
+  assert.equal(card().fullyComplete, false);
+  assert.equal(context.compTrackStatusLabel(local), "Artwork present · completion unrecorded");
   local.status = "green";
   local.status = "purple";
   assert.equal(card().frameRule.condition, "frame_mismatched");
@@ -4423,6 +4653,55 @@ test("selected Artist status includes its track-scoped COMP report", () => {
   assert.equal(state.artist.has_albums_remaining, false);
 });
 
+test("neutral Artist names are hidden when all Artist states are off", () => {
+  const state = {mediaExcludedStates: new Set(["artist_missing_art"])};
+  const context = load("", {state});
+  const artist = {status: "unprocessed"};
+  assert.equal(context.mediaMatches(artist, "artist"), true);
+  state.mediaExcludedStates.add("artist_complete");
+  assert.equal(context.mediaMatches(artist, "artist"), false);
+  state.mediaExcludedStates.delete("artist_missing_art");
+  assert.equal(context.mediaMatches(artist, "artist"), true);
+});
+
+test("an unhydrated shared settings poll retains the active revision", () => {
+  const state = {server: {
+    media_classification: {sharing_enabled: true, ranks: {artist_complete: 2}},
+    media_classification_revision: 28,
+  }};
+  const context = load(between(operationsSource, "function applyPolledStatus", "function scheduleDatabaseMonitorPoll"), {state});
+  context.applyPolledStatus({
+    media_classification: {sharing_enabled: true, ranks: {artist_complete: 8}},
+    media_classification_revision: null,
+  });
+  assert.equal(state.server.media_classification_revision, 28);
+  assert.equal(state.server.media_classification.ranks.artist_complete, 2);
+});
+
+test("background Artist metadata cannot discard completed Album verification", async () => {
+  const album = {id: "album", album_mbid: "release", tracks: 2, embedded: 2, embedded_validation: "verified"};
+  const state = {artist: {id: "artist", albums: [album]}, artistMetadataRequest: 0};
+  const context = load(between(appSource, "async function loadArtistMetadata", "async function searchArtist"), {
+    state,
+    api: async () => ({artist: {id: "artist", albums: [{...album, embedded: 0, embedded_validation: "unknown"}]}}),
+    renderLibrary() {}, renderHero() {}, renderSources() {},
+  });
+  await context.loadArtistMetadata("artist");
+  assert.equal(state.artist.albums[0].embedded, 2);
+  assert.equal(state.artist.albums[0].embedded_validation, "verified");
+});
+
+test("the library refresh retains the focused Artist's saved-art evidence", () => {
+  const state = {
+    artist: {id: "artist", portrait: "/api/image/saved", missing_artist_art: false},
+    artists: [{id: "artist", portrait: "/api/image/saved", missing_artist_art: false}],
+  };
+  const context = load(between(appSource, "function preserveArtistArtEvidence", "let artistSearchTimer"), {state});
+  const listed = {id: "artist", portrait: "/api/artist/thumbnail?id=artist"};
+  assert.equal(context.preserveArtistArtEvidence([listed])[0].missing_artist_art, false);
+  assert.equal(context.preserveArtistArtEvidence([{...listed, missing_artist_art: true}])[0].missing_artist_art, true);
+});
+
 test("Artist rank sees both missing art and embedding issues across selection", () => {
   const listed = {id: "artist", status: "bypassed", missing_artist_art: true, has_embedding_issues: true};
   const artist = {...listed, albums: [{
@@ -4451,6 +4730,25 @@ test("Artist rank sees both missing art and embedding issues across selection", 
   assert.equal(context.mediaMatches(listed, "artist"), true);
 });
 
+test("Artist names use verified completion independently of the raw status and neutral toggle", () => {
+  const artist = {id: "artist", status: "incomplete", portrait: "artist.jpg",
+    has_albums_remaining: false, has_missing_album_art: false, missing_artist_art: false,
+    all_albums_complete_or_overridden: true};
+  const state = {artist, artists: [{...artist}], compAlbums: [], compGroups: []};
+  const context = load(artistAggregateFunctions, {
+    state, singleAlbumOverviewActive: () => false, albumPresentationGroup: () => 0,
+    compareAlbumTitles: () => 0,
+  });
+  const settings = state.server.media_classification;
+  assert.equal(context.artistFileListName(artist).hex, "#32DDA0");
+  settings.disabled.key_name = true;
+  assert.equal(context.artistFileListName(artist).hex, "");
+  assert.equal(context.artistFileListName(artist).key, "artist_complete");
+  settings.disabled.key_name = false;
+  assert.equal(context.syncSelectedArtistStatus(), "albumsComplete");
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#32DDA0");
+});
+
 test("selected Artist preserves indexed Green across load, select, and reselect", () => {
   const completeAlbum = {
     id: "album-1", album_mbid: "release-1", cover_found: true,
@@ -4461,7 +4759,8 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
     graphicalEnhancement: {frame_styles: {
       complete: {color: "green"}, in_process: {color: "orange"}, thumbnail: {color: "purple"},
     }},
-    artist: {id: "complete", portrait: "artist.jpg", status: "complete", albums: [completeAlbum]},
+    artist: {id: "complete", portrait: "artist.jpg", missing_artist_art: false,
+      status: "complete", albums: [completeAlbum]},
     artists: [{id: "complete", status: "complete"}],
     compAlbums: [],
     compGroups: [],
@@ -4494,12 +4793,17 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
   assert.equal(context.syncSelectedArtistStatus(), "partial",
     "current embedded-thumbnail evidence selects the configured Purple condition");
   state.artist.albums[0].status = "processed";
-  state.artist.portrait = "";
+  state.artist.missing_artist_art = true;
   assert.equal(context.syncSelectedArtistStatus(), "bypassed",
-    "current missing-art evidence selects the configured Yellow condition");
+    "a provider portrait does not replace missing saved Artist Art evidence");
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#21D8FF");
+  state.server.media_classification.colors.artist_missing_art = ["#438191"];
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#438191");
+  state.server.media_classification.disabled.key_name = true;
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "");
 });
 
-test("Artist overview lazily verifies unresolved regular Albums without touching COMP fallback", async () => {
+test("Artist overview lazily verifies previously processed Albums without touching COMP fallback", async () => {
   let renders = 0;
   const state = {
     selectionRequest: 4,
@@ -4508,19 +4812,22 @@ test("Artist overview lazily verifies unresolved regular Albums without touching
       {id: "various-album", album_mbid: "release-2", embedded: 0, embedded_validation: "unknown", various_artists: true},
       {id: "soundtrack-album", album_mbid: "release-3", embedded: 0, embedded_validation: "retry", soundtrack: true},
       {id: "featured-album", album_mbid: "release-4", embedded: 0, embedded_validation: "unknown", featured: true},
-      {id: "comp", album_mbid: "", embedded: 0, embedded_validation: "unknown"},
-    ]},
+      {id: "comp", album_mbid: "", fallback: true, embedded: 0, embedded_validation: "unknown"},
+      {id: "new", album_mbid: "release-5", status: "unprocessed", embedded: 0, embedded_validation: "unknown"},
+    ].map(album => ({status: "processed", static_cover_found: true, ...album}))},
     album: null,
   };
   const calls = [];
   const context = load(artistAlbumStatusFunction, {
     state,
-    api: async path => {
+    rawMediaStatusKey: album => album.status,
+    syncSelectedArtistStatus() {}, refreshLibraryArtistRow() {},
+    coalescedLibraryApi: async path => {
       calls.push(path);
       const id = decodeURIComponent(path.split("id=")[1]);
       return {embedded_tracks: {
         "artist-album": 12, "various-album": 10,
-        "soundtrack-album": 8, "featured-album": 6,
+        "soundtrack-album": 8, "featured-album": 6, "new": 4,
       }[id], status: "verified"};
     },
     renderHero: () => { renders += 1; },
@@ -4533,6 +4840,7 @@ test("Artist overview lazily verifies unresolved regular Albums without touching
     "/api/album/embedded-status?id=various-album",
     "/api/album/embedded-status?id=soundtrack-album",
     "/api/album/embedded-status?id=featured-album",
+    "/api/album/embedded-status?id=new",
   ]);
   assert.deepEqual(state.artist.albums.map(album => [album.id, album.embedded, album.embedded_validation]), [
     ["artist-album", 12, "verified"],
@@ -4540,6 +4848,7 @@ test("Artist overview lazily verifies unresolved regular Albums without touching
     ["soundtrack-album", 8, "verified"],
     ["featured-album", 6, "verified"],
     ["comp", 0, "unknown"],
+    ["new", 4, "verified"],
   ]);
   assert.equal(renders, 2);
 });
@@ -5105,13 +5414,14 @@ test("the COMP pending filter displays the counted pending track and restores al
   for (const opposing of [0, 94]) {
     report.children.length = 0;
     const tracks = [...local.map((track, index) => ({...track, opposing: index < opposing})),
-      {file: pendingFile, status: "blue"}];
-    const {green, blue, overridden} = context.compTrackStatusCounts(tracks);
-    assert.deepEqual([green, blue, overridden], [99 - opposing, 1, opposing]);
+      {file: pendingFile, status: "blue", artwork_present: false}];
+    tracks[98] = {...tracks[98], status: "blue", artwork_present: true};
+    const {green, missing, unrecorded, overridden} = context.compTrackStatusCounts(tracks);
+    assert.deepEqual([green, missing, unrecorded, overridden], [98 - opposing, 1, 1, opposing]);
     context.state.server.media_classification.enabled.comp_cover_present = false;
     const render = () => {
       report.children.length = 0;
-      report.append(context.compPendingCount(report, blue, render));
+      report.append(context.compPendingCount(report, missing, render));
       context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
         isCollapsed: () => false, toggle() {}, activate() {},
       });
@@ -5137,7 +5447,9 @@ test("the COMP pending filter displays the counted pending track and restores al
 test("Fallback file-list tracks use the same COMP status palette as report tracks", () => {
   const context = load(compTrackStatusFunction, {});
   assert.equal(context.compTrackStatusClass({status: "green"}), "complete");
-  assert.equal(context.compTrackStatusClass({status: "blue"}), "pending");
+  assert.equal(context.compTrackStatusClass({status: "blue"}), "checking");
+  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: true}), "");
+  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: false}), "pending");
   assert.equal(context.compTrackStatusClass({status: "purple"}), "purple");
   assert.equal(context.compTrackStatusClass({status: "checking"}), "checking");
   assert.equal(context.compTrackStatusClass({status: "check-error"}), "error");
@@ -5181,7 +5493,7 @@ test("selecting a different Artist Art candidate clears its prior crop", () => {
   assert.match(source, /state\.fx\.artist = \{\}; state\.fit\.artist = \{zoom: 1, x: 0, y: 0\}/);
 });
 
-test("Album inspection begins with all local cover files and keeps filters operational", () => {
+test("Candidate filters stay locked across different Album inventories", () => {
   const candidateFunctions = sourceKeyFunction + "\n" + between(
     appSource,
     "function candidateKind",
@@ -5197,7 +5509,7 @@ test("Album inspection begins with all local cover files and keeps filters opera
   );
   const state = {
     editorMode: "album",
-    activeSource: "",
+    activeSource: "local",
     artworkRange: {min: 1200, ideal: 1800, max: 2400, ladder: 3600},
     candidateFilters: new Map([["range:BelowMinimum", "disregarded"], ["policy:Acceptable", "disregarded"]]),
     candidateFilterLocked: true,
@@ -5205,15 +5517,57 @@ test("Album inspection begins with all local cover files and keeps filters opera
   };
   const context = load(candidateFunctions, {state});
   const webp = {name: "cover.webp", source: "Album folder", kind: "cover", width: 1080, height: 1080};
-  state.candidates = [webp];
-  context.resetCandidateFilters(true);
+  const ideal = {name: "cover.jpg", source: "Album folder", kind: "cover", width: 1800, height: 1800};
+  const locked = [...state.candidateFilters];
+  for (const candidate of [ideal, webp]) {
+    state.candidates = [candidate];
+    context.resetCandidateFilters();
+    assert.deepEqual([...state.candidateFilters], locked);
+    assert.equal(state.activeSource, "local");
+    assert.equal(context.candidateVisible(candidate), false);
+  }
+  state.candidateFilterLocked = false;
+  context.resetCandidateFilters();
   assert.equal(state.candidateFilters.get("range:BelowMinimum"), "included");
   assert.equal(context.candidateVisible(webp), true);
-  state.candidateFilters.set("range:BelowMinimum", "disregarded");
-  assert.equal(context.candidateVisible(webp), false);
   assert.equal(state.artworkRange.min, 1200);
   assert.match(appSource, /Animated WebP/);
-  assert.match(appSource, /resetCandidateFilters\(!fallback\)/);
+});
+
+test("Artist Art pages expand each role independently and a grouped source can be selected", () => {
+  const state = {
+    candidateFilterLocked: true, candidateFilters: new Map([["source:deezer", "disregarded"]]),
+    quickCandidateSource: "", activeSource: "",
+  };
+  const context = load(sourceKeyFunction + "\n"
+    + between(appSource, "function candidateVisible", "function activeFxTarget") + "\n"
+    + between(appSource, "function artistArtCandidatePage", "function renderCandidateResultControls"), {
+    state,
+    candidateMatches: (candidate, _dimension, source) => candidate.source.toLowerCase() === source,
+    renderSources() {}, renderCandidates() {},
+  });
+  const images = (source, kind, count) => Array.from({length: count}, (_, index) => ({source, kind, index}));
+  const portraits = images("Fanart", "artist", 12);
+  const banners = images("Fanart", "banner", 23);
+  const iTunes = images("iTunes", "artist", 2);
+  const local = {source: "Local Files", kind: "banner"};
+  banners[0].other_sources = ["iTunes"];
+  const results = [local, ...portraits, ...banners, ...iTunes];
+  const page = {remote: new Set(results.slice(1)), limits: {artist: 10, banner: 10}, pages: {artist: 1, banner: 1}};
+  const visible = () => context.artistArtCandidatePage(results.filter(context.candidateVisible), page, state.quickCandidateSource);
+  assert.equal(visible().visible.length, 23);
+  assert.deepEqual([...visible().more], ["artist", "banner"]);
+  page.pages.banner++;
+  assert.equal(visible().visible.length, 33);
+  assert.ok(visible().more.has("artist"));
+  page.pages.banner++;
+  assert.ok(visible().visible.includes(banners[22]));
+  assert.ok(!visible().visible.includes(portraits[11]));
+  context.chooseQuickCandidateSource("itunes");
+  assert.deepEqual(Array.from(visible().visible), [banners[0], ...iTunes]);
+  assert.equal(state.candidateFilters.get("source:deezer"), "disregarded");
+  context.chooseQuickCandidateSource("");
+  assert.ok(visible().visible.includes(local));
 });
 
 test("completed status notices dismiss while busy and error states remain", () => {

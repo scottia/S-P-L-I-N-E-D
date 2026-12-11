@@ -110,8 +110,9 @@ function scheduleSharedClassificationPoll() {
 }
 function applyPolledStatus(status) {
   const revision = state.server?.media_classification_revision;
-  if (revision != null && status.media_classification_revision != null
-      && status.media_classification_revision < revision) {
+  const incoming = status.media_classification_revision;
+  if (revision != null && ((incoming != null && incoming < revision)
+      || (incoming == null && status.media_classification?.sharing_enabled))) {
     const {media_classification, media_classification_revision, ...other} = status;
     state.server = {...state.server, ...other};
     return;
@@ -336,11 +337,11 @@ async function showWindowsLibraryChanges(savedOnly = false) {
   }
 }
 
-async function refreshLibraryAfterReconciliation() {
+async function refreshLibraryAfterReconciliation(options) {
   const selection = state.selectionRequest;
   const artistId = state.artist?.id;
   const albumId = state.album?.id;
-  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value);
+  await loadLibrary(state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value, options);
   if (selection !== state.selectionRequest) return;
   if (artistId) {
     try {
@@ -349,6 +350,7 @@ async function refreshLibraryAfterReconciliation() {
       state.artist = overview.artist;
       state.artistMetadata = overview.metadata || state.artistMetadata;
       state.compAlbums = overview.comp_albums || [];
+      if (!state.compReportVisible) state.compGroups = [];
     } catch (error) {
       if (selection !== state.selectionRequest) return;
       if (error.httpStatus !== 404) throw error;
@@ -372,6 +374,7 @@ async function refreshLibraryAfterReconciliation() {
       state.album = null; state.fallbackTrack = null; state.fallbackTracks = [];
     }
   }
+  if (state.artist && typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   renderLibrary(); renderHero(); renderReview();
 }
 function componentPayload(kind, imageURL, extra = {}) {
@@ -428,6 +431,9 @@ function activeCompPrepared() {
 function invalidateCompThumbnail() {
   state.compThumbnailPreview = null;
 }
+function finishQueuedCompWrite(job) {
+  if (state.pendingCompWrite?.jobId === job.id) clearCompDerivedPreview();
+}
 async function prepareCompThumbnail({announce = true} = {}) {
   if (!compContextActive()) throw new Error("Choose a COMP track first");
   const source = compCandidateSource(), scope = compTargetScope();
@@ -451,6 +457,7 @@ function coverPayload() {
     {album_id: state.album.id, upscale: !!state.upscalePreview});
 }
 async function writeArtwork() {
+  if (state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
     // Hover changes only the preview.  A write must stay bound to the row the
@@ -467,7 +474,7 @@ async function writeArtwork() {
         artwork: {image: existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
-      if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
       await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
@@ -483,7 +490,7 @@ async function writeArtwork() {
           adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
-      if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
       await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
@@ -497,7 +504,8 @@ async function writeArtwork() {
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       })
       : candidate.queueValue;
-    if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+    if (decision.jobKind === "comp")
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
     await submitQueuedDecision(value, {embeddingComp: decision.jobKind === "comp"});
     return;
   }
@@ -592,6 +600,11 @@ async function writeArtworkOnce() {
   state.writePending = true;
   renderReview();
   try { await writeArtwork(); }
+  catch (error) {
+    if (state.pendingCompWrite?.jobId || state.pendingCompWrite?.preview)
+      clearCompDerivedPreview();
+    throw error;
+  }
   finally { state.writePending = false; renderReview(); }
 }
 const previewReview = renderReview;
@@ -603,11 +616,12 @@ renderReview = function () {
     && !!(state.selectedPortrait?.image || state.selectedBanner?.image || state.artist?.portrait || state.artist?.banner);
   const writeUnavailable = entry ? !state.artist : !writable || (state.editorMode === "album" ? !editableArtworkSource()
     : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !state.compTrack?.image : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
-  $("writeButton").disabled = state.writePending || writeUnavailable;
+  const compWritePending = !!state.pendingCompWrite?.jobId;
+  $("writeButton").disabled = state.writePending || compWritePending || writeUnavailable;
   const compContext = compContextActive();
   const staged = state.editorMode === "album" && albumEmbedIsStaged(state.album?.id);
   $("writeButton").textContent = compContext ? "EMBED Comp" : $("writeButton").textContent;
-  if (state.writePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
+  if (state.writePending || compWritePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
   $("embedBatchButton").textContent = "EMBED Batch";
   $("embedBatchButton").classList.add("action-purple");
   $("embedBatchButton").classList.remove("action-cyan");
@@ -617,7 +631,10 @@ renderReview = function () {
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
-  $("musicbrainzButton").disabled = !state.album || state.editorMode !== "album";
+  const canSearchComp = compContext && !!compTargetScope().track_key
+    && !!compTargetScope().album_id && !state.launchStopping;
+  $("musicbrainzButton").disabled = state.writePending || compWritePending
+    || (compContext ? !canSearchComp : !state.album || state.editorMode !== "album");
   $("bypassButton").disabled = !state.album || state.editorMode !== "album";
   $("writeNotice").textContent = "";
   // Saved-art preview mode suppresses automatic MusicBrainz processing, but
@@ -634,20 +651,22 @@ renderReview = function () {
     const compCandidate = decision.jobKind === "comp" && !!(decision.selected || musicBrainzArtworkSource(musicBrainz) || existing?.image);
     $("upscaleButton").disabled = !editableArtworkSource()
       || decision.jobKind === "comp" && !compCandidate;
-    $("writeButton").textContent = decision.jobKind === "comp" ? "EMBED Comp" : "WRITE Cover";
-    $("writeButton").disabled = state.writePending || !writable || (musicBrainzResults
+    $("writeButton").textContent = decision.jobKind === "comp"
+      ? (compWritePending || state.writePending ? "EMBEDDING…" : "EMBED Comp") : "WRITE Cover";
+    $("writeButton").disabled = state.writePending || compWritePending || !writable || (musicBrainzResults
       ? !(existing?.image && Number.isInteger(decision.selectedExisting))
         && !(musicBrainzArtworkSource(musicBrainz) && Number.isInteger(decision.selectedResult))
       : !decision.selected);
     if (decision.jobKind === "comp") $("embedBatchButton").disabled = true;
   }
+  if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
   $("writeNotice").hidden = true;
 };
 async function searchAlbum(releaseId = null, signal = null) {
   if (!state.album) return;
   const id = state.album.id, request = ++state.searchRequest;
   clearAlbumSearchSession(false);
-  state.sourceDiagnostics = [];
+  state.sourceDiagnostics = []; state.quickCandidateSource = null;
   setStatus("Searching configured artwork sources…", "busy");
   const result = await post("/api/search/album", {id, release_id: releaseId}, {signal});
   if (request !== state.searchRequest || state.album?.id !== id) return;
@@ -723,7 +742,9 @@ function fallbackCompLaunchTargets(trackKey = "") {
     const selected = state.fallbackTracks.find(track => track.key === trackKey);
     return selected && ["blue", "purple", "green"].includes(selected.status) ? [selected] : [];
   }
-  return compBulkLaunchTargets(state.fallbackTracks);
+  return state.fallbackTrackSelection
+    ? state.fallbackTracks.filter(track => state.fallbackTrackSelection.has(track.key) && compTrackIsReprocessable(track))
+    : compBulkLaunchTargets(state.fallbackTracks);
 }
 function artistCompLaunchGroups(target = null) {
   if (target?.albumId && target?.trackKey) {
@@ -731,6 +752,7 @@ function artistCompLaunchGroups(target = null) {
     const selected = group?.tracks.find(track => track.key === target.trackKey);
     if (selected && ["blue", "purple", "green"].includes(selected.status))
       return [{id: group.id, keys: [selected.key]}];
+    return [];
   }
   const allTracks = state.compGroups.flatMap(group => group.tracks || []);
   const selected = new Set(compBulkLaunchTargets(allTracks));
@@ -1121,6 +1143,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     } catch (error) {
       if (error?.message !== "This decision is no longer current") throw error;
       if (scanPromptWasReplaced()) return;
+      if (embeddingComp) finishQueuedCompWrite({id: decision.jobId});
       clearQueuedDecision();
       setStatus("Queued decision changed · refreshing the authoritative queue…", "busy");
       await pollJobs();
@@ -1206,12 +1229,14 @@ async function presentQueuedCandidates(job, prompt, options) {
   state.candidates = candidatesUnchanged ? state.candidates : candidates;
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
   if (!samePrompt || !candidatesUnchanged) {
-    state.activeSource = ""; state.compare.clear(); resetCandidateFilters();
+    if (!state.candidateFilterLocked) state.activeSource = "";
+    state.compare.clear(); resetCandidateFilters();
   }
   if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   if (existingCandidate) state.pendingMusicBrainzExisting = null;
-  if (state.pendingCompWrite && state.pendingCompWrite.owner !== compThumbnailOwner()) state.pendingCompWrite = null;
+  if (state.pendingCompWrite?.jobId === job.id && state.pendingCompWrite.nonce !== prompt.nonce)
+    finishQueuedCompWrite(job);
   // Polling repeats the same waiting prompt. Replacing the candidate DOM on
   // every poll can cancel a touch/click in progress (especially on iPad) and
   // makes a retained selection appear to clear. The nonce identifies the
@@ -1252,7 +1277,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   state.workspace = "find";
   state.candidates = [];
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
-  state.activeSource = ""; state.compare.clear(); resetCandidateFilters();
+    if (!state.candidateFilterLocked) state.activeSource = "";
+    state.compare.clear(); resetCandidateFilters();
   if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();
@@ -1424,6 +1450,7 @@ async function refreshCompletedAlbum(albumId) {
     if (state.selectionRequest === selection && state.artist?.id === refreshArtistId) {
       state.artist = overview.artist;
       state.compAlbums = overview.comp_albums || [];
+      if (!state.compReportVisible) state.compGroups = [];
       publishAlbumStatus(album);
       if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
       renderLibrary(); renderHero();
@@ -1606,6 +1633,17 @@ async function refreshQueuedAlbumAfterSave(job = null) {
     const trackKeys = [...new Set(job.payload?.track_keys || [])];
     if (albumId && trackKeys.length) {
       await refreshVisibleCompTrackStatuses(trackKeys.map(trackKey => ({albumId, trackKey})));
+      const selected = state.compTrack;
+      if (selected?.albumId === albumId && trackKeys.includes(selected.key)) {
+        const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
+          + "&key=" + encodeURIComponent(selected.key)).catch(() => null);
+        if (saved && state.compTrack === selected && state.artist?.id === scopeArtistId) {
+          const {image, width, height, bytes} = saved;
+          Object.assign(selected, {image, width, height, bytes});
+          if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1)
+            state.compPreviewMode = true;
+        }
+      }
       return;
     }
   }
@@ -1634,7 +1672,9 @@ async function refreshQueuedAlbumAfterSave(job = null) {
     const selectedKey = state.fallbackTrack?.key || "";
     state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
-      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
+      const savedPreview = job?.kind === "comp" && state.pendingCompWrite?.jobId === job.id
+        && job.payload?.track_keys?.length === 1 && job.payload.track_keys[0] === selectedKey;
+      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode || savedPreview, false);
     } else {
       state.fallbackTrack = null;
       renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
@@ -1771,7 +1811,7 @@ function renderIndexProgress() {
       if (button.dataset) button.dataset.action = "resume";
       button.textContent = resuming ? "RESUMING…" : "RESUME INDEX";
       button.disabled = Boolean(state.indexActionPending);
-      setStatus(resuming
+      state.indexStatusRevision = setStatus(resuming
         ? `Resuming PostgreSQL index · ${completed} Albums checkpointed`
         : `PostgreSQL index paused · ${completed} Albums checkpointed · Resume to continue`, "busy");
     } else {
@@ -1794,21 +1834,31 @@ function renderIndexProgress() {
     Number(progress.percentage ?? (generation?.state === "published" ? 100 : Math.min(99, Math.floor(completed * 100 / total))))));
   const message = String(progress.message || generation?.current_path || "Preparing catalog generation");
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
+  if (progress.phase === "published" && job.payload?.mode !== "incremental") {
+    button.hidden = true;
+    status.classList?.remove?.("index-progress");
+    status.style?.removeProperty?.("--index-progress");
+    if (state.publishedIndexJobId !== job.id) {
+      state.publishedIndexJobId = job.id;
+      state.indexStatusRevision = setStatus(`PostgreSQL catalog published · ${completed} Albums · ${errors} errors`, "ready");
+    }
+    return;
+  }
   button.textContent = state.indexActionPending === "stop" ? "STOPPING…" : "STOP INDEX";
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
   if (phase === "windows-reconciliation") {
-    setStatus(message, "busy");
+    state.indexStatusRevision = setStatus(message, "busy");
     status.classList?.remove?.("index-progress");
     status.style?.removeProperty?.("--index-progress");
     return;
   }
   if (!totalKnown) {
-    setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
+    state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
     status.classList?.remove?.("index-progress");
     status.style?.removeProperty?.("--index-progress");
     return;
   }
-  setStatus(`PostgreSQL ${phase} · ${percentage}% · ${completed}/~${total} Albums · ${errors} errors · ${message}`, "busy");
+  state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${percentage}% · ${completed}/~${total} Albums · ${errors} errors · ${message}`, "busy");
   status.classList?.add?.("index-progress");
   status.style?.setProperty?.("--index-progress", `${percentage}%`);
 }
@@ -1826,6 +1876,52 @@ async function runIndexControl() {
     renderIndexProgress();
   }
 }
+function indexTerminalState(job) {
+  return ["done", "failed", "cancelled"].includes(job.state);
+}
+function reportIndexOutcome(job) {
+  const reviewed = state.reviewJobId === job.id;
+  if (reviewed) {
+    state.reviewJobId = null;
+    state.reviewJobState = "";
+  }
+  if (state.submittedIndexJobId === job.id) state.submittedIndexJobId = null;
+
+  const result = job.result || {};
+  const mode = (result.mode || job.payload?.mode) === "incremental" ? "incremental" : "full";
+  if (!activeIndexJob() && state.indexStatusRevision === state.statusRevision) {
+    if (job.state === "failed") {
+      setStatus(job.error || `PostgreSQL ${mode} refresh failed`, "error");
+    } else if (job.state === "cancelled") {
+      setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
+    } else if (result.library_sync && mode === "incremental") {
+      setStatus(...indexReconciliationStatus(job));
+    } else {
+      const details = [];
+      const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
+      if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
+        const seconds = Math.round((finished - started) / 1000), minutes = Math.floor(seconds / 60);
+        details.push(`elapsed ${minutes ? minutes + "m " : ""}${seconds % 60}s`);
+      }
+      if (result.changed_albums !== undefined) details.push(`${result.changed_albums} changed`);
+      if (result.removed_albums !== undefined) details.push(`${result.removed_albums} removed`);
+      const counts = `${result.artists ?? 0} Artists · ${result.identified_albums ?? 0} Albums · ${result.fallback_albums ?? 0} Fallback`;
+      setStatus(`PostgreSQL ${mode} refresh complete · ${counts}${details.length ? " · " + details.join(" · ") : ""}`, "ready");
+    }
+  }
+  if (job.state === "done") {
+    const query = state.libraryMode === "artists" ? $("artistSearch").value : $("albumSearch").value;
+    const reconciled = result.library_sync?.applied || result.library_sync?.changed_albums?.length;
+    const refresh = reconciled ? refreshLibraryAfterReconciliation({announce: false})
+      : loadLibrary(query || "", {announce: false});
+    void refresh.catch(error => auditEvent("index-library-view-refresh", "failed", {
+      severity: "warning", error: error.message,
+    }));
+    void checkLibraryChanges().catch(libraryChangeProbeFailed);
+  }
+  if (reviewed && state.libraryApplyJobId === job.id && !$("workspaceDialog").open)
+    void renderJob(job).catch(setErrorStatus);
+}
 async function performJobsPoll() {
   try {
     const priorJobs = new Map((state.jobs || []).map(job => [job.id, job]));
@@ -1839,8 +1935,18 @@ async function performJobsPoll() {
       api("/api/jobs"),
       api("/api/jobs/control-state"),
     ]);
+    const finishedIndex = jobs.find(job => job.kind === "index" && !job.payload?.deferred_library_review
+      && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
+        || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    const pendingCompJob = jobs.find(job => job.id === state.pendingCompWrite?.jobId);
+    if (pendingCompJob && ["done", "failed", "cancelled"].includes(pendingCompJob.state)
+        && pendingCompJob.id !== state.reviewJobId) {
+      finishQueuedCompWrite(pendingCompJob);
+      renderReview();
+    }
     renderIndexProgress();
+    if (finishedIndex) reportIndexOutcome(finishedIndex);
     const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
     if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
@@ -1907,10 +2013,14 @@ async function performJobsPoll() {
       if (job && key !== lastPrompt && (job.state === "waiting" || (job.kind !== "index" && $("workspaceDialog").open))) {
         lastPrompt = key; await renderJob(job);
       }
-      if (job && job.state !== state.reviewJobState) {
+      if (job && job.kind !== "index" && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
         if (job.state === "done") {
-          if (job.kind !== "index") await refreshQueuedAlbumAfterSave(job);
+          try { await refreshQueuedAlbumAfterSave(job); }
+          finally {
+            finishQueuedCompWrite(job);
+            if (job.kind === "comp") { renderPanes(); renderReview(); }
+          }
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
             && String(item.payload?.artist_id || "") === scopeArtistId && !["done", "failed", "cancelled"].includes(item.state))
@@ -1920,42 +2030,18 @@ async function performJobsPoll() {
           if (job.kind === "embed-album") {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
-          } else if (job.kind === "index") {
-            const query = state.libraryMode === "artists" ? ($("artistSearch").value || "") : ($("albumSearch").value || "");
-            if (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
-              await refreshLibraryAfterReconciliation();
-            else await loadLibrary(query);
-            const mode = job.result?.mode === "incremental" ? "incremental" : "full";
-            const details = [];
-            const started = Date.parse(job.created_at || ""), finished = Date.parse(job.updated_at || "");
-            if (Number.isFinite(started) && Number.isFinite(finished) && finished >= started) {
-              const seconds = Math.round((finished - started) / 1000), minutes = Math.floor(seconds / 60);
-              details.push(`elapsed ${minutes ? minutes + "m " : ""}${seconds % 60}s`);
-            }
-            if (job.result?.changed_albums !== undefined) details.push(`${job.result.changed_albums} changed`);
-            if (job.result?.removed_albums !== undefined) details.push(`${job.result.removed_albums} removed`);
-            if (job.result?.library_sync && mode === "incremental") {
-              const [message, tone] = indexReconciliationStatus(job);
-              setStatus(message, tone);
-            } else {
-              setStatus(`PostgreSQL ${mode} refresh complete · ${job.result?.artists ?? 0} Artists · ${job.result?.identified_albums ?? 0} Albums · ${job.result?.fallback_albums ?? 0} Fallback${details.length ? " · " + details.join(" · ") : ""}`, "ready");
-            }
-            void checkLibraryChanges().catch(libraryChangeProbeFailed);
-            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
-          }
-          else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
+          } else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
           else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
           else setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") + (nextComp ? " · continuing this Artist's next COMP album" : ""));
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
+          finishQueuedCompWrite(job);
+          if (job.kind === "comp") renderReview();
           setStatus(job.error || "Queued artwork failed", "error");
-          if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
         } else if (job.state === "cancelled") {
-          if (job.kind === "index") {
-            const mode = job.payload?.mode === "incremental" ? "incremental" : "full";
-            setStatus(`PostgreSQL ${mode} refresh cancelled · published catalog preserved`, "ready");
-            if (state.libraryApplyJobId === job.id && !$("workspaceDialog").open) await renderJob(job);
-          } else setStatus("Queued artwork cancelled", "ready");
+          finishQueuedCompWrite(job);
+          if (job.kind === "comp") renderReview();
+          setStatus("Queued artwork cancelled", "ready");
         }
       }
     }
@@ -2299,7 +2385,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   const layout = node("div", "graphical-layout"), wheelColumn = node("div", "graphical-wheel-column"), paletteColumn = node("div", "graphical-palette-column"), previewColumn = node("div", "graphical-preview-column");
   const wheel = node("div", "theme-wheel"); wheel.tabIndex = 0; wheel.setAttribute("role", "slider"); wheel.setAttribute("aria-label", "OLED Chroma Wheel");
   const marker = node("span", "theme-wheel-marker"); wheel.append(marker);
-  const selectedLine = node("div", "graphical-selected-color"), selectedChip = node("span"), selectedText = node("span", "", "COMPILED background  #3478FF"); selectedLine.append(selectedChip, selectedText);
+  const selectedLine = node("div", "graphical-selected-color"), selectedChip = node("span"), selectedText = node("span"); selectedLine.append(selectedChip, selectedText);
   const hueLabel = node("label", "graphical-range-label"), hueRange = node("input"); hueRange.type = "range"; hueRange.min = "0"; hueRange.max = "359"; hueRange.value = String(graphical.wheel_hue_shift_degrees); hueLabel.append(node("span", "", `Hue Range · ${hueRange.value}°`), hueRange);
   const brightnessLabel = node("label", "graphical-range-label"), brightnessRange = node("input"); brightnessRange.type = "range"; brightnessRange.min = "30"; brightnessRange.max = "170"; brightnessRange.value = String(graphical.wheel_brightness_percent); brightnessLabel.append(node("span", "", `Brightness · ${brightnessRange.value}%`), brightnessRange);
   wheel.style.setProperty("--wheel-rotation", `${hueRange.value}deg`);
@@ -2508,7 +2594,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   function refreshKeyPreview() {
     if (mediaContract?.status_key) {
       const artist = state.libraryMode === "artists" ? state.artist : null;
-      renderMediaClassificationTable(keyPreview, {...mediaContract.status_key, groups: mediaContract.groups},
+      renderMediaClassificationTable(keyPreview, {
+        ...mediaContract.status_key,
+        groups: mediaContract.groups,
+        baseline_colors: mediaContract.defaults.colors,
+      },
         classification, mediaStatusKeyProjection(artist ? artistOverviewAlbums(artist, false) : [], artist, classification));
     }
   }
@@ -2550,7 +2640,10 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
   });
   layout.append(top, resize, paletteColumn); panel.append(layout);
   const swatches = [...paletteColumn.querySelectorAll(".graphical-color-input")];
-  (swatches.find(swatch => swatch.dataset.swatchKey === selectedSwatch && !swatch.disabled) || swatches[0])?.click();
+  const selection = swatches.find(swatch => !swatch.disabled
+    && (!selectedSwatch || swatch.dataset.swatchKey === selectedSwatch));
+  if (selection) selection.click();
+  else updatePreview();
   function wheelColor(event) {
     if (!selected) return;
     const box = wheel.getBoundingClientRect(), x = (event.clientX - box.left) / box.width * 2 - 1, y = (event.clientY - box.top) / box.height * 2 - 1;
@@ -3135,7 +3228,7 @@ async function renderCompReportPolicyEditor(host) {
 function renderCatalogMaintenance(host, advanced = false) {
   const maintenance = node("section", "catalog-maintenance");
   maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
-  maintenance.append(node("p", "settings-warning", "A full refresh deliberately republishes the complete music catalog. Normal added, changed, and removed files use the faster header update."));
+  maintenance.append(node("p", "settings-warning", "A full refresh checks the complete music library and reuses unchanged index records. Normal added, changed, and removed files use the faster header update."));
   actionButton("Check Library Changes", async () => {
     $("workspaceDialog").close();
     await requestLibraryChangeProbe();
@@ -3144,10 +3237,11 @@ function renderCatalogMaintenance(host, advanced = false) {
   actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
   const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
   refresh.addEventListener("click", () => runAction(async () => {
-    setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
+    state.indexStatusRevision = setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
     $("workspaceDialog").close();
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "full"}});
-    await reviewJob(job.id);
+    state.submittedIndexJobId = job.id;
+    await pollJobs();
   }));
   maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Choose a server-side SQLite v2 or v3 snapshot to seed an empty PostgreSQL catalog. The import maps media paths and leaves conflicts for review."));
   const path = field(maintenance, "SQLite snapshot file on server"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
@@ -3626,6 +3720,7 @@ async function openSettings(resetDefault = false) {
       }
       for (const descriptor of section.fields || []) {
         if (descriptor.runtimes && !descriptor.runtimes.includes("webgui") || descriptor.advanced && !advanced) continue;
+        if (descriptor.path.startsWith("sources.artist_art_")) continue;
         if (section.id === "artwork-enhancement" &&
             (descriptor.path === "output.upscale_tint_color" || ENHANCEMENT_VALUE_FIELDS.some(([, path]) => path === descriptor.path))) continue;
         if (section.id === "artwork-embedding" && descriptor.path === "range.min") {
@@ -3682,6 +3777,14 @@ async function openSettings(resetDefault = false) {
           input.closest(".setting-field")?.classList.add("disqualified-setting");
           input.closest(".setting-field")?.append(node("strong", "source-disqualified", "Disqualified · Album-Only source"));
         }
+        if (descriptor.path === "include_in_artist_art_search") {
+          fields.append(node("h4", "settings-group-heading", "Artist Art Results for All Sources"));
+          for (const setting of section.fields.filter(item => item.path.startsWith("sources.artist_art_"))) {
+            settingsInput(fields, setting, setting.path, draft, bindings, saved);
+          }
+          fields.append(node("p", "settings-subcopy", "Each Show More button loads another page of its artwork type from the current results."));
+          fields.append(node("h4", "settings-group-heading", "Selected Source Range Policy"));
+        }
       }
     }
     if (section.id === "sources") {
@@ -3719,6 +3822,19 @@ async function editCredentials(provider) {
   actionButton("Back", credentialsMenu);
 }
 async function chooseMusicBrainz(signal = null) {
+  if (compContextActive()) {
+    if (state.writePending || state.pendingCompWrite?.jobId) return;
+    const decision = activeArtworkDecision();
+    if (decision?.jobKind === "comp") {
+      if (decision.kind !== "musicbrainz-results")
+        await submitQueuedDecision(decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m");
+      return;
+    }
+    const {artist_id, album_id, track_key} = compTargetScope();
+    if (!album_id || !track_key) throw new Error("Select a COMP track before opening MusicBrainz");
+    await activateCompTrackWork({artistId: artist_id, albumId: album_id, trackKey: track_key});
+    return;
+  }
   if (!state.album) return;
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
@@ -3763,7 +3879,7 @@ async function chooseMusicBrainz(signal = null) {
   state.workspace = "find";
   state.candidates = [];
   state.sourceDiagnostics = [];
-  state.activeSource = "";
+  if (!state.candidateFilterLocked) state.activeSource = "";
   state.compare.clear();
   resetCandidateFilters();
   renderWorkspace(); renderSources(); renderCandidates(); renderReview();
@@ -3845,7 +3961,9 @@ async function applyLibraryChanges() {
   state.libraryApplyPending = true;
   renderApplyLibraryChanges();
   try {
+    state.indexStatusRevision = state.statusRevision;
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "incremental"}});
+    state.submittedIndexJobId = job.id;
     state.libraryApplyJobId = job.id;
     state.reviewJobId = job.id;
     state.reviewJobState = job.state || "queued";

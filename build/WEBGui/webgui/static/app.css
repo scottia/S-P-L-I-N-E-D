@@ -195,8 +195,8 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .album-status-help{width:22px;height:22px;flex:none;border:2px solid var(--cyan);border-radius:50%;background:var(--card);color:var(--cyan);font-size:14px;font-weight:900;line-height:16px;cursor:pointer}
 .album-status-help[aria-expanded=true]{background:var(--selected)}
 .album-grid{min-height:0}
-.album-card.windows-card{width:160px;height:194px;min-height:194px;flex:none;display:flex;gap:4px;padding:4px;border:2px solid var(--frame-color);border-radius:7px;background:var(--card);color:var(--text);text-align:left;cursor:pointer}
-.album-card.windows-card:hover,.album-card.windows-card.active{border-color:var(--frame-color);background:var(--card)}
+.album-card.windows-card{width:160px;height:194px;min-height:194px;flex:none;display:flex;gap:4px;padding:4px;border:2px solid var(--frame-color,var(--muted));border-radius:7px;background:var(--card);color:var(--text);text-align:left;cursor:pointer}
+.album-card.windows-card:hover,.album-card.windows-card.active{border-color:var(--frame-color,var(--muted));background:var(--card)}
 .album-card.windows-card.mixed-frame,.album-card.windows-card.mixed-frame:hover,.album-card.windows-card.mixed-frame.active{border-color:transparent;background:linear-gradient(var(--card),var(--card)) padding-box,linear-gradient(135deg,var(--mixed-frame-a),var(--mixed-frame-b),var(--mixed-frame-a)) border-box}
 .album-type-banner{position:relative;width:19px;flex:none;display:flex;align-items:center;justify-content:center;writing-mode:vertical-rl;text-orientation:upright;overflow:visible;background:var(--banner-bg);border:1px solid var(--banner-ink);border-radius:3px;color:var(--banner-ink);font-size:10px;font-weight:900;line-height:1;letter-spacing:1px}
 .album-card-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
@@ -694,3 +694,14 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
 .classification-has-type .classification-row:not(.classification-column-header){grid-template-areas:"enable rank color reset type label"}
 .classification-type{grid-area:type;min-width:0;width:100%;font-size:11px}
 .classification-neutral,html[data-theme=light] .classification-neutral{background:#fff}
+
+.candidate-dock:has(.candidate-result-controls:not([hidden])){display:flex;flex-direction:column}
+.candidate-dock[hidden]{display:none}
+.candidate-result-controls{display:flex;flex:none;gap:6px;padding:3px 6px;overflow-x:auto;align-items:center}
+.candidate-result-controls[hidden]{display:none}
+.candidate-source-radios{display:flex;gap:4px;align-items:center}
+.candidate-source-radio{display:flex;align-items:center;gap:4px;padding:2px 6px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--text);white-space:nowrap;cursor:pointer}
+.candidate-source-radio:has(:checked){border-color:var(--cyan)}
+.candidate-source-radio input{margin:0;accent-color:var(--cyan)}
+.candidate-result-controls button{white-space:nowrap}
+.candidate-result-controls:not([hidden]) ~ .candidate-grid{flex:1;min-height:0}

@@ -653,7 +653,10 @@ class ReportedDefectTests(unittest.TestCase):
                 "height": 30,
                 "bytes": len(body),
             }
-            services.catalog = SimpleNamespace(image_bytes=lambda _image: body)
+            services.catalog = SimpleNamespace(
+                image_bytes=lambda _image: body,
+                is_fallback_album=lambda _row: False,
+            )
             services.refresh_album = lambda *_args, **_kwargs: None
             recorded = []
             services.audit = lambda *args, **kwargs: recorded.append((args, kwargs))

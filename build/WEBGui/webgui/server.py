@@ -857,6 +857,9 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     if r
                     else 1200,
                     "comp_repair": bool(r and r.cfg.get("mode") == "write"),
+                    "skip_save_comp_identity_verification": bool(
+                        r and r.cfg.get("output", {}).get("skip_save_comp_identity_verification")
+                    ),
                     "animate_webp_preview": bool(
                         r and r.cfg.get("webgui_ui", {}).get("animate_webp_preview", False)
                     ),
@@ -1337,7 +1340,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.get("/api/artist")
     def artist(id: str):
-        return context.require().catalog.artist(id, require_eligible=True)
+        return context.require().catalog.artist(id, require_eligible=True, observe_classification=True)
 
     @app.get("/api/artist/overview")
     def artist_overview(id: str):
@@ -1351,12 +1354,30 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
 
+    @app.post("/api/artist/classification")
+    def remember_artist_classification(payload: dict):
+        try:
+            saved = context.require().catalog.remember_artist_presentation(payload)
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+        if not saved:
+            return JSONResponse({"error": "Artist classification could not be saved"}, status_code=503)
+        return {"saved": True}
+
     @app.get("/api/artist/thumbnail")
-    def artist_thumbnail(id: str):
-        return FileResponse(
-            context.require().catalog.artist_thumbnail(id),
-            headers={"Cache-Control": "private, max-age=300"},
-        )
+    def artist_thumbnail(id: str, evidence: bool = False):
+        catalog = context.require().catalog
+        if evidence:
+            try:
+                portrait, missing = catalog.artist_thumbnail(id, include_evidence=True)
+            except KeyError:
+                portrait, missing = None, None
+            return JSONResponse(
+                {"portrait": catalog.image(portrait) if portrait else "", "missing_artist_art": missing},
+                headers={"Cache-Control": "no-store"},
+            )
+        portrait = catalog.artist_thumbnail(id)
+        return FileResponse(portrait, headers={"Cache-Control": "private, max-age=300"})
 
     @app.post("/api/artist/unknown-profile")
     def unknown_artist_profile(payload: dict):
@@ -1488,6 +1509,20 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         services.ensure_tracks(id)
         return services.catalog.fallback_tracks(id)
+
+    @app.post("/api/fallback/save-existing-artwork")
+    def save_existing_comp_artwork(payload: dict):
+        artist_id = payload.get("artist_id", "")
+        tracks = payload.get("tracks")
+        if not isinstance(artist_id, str) or not isinstance(tracks, list) or not tracks or any(
+            not isinstance(track, dict)
+            or any(not isinstance(track.get(key), str) or not track[key] for key in ("album_id", "track_key", "sha256"))
+            or len(track["sha256"]) != 64
+            or any(value not in "0123456789abcdef" for value in track["sha256"])
+            for track in tracks
+        ):
+            raise ValueError("Choose verified embedded artwork from the COMP report")
+        return context.require().save_existing_comp_artwork(artist_id, tracks)
 
     @app.get("/api/fallback/track")
     def track(id: str, key: str):

@@ -270,6 +270,7 @@ pub struct CredentialsConfig {
 #[serde(default)]
 pub struct OutputConfig {
     pub preserve_file: bool,
+    pub skip_save_comp_identity_verification: bool,
     pub file_formats: Vec<String>,
     pub file_name: String,
     pub square: bool,
@@ -319,6 +320,21 @@ pub struct ReadConfig {
 pub struct SourcesConfig {
     pub cover_sources: Vec<String>,
     pub exclude_cover_sources: Vec<String>,
+    pub artist_art_rank_native_resolution: bool,
+    pub artist_art_group_duplicates: bool,
+    pub artist_art_portrait_limit: usize,
+    pub artist_art_banner_limit: usize,
+}
+
+impl SourcesConfig {
+    pub fn validate_artist_art_limits(&self) -> Result<(), String> {
+        if !(1..=100).contains(&self.artist_art_portrait_limit)
+            || !(1..=100).contains(&self.artist_art_banner_limit)
+        {
+            return Err("Portraits per Source and Banners per Source must be between 1 and 100.".to_string());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -519,6 +535,7 @@ impl Default for OutputConfig {
     fn default() -> Self {
         Self {
             preserve_file: true,
+            skip_save_comp_identity_verification: false,
             file_formats: vec!["jpeg".to_string(), "png".to_string(), "webp".to_string()],
             file_name: "cover".to_string(),
             square: true,
@@ -571,6 +588,10 @@ impl Default for SourcesConfig {
                 .map(|source| (*source).to_string())
                 .collect(),
             exclude_cover_sources: Vec::new(),
+            artist_art_rank_native_resolution: true,
+            artist_art_group_duplicates: true,
+            artist_art_portrait_limit: 10,
+            artist_art_banner_limit: 10,
         }
     }
 }
@@ -725,6 +746,7 @@ pub fn parse_config(text: &str) -> Result<Config, String> {
     let mut config: Config = toml::from_str(text)
         .map_err(|error| format!("Unable to parse SPLINED configuration: {error}"))?;
     config.windows_directories.validate()?;
+    config.sources.validate_artist_art_limits()?;
     config.media_classification = config.media_classification.normalized();
     config.media_classification_local = config
         .media_classification_local

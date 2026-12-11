@@ -9,9 +9,11 @@ import unittest
 from PIL import Image
 
 from interaction.artist_search import (
+    ArtistImage,
     _allowed_image_url,
     discover_artist_images,
     discover_artist_profile,
+    order_artist_images,
 )
 
 
@@ -185,14 +187,14 @@ class ArtistSearchTests(unittest.TestCase):
             found, warnings = discover_artist_images(
                 "3 Doors Down", "03cd9e6d-0a23-4c52-876f-0e909c84c653", credentials, http=http,
             )
-            self.assertEqual([label for label, _ in found],
+            self.assertEqual([image.label for image in found],
                              ["Fanart banner", "Fanart portrait", "Deezer portrait", "iTunes portrait"])
             self.assertEqual(warnings, [])
             self.assertNotIn("wrong.jpg", [url for url, _ in http.calls])
             self.assertEqual(http.calls[0][1]["headers"]["api-key"], "fixture-key")
-            self.assertTrue(all(Image.open(BytesIO(data)).format == "PNG" for _, data in found))
+            self.assertTrue(all(Image.open(BytesIO(image.data)).format == "PNG" for image in found))
 
-    def test_fanart_candidate_limit_matches_windows(self):
+    def test_fanart_downloads_past_the_first_page_for_both_roles(self):
         with tempfile.TemporaryDirectory() as temporary:
             credentials = Path(temporary)
             (credentials / "fanarttv.json").write_text(
@@ -206,8 +208,8 @@ class ArtistSearchTests(unittest.TestCase):
                 enabled=("fanarttv",),
             )
             self.assertEqual(
-                [label for label, _ in found],
-                ["Fanart banner"] * 2 + ["Fanart portrait"] * 10,
+                [image.label for image in found],
+                ["Fanart banner"] * 4 + ["Fanart portrait"] * 12,
             )
             self.assertEqual(warnings, [])
 
@@ -224,17 +226,17 @@ class ArtistSearchTests(unittest.TestCase):
                 http=_ParityLimitHttp(),
                 enabled=("fanarttv", "deezer"),
             )
-            self.assertEqual(len(found), 17)
+            self.assertEqual(len(found), 21)
             self.assertEqual(
-                [label for label, _ in found],
-                ["Fanart banner"] * 2 + ["Fanart portrait"] * 10 + ["Deezer portrait"] * 5,
+                [image.label for image in found],
+                ["Fanart banner"] * 4 + ["Fanart portrait"] * 12 + ["Deezer portrait"] * 5,
             )
             self.assertEqual(warnings, [])
 
     def test_search_without_credentials_still_uses_deezer(self):
         with tempfile.TemporaryDirectory() as temporary:
             found, warnings = discover_artist_images("3 Doors Down", "", Path(temporary), http=_Http())
-            self.assertEqual([label for label, _ in found], ["Deezer portrait", "iTunes portrait"])
+            self.assertEqual([image.label for image in found], ["Deezer portrait", "iTunes portrait"])
             self.assertEqual(warnings, [])
 
     def test_bad_fanart_credentials_do_not_block_deezer(self):
@@ -244,7 +246,7 @@ class ArtistSearchTests(unittest.TestCase):
             found, warnings = discover_artist_images(
                 "3 Doors Down", "03cd9e6d-0a23-4c52-876f-0e909c84c653", credentials, http=_Http(),
             )
-            self.assertEqual([label for label, _ in found], ["Deezer portrait", "iTunes portrait"])
+            self.assertEqual([image.label for image in found], ["Deezer portrait", "iTunes portrait"])
             self.assertEqual(len(warnings), 1)
             self.assertTrue(warnings[0].startswith("Fanart.tv:"))
 
@@ -263,7 +265,7 @@ class ArtistSearchTests(unittest.TestCase):
                 enabled=("lastfm", "discogs"),
             )
             self.assertEqual(
-                [label for label, _ in found],
+                [image.label for image in found],
                 ["Last.fm portrait", "Discogs portrait"],
             )
             self.assertEqual(warnings, [])
@@ -273,6 +275,28 @@ class ArtistSearchTests(unittest.TestCase):
                 "Discogs token=discogs-secret",
             )
             self.assertNotIn("wrong.jpg", [url for url, _ in http.calls])
+
+    def test_native_resolution_ranking_groups_resized_copies_and_preserves_crop_color_and_role(self):
+        original = Image.new("RGB", (3500, 1750), (155, 60, 25))
+        original.paste((40, 65, 130), (0, 0, 1600, 1750))
+
+        def artwork(label, image, format="PNG"):
+            data = BytesIO()
+            image.save(data, format=format)
+            return ArtistImage.read(label, data.getvalue())
+
+        low = artwork("iTunes banner", original.resize((700, 350)), "JPEG")
+        high = artwork("Fanart banner", original)
+        portrait = artwork("Navidrome portrait", original.resize((900, 450)))
+        crop = artwork("Fanart banner", original.crop((900, 0, 3500, 1750)))
+        alternate = artwork("Fanart banner", Image.new("RGB", (640, 320), "blue"))
+        images = [low, portrait, crop, alternate, high]
+        self.assertEqual(order_artist_images(images, rank=True, group=False), [high, crop, portrait, low, alternate])
+        self.assertEqual(order_artist_images(images, rank=True, group=True), [high, crop, portrait, alternate])
+        self.assertEqual(high.providers, {"Fanart", "iTunes"})
+        self.assertEqual((high.width, high.height), (3500, 1750))
+        self.assertEqual(Image.open(BytesIO(high.data)).size, (3500, 1750))
+        self.assertEqual(order_artist_images([portrait, low, crop, high], rank=False, group=True), [portrait, high, crop])
 
     def test_profile_matches_musicbrainz_then_uses_lastfm_when_navidrome_is_missing(self):
         with tempfile.TemporaryDirectory() as temporary:
