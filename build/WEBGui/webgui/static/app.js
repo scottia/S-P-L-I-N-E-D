@@ -3651,6 +3651,10 @@ const libraryListRequests = new Map();
 function preserveArtistArtEvidence(artists) {
   const previous = new Map(state.artists.map(artist => [artist.id, artist]));
   return artists.map(artist => {
+    if (typeof artist.missing_artist_art === "boolean") return artist;
+    if (state.artist?.id === artist.id && typeof state.artist.missing_artist_art === "boolean") {
+      return {...artist, missing_artist_art: state.artist.missing_artist_art};
+    }
     const prior = previous.get(artist.id);
     return artist.portrait && prior?.portrait === artist.portrait && typeof prior.missing_artist_art === "boolean"
       ? {...artist, missing_artist_art: prior.missing_artist_art} : artist;

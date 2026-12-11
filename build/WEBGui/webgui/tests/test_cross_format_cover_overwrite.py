@@ -267,7 +267,10 @@ class CanonicalCoverOverwriteTests(unittest.TestCase):
             "path": str(album),
         }
         services.preview = lambda _payload, **_kwargs: {"image": "/prepared", "format": "png"}
-        services.catalog = SimpleNamespace(image_bytes=lambda _image: body)
+        services.catalog = SimpleNamespace(
+            image_bytes=lambda _image: body,
+            is_fallback_album=lambda _row: False,
+        )
         services.refresh_album = lambda *_args, **_kwargs: None
         services.audit = lambda *_args, **_kwargs: None
         services.record_album_write = lambda *_args: {"durable": True, "writer": "webgui"}

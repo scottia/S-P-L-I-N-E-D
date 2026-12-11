@@ -4567,6 +4567,17 @@ test("background Artist metadata cannot discard completed Album verification", a
   assert.equal(state.artist.albums[0].embedded_validation, "verified");
 });
 
+test("the library refresh retains the focused Artist's saved-art evidence", () => {
+  const state = {
+    artist: {id: "artist", portrait: "/api/image/saved", missing_artist_art: false},
+    artists: [{id: "artist", portrait: "/api/image/saved", missing_artist_art: false}],
+  };
+  const context = load(between(appSource, "function preserveArtistArtEvidence", "let artistSearchTimer"), {state});
+  const listed = {id: "artist", portrait: "/api/artist/thumbnail?id=artist"};
+  assert.equal(context.preserveArtistArtEvidence([listed])[0].missing_artist_art, false);
+  assert.equal(context.preserveArtistArtEvidence([{...listed, missing_artist_art: true}])[0].missing_artist_art, true);
+});
+
 test("Artist rank sees both missing art and embedding issues across selection", () => {
   const listed = {id: "artist", status: "bypassed", missing_artist_art: true, has_embedding_issues: true};
   const artist = {...listed, albums: [{
