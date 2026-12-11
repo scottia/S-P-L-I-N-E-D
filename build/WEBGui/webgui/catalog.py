@@ -718,7 +718,8 @@ class Catalog:
                     and evidence.get("status") in {"green", "purple"}):
                 result[str(row["track_key"])] = {
                     **evidence, "album_key": row["album_key"],
-                    "path": str(row["path"]).replace("\\", "/"),
+                    # The indexed Artist credit paths use this same catalog form.
+                    "path": str(row["path"]).replace("\\", "/").strip("/"),
                 }
         return result
 
@@ -733,7 +734,7 @@ class Catalog:
 
     @staticmethod
     def _comp_rollup_conditions(status, track_paths, saved):
-        if any(saved.get(path.replace("\\", "/")) == "purple" for path in track_paths):
+        if any(saved.get(path.replace("\\", "/").strip("/")) == "purple" for path in track_paths):
             return {"embedding_issues"}
         return {"complete_or_overridden"} if status == "complete" else {"albums_remaining"}
 
