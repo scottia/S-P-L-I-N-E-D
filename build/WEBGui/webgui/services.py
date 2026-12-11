@@ -3227,7 +3227,7 @@ class Services:
     def write_cover(self, payload):
         self.runtime.require_write()
         row = self.album_row(str(payload.get("album_id", "")))
-        if not str(row["musicbrainz_albumid"] or "").strip():
+        if self.catalog.is_fallback_album(row):
             raise ValueError("COMP artwork must be written to individual tracks")
         stem = str(self.runtime.cfg.get("output", {}).get("file_name", "cover"))
         core.validate_filename(stem)
@@ -3793,11 +3793,11 @@ class Services:
                 raise ValueError(
                     "Curated Compilations use the separate track-scoped EMBED Comp workflow"
                 )
-            if not core.valid_mbid(str(row["musicbrainz_albumid"] or "")):
+            files = self.album_files(row)
+            if not self.catalog.album_release_id(row, files):
                 raise ValueError(
                     "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
                 )
-            files = self.album_files(row)
             if not files:
                 raise ValueError("Album has no supported tracks")
             rendered = self.preview(dict(payload, kind="cover"))
@@ -3894,6 +3894,8 @@ class Services:
     def search_album(self, album_id, release_id=None):
         row = self.album_row(album_id)
         mbid = release_id or str(row["musicbrainz_albumid"] or "")
+        if not mbid.strip() and not self.catalog.is_fallback_album(row):
+            mbid = self.catalog.album_release_id(row, self.album_files(row))
         if not core.valid_mbid(mbid):
             raise ValueError(
                 "Choose a MusicBrainz release before searching album artwork"
@@ -3954,12 +3956,12 @@ class Services:
             raise ValueError(
                 "Curated Compilations use the separate track-scoped EMBED Comp workflow"
             )
-        album_mbid = str(row["musicbrainz_albumid"] or "").strip()
-        if not core.valid_mbid(album_mbid):
+        files = self.album_files(row)
+        album_mbid = self.catalog.album_release_id(row, files)
+        if not album_mbid:
             raise ValueError(
                 "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
             )
-        files = self.album_files(row)
         if not files:
             raise ValueError("Album has no supported tracks to stage")
         # EMBED Batch uses the same configured canonical-cover transaction as
@@ -4060,13 +4062,14 @@ class Services:
             raise ValueError(
                 "The staged Album is no longer indexed; restore it or remove this job"
             ) from error
-        current_mbid = str(row["musicbrainz_albumid"] or "").strip()
         if self.catalog.is_fallback_album(row):
             raise ValueError(
                 "The staged Album is now inside Curated Compilations; remove this "
                 "Album job and use track-scoped COMP work"
             )
-        if not core.valid_mbid(current_mbid):
+        files = self.album_files(row)
+        current_mbid = self.catalog.album_release_id(row, files)
+        if not current_mbid:
             raise ValueError(
                 "The staged Album no longer has a valid MusicBrainz Release ID; "
                 "remove this Album job and stage the current Album after its indexed identity is available"
@@ -4084,7 +4087,6 @@ class Services:
             raise ValueError(
                 "The staged Album location changed; restore it or stage the relocated Album again"
             )
-        files = self.album_files(row)
         if not files:
             raise ValueError("The staged Album no longer has supported tracks")
         _, source = self._staged_artwork_bytes(payload, "prepared_file", "sha256")

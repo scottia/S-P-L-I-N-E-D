@@ -3069,6 +3069,26 @@ fn hydrate_navidrome_thumbnails(
                                 overview_remote_albums.iter().copied(),
                             ) {
                                 let key = local.album_key.to_ascii_lowercase();
+                                let local_paths = artist_library.song_paths_by_album_id
+                                    .get(&remote.id.to_ascii_lowercase())
+                                    .into_iter().flatten()
+                                    .filter_map(|path| path.rsplit(['/', '\\']).next())
+                                    .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+                                    .map(|name| Path::new(&local.path).join(name))
+                                    .collect::<BTreeSet<_>>();
+                                let owner = artist_projection_identity(&local.artist)
+                                    == artist_projection_identity(local_artist);
+                                let verified_guest = !owner && !album_keys.contains(&key)
+                                    && local_paths.iter().any(|path| {
+                                        read_local_track_evidence(path).ok().is_some_and(|track| {
+                                            artist_overview_track_is_featured(
+                                                &local.artist, local_artist, &track.artist,
+                                            )
+                                        })
+                                    });
+                                if !owner && !album_keys.contains(&key) && !verified_guest {
+                                    continue;
+                                }
                                 album_keys.insert(key.clone());
                                 album_ratings.insert(key.clone(), remote.user_rating);
                                 if local.release_year.trim().is_empty()
@@ -3076,42 +3096,12 @@ fn hydrate_navidrome_thumbnails(
                                 {
                                     album_years.insert(key.clone(), remote.year.trim().to_string());
                                 }
-                                if let Some(paths) = artist_library
-                                    .song_paths_by_album_id
-                                    .get(&remote.id.to_ascii_lowercase())
-                                {
-                                    let local_paths = paths
-                                        .iter()
-                                        .filter_map(|path| path.rsplit(['/', '\\']).next())
-                                        .filter(|name| {
-                                            !name.is_empty() && *name != "." && *name != ".."
-                                        })
-                                        .map(|name| {
-                                            Path::new(&local.path)
-                                                .join(name)
-                                                .to_string_lossy()
-                                                .into_owned()
-                                        })
-                                        .collect::<BTreeSet<_>>();
-                                    if !local_paths.is_empty() {
-                                        if local.album_mbid.trim().is_empty() {
-                                            track_paths_by_album
-                                                .insert(key, local_paths.into_iter().collect());
-                                        } else if local_paths.iter().any(|path| {
-                                            read_local_track_evidence(Path::new(path))
-                                                .ok()
-                                                .is_some_and(|track| {
-                                                    artist_overview_track_is_featured(
-                                                        &local.artist,
-                                                        &artist.name,
-                                                        &track.artist,
-                                                    )
-                                                })
-                                        })
-                                        {
-                                            featured_album_keys.insert(key);
-                                        }
-                                    }
+                                if verified_guest {
+                                    featured_album_keys.insert(key.clone());
+                                }
+                                if local.album_mbid.trim().is_empty() && !local_paths.is_empty() {
+                                    track_paths_by_album.insert(key, local_paths.into_iter()
+                                        .map(|path| path.to_string_lossy().into_owned()).collect());
                                 }
                             }
                         }
@@ -16923,17 +16913,29 @@ fn bind_callbacks(
                 .lock()
                 .map_err(|_| "The SPLINED application state is unavailable.".to_string())
                 .and_then(|mut app| {
+                    if app.library.show_tracks && app.library.focused_album_key.is_some() {
+                        let allowed = compilation_track_ui_rows(&app).into_iter()
+                            .filter(|track| !media_indicator_hidden(&app, "COMP", track.key_indicator.as_str()))
+                            .map(|track| track.path.to_ascii_lowercase())
+                            .collect::<BTreeSet<_>>();
+                        app.scan_scope = ScanScope::Selected;
+                        app.library.select_all_for_review();
+                        app.library.selected_compilation_track_paths.retain(|path| allowed.contains(path));
+                        return Ok(());
+                    }
                     let eligible = (!app.media_indicator_exclusions.is_empty()).then(|| {
                         let settings = &app.config.media_classification;
                         let artist = (app.library.view == LibraryView::Artists && !app.library.show_tracks)
                             .then_some(app.library.focused_artist.as_deref()).flatten();
-                        let artist_hidden = artist
-                            .and_then(|name| app.artist_indicator_keys.get(&artist_projection_identity(name)))
-                            .is_some_and(|key| app.media_indicator_exclusions.contains(key));
+                        let artist_hidden = artist.is_some_and(|name| {
+                            let key = app.artist_indicator_keys.get(&artist_projection_identity(name))
+                                .map(String::as_str).unwrap_or("");
+                            media_indicator_hidden(&app, "ARTIST", key)
+                        });
                         app.library.albums.iter().filter(|album| {
                             let rules = album_file_list_name_rules(&app, album, artist);
-                            !artist_hidden && settings.name_choice("ALBUM", rules)
-                                .is_none_or(|key| !app.media_indicator_exclusions.contains(&key))
+                            let key = settings.name_choice("ALBUM", rules).unwrap_or_default();
+                            !artist_hidden && !media_indicator_hidden(&app, "ALBUM", &key)
                         }).map(|album| album.snapshot.album_key.clone()).collect::<BTreeSet<_>>()
                     });
                     app.library.select_filtered_for_review_within(eligible.as_ref())?;
@@ -24365,7 +24367,13 @@ fn sync_media_filter_ui(
     apply_library_row_statuses(state, &mut library_rows);
     let mut artist_hidden = false;
     library_rows.retain(|row| {
-        let hidden = state.media_indicator_exclusions.contains(&row.status);
+        let hidden = match row.kind.as_str() {
+            "artist" => media_indicator_hidden(state, "ARTIST", &row.status),
+            "album" | "album-child" | "folder" | "fallback-album" => {
+                media_indicator_hidden(state, "ALBUM", &row.status)
+            }
+            _ => false,
+        };
         if row.kind == "artist" {
             artist_hidden = hidden;
         }
@@ -24428,7 +24436,7 @@ fn fallback_file_list_rows(
         rows.push(album);
         if expanded {
             rows.extend(tracks.iter().filter(|track| track.album_key == album_key
-                && !state.media_indicator_exclusions.contains(track.key_indicator.as_str())).map(|track| {
+                && !media_indicator_hidden(state, "COMP", track.key_indicator.as_str())).map(|track| {
                 UiLibraryRow {
                     key: track.path.clone(),
                     track_album_key: track.album_key.clone(),
@@ -26296,6 +26304,22 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
     ));
 }
 
+fn media_indicator_hidden(state: &ApplicationState, scope: &str, key: &str) -> bool {
+    let exclusions = &state.media_indicator_exclusions;
+    if !key.is_empty() {
+        return exclusions.contains(key);
+    }
+    if exclusions.is_empty() {
+        return false;
+    }
+    let settings = &state.config.media_classification;
+    let mut available = settings.types.iter().filter(|(key, target)| {
+        target.as_str() == scope && settings.enabled.get(*key) != Some(&false)
+            && (key.as_str() != "album_name_override" || settings.sharing_enabled)
+    }).peekable();
+    available.peek().is_some() && available.all(|(key, _)| exclusions.contains(key))
+}
+
 fn apply_library_row_statuses(state: &ApplicationState, rows: &mut [LibraryRow]) {
     let albums = state.library.albums.iter()
         .map(|album| (album.snapshot.album_key.as_str(), album))
@@ -27884,7 +27908,11 @@ fn settings_legend_rows(
         let primary = colors.first()?;
         let secondary = colors.get(1);
         Some(UiStateLegendRule {
-            label: color_name(primary).into(),
+            label: if group.id == "key_name" {
+                settings.types.get(&row.key).cloned().unwrap_or_default().into()
+            } else {
+                color_name(primary).into()
+            },
             detail: if row.blinking { format!("{} · BLINKING", row.label).into() } else { row.label.clone().into() },
             primary: theme_swatch_color(primary),
             secondary_label: secondary.map(color_name).unwrap_or_default().into(),
@@ -27895,7 +27923,7 @@ fn settings_legend_rows(
     }).collect::<Vec<_>>();
     if !group.disable_key.is_empty() {
         rows.push(UiStateLegendRule {
-            label: "WHITE".into(),
+            label: if group.id == "key_name" { "OPTION" } else { "WHITE" }.into(),
             detail: group.disable_label.clone().into(),
             primary: Color::from_rgb_u8(255, 255, 255),
             control: true,
@@ -33001,6 +33029,12 @@ mod tests {
         assert_eq!(dots.len(), 8);
         assert!(dots.last().unwrap().control);
         settings.sharing_enabled = true;
+        settings.types.insert("artist_missing_art".into(), "ALBUM".into());
+        settings.colors.insert("artist_missing_art".into(), vec!["#438191".into()]);
+        let names = super::settings_legend_rows(&settings, group("key_name"), &counts);
+        assert_eq!(names[0].label, "ALBUM");
+        assert_eq!(names[0].primary, super::theme_swatch_color("#438191"));
+        assert_eq!(names.last().unwrap().label, "OPTION");
         let dots = super::settings_legend_rows(&settings, group("album_dot"), &counts);
         let frames = super::settings_legend_rows(&settings, group("album_frame"), &counts);
         assert_eq!(dots.len(), 9);
@@ -33025,6 +33059,24 @@ mod tests {
         assert_eq!(banners[0].banner_background, super::theme_swatch_color("#102030"));
         assert_eq!(banners[0].banner_frame, super::theme_swatch_color("#405060"));
         assert_eq!(banners[0].primary, super::theme_swatch_color("#708090"));
+    }
+
+    #[test]
+    fn turning_off_every_artist_filter_hides_unmatched_names() {
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        };
+        let mut state = ApplicationState::new(Config::default(), snapshot).unwrap();
+        state.media_indicator_exclusions.insert("artist_missing_art".into());
+        assert!(!super::media_indicator_hidden(&state, "ARTIST", ""));
+        state.media_indicator_exclusions.insert("artist_complete".into());
+        assert!(super::media_indicator_hidden(&state, "ARTIST", ""));
+        assert!(!super::media_indicator_hidden(&state, "ALBUM", ""));
     }
 
     #[test]

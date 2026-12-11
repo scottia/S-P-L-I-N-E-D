@@ -2973,6 +2973,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_unidentified_artist_album_reports_missing_identity_without_comp_routing(self):
         album_id = self.row["album_key"]
+        for path in self.files:
+            audio = FLAC(path)
+            del audio["musicbrainz_albumid"]
+            audio.save()
         before = [path.read_bytes() for path in self.files]
         with closing(self.db.connect()) as db, db:
             db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
@@ -2981,6 +2985,30 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Release ID in the indexed Album"):
                 embed({"album_id": album_id})
         self.assertEqual([path.read_bytes() for path in self.files], before)
+
+    def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
+        album_id = self.row["album_key"]
+        audio = FLAC(self.files[1])
+        audio["artist"] = ["Test Artist", "Guest Artist"]
+        audio.save()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
+        album = self.services.catalog.album(album_id)
+        self.assertEqual(album["library_group"], "artist")
+        self.assertFalse(album["fallback"])
+        self.assertEqual(album["album_mbid"], self.row["musicbrainz_albumid"])
+        before = [path.read_bytes() for path in self.files]
+        staged = self.services.stage_album(self.payload())
+        self.assertEqual(staged["album_mbid"], album["album_mbid"])
+        self.services.validate_staged_album(staged)
+        self.assertEqual(self.services.album_row(album_id)["musicbrainz_albumid"], "")
+        self.assertEqual([path.read_bytes() for path in self.files], before)
+        audio = FLAC(self.files[1])
+        audio["musicbrainz_albumid"] = str(uuid4())
+        audio.save()
+        self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
+        with self.assertRaisesRegex(ValueError, "no longer has a valid MusicBrainz Release ID"):
+            self.services.validate_staged_album(staged)
 
     def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -5702,7 +5730,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 audio.save()
         self.services.refresh_index()
         with closing(self.db.connect()) as db, db:
-            db.execute("UPDATE albums SET status='processed', embedded_tracks=track_count WHERE album_key=?",
+            db.execute("UPDATE albums SET status='unprocessed', embedded_tracks=0, "
+                       "embedded_validation_status='unknown' WHERE album_key=?",
                        (self.row["album_key"],))
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -5755,6 +5784,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(artist).to_have_attribute("data-media-status", "albumsComplete", timeout=20000)
                     expect(artist_name).to_have_css("color", "rgb(50, 221, 160)")
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")
+                    page.locator("#selectNoMedia").click()
+                    expect(artist.locator(".status-orbit")).to_have_text("○")
+                    page.locator("#selectAllMedia").click()
+                    expect(artist.locator(".status-orbit")).to_have_text("●")
+                    missing_artist_art = indicators.filter(has_text="Missing Artist Art")
+                    complete_artist = indicators.filter(has_text="ALL Artist Albums & COMP Complete")
+                    missing_artist_art.click()
+                    complete_artist.click()
+                    expect(artist).to_have_count(0)
+                    page.locator("#selectFilteredMedia").click()
+                    complete_artist.click()
+                    expect(artist.locator(".status-orbit")).to_have_text("○")
+                    missing_artist_art.click()
+                    page.locator("#selectFilteredMedia").click()
+                    expect(artist.locator(".status-orbit")).to_have_text("●")
                     processed = indicators.filter(has_text="Processed Album Cover Art")
                     album_row = page.locator("#artistList .album-child", has_text="Test Album")
                     expect(album_row).to_be_visible()
@@ -5802,7 +5846,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     cyan.click()
                     wheel.click(position={"x": 28, "y": 28})
                     cyan_label = preview.locator('[data-classification-id="artist_missing_art"] .album-key-name')
-                    expect(cyan_label).to_have_text("CYAN")
+                    expect(cyan_label).to_have_text("ARTIST")
                     self.assertNotEqual(cyan_label.locator("[title]").get_attribute("title"), "#21D8FF")
                     disable_key = settings.get_by_role("checkbox", name="Disable Key Indicator Coloring")
                     disable_key.check()
@@ -5862,6 +5906,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(target).to_have_value("COMP")
                     target.fill("ALBUM")
                     target.press("Tab")
+                    expect(preview.locator('[data-classification-id="album_name_comp_pending"] .album-key-name')).to_have_text("ALBUM")
                     with page.expect_response(lambda result: result.request.method == "POST" and result.url.endswith("/api/settings")) as saved:
                         page.get_by_role("button", name="Save Media Classification").click()
                     self.assertTrue(saved.value.ok, saved.value.text())

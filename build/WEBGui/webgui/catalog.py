@@ -31,12 +31,12 @@ from mutagen.id3 import ID3, ID3NoHeaderError
 from mutagen.flac import Picture
 import requests
 
-from splined import atomic_write
+from splined import atomic_write, valid_mbid
 from splined_artist_art import ArtistAlbum, ArtistArtTarget, artist_targets, local_candidates, saved_package
 import splined_artist_unicode as artist_unicode
 from splined_artist_separator import ArtistSeparator, parse as parse_artist_separator
 from splined_compilation_authority_policy import replace_embedded_artwork
-from splined_media_tags import first_artist_value
+from splined_media_tags import first_artist_value, read_album_tags
 from interaction.artist_search import discover_artist_images, discover_artist_profile
 from webgui.artist_overview import (
     Store as OverviewStore, file_stamp, observation, overview, portable_reference,
@@ -4055,6 +4055,40 @@ class Catalog:
             "local_candidates": candidates,
         }
 
+    @staticmethod
+    def album_release_id(row, files) -> str:
+        """Verify a blank indexed release from this Album's current local tags."""
+        indexed = str(row["musicbrainz_albumid"] or "").strip()
+        if indexed:
+            return valid_mbid(indexed) or ""
+        expected = int(row["track_count"] or 0)
+        if not 0 < expected == len(files):
+            return ""
+        folder = Path(row["path"])
+        title = str(row["album_name"]).strip().casefold()
+        owner = normalized_artist_identity(row["artist_name"])
+        releases = set()
+        for path in files:
+            if path.parent != folder or path.is_symlink() or path.suffix.casefold() not in AUDIO_EXTENSIONS:
+                return ""
+            try:
+                before = path.stat()
+                fields = read_album_tags(path)
+                after = path.stat()
+            except (OSError, ValueError):
+                return ""
+            release = valid_mbid(fields["album_mbid"])
+            if (
+                not release or fields["album"].strip().casefold() != title
+                or normalized_artist_identity(first_artist_value(fields["album_artist"])) != owner
+                or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
+            ):
+                return ""
+            releases.add(release.casefold())
+            if len(releases) > 1:
+                return ""
+        return releases.pop()
+
     def album(self, album_id: str) -> dict[str, object]:
         with closing(self.connect()) as db:
             row = db.execute(
@@ -4113,7 +4147,9 @@ class Catalog:
             "id": album_id, "name": row["album_name"], "status": row["status"],
             "artist_id": row["artist_key"], "artist_name": row["artist_name"],
             "tracks": row["track_count"], "compilation": bool(row["compilation"]),
-            "album_mbid": row["musicbrainz_albumid"] or "", "year": row["release_year"] or "",
+            "album_mbid": (row["musicbrainz_albumid"] or ""
+                           or (self.album_release_id(row, embedded_paths) if not fallback else "")),
+            "year": row["release_year"] or "",
             "library_group": library_group,
             "category_override": self.category_overrides.get(album_id, ""),
             "fallback": library_group in FALLBACK_LIBRARY_GROUPS,

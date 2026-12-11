@@ -4529,6 +4529,31 @@ test("selected Artist status includes its track-scoped COMP report", () => {
   assert.equal(state.artist.has_albums_remaining, false);
 });
 
+test("neutral Artist names are hidden when all Artist states are off", () => {
+  const state = {mediaExcludedStates: new Set(["artist_missing_art"])};
+  const context = load("", {state});
+  const artist = {status: "unprocessed"};
+  assert.equal(context.mediaMatches(artist, "artist"), true);
+  state.mediaExcludedStates.add("artist_complete");
+  assert.equal(context.mediaMatches(artist, "artist"), false);
+  state.mediaExcludedStates.delete("artist_missing_art");
+  assert.equal(context.mediaMatches(artist, "artist"), true);
+});
+
+test("an unhydrated shared settings poll retains the active revision", () => {
+  const state = {server: {
+    media_classification: {sharing_enabled: true, ranks: {artist_complete: 2}},
+    media_classification_revision: 28,
+  }};
+  const context = load(between(operationsSource, "function applyPolledStatus", "function scheduleDatabaseMonitorPoll"), {state});
+  context.applyPolledStatus({
+    media_classification: {sharing_enabled: true, ranks: {artist_complete: 8}},
+    media_classification_revision: null,
+  });
+  assert.equal(state.server.media_classification_revision, 28);
+  assert.equal(state.server.media_classification.ranks.artist_complete, 2);
+});
+
 test("Artist rank sees both missing art and embedding issues across selection", () => {
   const listed = {id: "artist", status: "bypassed", missing_artist_art: true, has_embedding_issues: true};
   const artist = {...listed, albums: [{
@@ -4654,7 +4679,7 @@ test("Artist overview lazily verifies previously processed Albums without touchi
       const id = decodeURIComponent(path.split("id=")[1]);
       return {embedded_tracks: {
         "artist-album": 12, "various-album": 10,
-        "soundtrack-album": 8, "featured-album": 6,
+        "soundtrack-album": 8, "featured-album": 6, "new": 4,
       }[id], status: "verified"};
     },
     renderHero: () => { renders += 1; },
@@ -4667,6 +4692,7 @@ test("Artist overview lazily verifies previously processed Albums without touchi
     "/api/album/embedded-status?id=various-album",
     "/api/album/embedded-status?id=soundtrack-album",
     "/api/album/embedded-status?id=featured-album",
+    "/api/album/embedded-status?id=new",
   ]);
   assert.deepEqual(state.artist.albums.map(album => [album.id, album.embedded, album.embedded_validation]), [
     ["artist-album", 12, "verified"],
@@ -4674,7 +4700,7 @@ test("Artist overview lazily verifies previously processed Albums without touchi
     ["soundtrack-album", 8, "verified"],
     ["featured-album", 6, "verified"],
     ["comp", 0, "unknown"],
-    ["new", 0, "unknown"],
+    ["new", 4, "verified"],
   ]);
   assert.equal(renders, 2);
 });

@@ -3718,7 +3718,7 @@ impl LibraryState {
             .map(|(index, _)| index)
             .collect::<Vec<_>>();
         let explicit_artist_reprocess = self.view == LibraryView::Artists
-            && self.artist_run_scope_active
+            && self.focused_artist.is_some()
             && self.focused_album_key.is_none();
         self.select_none();
         if explicit_artist_reprocess {
@@ -3755,7 +3755,7 @@ impl LibraryState {
             .map(|(index, _)| index)
             .collect::<BTreeSet<_>>();
         let explicit_artist_reprocess = self.view == LibraryView::Artists
-            && self.artist_run_scope_active
+            && self.focused_artist.is_some()
             && self.focused_album_key.is_none();
         self.select_none();
         if explicit_artist_reprocess {
@@ -3789,6 +3789,7 @@ impl LibraryState {
             && self.album_filter.trim().is_empty()
             && self.status_filters == all_status_filters()
             && !self.show_tracks
+            && !(self.view == LibraryView::Artists && self.focused_artist.is_some())
             && eligible.is_none()
         {
             return Err(

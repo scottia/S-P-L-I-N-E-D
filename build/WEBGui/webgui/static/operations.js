@@ -110,8 +110,9 @@ function scheduleSharedClassificationPoll() {
 }
 function applyPolledStatus(status) {
   const revision = state.server?.media_classification_revision;
-  if (revision != null && status.media_classification_revision != null
-      && status.media_classification_revision < revision) {
+  const incoming = status.media_classification_revision;
+  if (revision != null && ((incoming != null && incoming < revision)
+      || (incoming == null && status.media_classification?.sharing_enabled))) {
     const {media_classification, media_classification_revision, ...other} = status;
     state.server = {...state.server, ...other};
     return;
@@ -723,7 +724,9 @@ function fallbackCompLaunchTargets(trackKey = "") {
     const selected = state.fallbackTracks.find(track => track.key === trackKey);
     return selected && ["blue", "purple", "green"].includes(selected.status) ? [selected] : [];
   }
-  return compBulkLaunchTargets(state.fallbackTracks);
+  return state.fallbackTrackSelection
+    ? state.fallbackTracks.filter(track => state.fallbackTrackSelection.has(track.key) && compTrackIsReprocessable(track))
+    : compBulkLaunchTargets(state.fallbackTracks);
 }
 function artistCompLaunchGroups(target = null) {
   if (target?.albumId && target?.trackKey) {
