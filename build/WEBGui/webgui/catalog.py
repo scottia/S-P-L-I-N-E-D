@@ -5232,8 +5232,14 @@ class Catalog:
         artist = self.artist(artist_id, require_eligible=True)
         with closing(self._connect_artist_catalog()) as db:
             artist_row, _aliases = self._artist_identity_rows(db, artist_id, require_eligible=True)
+        artist_mbid = str(artist["mbid"]).strip()
+        if not artist_mbid:
+            # Imported Artists can retain their MBID-backed key with a blank metadata field.
+            prefix, _, value = str(artist_row["artist_key"]).partition(":")
+            if prefix == "mbid":
+                artist_mbid = valid_mbid(value) or ""
         found, warnings = discover_artist_images(
-            str(artist["name"]), str(artist["mbid"]), self.credentials, enabled=self.artist_sources,
+            str(artist["name"]), artist_mbid, self.credentials, enabled=self.artist_sources,
         )
         candidates = []
         for label, data in found:

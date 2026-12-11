@@ -2422,6 +2422,22 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(len(featured), 1)
         self.assertTrue(featured[0]["featured"])
 
+    def test_artist_art_search_uses_the_catalog_key_when_artist_mbid_is_blank(self):
+        catalog = self.services.catalog
+        artist_key = self.row["artist_key"]
+        mbid = "22222222-2222-4222-8222-222222222222"
+        self.assertEqual(artist_key, f"mbid:{mbid}")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE artists SET musicbrainz_artistid=NULL WHERE artist_key=?", (artist_key,))
+        catalog.artist_sources = ("fanarttv",)
+        with patch("webgui.catalog.discover_artist_images", return_value=(
+            [("Fanart portrait", self.artist_portrait.read_bytes())], [],
+        )) as search:
+            result = catalog.search_artist(artist_key)
+        search.assert_called_once_with("Test Artist", mbid, catalog.credentials, enabled=("fanarttv",))
+        self.assertEqual([item["name"] for item in result["candidates"]], ["Fanart portrait"])
+        self.assertEqual(catalog.artist(artist_key)["mbid"], "")
+
     def test_unknown_artist_biographies_and_original_art_survive_reload(self):
         audio = FLAC(self.files[0])
         audio["artist"] = "Test Artist feat. Guest Credit"
