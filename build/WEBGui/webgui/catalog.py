@@ -69,6 +69,9 @@ FALLBACK_LIBRARY_GROUPS = frozenset({"fallback", "misc-curated"})
 ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 13
 ARTIST_SEARCH_NAVIDROME_VARIANT = "web-artist-search-native-v1"
+WEB_ARTIST_CLASSIFICATION = "webgui-artist-classification-v1"
+WEB_ALBUM_CLASSIFICATION = "webgui-album-classification-v1"
+WEB_COMP_CLASSIFICATION = "webgui-comp-classification-v1"
 
 
 class ArtistProjectionPending(RuntimeError):
@@ -632,6 +635,107 @@ class Catalog:
         default_factory=lambda: BoundedSemaphore(3), repr=False
     )
     image_key: bytes = field(default_factory=lambda: secrets.token_bytes(32),repr=False)
+
+    def _remember_classification(self, kind, identity, evidence, album_key=None):
+        if not isinstance(self.database, Database):
+            return
+        payload = json.dumps(evidence, separators=(",", ":"), sort_keys=True)
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            with closing(self.connect()) as db, db:
+                db.execute(
+                    "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
+                    "payload_json=excluded.payload_json,updated_at=excluded.updated_at "
+                    "WHERE cache_entries.payload_json IS DISTINCT FROM excluded.payload_json",
+                    (f"{kind}:{identity}", kind, album_key, payload, now, now),
+                )
+        except Exception as error:
+            LOGGER.debug("WebGUI classification cache write unavailable: %s", type(error).__name__)
+
+    def remember_album_classification(self, row, embedded):
+        if not row["inventory_fingerprint"]:
+            return
+        album_id = str(row["album_key"])
+        self._remember_classification(WEB_ALBUM_CLASSIFICATION, album_id, {
+            "inventory": row["inventory_fingerprint"], "tracks": row["track_count"],
+            "embedded": embedded, "side": self.comp_thumbnail_side,
+        }, album_id)
+
+    def _restore_album_classifications(self, db, rows):
+        if not isinstance(self.database, Database):
+            return rows
+        pending = {
+            str(row["album_key"]): row for row in rows
+            if row["embedded_validation_status"] == "retry" and row["inventory_fingerprint"]
+        }
+        if not pending:
+            return rows
+        placeholders = ",".join("?" for _ in pending)
+        saved = {}
+        for item in db.execute(
+            f"SELECT album_key,payload_json FROM cache_entries WHERE cache_type=? AND album_key IN ({placeholders})",
+            (WEB_ALBUM_CLASSIFICATION, *pending),
+        ):
+            album_id = str(item["album_key"])
+            row = pending[album_id]
+            try:
+                evidence = json.loads(item["payload_json"])
+                if (evidence["inventory"] == row["inventory_fingerprint"]
+                        and evidence["tracks"] == row["track_count"]
+                        and evidence["side"] == self.comp_thumbnail_side
+                        and 0 <= evidence["embedded"] <= evidence["tracks"]):
+                    saved[album_id] = {
+                        **dict(row), "embedded_tracks": evidence["embedded"],
+                        "embedded_validation_status": "verified",
+                        "embedded_classification_cached": True,
+                    }
+            except (TypeError, ValueError, KeyError):
+                continue
+        return [saved.get(str(row["album_key"]), row) for row in rows]
+
+    def _saved_comp_classifications(self, db, album_ids=None, *, mismatches_only=False):
+        if not isinstance(self.database, Database) or album_ids == []:
+            return {}
+        scope = "" if album_ids is None else " AND tracks.album_key IN (" + ",".join("?" for _ in album_ids) + ")"
+        parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
+        if mismatches_only:
+            scope += " AND cache_entries.payload_json LIKE ?"
+            parameters += ('%"status":"purple"%',)
+        rows = db.execute(
+            "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,cache_entries.payload_json "
+            "FROM cache_entries JOIN tracks ON cache_entries.cache_key=?||tracks.track_key "
+            "AND cache_entries.album_key=tracks.album_key AND cache_entries.cache_type=? "
+            "WHERE EXISTS (SELECT 1 FROM compilation_track_artwork "
+            "WHERE track_path=tracks.path AND outcome IN ('embedded-replaced','embedded-existing'))" + scope,
+            parameters,
+        )
+        result = {}
+        for row in rows:
+            evidence = self._matching_file_evidence(row["payload_json"], row["file_size"], row["file_mtime_ns"])
+            if (evidence and evidence.get("path") == row["path"]
+                    and evidence.get("side") == self.comp_thumbnail_side
+                    and evidence.get("status") in {"green", "purple"}):
+                result[str(row["track_key"])] = {
+                    **evidence, "album_key": row["album_key"],
+                    "path": str(row["path"]).replace("\\", "/"),
+                }
+        return result
+
+    @staticmethod
+    def _saved_comp_track_presentation(evidence, thumbnail):
+        if not evidence:
+            return {}
+        return {
+            **{key: evidence[key] for key in ("status", "width", "height", "side")},
+            "thumbnail": thumbnail if evidence["width"] and evidence["height"] else None,
+        }
+
+    @staticmethod
+    def _comp_rollup_conditions(status, track_paths, saved):
+        if any(saved.get(path.replace("\\", "/")) == "purple" for path in track_paths):
+            return {"embedding_issues"}
+        return {"complete_or_overridden"} if status == "complete" else {"albums_remaining"}
 
     def invalidate_artist_projection(self, *, discard_persisted: bool = True) -> None:
         """Discard the published-generation Artist credit projection.
@@ -2926,8 +3030,21 @@ class Catalog:
             projected = self._projected_track_artists(
                 db, allow_build=not nonblocking_projection
             )
+            saved_artist_art = {}
+            if isinstance(self.database, Database):
+                saved_artist_art = {
+                    row["cache_key"].removeprefix(WEB_ARTIST_CLASSIFICATION + ":"): row["payload_json"] == "true"
+                    for row in db.execute(
+                        "SELECT cache_key,payload_json FROM cache_entries WHERE cache_type=? AND payload_json IN ('true','false')",
+                        (WEB_ARTIST_CLASSIFICATION,),
+                    )
+                }
+            comp_by_path = {
+                entry["path"]: entry["status"]
+                for entry in self._saved_comp_classifications(db, mismatches_only=True).values()
+            }
             try:
-                status_rows = self._artist_owner_inputs(db)
+                status_rows = self._restore_album_classifications(db, self._artist_owner_inputs(db))
                 eligible_status_rows = [
                     row for row in status_rows if self.artist_album_allowed(row)
                 ]
@@ -3035,13 +3152,14 @@ class Catalog:
                 status_group.extend(
                     {
                         "status": status,
-                        "conditions": (
-                            {"complete_or_overridden"}
-                            if status == "complete"
-                            else {"albums_remaining"}
+                        "conditions": self._comp_rollup_conditions(
+                            status,
+                            (path for identity in identities for path in
+                             projected.get(identity, {}).get("track_credits", {}).get(album_key, ())),
+                            comp_by_path,
                         ),
                     }
-                    for status in appearance.get("comp_statuses", {}).values()
+                    for album_key, status in appearance.get("comp_statuses", {}).items()
                 )
             artist_evidence = self._aggregate_album_evidence(status_group)
             artist_status = (
@@ -3082,6 +3200,8 @@ class Catalog:
                 ),
                 "projection_pending": False,
             })
+            if selection_id in saved_artist_art:
+                result[-1]["missing_artist_art"] = saved_artist_art[selection_id]
         result.sort(
             key=lambda item: (
                 artist_display_sort_key(item["name"]),
@@ -3386,6 +3506,8 @@ class Catalog:
         # A provider portrait can display in the file list while the Artist
         # still needs a saved Artist or Banner image.
         missing = self._missing_saved_artist_art(targets, portrait) if include_evidence else None
+        if missing is not None:
+            self._remember_classification(WEB_ARTIST_CLASSIFICATION, artist_id, missing)
         if portrait is None and self.storage is not None and document is not None:
             key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
             portrait = store.artwork(store.provider_for(document, key)["portrait"])
@@ -3615,6 +3737,14 @@ class Catalog:
                 ("%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%",) * 2,
             ).fetchall()
             coordination = self._album_write_coordination(db, rows)
+            rows = self._restore_album_classifications(db, rows)
+            fallback_ids = (
+                [str(row["album_key"]) for row in rows if self.is_fallback_album(row)]
+                if requested_view == "fallback" else []
+            )
+            comp_by_album: dict[str, list[str]] = {}
+            for item in self._saved_comp_classifications(db, fallback_ids).values():
+                comp_by_album.setdefault(str(item["album_key"]), []).append(item["status"])
         items = []
         for row in rows:
             group = self.album_library_group(row)
@@ -3647,12 +3777,19 @@ class Catalog:
                 # thumbnails through the authenticated per-album endpoint.
                 "cover": cover_url,
                 "comp_thumbnail": self.album_thumbnail_url(album_key) if fallback else None,
+                "last_known_comp": {
+                    "complete": bool(comp_by_album.get(album_key))
+                    and len(comp_by_album[album_key]) == int(row["track_count"] or 0)
+                    and all(status == "green" for status in comp_by_album[album_key]),
+                    "mismatched": "purple" in comp_by_album.get(album_key, ()),
+                } if album_key in comp_by_album else None,
                 "tracks": row["track_count"],
                 "status": row["status"], "compilation": bool(row["compilation"]),
                 "embedded": int(row["embedded_tracks"] or 0)
                     if "embedded_tracks" in row_keys else 0,
                 "embedded_validation": str(row["embedded_validation_status"] or "unknown")
                     if "embedded_validation_status" in row_keys else "unknown",
+                "embedded_classification_cached": "embedded_classification_cached" in row_keys,
                 "cover_found": indexed_cover,
                 "cover_path": cover_path,
                 "static_cover_found": bool(
@@ -3854,6 +3991,7 @@ class Catalog:
             appearance_keys = set(appearance.get("album_keys", set()))
             if album_inputs is None:
                 album_inputs = self._artist_owner_inputs(db, sorted(primary_keys | appearance_keys))
+            album_inputs = self._restore_album_classifications(db, album_inputs)
             primary_rows = [
                 {**row, "album_artist": row["artist_name"]}
                 for row in album_inputs
@@ -3896,6 +4034,10 @@ class Catalog:
             coordination = self._album_write_coordination(
                 db, [*primary_rows, *appearance_rows]
             )
+            comp_by_path = {
+                entry["path"]: entry["status"]
+                for entry in self._saved_comp_classifications(db, list(indexed["comp_statuses"])).values()
+            }
         featured_keys = set(appearance.get("featured_album_keys", set()))
         primary_keys = {str(row["album_key"]) for row in primary_rows}
         rows = [*primary_rows, *(row for row in appearance_rows if str(row["album_key"]) not in primary_keys)]
@@ -3936,6 +4078,8 @@ class Catalog:
                 if (path := self.artist_thumbnail_path(row, local_only=True))
             ), None)
         missing_artist_art = self._missing_saved_artist_art(targets, saved_art)
+        if missing_artist_art is not None:
+            self._remember_classification(WEB_ARTIST_CLASSIFICATION, artist["selection_id"], missing_artist_art)
         if portrait is None:
             for candidate in [artist, *(row for row in aliases if row is not artist)]:
                 portrait = self.artist_thumbnail_path(candidate)
@@ -3987,6 +4131,7 @@ class Catalog:
                 "embedded": int(row["embedded_tracks"] or 0) if "embedded_tracks" in row.keys() else 0,
                 "embedded_validation": str(row["embedded_validation_status"] or "unknown")
                     if "embedded_validation_status" in row else "unknown",
+                "embedded_classification_cached": "embedded_classification_cached" in row,
                 "album_mbid": row["musicbrainz_albumid"] or "",
                 "library_group": library_group,
                 "category_override": row.get(
@@ -4040,9 +4185,11 @@ class Catalog:
         status_group.extend(
             {
                 "status": status,
-                "conditions": {"complete_or_overridden"} if status == "complete" else {"albums_remaining"},
+                "conditions": self._comp_rollup_conditions(
+                    status, indexed["song_paths"].get(album_key, ()), comp_by_path,
+                ),
             }
-            for status in indexed.get("comp_statuses", {}).values()
+            for album_key, status in indexed.get("comp_statuses", {}).items()
         )
         artist_evidence = self._aggregate_album_evidence(status_group)
         return {
@@ -4105,6 +4252,8 @@ class Catalog:
                 "JOIN artists ON artists.artist_key=albums.artist_key "
                 "WHERE albums.album_key=?", (album_id,),
             ).fetchone()
+            if row is not None:
+                row = self._restore_album_classifications(db, [row])[0]
             track_rows = db.execute(
                 "SELECT title,path FROM tracks WHERE album_key=? ORDER BY path COLLATE NOCASE", (album_id,),
             ).fetchall()
@@ -4165,6 +4314,7 @@ class Catalog:
             "embedded": int(row["embedded_tracks"] or 0) if "embedded_tracks" in row.keys() else 0,
             "embedded_validation": str(row["embedded_validation_status"] or "unknown")
                 if "embedded_validation_status" in row else "unknown",
+            "embedded_classification_cached": "embedded_classification_cached" in row.keys(),
             "cover_found": cover is not None,
             "static_cover_found": cover is not None and cover.suffix.casefold() != ".webp",
             "webp_found": not fallback and bool(row["webp_found"]),
@@ -4211,6 +4361,7 @@ class Catalog:
                 completed = {str(row[0]).casefold() for row in db.execute(
                     "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')",
                 )}
+            saved = self._saved_comp_classifications(db, [album_id])
         tracks = [
             {
                 "key": row["track_key"], "path": row["path"],
@@ -4224,6 +4375,10 @@ class Catalog:
                     else "blue"
                 ),
                 "thumbnail": None,
+                **self._saved_comp_track_presentation(
+                    saved.get(row["track_key"]) if str(row["path"]).casefold() in completed else None,
+                    self.fallback_thumbnail_url(album_id, row["track_key"]),
+                ),
             }
             for row in rows if inside(Path(row["path"]), folder)
         ]
@@ -4438,6 +4593,7 @@ class Catalog:
                 "SELECT track_path FROM compilation_track_artwork "
                 "WHERE outcome IN ('embedded-replaced','embedded-existing')",
             )} if has_ledger else set()
+            saved = self._saved_comp_classifications(db, album_ids)
         groups: dict[str, dict[str, object]] = {}
         seen: set[str] = set()
         appearance_paths = appearance.get("song_paths", {})
@@ -4494,6 +4650,10 @@ class Catalog:
                 "completed": completed_track,
                 "status": "checking" if completed_track else "blue",
                 "thumbnail": None,
+                **self._saved_comp_track_presentation(
+                    saved.get(row["track_key"]) if completed_track else None,
+                    self.fallback_thumbnail_url(key, row["track_key"]),
+                ),
             })
         return list(groups.values())
 
@@ -4507,11 +4667,12 @@ class Catalog:
             for key, rule in comp_report_policy()["classification"]["track_rows"].items()
         }
         read_coordination = include_coordination and isinstance(self.database, Database)
+        stamp_columns = ",tracks.file_size,tracks.file_mtime_ns" if isinstance(self.database, Database) else ""
         with closing(self._connect_artist_catalog() if read_coordination else self.connect()) as db:
             row = db.execute(
                 "SELECT albums.album_key,albums.path AS album_path,albums.path,"
-                "albums.musicbrainz_albumid,tracks.path AS track_path "
-                "FROM albums JOIN tracks ON tracks.album_key=albums.album_key "
+                "albums.musicbrainz_albumid,tracks.path AS track_path" + stamp_columns +
+                " FROM albums JOIN tracks ON tracks.album_key=albums.album_key "
                 "WHERE albums.album_key=? AND tracks.track_key=?", (album_id, track_key),
             ).fetchone()
             if row is None or not self.is_fallback_album(row):
@@ -4564,16 +4725,22 @@ class Catalog:
         if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
             return {"status": "checking", "repairable": False, "width": 0, "height": 0,
                     "side": self.comp_thumbnail_side}
-        if not artwork:
-            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
-                    "side": self.comp_thumbnail_side}
-        try:
-            with Image.open(BytesIO(artwork)) as opened:
-                width, height = opened.size
-        except (OSError, ValueError):
-            return {"status": states["embedding_issues"], "repairable": False, "width": 0, "height": 0,
-                    "side": self.comp_thumbnail_side}
+        width = height = 0
+        if artwork:
+            try:
+                with Image.open(BytesIO(artwork)) as opened:
+                    width, height = opened.size
+            except (OSError, ValueError):
+                pass
         condition = "verified_complete_at_preferred_size" if width == height == self.comp_thumbnail_side else "embedding_issues"
+        if stamp_columns:
+            self._remember_classification(WEB_COMP_CLASSIFICATION, track_key, {
+                "path": str(path), "file_size": row["file_size"], "file_mtime_ns": row["file_mtime_ns"],
+                "status": states[condition], "width": width, "height": height, "side": self.comp_thumbnail_side,
+            }, album_id)
+        if not (width and height):
+            return {"status": states[condition], "repairable": False, "width": 0, "height": 0,
+                    "side": self.comp_thumbnail_side}
         return {"status": states[condition],
                 "repairable": width != self.comp_thumbnail_side or height != self.comp_thumbnail_side,
                 "width": width, "height": height, "side": self.comp_thumbnail_side,

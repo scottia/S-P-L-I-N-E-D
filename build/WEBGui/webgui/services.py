@@ -2793,6 +2793,8 @@ class Services:
                 stage="readback",
                 request_status="retry",
             )
+        else:
+            self.catalog.remember_album_classification(row, count)
         return count
 
     def refresh_comp_track_baseline(self, row):

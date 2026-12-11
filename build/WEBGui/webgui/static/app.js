@@ -910,7 +910,6 @@ function applyCompTrackStatus(track, result) {
     return;
   }
   if (stable.includes(current) && !stable.includes(revised)) {
-    if (result.checkError) track.checkError = result.checkError;
     return;
   }
   Object.assign(track, classification);
@@ -1467,7 +1466,7 @@ function albumFileListName(album, artist = null, settings = activeMediaClassific
     const evidence = tracks.length ? fallbackAlbumNameEvidence(album, tracks, scoped ? tracks.length : Number(album.tracks))
       : !scoped && cached?.trackCount === Number(album.tracks)
         ? (cached.tracks ? fallbackAlbumNameEvidence(album, cached.tracks) : cached)
-        : null;
+        : album.last_known_comp || null;
     if (evidence?.pending) conditions.push("comp_pending_artwork", "missing_art");
     if (evidence?.mismatched) conditions.push("embedding_issues");
     if (evidence?.complete) conditions.push("tracks_complete");
@@ -4049,7 +4048,7 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
   const unresolved = (state.artist?.albums || []).filter(album =>
     !album.fallback && album.static_cover_found === true
     && ["unprocessed", "processed", "incomplete"].includes(rawMediaStatusKey(album))
-    && String(album.embedded_validation || "unknown").toLowerCase() !== "verified");
+    && (album.embedded_classification_cached || String(album.embedded_validation || "unknown").toLowerCase() !== "verified"));
   for (let offset = 0; offset < unresolved.length; offset += 3) {
     const batch = unresolved.slice(offset, offset + 3);
     const results = await Promise.allSettled(batch.map(album =>
@@ -4057,10 +4056,12 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
     if (!isCurrent()) return;
     results.forEach((result, index) => {
       const current = state.artist.albums.find(album => album.id === batch[index].id);
-      if (!current || current.embedded_validation === "verified") return;
+      if (!current || (current.embedded_validation === "verified" && !current.embedded_classification_cached)) return;
+      if (current.embedded_classification_cached && (result.status !== "fulfilled" || result.value.status !== "verified")) return;
       if (result.status === "fulfilled") {
         current.embedded = Number(result.value.embedded_tracks || 0);
         current.embedded_validation = result.value.status || "unknown";
+        current.embedded_classification_cached = false;
         if (state.album?.id === current.id) Object.assign(state.album, current);
       } else {
         current.embedded_validation = "retry";

@@ -19,11 +19,12 @@ use crate::settings::{
     default_banner_theme_styles,
 };
 use crate::source_policy::default_artist_art_search;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -4314,9 +4315,32 @@ pub struct ArtistOverviewCacheEntry {
     pub top_songs: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct AlbumEmbeddedCheck {
+    pub tracks: usize,
+    pub missing: usize,
+    pub wrong_size: usize,
+}
+
+impl AlbumEmbeddedCheck {
+    pub fn needs_attention(self) -> bool {
+        self.missing + self.wrong_size > 0
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct LastKnownClassification {
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
+    pub artist_art: HashMap<String, bool>,
+    pub albums: HashMap<String, AlbumEmbeddedCheck>,
+    pub compilation_thumbs: HashMap<String, Option<(u32, u32)>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ApplicationState {
     pub config: Config,
+    pub last_known_classification: LastKnownClassification,
     pub shared_media_classification: Option<crate::media_classification_settings::SharedSnapshot>,
     pub media_classification_dirty: bool,
     pub media_classification_saving: bool,
@@ -4824,6 +4848,7 @@ impl ApplicationState {
             media_filter_locked: false,
             media_indicator_exclusions: BTreeSet::new(),
             artist_indicator_keys: HashMap::new(),
+            last_known_classification: LastKnownClassification::default(),
             candidate_filter_locked: false,
             animate_webp_preview: false,
             artwork_editing_expanded: true,

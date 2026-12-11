@@ -12,9 +12,10 @@ use slint::{
     TimerMode, VecModel,
 };
 use splined_core::application::{
-    AdjustmentState, AlbumEntry, AlbumLibraryGroup, AlbumState,
+    AdjustmentState, AlbumEmbeddedCheck, AlbumEntry, AlbumLibraryGroup, AlbumState,
     ApplicationState,
-    ArtistOverviewCacheEntry, CandidateState, LaunchMode, LibraryRow, LibraryState, LibraryView,
+    ArtistClassificationIndex, ArtistOverviewCacheEntry, CandidateState, LastKnownClassification,
+    LaunchMode, LibraryRow, LibraryState, LibraryView,
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section,
 };
@@ -449,19 +450,6 @@ struct CachedCompReportThumb {
     audio_modified: Option<SystemTime>,
     image_path: Option<PathBuf>,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct AlbumEmbeddedCheck {
-    tracks: usize,
-    missing: usize,
-    wrong_size: usize,
-}
-
-impl AlbumEmbeddedCheck {
-    fn needs_attention(self) -> bool {
-        self.missing + self.wrong_size > 0
-    }
-}
-
 // None means a background metadata check is pending. Never open audio tags
 // while projecting cards on the UI thread.
 static ALBUM_EMBEDDED_CHECKS: OnceLock<Mutex<HashMap<String, Option<AlbumEmbeddedCheck>>>> =
@@ -7962,6 +7950,12 @@ fn normalize_status_bar_size(value: &str) -> &'static str {
 }
 
 fn preserve_filter_state(replacement: &mut ApplicationState, previous: &ApplicationState) {
+    if replacement.config.library.music_library == previous.config.library.music_library {
+        replacement.last_known_classification = previous.last_known_classification.clone();
+        replacement.library.artist_art_presence = previous.library.artist_art_presence.clone();
+    } else if previous.last_known_classification.file.is_some() {
+        restore_windows_classification(replacement);
+    }
     replacement.album_override_writers = previous.album_override_writers.clone();
     replacement.comp_track_override_writers = previous.comp_track_override_writers.clone();
     replacement.comp_track_override_events = previous.comp_track_override_events.clone();
@@ -12187,6 +12181,7 @@ fn load_application_state(
     let _ = progress.send("Building Artist and Album presentation models…");
     let mut state = ApplicationState::new(config, snapshot)
         .expect("a parsed Config v5 and database snapshot must initialize application state");
+    restore_windows_classification(&mut state);
     record_startup_timing(format!(
         "startup-model elapsed_ms={}",
         model_started.elapsed().as_millis()
@@ -26899,17 +26894,13 @@ fn album_policy_conditions(
             &album.snapshot,
             &scoped_paths,
             state.config.output.embedded_thumbnail_size,
+            &state.last_known_classification,
         )
     } else {
-        album_embedded_check_cache().lock().ok().and_then(|cache| {
-            cache
-                .get(&album_embedded_check_key(
-                    &album.snapshot.path,
-                    state.config.output.embedded_thumbnail_size,
-                ))
-                .copied()
-                .flatten()
-        })
+        let key = album_embedded_check_key(&album.snapshot.path, state.config.output.embedded_thumbnail_size);
+        let current = album_embedded_check_cache().lock().ok()
+            .and_then(|cache| cache.get(&key).copied().flatten());
+        present_album_check(state, album, &key, current)
     };
     let comp_complete = fallback_progress.is_some_and(|(done, total)| done > 0 && done == total)
         && comp_album_thumbnails_verified(state, &scoped_paths, embedded_check);
@@ -27117,6 +27108,113 @@ fn artist_file_list_policy_state_from_conditions(
     (key, status)
 }
 
+fn restore_windows_classification(state: &mut ApplicationState) {
+    let Ok(interface) = splined_core::settings::ui_preferences_path() else {
+        return;
+    };
+    let root = state.config.library.music_library.replace('\\', "/").to_ascii_lowercase();
+    let identity = splined_core::storage::sha256_hex(root.trim_end_matches('/').as_bytes());
+    let file = interface.with_file_name(format!("media-classification-v1-{identity}.json"));
+    load_windows_classification(state, file);
+}
+
+fn load_windows_classification(state: &mut ApplicationState, file: PathBuf) {
+    let mut saved: LastKnownClassification = fs::read(&file).ok()
+        .and_then(|body| serde_json::from_slice(&body).ok()).unwrap_or_default();
+    state.library.artist_art_presence.extend(saved.artist_art.clone());
+    saved.file = Some(file);
+    state.last_known_classification = saved;
+}
+
+fn save_windows_classification(saved: &LastKnownClassification) {
+    static WRITER: OnceLock<mpsc::Sender<LastKnownClassification>> = OnceLock::new();
+    let writer = WRITER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<LastKnownClassification>();
+        std::thread::spawn(move || {
+            while let Ok(first) = receiver.recv() {
+                let latest: HashMap<_, _> = std::iter::once(first)
+                    .chain(receiver.try_iter())
+                    .filter_map(|mut saved| saved.file.take().map(|path| (path, saved)))
+                    .collect();
+                for (path, saved) in latest {
+                    if let Ok(body) = serde_json::to_string(&saved)
+                        && let Err(error) = splined_core::safe_write::replace_text_file(
+                            &path, &body, "Windows classification evidence", |_| Ok(()),
+                        )
+                        && let Some(log) = UI_DEBUG_LOG_HANDLE.get()
+                    {
+                        log.record(format!("classification-cache-save failed: {error}"));
+                    }
+                }
+            }
+        });
+        sender
+    });
+    let _ = writer.send(saved.clone());
+}
+
+fn present_album_check(
+    state: &ApplicationState, album: &AlbumEntry, key: &str, current: Option<AlbumEmbeddedCheck>,
+) -> Option<AlbumEmbeddedCheck> {
+    current.filter(|check| check.tracks > 0).or_else(|| state.last_known_classification.albums.get(key).copied().filter(|check| {
+        album.snapshot.track_count > 0 && check.tracks as i64 == album.snapshot.track_count
+    }))
+}
+
+fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistClassificationIndex) {
+    let saved = &mut state.last_known_classification;
+    if saved.file.is_none() || (index.dirty_artists.is_empty() && index.dirty_album_paths.is_empty()) {
+        return;
+    }
+    let side = state.config.output.embedded_thumbnail_size;
+    let mut changed = false;
+    let mut album_indices = HashSet::new();
+    if !index.dirty_album_paths.is_empty() {
+        album_indices.extend(state.library.albums.iter().enumerate().filter_map(|(position, album)| {
+            index.dirty_album_paths.contains(&album.snapshot.path.to_lowercase()).then_some(position)
+        }));
+    }
+    for identity in &index.dirty_artists {
+        if let Some(&present) = state.library.artist_art_presence.get(identity)
+            && saved.artist_art.get(identity) != Some(&present)
+        {
+            saved.artist_art.insert(identity.clone(), present);
+            changed = true;
+        }
+        if let Some((_, albums)) = index.albums_by_artist.get(identity) {
+            album_indices.extend(albums.iter().copied());
+        }
+    }
+    if let (Ok(albums), Ok(tracks)) = (album_embedded_check_cache().lock(),
+        EMBEDDED_METADATA_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock())
+    {
+        for position in album_indices {
+            let snapshot = &state.library.albums[position].snapshot;
+            let key = album_embedded_check_key(&snapshot.path, side);
+            if let Some(check) = albums.get(&key).copied().flatten().filter(|check| {
+                snapshot.track_count > 0 && check.tracks as i64 == snapshot.track_count
+            }) && saved.albums.get(&key) != Some(&check) {
+                saved.albums.insert(key, check);
+                changed = true;
+            }
+            for track in &snapshot.compilation_tracks {
+                let Some(&(size, modified, dimensions)) = tracks.get(&track.path) else { continue };
+                if !track.embedded_artwork_recorded || (size == 0 && modified == 0 && dimensions.is_none()) {
+                    continue;
+                }
+                let known = dimensions.map(|(width, height, _)| (width, height));
+                if saved.compilation_thumbs.get(&track.path) != Some(&known) {
+                    saved.compilation_thumbs.insert(track.path.clone(), known);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        save_windows_classification(saved);
+    }
+}
+
 fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize {
     let revision = state.library.artist_inventory_revision;
     let side = state.config.output.embedded_thumbnail_size;
@@ -27160,7 +27258,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     if let Ok(mut pending) = ARTIST_ALBUM_EVIDENCE_CHANGES.lock() {
         index.dirty_album_paths.extend(pending.drain());
     }
-    for path in index.dirty_album_paths.drain() {
+    for path in &index.dirty_album_paths {
         for directory in Path::new(&path).ancestors() {
             if let Some(artists) = directory
                 .to_str()
@@ -27170,6 +27268,8 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             }
         }
     }
+    remember_windows_classification(state, &index);
+    index.dirty_album_paths.clear();
 
     // Only Artists associated with newly published evidence are revisited.
     // A shared Album's indexed facts are prepared once per publication.
@@ -27191,7 +27291,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         let (ordinary_check, comp_checks, comp_progress) = if fallback {
                             (
                                 None,
-                                fallback_embedded_checks_by_artist(album, side),
+                                fallback_embedded_checks_by_artist(album, side, &state.last_known_classification),
                                 if album.snapshot.album_mbid.trim().is_empty() {
                                     state
                                         .library
@@ -27202,12 +27302,13 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                             )
                         } else {
                             (
-                                album_embedded_check_cache().lock().ok().and_then(|cache| {
-                                    cache
-                                        .get(&album_embedded_check_key(&album.snapshot.path, side))
-                                        .copied()
-                                        .flatten()
-                                }),
+                                {
+                                    let key = album_embedded_check_key(&album.snapshot.path, side);
+                                    let current = album_embedded_check_cache().lock().ok().and_then(|cache| {
+                                        cache.get(&key).copied().flatten()
+                                    });
+                                    present_album_check(state, album, &key, current)
+                                },
                                 HashMap::new(),
                                 HashMap::new(),
                             )
@@ -28057,9 +28158,10 @@ fn artist_overview_ui_model_with_show_all(
                 })
             };
             let embedded_check = if fallback {
-                scoped_comp_embedded_check_from_cache(snapshot, &scoped_paths, side)
+                scoped_comp_embedded_check_from_cache(snapshot, &scoped_paths, side, &state.last_known_classification)
             } else {
-                embedded_status.flatten()
+                present_album_check(state, album,
+                    &album_embedded_check_key(&snapshot.path, side), embedded_status.flatten())
             };
             let check_embedded = embedded_check.is_some_and(AlbumEmbeddedCheck::needs_attention);
             let fully_complete = if fallback {
@@ -29810,7 +29912,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 side,
             );
             let error = comp_report_thumbnail_error(&track.path);
-            let status = comp_report_visual_status(app, &track.path, status);
+            let status = comp_report_visual_status(app, &track.path, track.completed, status);
             let (name_color, overridden) =
                 comp_track_presentation(app, &track.path, status, error);
             UiCompilationReportRow {
@@ -29870,7 +29972,7 @@ fn album_comp_report_track_ui_rows(
             );
             let path = Path::new(&track.path);
             let error = comp_report_thumbnail_error(path);
-            let status = comp_report_visual_status(app, path, status);
+            let status = comp_report_visual_status(app, path, track.embedded_artwork_recorded, status);
             let (name_color, overridden) =
                 comp_track_presentation(app, path, status, error);
             UiCompilationReportRow {
@@ -30355,7 +30457,17 @@ fn comp_track_visual_status<'a>(path: &Path, status: &'a str) -> &'a str {
     }
 }
 
-fn comp_report_visual_status(app: &ApplicationState, path: &Path, status: &'static str) -> &'static str {
+fn comp_report_visual_status(
+    app: &ApplicationState, path: &Path, recorded: bool, status: &'static str,
+) -> &'static str {
+    let side = app.config.output.embedded_thumbnail_size;
+    let status = if recorded && status == "Checking"
+        && let Some(dimensions) = app.last_known_classification.compilation_thumbs.get(path.to_string_lossy().as_ref())
+    {
+        if *dimensions == Some((side, side)) { "Green" } else { "Purple" }
+    } else {
+        status
+    };
     let status = comp_track_visual_status(path, status);
     if status == "Unrecorded" && app.config.output.skip_save_comp_identity_verification
         && existing_comp_thumbnail_fingerprint(path, app.config.output.embedded_thumbnail_size).is_some()
@@ -30788,6 +30900,7 @@ fn album_embedded_check(path: &Path, side: u32) -> AlbumEmbeddedCheck {
 fn fallback_embedded_checks_by_artist(
     album: &AlbumEntry,
     side: u32,
+    saved: &LastKnownClassification,
 ) -> HashMap<String, AlbumEmbeddedCheck> {
     let Ok(cache) = EMBEDDED_METADATA_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -30801,8 +30914,8 @@ fn fallback_embedded_checks_by_artist(
         .iter()
         .filter(|track| track.embedded_artwork_recorded)
         .filter_map(|track| {
-            let (size, modified, dimensions) = cache.get(&track.path)?;
-            (*size != 0 || *modified != 0 || dimensions.is_some()).then_some((track, *dimensions))
+            let dimensions = saved_or_checked_comp_dimensions(&cache, saved, &track.path)?;
+            Some((track, dimensions))
         })
         .collect();
     drop(cache);
@@ -30815,7 +30928,7 @@ fn fallback_embedded_checks_by_artist(
             result.tracks += 1;
             match dimensions {
                 None => result.missing += 1,
-                Some((width, height, _)) if width != side || height != side => {
+                Some((width, height)) if width != side || height != side => {
                     result.wrong_size += 1
                 }
                 _ => {}
@@ -30829,6 +30942,7 @@ fn scoped_comp_embedded_check_from_cache(
     snapshot: &MediaAlbumSnapshot,
     paths: &[PathBuf],
     side: u32,
+    saved: &LastKnownClassification,
 ) -> Option<AlbumEmbeddedCheck> {
     if paths.is_empty() {
         return None;
@@ -30837,9 +30951,6 @@ fn scoped_comp_embedded_check_from_cache(
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .ok()?;
-    if cache.is_empty() {
-        return None;
-    }
     let recorded_paths = snapshot
         .compilation_tracks
         .iter()
@@ -30852,23 +30963,29 @@ fn scoped_comp_embedded_check_from_cache(
     let mut result = AlbumEmbeddedCheck::default();
     for path in paths {
         let path = path.to_string_lossy();
-        let Some((size, modified, dimensions)) = cache.get(path.as_ref()) else {
-            continue;
-        };
         if !recorded_paths.contains(&path.to_ascii_lowercase()) {
             continue;
         }
-        if *size == 0 && *modified == 0 && dimensions.is_none() {
+        let Some(dimensions) = saved_or_checked_comp_dimensions(&cache, saved, &path) else {
             continue;
-        }
+        };
         result.tracks += 1;
         match dimensions {
             None => result.missing += 1,
-            Some((width, height, _)) if *width != side || *height != side => result.wrong_size += 1,
+            Some((width, height)) if width != side || height != side => result.wrong_size += 1,
             _ => {}
         }
     }
     (result.needs_attention() || result.tracks == paths.len()).then_some(result)
+}
+
+fn saved_or_checked_comp_dimensions(
+    current: &EmbeddedMetadataCache, saved: &LastKnownClassification, path: &str,
+) -> Option<Option<(u32, u32)>> {
+    current.get(path)
+        .filter(|(size, modified, dimensions)| *size != 0 || *modified != 0 || dimensions.is_some())
+        .map(|(_, _, dimensions)| dimensions.map(|(width, height, _)| (width, height)))
+        .or_else(|| saved.compilation_thumbs.get(path).copied())
 }
 
 fn album_embedded_check_cache() -> &'static Mutex<HashMap<String, Option<AlbumEmbeddedCheck>>> {
@@ -35947,6 +36064,94 @@ mod tests {
     }
 
     #[test]
+    fn windows_restores_artist_album_and_comp_presentation_before_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let album_path = directory.path().join("ABBA").join("Arrival");
+        let snapshot = MediaAlbumSnapshot {
+            album_key: "abba-arrival".into(),
+            artist: "ABBA".into(),
+            tagged_artist: "ABBA".into(),
+            title: "Arrival".into(),
+            path: album_path.to_string_lossy().into_owned(),
+            representative_file: String::new(),
+            status: "processed".into(),
+            compilation: false,
+            compilation_track_art_eligible: false,
+            compilation_tracks: Vec::new(),
+            track_count: 1,
+            compilation_completed_tracks: 0,
+            release_year: "1976".into(),
+            artist_mbid: String::new(),
+            album_mbid: "abba-arrival-mbid".into(),
+            release_group_mbid: String::new(),
+            has_local_artwork: true,
+            local_artwork_files: Vec::new(),
+            cover_path: album_path.join("cover.jpg").to_string_lossy().into_owned(),
+            cover_name: "cover.jpg".into(),
+            cover_format: "jpeg".into(),
+            cover_width: 1800,
+            cover_height: 1800,
+            root_files: 1,
+            cover_files: 1,
+            processed_at: None,
+            timeout_until: None,
+            selected_source: Some("local".into()),
+        };
+        let config = Config::default();
+        let side = config.output.embedded_thumbnail_size;
+        let album_key = super::album_embedded_check_key(&snapshot.path, side);
+        let mut comp = snapshot.clone();
+        comp.album_key = "abba-comp".into();
+        comp.album_mbid.clear();
+        let track = directory.path().join("Compilations").join("01 ABBA.flac");
+        let track_key = track.to_string_lossy().into_owned();
+        comp.compilation_tracks.push(splined_core::media_database::MediaTrackSnapshot {
+            path: track_key.clone(),
+            title: "Dancing Queen".into(),
+            artist: "ABBA".into(),
+            embedded_artwork_recorded: true,
+        });
+        let mut app = ApplicationState::new(config, MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: vec![snapshot],
+        }).unwrap();
+        let file = directory.path().join("windows-classification.json");
+        let saved = super::LastKnownClassification {
+            file: Some(file.clone()),
+            artist_art: [("abba".into(), true)].into(),
+            albums: [(album_key.clone(), AlbumEmbeddedCheck {tracks: 1, missing: 0, wrong_size: 0})].into(),
+            compilation_thumbs: [(track_key.clone(), Some((side, side)))].into(),
+        };
+        super::save_windows_classification(&saved);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !file.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        super::load_windows_classification(&mut app, file);
+        assert!(app.library.focused_artist.is_none());
+        super::refresh_artist_classification_statuses(&mut app);
+        assert_eq!(app.artist_indicator_keys["abba"], "artist_complete");
+        assert!(super::album_policy_conditions(&app, &app.library.albums[0], None)
+            .contains(&"tracks_complete"));
+        let paths = [track.clone()];
+        let check = super::scoped_comp_embedded_check_from_cache(&comp, &paths, side, &app.last_known_classification);
+        assert!(super::comp_album_thumbnails_verified(&app, &paths, check));
+        assert_eq!(super::comp_report_visual_status(&app, &track, true, "Checking"), "Green");
+
+        let live = super::EMBEDDED_METADATA_CACHE.get().unwrap();
+        live.lock().unwrap().insert(track_key.clone(), (1, 1, Some((side / 2, side / 2, 1))));
+        let check = super::scoped_comp_embedded_check_from_cache(&comp, &paths, side, &app.last_known_classification);
+        assert!(check.is_some_and(AlbumEmbeddedCheck::needs_attention));
+        live.lock().unwrap().remove(&track_key);
+        comp.compilation_tracks[0].embedded_artwork_recorded = false;
+        assert!(super::scoped_comp_embedded_check_from_cache(&comp, &paths, side, &app.last_known_classification).is_none());
+    }
+
+    #[test]
     fn canonical_artist_completion_refreshes_the_authoritative_filter_and_row() {
         let directory = tempfile::tempdir().unwrap();
         let album_path = directory.path().join("Alpha").join("Complete");
@@ -37409,7 +37614,9 @@ mod tests {
             .lock()
             .unwrap()
             .insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
-        let scoped = super::fallback_embedded_checks_by_artist(&app.library.albums[0], side);
+        let scoped = super::fallback_embedded_checks_by_artist(
+            &app.library.albums[0], side, &app.last_known_classification,
+        );
         let artist = &scoped[&super::artist_projection_identity("10cc")];
         assert_eq!(artist.tracks, 1);
         assert!(!artist.needs_attention());

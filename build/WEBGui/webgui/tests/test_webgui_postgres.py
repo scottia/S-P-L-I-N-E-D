@@ -1179,6 +1179,51 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(status["status"], "blue")
         self.assertFalse(status["artwork_present"])
 
+    def test_webgui_restores_artist_album_and_comp_classification_from_previous_runtime(self):
+        comp_album, comp_track, target = self.make_comp_track("Recorded COMP")
+        catalog = self.services.catalog
+        side = catalog.comp_thumbnail_side
+        self.set_flac_embedded_cover(target, side)
+        for path in self.files:
+            self.set_flac_embedded_cover(path, side)
+        artist_id = self.row["artist_key"]
+        album_id = self.row["album_key"]
+        track_keys = (comp_album["album_key"], comp_track["track_key"])
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO compilation_track_artwork "
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-existing', now(), 'test')",
+                (str(target), "a" * 64),
+            )
+        self.assertEqual(catalog.artist_thumbnail(artist_id, include_evidence=True), (self.artist_portrait, False))
+        self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+        self.assertEqual(catalog.comp_track_status(*track_keys)["status"], "green")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET embedded_validation_status='retry' WHERE album_key=?", (album_id,))
+
+        with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+            with patch("webgui.catalog.embedded_track_artwork_bytes", side_effect=AssertionError("startup must use indexed evidence")):
+                listed = next(item for item in client.get("/api/artists").json() if item["id"] == artist_id)
+                self.assertIs(listed["missing_artist_art"], False)
+                self.assertTrue(listed["all_albums_complete_or_overridden"])
+                overview = client.get("/api/artist/overview", params={"id": artist_id}).json()
+                ordinary = next(item for item in overview["artist"]["albums"] if item["id"] == album_id)
+                self.assertEqual(ordinary["embedded_validation"], "verified")
+                self.assertTrue(ordinary["embedded_classification_cached"])
+                track = next(group for group in overview["comp_albums"] if group["id"] == track_keys[0])["tracks"][0]
+                self.assertEqual((track["status"], track["width"], track["height"]), ("green", side, side))
+            fallback = next(item for item in catalog.albums("", "fallback") if item["id"] == track_keys[0])
+            self.assertTrue(fallback["last_known_comp"]["complete"])
+            with closing(self.db.connect()) as db, db:
+                db.execute("UPDATE tracks SET file_mtime_ns=file_mtime_ns+1 WHERE track_key=?", (track_keys[1],))
+            self.assertEqual(catalog.fallback_tracks(track_keys[0])[0]["status"], "checking")
+            self.set_flac_embedded_cover(target, side // 2)
+            self.assertEqual(catalog.comp_track_status(*track_keys)["status"], "purple")
+            listed = next(item for item in client.get("/api/artists").json() if item["id"] == artist_id)
+            self.assertTrue(listed["has_embedding_issues"])
+            self.assertFalse(listed["all_albums_complete_or_overridden"])
+
     def test_save_comp_records_existing_artwork_without_writing_media_or_coordination(self):
         album, track, target = self.make_comp_track("Existing COMP Artwork")
         side = self.services.catalog.comp_thumbnail_side
