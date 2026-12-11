@@ -3774,6 +3774,25 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
   assert.equal(workspaceRenders, 1);
 });
 
+test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {
+  const calls = [];
+  const state = {compPreviewMode: true, pendingCompWrite: null};
+  const context = load(between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+    state, compContextActive: () => true,
+    activeArtworkDecision: () => state.queuedDecision,
+    compTargetScope: () => ({artist_id: "artist", album_id: "comp", track_key: "track"}),
+    activateCompTrackWork: async target => calls.push(target),
+    submitQueuedDecision: async value => calls.push(value),
+  });
+  await context.chooseMusicBrainz();
+  state.queuedDecision = {jobKind: "comp", kind: "candidates", context: {musicbrainz_back: true}};
+  await context.chooseMusicBrainz();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    {artistId: "artist", albumId: "comp", trackKey: "track"},
+    "__manual_mb_results__",
+  ]);
+});
+
 test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
   for (const scenario of ["matching", "superseded", "different Album"]) {
     const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
@@ -3786,7 +3805,7 @@ test("MusicBrainz, enhancement and staging return to the matching durable Artist
     };
     const submitted = [];
     const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
-      state,
+      state, compContextActive: () => false,
       post: async path => {
         if (path === "/api/musicbrainz") return [{id: "release", title: "Selected release"}];
         assert.equal(path, "/api/jobs");

@@ -66,7 +66,7 @@ use splined_core::media_database::{
     RuntimeArtworkMaterial, SharedArtistBiographies, apply_compilation_thumbnail_repair,
     artist_projection_identity, backfill_windows_comp_track_coordination,
     clear_album_bypass_from_runtime, database_path, detect_media_index_changes,
-    fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
+    embed_compilation_report_artwork, fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
     persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
     record_existing_compilation_artwork, restore_unknown_artist_biography,
@@ -8441,6 +8441,13 @@ fn compilation_report_contains_preview_track(
     })
 }
 
+fn compilation_report_preview_target(app: &ApplicationState) -> Option<(&str, &str)> {
+    let album = app.compilation_report_preview_album_key.as_str();
+    let track = app.compilation_report_preview_track_path.as_str();
+    (app.compilation_report_preview_mode && !track.is_empty()
+        && compilation_report_contains_preview_track(app, album, track)).then_some((album, track))
+}
+
 fn preview_compilation_report_track(
     weak: &slint::Weak<AppWindow>,
     state: &Arc<Mutex<ApplicationState>>,
@@ -8462,6 +8469,10 @@ fn preview_compilation_report_track(
             app.compilation_report_preview_track_path = track_path.to_string();
             app.compilation_track_preview_owner = track_path.to_ascii_lowercase();
             app.compilation_track_preview_path.clear();
+            app.edit_preview_path.clear();
+            app.embedded_thumbnail_preview_path.clear();
+            app.embedded_thumbnail_owner_key.clear();
+            app.artist_artwork_mode = false;
             app.operation_status = "COMP preview · loading saved embedded thumb…".to_string();
             app.operation_tone = "cyan".to_string();
             Some((
@@ -8515,6 +8526,107 @@ fn preview_compilation_report_track(
             });
         });
     }
+}
+
+fn embed_compilation_report_preview(
+    state: &Arc<Mutex<ApplicationState>>,
+    weak: &slint::Weak<AppWindow>,
+) -> Result<(), String> {
+    let (config, album, track, source, thumbnail) = {
+        let mut app = state.lock().map_err(|_| "SPLINED application state is unavailable")?;
+        if app.operation_busy || app.phase != RunPhase::Idle || app.launch_mode != LaunchMode::LiveWrite {
+            return Err("Enable Live Write and wait for active processing before embedding COMP artwork.".into());
+        }
+        let (album, track) = compilation_report_preview_target(&app)
+            .ok_or("Select a COMP report track before embedding artwork")?;
+        let source = app.active_compilation_track_preview()
+            .ok_or("The selected COMP track has no embedded artwork")?;
+        let request = (app.config.clone(), album.to_string(), track.to_string(), source.to_string(),
+            embedded_thumbnail_ready(&app).then(|| app.embedded_thumbnail_preview_path.clone()));
+        app.operation_busy = true;
+        app.operation_status = "Embedding selected COMP artwork…".into();
+        app.operation_tone = "magenta".into();
+        request
+    };
+    refresh_compilation_report_preview(weak, state);
+    let state = Arc::clone(state);
+    let weak = weak.clone();
+    std::thread::spawn(move || {
+        let result = (|| -> Result<_, String> {
+            let path = Path::new(&track);
+            let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
+            let actual = fs::canonicalize(path).map_err(|error| error.to_string())?;
+            if !actual.starts_with(&library) || fs::symlink_metadata(path).map_err(|error| error.to_string())?.is_symlink() {
+                return Err("COMP track is outside the configured music library".into());
+            }
+            let original = fs::read(source).map_err(|error| error.to_string())?;
+            let bytes = if let Some(key) = thumbnail {
+                full_edit_preview_bytes(&key).ok_or("Prepared COMP thumbnail is unavailable; prepare it again")?
+            } else {
+                prepare_embedded_thumbnail(&original, config.output.embedded_thumbnail_size, StaticFormat::Jpeg)?
+            };
+            let identity = compilation_preview_track_identity(&config, path);
+            if !state.lock().is_ok_and(|app| {
+                compilation_report_preview_target(&app) == Some((album.as_str(), track.as_str()))
+                    && app.config.library.music_library == config.library.music_library
+                    && app.config.output.embedded_thumbnail_size == config.output.embedded_thumbnail_size
+            }) || fs::canonicalize(path).ok().as_ref() != Some(&actual) {
+                return Err("The COMP preview changed. Select the track again.".into());
+            }
+            embed_compilation_report_artwork(&config, &album, path, &original, &bytes,
+                identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())))
+        })();
+        let saved = result.as_ref().ok().and_then(|_| cached_compilation_report_thumb(
+            Path::new(&track), &processing_directory(&config, "comp_report", ""),
+        ).ok().flatten());
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Ok(mut app) = state.lock() {
+                app.operation_busy = false;
+                if let Ok(completed) = result.as_ref() {
+                    let path = track.to_ascii_lowercase();
+                    app.comp_track_postgres_completion.remove(&path);
+                    app.comp_track_override_writers.remove(&path);
+                    if let Some(entry) = app.library.albums.iter().find(|item| item.snapshot.album_key == album) {
+                        let mut tracks = entry.snapshot.compilation_tracks.clone();
+                        if let Some(item) = tracks.iter_mut().find(|item| item.path.eq_ignore_ascii_case(&track)) {
+                            item.embedded_artwork_recorded = *completed;
+                        }
+                        replace_fallback_tracks_and_invalidate(&mut app, &album, tracks);
+                    }
+                    if compilation_report_preview_target(&app) == Some((album.as_str(), track.as_str())) {
+                        app.edit_preview_path.clear();
+                        app.embedded_thumbnail_preview_path.clear();
+                        app.embedded_thumbnail_owner_key.clear();
+                        app.clear_compilation_track_preview(&track);
+                        if let Some(saved) = saved { app.set_compilation_track_preview(&track, &saved); }
+                    }
+                    app.operation_status = if *completed { "Embedded and verified selected COMP artwork" }
+                        else { "Embedded and verified COMP artwork · Recording and Artist IDs remain unresolved" }.into();
+                    app.operation_tone = if *completed { "green" } else { "orange" }.into();
+                }
+            }
+            record_action_result(&state, result.map(|_| ()));
+            refresh_compilation_report_preview(&weak, &state);
+        });
+    });
+    Ok(())
+}
+
+fn compilation_preview_track_identity(config: &Config, path: &Path) -> Option<(String, String)> {
+    let tags = splined_core::scan_tags::read_local_track_evidence(path).ok()?;
+    let (recording, artists) = splined_core::compilation::track_authority(&tags);
+    let recording = recording.filter(|_| !artists.is_empty())?;
+    let verified = verified_comp_recording_artists(config, &recording)
+        .is_ok_and(|local| local.contains(&artists));
+    if !verified {
+        let mut options = config.musicbrainz.clone();
+        options.enabled = true;
+        let client = MusicBrainzClient::new(&options).ok()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+        let credits = runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok()?;
+        if !artists.iter().all(|artist| credits.contains(artist)) { return None; }
+    }
+    Some((recording, artists.join(",")))
 }
 
 fn activate_and_run_compilation_track(
@@ -14510,6 +14622,11 @@ fn bind_callbacks(
                 if report_visible && app.phase == RunPhase::Idle && !app.operation_busy {
                     app.compilation_report_preview_mode = enabled;
                     app.compilation_report_auto_close_armed = false;
+                    if !enabled {
+                        app.edit_preview_path.clear();
+                        app.embedded_thumbnail_preview_path.clear();
+                        app.embedded_thumbnail_owner_key.clear();
+                    }
                     app.operation_status = if enabled {
                         "COMP preview on · select a report track to view its saved thumb"
                     } else {
@@ -17846,7 +17963,32 @@ fn bind_callbacks(
             let result = if action.as_str() == "retry_musicbrainz"
                 || action.as_str() == "back_to_musicbrainz"
             {
-                controller.open_musicbrainz()
+                let include_bypassed = weak.upgrade().is_some_and(|ui| ui.get_include_bypassed());
+                let target = state.lock().map_err(|_| "SPLINED application state is unavailable".to_string())
+                    .and_then(|mut app| {
+                        if !app.compilation_report_preview_mode { return Ok(()); }
+                        if app.operation_busy || app.phase != RunPhase::Idle {
+                            return Err("Wait for active COMP processing before opening MusicBrainz.".into());
+                        }
+                        let (album, track) = compilation_report_preview_target(&app)
+                            .ok_or("Select a COMP report track before opening MusicBrainz")?;
+                        let (album, track) = (album.to_string(), track.to_string());
+                        match app.library.select_compilation_track(&album, &track, include_bypassed) {
+                            SelectionResult::Changed => {
+                                app.library.selected_compilation_track_paths.retain(|path| path.eq_ignore_ascii_case(&track));
+                                app.compilation_report_preview_mode = false;
+                                app.edit_preview_path.clear();
+                                app.embedded_thumbnail_preview_path.clear();
+                                app.embedded_thumbnail_owner_key.clear();
+                                synchronize_fallback_album(&mut app);
+                                Ok(())
+                            }
+                            SelectionResult::NeedsBypassOverride(_) => Err("Enable the one-run bypass override before opening this track.".into()),
+                            SelectionResult::BlockedByTimeout(_) => Err("The selected Album is protected by an active processing timeout.".into()),
+                            _ => Err("The selected COMP track is no longer available.".into()),
+                        }
+                    });
+                target.and_then(|()| controller.open_musicbrainz())
             } else if action.as_str() == "write_musicbrainz" {
                 let decision = state
                     .lock()
@@ -19463,6 +19605,13 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         ui.on_edit_existing_cover(move |apply| {
+            if apply && state.lock().is_ok_and(|app| app.compilation_report_preview_mode) {
+                if let Err(error) = embed_compilation_report_preview(&state, &weak) {
+                    record_action_result(&state, Err(error));
+                    refresh_compilation_report_preview(&weak, &state);
+                }
+                return;
+            }
             if let Ok(mut app) = state.lock() {
                 if app.operation_busy {
                     return;
@@ -22892,7 +23041,8 @@ fn schedule_adjustment_preview(
     gate: Arc<Mutex<()>>,
 ) {
     let ticket = revision.fetch_add(1, Ordering::SeqCst) + 1;
-    let thumbnail_mode = state.lock().is_ok_and(|app| embedded_thumbnail_ready(&app));
+    let thumbnail_mode = state.lock().is_ok_and(|app|
+        !app.compilation_report_preview_mode && embedded_thumbnail_ready(&app));
     if let Ok(mut app) = state.lock() {
         app.operation_busy = true;
         app.operation_status = "Rendering Upscale Preview in memory…".to_string();
@@ -22911,7 +23061,9 @@ fn schedule_adjustment_preview(
             return;
         }
         let preview_source = state.lock().ok().map(|app| {
-            if app.artist_artwork_mode && app.artist_preview_focus == "theme" {
+            if app.compilation_report_preview_mode && app.active_compilation_track_preview().is_some() {
+                "compilation-track"
+            } else if app.artist_artwork_mode && app.artist_preview_focus == "theme" {
                 "artist-theme"
             } else if app.artist_artwork_mode {
                 "candidate"
@@ -23342,7 +23494,7 @@ fn preview_compilation_track(
     state: &Arc<Mutex<ApplicationState>>,
     guard: Option<(&AtomicU64, u64)>,
 ) -> Result<(), String> {
-    let (source_path, config, context) = {
+    let (source_path, config, context, report_preview) = {
         let app = state
             .lock()
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
@@ -23353,7 +23505,7 @@ fn preview_compilation_track(
         let mut config = app.config.clone();
         config.mode = Mode::Read;
         project_adjustments(&app, &mut config);
-        (source_path, config, preview_context(&app))
+        (source_path, config, preview_context(&app), app.compilation_report_preview_mode)
     };
     if !preview_request_is_current(guard) {
         return Ok(());
@@ -23381,15 +23533,29 @@ fn preview_compilation_track(
             "Unable to decode the compilation-track Upscale Preview in memory.".to_string(),
         );
     }
+    let thumbnail = report_preview.then(|| {
+        let bytes = prepare_embedded_thumbnail(&prepared.bytes, config.output.embedded_thumbnail_size, StaticFormat::Jpeg)?;
+        let key = format!("memory-preview://embedded-thumbnail/{render}");
+        if !preload_scaled_image_bytes(&key, &bytes, PREVIEW_CACHE_DIMENSION) {
+            return Err("Unable to load the prepared COMP thumbnail.".to_string());
+        }
+        Ok((key, bytes))
+    }).transpose()?;
     if !preview_request_is_current(guard) {
         return Ok(());
     }
     if let Ok(mut app) = state.lock() {
-        if preview_context(&app) != context || !preview_request_is_current(guard) {
+        if preview_context(&app) != context || app.compilation_report_preview_mode != report_preview
+            || !preview_request_is_current(guard) {
             return Ok(());
         }
         store_edit_preview_bytes(&preview_key, &prepared.bytes);
         app.edit_preview_path = preview_key;
+        if let Some((key, bytes)) = thumbnail {
+            store_edit_preview_bytes(&key, &bytes);
+            app.embedded_thumbnail_owner_key = embedded_thumbnail_owner_key(&app);
+            app.embedded_thumbnail_preview_path = key;
+        }
         app.push_log(format!(
             "Rendered the selected compilation track preview in memory at {} × {} without changing album files.",
             prepared.info.width, prepared.info.height
@@ -25538,7 +25704,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_tint_palette_ready(tint_palette_ready);
     ui.set_adjustment_rows(model(adjustment_rows));
 
-    let report_previewing = state.compilation_report_preview_mode
+    let report_previewing = report_preview_active
         && !state
             .compilation_report_preview_track_path
             .trim()
@@ -25555,8 +25721,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         state.preview_candidate()
     };
-    let has_edit_preview = !report_previewing && !state.edit_preview_path.is_empty();
-    let thumbnail_ready = !report_previewing && embedded_thumbnail_ready(&state);
+    let has_edit_preview = !state.edit_preview_path.is_empty()
+        && (!report_previewing || state.edit_preview_path.starts_with("memory-preview://compilation-track/"));
+    let thumbnail_ready = embedded_thumbnail_ready(&state);
     let thumbnail_preview =
         thumbnail_ready.then_some(state.embedded_thumbnail_preview_path.as_str());
     let compilation_track_preview = state.active_compilation_track_preview();
@@ -25769,7 +25936,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         preview_candidate.is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples")),
     );
     ui.set_artist_artwork_mode(state.artist_artwork_mode && !report_preview_active);
-    let compilation_context = !state.artist_artwork_mode && compilation_artwork_context(&state);
+    let compilation_context = report_previewing || (!state.artist_artwork_mode && compilation_artwork_context(&state));
     let current_album_queue_locked = state
         .embed_locked_album_paths
         .contains(&state.current_album_path.to_lowercase());
@@ -25794,10 +25961,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 .selected_candidate()
                 .is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples"))
     };
-    let selected_artwork_write_ready = selected_artwork_write_ready
-        && !current_album_queue_locked
-        && !report_preview_active
-        && (!compilation_context || !state.current_compilation_track_path.trim().is_empty());
+    let selected_artwork_write_ready = !current_album_queue_locked && if report_preview_active {
+        report_previewing && has_compilation_track_preview && state.launch_mode == LaunchMode::LiveWrite
+    } else {
+        selected_artwork_write_ready
+            && (!compilation_context || !state.current_compilation_track_path.trim().is_empty())
+    };
     ui.set_selected_artwork_write_ready(selected_artwork_write_ready);
     ui.set_selected_artwork_thumbnail_ready(thumbnail_ready && selected_artwork_write_ready);
     ui.set_selected_artwork_comp(compilation_context);
@@ -33657,6 +33826,26 @@ mod tests {
             )
         );
         assert_eq!(outbox_count(), 1);
+
+        config.output.embedded_thumbnail_size = side;
+        let album_key: String = db.query_row("SELECT album_key FROM albums", [], |row| row.get(0)).unwrap();
+        let shown = super::front_artwork_at_size(&track, side, true).unwrap();
+        let mut new_cover = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(side, side, image::Rgb([40, 80, 140])))
+            .write_to(&mut new_cover, image::ImageFormat::Jpeg).unwrap();
+        let reembed = |key, cover: &[u8], authority| {
+            super::embed_compilation_report_artwork(&config, key, &track, cover, new_cover.get_ref(), authority)
+        };
+        assert!(reembed("other-album", &shown, None).is_err());
+        assert!(reembed(&album_key, original_art.get_ref(), None).is_err());
+        let recording = "11111111-1111-4111-8111-111111111111";
+        let artist = "22222222-2222-4222-8222-222222222222";
+        assert!(reembed(&album_key, &shown, Some((recording, artist))).unwrap());
+        splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
+        assert!(super::embedded_front_matches(&track, new_cover.get_ref()).unwrap());
+        assert_eq!(db.query_row(
+            "SELECT outcome FROM compilation_track_artwork", [], |row| row.get::<_, String>(0),
+        ).unwrap(), "embedded-replaced");
     }
 
     #[test]

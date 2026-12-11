@@ -3355,7 +3355,7 @@ export component AppWindow inherits Window {
                                                                         if !track.album-header && track.path != "" && track.path == root.compilation-report-preview-track-path && root.selected-artwork-has-track-preview: Image {
                                                                             width: (20px * AppTheme.ui-scale);
                                                                             height: (20px * AppTheme.ui-scale);
-                                                                            source: root.current-preview;
+                                                                            source: root.original-preview;
                                                                             image-fit: contain;
                                                                         }
                                                                     }
@@ -3707,14 +3707,15 @@ export component AppWindow inherits Window {
                                 HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                                     NeonAction {
                                         label: "Upscale Preview"; width: (parent.width - (12px * AppTheme.ui-scale)) / 3; height: (34px * AppTheme.ui-scale); label-font-size: (parent.width < (340px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (13px * AppTheme.ui-scale)) * AppTheme.font-scale; tone: "active"; emphasized: true;
-                                        enabled: !root.operation-busy && !root.intro-active && !root.selected-artwork-queue-locked && !root.compilation-report-preview-mode && (!root.artist-artwork-mode || root.workspace-mode == 2) && (root.artist-artwork-mode ? (root.artist-portrait-radio-active || root.artist-banner-radio-active) : root.current-path != "") && (!root.artist-artwork-mode || root.artist-theme-art-enabled || (root.artist-portrait-radio-active != root.artist-banner-radio-active));
+                                        enabled: !root.operation-busy && !root.intro-active && !root.selected-artwork-queue-locked && (root.compilation-report-preview-mode ? root.selected-artwork-has-track-preview : ((!root.artist-artwork-mode || root.workspace-mode == 2) && (root.artist-artwork-mode ? (root.artist-portrait-radio-active || root.artist-banner-radio-active) : root.current-path != "") && (!root.artist-artwork-mode || root.artist-theme-art-enabled || (root.artist-portrait-radio-active != root.artist-banner-radio-active))));
                                         clicked => root.set-upscale-preview(true);
                                     }
                                     NeonAction {
                                         label: root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback" ? "Artist Art" : root.selected-artwork-write-label; width: (parent.width - (12px * AppTheme.ui-scale)) / 3; height: (34px * AppTheme.ui-scale); label-font-size: (parent.width < (340px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (13px * AppTheme.ui-scale)) * AppTheme.font-scale; tone: root.selected-artwork-comp ? "embed" : (root.selected-artwork-existing ? "green" : "orange");
-                                        enabled: !root.operation-busy && !root.intro-active && !root.compilation-report-preview-mode && (!root.artist-artwork-mode || root.workspace-mode == 2) && (root.selected-artwork-write-ready || (root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback"));
+                                        enabled: !root.operation-busy && !root.intro-active && (!root.artist-artwork-mode || root.workspace-mode == 2) && (root.selected-artwork-write-ready || (!root.compilation-report-preview-mode && root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback"));
                                         clicked => {
-                                            if (root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback") { root.enter-artist-artwork(); root.workspace-mode = 2; }
+                                            if (root.compilation-report-preview-mode) { root.edit-existing-cover(true); }
+                                            else if (root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback") { root.enter-artist-artwork(); root.workspace-mode = 2; }
                                             else if (root.artist-artwork-mode) { root.write-artist-artwork(); }
                                             else if (root.selected-artwork-is-sample) {
                                                 if (root.confirmation-messages-disabled) {
@@ -3798,7 +3799,7 @@ export component AppWindow inherits Window {
                                     Text { x: (3px * AppTheme.ui-scale); width: parent.width - (6px * AppTheme.ui-scale); height: parent.height; text: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? "● Loading Artist Art…" : (root.artist-artwork-mode && root.workspace-mode == 0 ? 0 : root.candidate-rows.length) + " candidates"; color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; horizontal-alignment: center; vertical-alignment: center; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                 }
                                 Rectangle { width: (24px * AppTheme.ui-scale); background: transparent; }
-                                NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && !root.compilation-report-preview-mode; clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
+                                NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && (!root.compilation-report-preview-mode || (!root.operation-busy && root.compilation-report-preview-track-path != "")); clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
                                 NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: root.candidate-rows.length > 0 && (!root.artist-artwork-mode || root.workspace-mode == 2) && !root.operation-busy && !root.compilation-report-preview-mode; clicked => root.open-candidate-compare(); }
                                 NeonAction {
                                     label: root.current-album-bypassed ? "Bypassed" : "Bypass";

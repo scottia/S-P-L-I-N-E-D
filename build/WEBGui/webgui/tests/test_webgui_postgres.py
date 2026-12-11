@@ -9080,6 +9080,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.wait_for_function(
                         "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
                     )
+                    expect(page.locator("#selectedSource")).to_have_text("Embedded track")
+                    expect(page.locator("#musicbrainzButton")).to_be_enabled()
+                    expect(page.locator("#upscaleButton")).to_be_enabled()
+                    page.locator("#upscaleButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Embedded Thumb Ready")
+                    with page.expect_response(
+                        lambda response: response.url.endswith("/api/artist/comp-embed"),
+                        timeout=15000,
+                    ) as reembed_response:
+                        page.locator("#writeButton").click()
+                    self.assertTrue(reembed_response.value.ok, reembed_response.value.text())
+                    expect(page.locator("#statusText")).to_contain_text("Embedded COMP track")
+                    target_art = embedded_track_artwork_bytes(target)
                     self.assertIsNone(embedded_track_artwork_bytes(other))
 
                     # Full Fallback: the lower LAUNCH processes the remaining

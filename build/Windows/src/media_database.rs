@@ -4432,14 +4432,25 @@ pub fn record_compilation_artwork_application(
         return Ok(());
     }
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
-    let track_path = mapper.to_canonical(&application.track_path.to_string_lossy())?;
-    let canonical_album = mapper.to_canonical(&application.album_path.to_string_lossy())?;
     let transaction = connection
         .transaction()
         .map_err(db_error("begin compilation artwork transaction"))?;
-    let now = sqlite_now(&transaction)?;
+    record_compilation_artwork_in_transaction(&transaction, &mapper, application)?;
+    transaction
+        .commit()
+        .map_err(db_error("commit compilation artwork transaction"))
+}
+
+fn record_compilation_artwork_in_transaction(
+    connection: &rusqlite::Transaction<'_>,
+    mapper: &PathMapper,
+    application: CompilationArtworkApplication<'_>,
+) -> Result<(), String> {
+    let track_path = mapper.to_canonical(&application.track_path.to_string_lossy())?;
+    let canonical_album = mapper.to_canonical(&application.album_path.to_string_lossy())?;
+    let now = sqlite_now(connection)?;
     let artwork_sha256 = hex_bytes(&Sha256::digest(application.artwork));
-    transaction.execute(
+    connection.execute(
         "INSERT INTO compilation_track_artwork(track_path, recording_mbid, artist_mbid, source_kind, source_locator, release_mbid, artwork_sha256, outcome, applied_at, splined_version) \
          VALUES(?, ?, ?, ?, ?, NULLIF(?,''), ?, ?, ?, ?) ON CONFLICT(track_path) DO UPDATE SET \
          recording_mbid=excluded.recording_mbid, artist_mbid=excluded.artist_mbid, source_kind=excluded.source_kind, \
@@ -4449,16 +4460,16 @@ pub fn record_compilation_artwork_application(
             application.source_locator, application.release_mbid.unwrap_or(""), artwork_sha256, application.outcome, now, env!("CARGO_PKG_VERSION")],
     ).map_err(db_error("record compilation track artwork"))?;
     record_compilation_progress_with_connection(
-        &transaction,
-        &mapper,
+        connection,
+        mapper,
         application.album_path,
         application.total_tracks,
         application.completed_tracks,
     )?;
-    let (album_key, _) = resolve_outcome_identity(&transaction, None, &canonical_album)?;
+    let (album_key, _) = resolve_outcome_identity(connection, None, &canonical_album)?;
     if application.publish_coordination {
         queue_windows_comp_track_write(
-            &transaction,
+            connection,
             &album_key,
             mapper.canonical_root(),
             &track_path,
@@ -4467,9 +4478,64 @@ pub fn record_compilation_artwork_application(
             &now,
         )?;
     }
-    transaction
-        .commit()
-        .map_err(db_error("commit compilation artwork transaction"))
+    Ok(())
+}
+
+pub fn embed_compilation_report_artwork(
+    config: &Config,
+    album_key: &str,
+    path: &Path,
+    original: &[u8],
+    artwork: &[u8],
+    identity: Option<(&str, &str)>,
+) -> Result<bool, String> {
+    if config.mode == crate::config::Mode::Read {
+        return Err("Enable Live Write before embedding COMP artwork.".into());
+    }
+    let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
+    let track = mapper.to_canonical(&path.to_string_lossy())?;
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error("begin COMP preview write"))?;
+    let album = transaction.query_row(
+        "SELECT a.path FROM tracks t JOIN albums a USING(album_key) WHERE a.album_key=?1 \
+         AND lower(t.path)=lower(?2) AND trim(coalesce(a.musicbrainz_albumid,''))=''",
+        params![album_key, track], |row| row.get::<_, String>(0),
+    ).optional().map_err(db_error("verify COMP preview track scope"))?
+        .ok_or("The selected track is no longer in this COMP Album")?;
+    let album_path = PathBuf::from(mapper.to_local(&album)?);
+    let actual = fs::canonicalize(path).map_err(|error| error.to_string())?;
+    let folder = fs::canonicalize(&album_path).map_err(|error| error.to_string())?;
+    if !actual.starts_with(folder) || !embedded_front_matches(path, original)? {
+        return Err("The selected COMP track or its embedded artwork changed. Preview it again.".into());
+    }
+    let verified = transaction.query_row(
+        "SELECT recording_mbid,artist_mbid FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
+         AND outcome IN ('embedded-existing','embedded-replaced') AND artwork_sha256=?2",
+        params![track, hex_bytes(&Sha256::digest(original))],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    ).optional().map_err(db_error("read prior COMP identity"))?;
+    let confirmed = verified.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str()))
+        .filter(|(recording, artists)| {
+            crate::compilation::extract_mbids(recording).len() == 1
+                && !crate::compilation::extract_mbids(artists).is_empty()
+        }).or(identity);
+    let (recording, artists) = confirmed.unwrap_or_default();
+    let policy = crate::comp_report_policy::policy();
+    let completed = confirmed.is_some();
+    let outcome = if !completed { "embedded-unresolved" }
+        else if original == artwork { "embedded-existing" } else { "embedded-replaced" };
+    record_compilation_artwork_in_transaction(&transaction, &mapper, CompilationArtworkApplication {
+        album_path: &album_path, track_path: path, recording_mbid: recording, artist_mbids_key: artists,
+        source_kind: "embedded-track-preview", source_locator: "comp-report", release_mbid: None,
+        artwork, outcome, total_tracks: 1, completed_tracks: usize::from(completed),
+        publish_coordination: policy.coordination.publish_verified_artwork_write
+            && (completed || policy.coordination.publish_unresolved_identity_write),
+    })?;
+    install_verified_compilation_thumbnail(path, artwork, config.output.embedded_thumbnail_size, || {
+        transaction.commit().map_err(db_error("commit COMP preview write"))
+    })?;
+    Ok(completed)
 }
 
 pub fn record_existing_compilation_artwork(
@@ -4605,19 +4671,28 @@ pub fn apply_compilation_thumbnail_repair(
     )?;
     // Reserve the ledger update and outbox entry before the file changes.
     // The file writer keeps its backup until readback and this commit succeed.
+    install_verified_compilation_thumbnail(path, artwork, side, || {
+        transaction.commit().map_err(db_error("commit COMP repair transaction"))
+    })
+}
+
+fn install_verified_compilation_thumbnail(
+    path: &Path,
+    artwork: &[u8],
+    side: u32,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
     replace_embedded_front_with_finalizer(path, artwork, &mut |_, _| {}, || {
         if !embedded_front_matches(path, artwork)?
             || !embedded_front_metadata(path)?
                 .is_some_and(|(width, height, _)| width == side && height == side)
         {
             return Err(format!(
-                "The repaired embedded art could not be verified for {}",
+                "The embedded art could not be verified for {}",
                 path.display()
             ));
         }
-        transaction
-            .commit()
-            .map_err(db_error("commit COMP repair transaction"))
+        commit()
     })
 }
 

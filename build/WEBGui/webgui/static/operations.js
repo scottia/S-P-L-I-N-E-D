@@ -629,7 +629,10 @@ renderReview = function () {
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
-  $("musicbrainzButton").disabled = !state.album || state.editorMode !== "album";
+  const canSearchComp = compContext && !!compTargetScope().track_key
+    && !!compTargetScope().album_id && !state.launchStopping;
+  $("musicbrainzButton").disabled = state.writePending || compWritePending
+    || (compContext ? !canSearchComp : !state.album || state.editorMode !== "album");
   $("bypassButton").disabled = !state.album || state.editorMode !== "album";
   $("writeNotice").textContent = "";
   // Saved-art preview mode suppresses automatic MusicBrainz processing, but
@@ -654,6 +657,7 @@ renderReview = function () {
       : !decision.selected);
     if (decision.jobKind === "comp") $("embedBatchButton").disabled = true;
   }
+  if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
   $("writeNotice").hidden = true;
 };
 async function searchAlbum(releaseId = null, signal = null) {
@@ -746,6 +750,7 @@ function artistCompLaunchGroups(target = null) {
     const selected = group?.tracks.find(track => track.key === target.trackKey);
     if (selected && ["blue", "purple", "green"].includes(selected.status))
       return [{id: group.id, keys: [selected.key]}];
+    return [];
   }
   const allTracks = state.compGroups.flatMap(group => group.tracks || []);
   const selected = new Set(compBulkLaunchTargets(allTracks));
@@ -1630,6 +1635,8 @@ async function refreshQueuedAlbumAfterSave(job = null) {
         if (saved && state.compTrack === selected && state.artist?.id === scopeArtistId) {
           const {image, width, height, bytes} = saved;
           Object.assign(selected, {image, width, height, bytes});
+          if (state.pendingCompWrite?.jobId === job.id && trackKeys.length === 1)
+            state.compPreviewMode = true;
         }
       }
       return;
@@ -1660,7 +1667,9 @@ async function refreshQueuedAlbumAfterSave(job = null) {
     const selectedKey = state.fallbackTrack?.key || "";
     state.fallbackTracks = (await api("/api/fallback/tracks?id=" + encodeURIComponent(albumId))).map(retainVerifiedCompTrack).sort(compareCompTrackFiles);
     if (selectedKey && state.fallbackTracks.some(track => track.key === selectedKey)) {
-      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode, false);
+      const savedPreview = job?.kind === "comp" && state.pendingCompWrite?.jobId === job.id
+        && job.payload?.track_keys?.length === 1 && job.payload.track_keys[0] === selectedKey;
+      await selectFallbackTrack(selectedKey, state.fallbackPreviewMode || savedPreview, false);
     } else {
       state.fallbackTrack = null;
       renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
@@ -3799,6 +3808,19 @@ async function editCredentials(provider) {
   actionButton("Back", credentialsMenu);
 }
 async function chooseMusicBrainz(signal = null) {
+  if (compContextActive()) {
+    if (state.writePending || state.pendingCompWrite?.jobId) return;
+    const decision = activeArtworkDecision();
+    if (decision?.jobKind === "comp") {
+      if (decision.kind !== "musicbrainz-results")
+        await submitQueuedDecision(decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m");
+      return;
+    }
+    const {artist_id, album_id, track_key} = compTargetScope();
+    if (!album_id || !track_key) throw new Error("Select a COMP track before opening MusicBrainz");
+    await activateCompTrackWork({artistId: artist_id, albumId: album_id, trackKey: track_key});
+    return;
+  }
   if (!state.album) return;
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
