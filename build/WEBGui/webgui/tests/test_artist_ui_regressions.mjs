@@ -4586,7 +4586,8 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
     graphicalEnhancement: {frame_styles: {
       complete: {color: "green"}, in_process: {color: "orange"}, thumbnail: {color: "purple"},
     }},
-    artist: {id: "complete", portrait: "artist.jpg", status: "complete", albums: [completeAlbum]},
+    artist: {id: "complete", portrait: "artist.jpg", missing_artist_art: false,
+      status: "complete", albums: [completeAlbum]},
     artists: [{id: "complete", status: "complete"}],
     compAlbums: [],
     compGroups: [],
@@ -4619,9 +4620,14 @@ test("selected Artist preserves indexed Green across load, select, and reselect"
   assert.equal(context.syncSelectedArtistStatus(), "partial",
     "current embedded-thumbnail evidence selects the configured Purple condition");
   state.artist.albums[0].status = "processed";
-  state.artist.portrait = "";
+  state.artist.missing_artist_art = true;
   assert.equal(context.syncSelectedArtistStatus(), "bypassed",
-    "current missing-art evidence selects the configured Yellow condition");
+    "a provider portrait does not replace missing saved Artist Art evidence");
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#21D8FF");
+  state.server.media_classification.colors.artist_missing_art = ["#438191"];
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "#438191");
+  state.server.media_classification.disabled.key_name = true;
+  assert.equal(context.artistFileListName(state.artists[0]).hex, "");
 });
 
 test("Artist overview lazily verifies previously processed Albums without touching COMP fallback", async () => {

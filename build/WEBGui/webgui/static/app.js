@@ -550,7 +550,8 @@ function artistFileListName(artist, settings = activeMediaClassification()) {
   const evidence = [
     artist?.missing_artist_art === true && "missing_artist_art",
     artist.has_missing_album_art === true && "missing_art",
-    (artist.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
+    artist.missing_artist_art === false
+      && (artist.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
       && "all_albums_complete_or_overridden",
     (artist.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
     (artist.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
@@ -1089,12 +1090,16 @@ function artistLibraryThumbnail(artist, previous) {
   if (!source) return placeholder();
   const alt = artist.name + " artist image";
   if (previous?.naturalWidth > 0 && (previous.getAttribute("src") === imageSource(source)
-      || (previous.dataset.thumbnailSrc === source && artist.missing_artist_art === false))) {
+      || (previous.dataset.thumbnailSrc === source && typeof artist.missing_artist_art === "boolean"))) {
     previous.alt = alt;
     return previous;
   }
   const thumb = libraryThumbnail(source, "library-thumb", alt, focused, missing => {
-    if (typeof missing !== "boolean" || !state.artists.includes(artist) || state.artist?.id === artist.id) return;
+    if (typeof missing !== "boolean" || !state.artists.includes(artist)) return;
+    if (state.artist?.id === artist.id) {
+      if (typeof state.artist.missing_artist_art === "boolean") return;
+      state.artist.missing_artist_art = missing;
+    }
     if (artist.missing_artist_art === missing) return;
     artist.missing_artist_art = missing;
     refreshLibraryArtistRow(artist.id, {statusOnly: true});
@@ -1782,7 +1787,7 @@ function syncSelectedArtistStatus() {
   const listed = state.artists.find(item => String(item.id) === String(artist.id));
   const cards = artistOverviewAlbums(artist, false).map(album => albumCardState(album, artist));
   const relevant = cards.filter(card => !card.overridden);
-  const missingArtistArt = !artist.portrait && !artist.banner;
+  const missingArtistArt = artist.missing_artist_art ?? listed?.missing_artist_art ?? null;
   const missingAlbumArt = relevant.some(card => card.missingCover);
   const hasAlbumsRemaining = relevant.some(card => card.incomplete || card.pendingProcessing);
   const hasEmbeddingIssues = relevant.some(card => card.embeddingIssues)
@@ -1795,7 +1800,7 @@ function syncSelectedArtistStatus() {
   const complete = !missingAlbumArt && !hasAlbumsRemaining && !hasEmbeddingIssues
     && !relevant.some(card => card.bypassed)
     && (indexedComplete || cardsComplete);
-  const status = missingArtistArt ? "bypassed" : hasEmbeddingIssues ? "partial"
+  const status = missingArtistArt === true ? "bypassed" : hasEmbeddingIssues ? "partial"
     : complete ? "albumsComplete" : hasAlbumsRemaining ? "incomplete"
       : artist.list_status_key || listed?.list_status_key || rawMediaStatusKey(artist);
   const evidence = {

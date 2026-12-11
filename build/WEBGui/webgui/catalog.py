@@ -70,10 +70,6 @@ ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 13
 
 
-class ArtistArtMissing(KeyError):
-    "No applicable saved or provider Artist Artwork could be found."
-
-
 class ArtistProjectionPending(RuntimeError):
     """The requested inventory's local Artist projection is still warming."""
 
@@ -3202,8 +3198,10 @@ class Catalog:
             ArtistArtTarget(self.artist_art, "artist-" + key, True)
             for key in dict.fromkeys(legacy_names) if key != name_identity
         )
-        portrait = saved_package(targets).portrait
+        package = saved_package(targets)
+        portrait = package.portrait
         if local_only:
+            portrait = portrait or package.banner
             return portrait if portrait is not None and self.allowed_image_path(portrait) else None
         # Re-resolve local Artist Art before consulting the session cache. A
         # Windows write or external artist.* creation must replace an older
@@ -3324,7 +3322,15 @@ class Catalog:
             append(target)
         return ordered
 
-    def artist_thumbnail(self, artist_id: str) -> Path:
+    def _missing_saved_artist_art(self, targets, saved_art: Path | None) -> bool | None:
+        if saved_art is not None:
+            return False
+        if (self.music.is_dir() and self.artist_art.is_dir()
+                and all(target.managed or target.directory.is_dir() for target in targets)):
+            return True
+        return None
+
+    def artist_thumbnail(self, artist_id: str, *, include_evidence: bool = False):
         """Resolve saved Artist Art without emitting speculative 404 requests."""
         with closing(self._connect_artist_catalog()) as db:
             if self.storage is None:
@@ -3349,7 +3355,6 @@ class Catalog:
             allow_managed_without_owned_album=True,
         )
         candidates = [artist, *(row for row in aliases if row is not artist)]
-        portrait = None
         if self.storage is not None:
             store = OverviewStore(self.storage, str(artist["artist_name"]))
             document = store.read()
@@ -3362,18 +3367,21 @@ class Catalog:
                 portrait = next((path for role, path, _ in images if role == "artist"), None)
                 if portrait is None:
                     portrait = next((path for role, path, _ in images if role == "banner"), None)
-            if portrait is None:
-                portrait = next((path for row in candidates
-                                 if (path := self.artist_thumbnail_path(row, local_only=True))), None)
-            if portrait is None and document is not None:
-                local = document["local"]
-                portrait = store.artwork(local["portrait"]) or store.artwork(local["banner"])
-                if portrait is None:
-                    key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
-                    portrait = store.artwork(store.provider_for(document, key)["portrait"])
         else:
             package = saved_package(targets)
             portrait = package.portrait or package.banner
+        if portrait is None and (include_evidence or self.storage is not None):
+            portrait = next((path for row in candidates
+                             if (path := self.artist_thumbnail_path(row, local_only=True))), None)
+        if portrait is None and self.storage is not None and document is not None:
+            local = document["local"]
+            portrait = store.artwork(local["portrait"]) or store.artwork(local["banner"])
+        # A provider portrait can display in the file list while the Artist
+        # still needs a saved Artist or Banner image.
+        missing = self._missing_saved_artist_art(targets, portrait) if include_evidence else None
+        if portrait is None and self.storage is not None and document is not None:
+            key = provider_key(str(self._read_thumbnail_credential().get("server_url") or ""))
+            portrait = store.artwork(store.provider_for(document, key)["portrait"])
         if portrait is None:
             for candidate in candidates:
                 portrait = self.artist_thumbnail_path(candidate)
@@ -3381,10 +3389,14 @@ class Catalog:
                     break
         if portrait is None:
             if self.index_maintenance_active():
+                if include_evidence:
+                    return None, missing
                 raise KeyError("Artist thumbnail hydration is paused while indexing")
             now = time.monotonic()
             with self.lock:
                 if now < self.portrait_retry_at.get(str(artist["artist_key"]), 0.0):
+                    if include_evidence:
+                        return None, missing
                     raise KeyError("Saved Artist Art is unavailable")
             remote = self._navidrome_artists_by_name().get(
                 normalized_artist_identity(artist["artist_name"])
@@ -3410,13 +3422,9 @@ class Catalog:
                         self.portrait_failures[artist_key] = failures
                         delay = min(300.0, 5.0 * (2 ** min(failures - 1, 6)))
                         self.portrait_retry_at[artist_key] = time.monotonic() + delay
+        if include_evidence:
+            return portrait, missing
         if portrait is None:
-            with self.lock:
-                directory_verified = not (
-                    self.navidrome_directory_loading or self.navidrome_directory_failures
-                ) and self.navidrome_directory_retry_at > now
-            if self.music.is_dir() and (not credential_path.is_file() or (remote is None and directory_verified)):
-                raise ArtistArtMissing("Saved Artist Art is unavailable")
             raise KeyError("Saved Artist Art is unavailable")
         return portrait
 
@@ -3909,6 +3917,16 @@ class Catalog:
             package = saved_package(targets)
             portrait, banner = package.portrait, package.banner
             choices = local_candidates(targets)
+        saved_art = portrait or banner
+        if saved_art is None and document is not None:
+            local = document["local"]
+            saved_art = store.artwork(local["portrait"]) or store.artwork(local["banner"])
+        if saved_art is None:
+            saved_art = next((
+                path for row in [artist, *(item for item in aliases if item is not artist)]
+                if (path := self.artist_thumbnail_path(row, local_only=True))
+            ), None)
+        missing_artist_art = self._missing_saved_artist_art(targets, saved_art)
         if portrait is None:
             for candidate in [artist, *(row for row in aliases if row is not artist)]:
                 portrait = self.artist_thumbnail_path(candidate)
@@ -4022,6 +4040,7 @@ class Catalog:
             "id": artist["selection_id"], "name": artist["artist_name"],
             "mbid": artist["musicbrainz_artistid"] or "",
             "status": self._artist_status_from_evidence(artist_evidence), "albums": albums,
+            "missing_artist_art": missing_artist_art,
             "all_albums_complete_or_overridden": "all_albums_complete_or_overridden" in artist_evidence,
             "has_missing_album_art": "missing_artist_art" in artist_evidence,
             "has_albums_remaining": "albums_remaining" in artist_evidence,

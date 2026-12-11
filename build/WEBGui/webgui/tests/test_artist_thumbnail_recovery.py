@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 import requests
 
-from webgui.catalog import ArtistArtMissing, Catalog
+from webgui.catalog import Catalog
 from splined_artist_art import saved_package
 from webgui.server import create_app
 
@@ -391,6 +391,30 @@ class ArtistThumbnailRecoveryTests(unittest.TestCase):
         self.assertEqual(call.call_count, 2)
 
 
+    def test_provider_thumbnail_does_not_count_as_saved_artist_art(self) -> None:
+        cached = self.root / "cache" / "provider.png"
+        cached.parent.mkdir(exist_ok=True)
+        cached.write_bytes(_png())
+        self.catalog.artist_art.mkdir()
+        with mock.patch.object(self.catalog, "_navidrome_thumbnail_path", return_value=cached):
+            self.assertEqual(
+                self.catalog.artist_thumbnail("artist-1", include_evidence=True),
+                (cached, True),
+            )
+            banner = self.artist_path / "banner.png"
+            banner.write_bytes(_png())
+            self.assertEqual(
+                self.catalog.artist_thumbnail("artist-1", include_evidence=True),
+                (banner, False),
+            )
+            banner.unlink()
+            self.catalog.artist_art.rmdir()
+            self.assertEqual(
+                self.catalog.artist_thumbnail("artist-1", include_evidence=True),
+                (cached, None),
+            )
+
+
 class ArtistThumbnailEndpointTests(unittest.TestCase):
     def _app(self, root: Path, *, token: str):
         app = create_app(root / "missing.toml", token=token, start_worker=False)
@@ -417,7 +441,7 @@ class ArtistThumbnailEndpointTests(unittest.TestCase):
             app, catalog = self._app(root, token="")
             portrait = root / "artist.png"
             catalog.artist_thumbnail = mock.Mock(side_effect=[
-                portrait, ArtistArtMissing("No saved Artist Art"), KeyError("Index maintenance"),
+                (portrait, False), (portrait, True), KeyError("Index maintenance"),
             ])
             catalog.image = mock.Mock(return_value="/api/image/verified-portrait")
             with TestClient(app) as client:
@@ -427,11 +451,11 @@ class ArtistThumbnailEndpointTests(unittest.TestCase):
                 ]
         self.assertEqual(evidence, [
             {"portrait": "/api/image/verified-portrait", "missing_artist_art": False},
-            {"portrait": "", "missing_artist_art": True},
+            {"portrait": "/api/image/verified-portrait", "missing_artist_art": True},
             {"portrait": "", "missing_artist_art": None},
         ])
         self.assertEqual(catalog.artist_thumbnail.call_count, 3)
-        catalog.image.assert_called_once_with(portrait)
+        self.assertEqual(catalog.image.call_args_list, [mock.call(portrait)] * 2)
 
     def test_thumbnail_list_endpoint_requires_authenticated_session(self) -> None:
         with TemporaryDirectory() as temporary:
