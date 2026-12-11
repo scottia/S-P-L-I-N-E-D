@@ -2286,7 +2286,7 @@ test("ordinary queued scan work also stays in the status area without a modal", 
   assert.equal(renders, 0);
 });
 
-test("Artist COMP renders all album groups and previews only the selected current track", () => {
+test("Artist COMP renders all album groups and previews only the selected current track", async () => {
   const report = {
     children: [], hidden: true,
     replaceChildren() { this.children = []; },
@@ -2318,12 +2318,22 @@ test("Artist COMP renders all album groups and previews only the selected curren
     compCollapsed: new Set(), compTrackOverrides: new Map(), compBusy: false, compRepairEnabled: true,
     artist: {id: "artist-1", name: "Selected Artist"}, server: {mode: "write"},
   };
+  const savedRequests = [];
   const context = load(coordinationFunctions + "\n" + renderArtistCompReportFunction, {
     state, $: () => report, clear: element => element.replaceChildren(), node: makeNode,
     image: (src, className, alt) => ({tag: "img", src, className, alt}),
     compTrackIsReprocessable: track => ["blue", "purple", "green"].includes(track?.status),
     setStatus() {}, runAction() {}, repairArtistComp() {}, launchArtistComp() {},
     activeLaunchJobs: () => [], renderHero: () => context.renderArtistCompReport(), renderCandidates() {},
+    renderLibrary() {}, renderReview() {},
+    async post(path, payload) {
+      savedRequests.push([path, JSON.parse(JSON.stringify(payload))]);
+      return [{album_id: "comp-3", track_key: "three", saved: true}];
+    },
+    assignVisibleCompTrackStatus(albumId, trackKey, status) {
+      const track = state.compGroups.find(group => group.id === albumId).tracks.find(track => track.key === trackKey);
+      Object.assign(track, status, {completed: status.status === "green"});
+    },
     closeArtistCompReport() {}, selectArtistCompTrack() {},
   });
 
@@ -2336,6 +2346,18 @@ test("Artist COMP renders all album groups and previews only the selected curren
   const toolbar = report.children.find(item => item.className === "fallback-toolbar");
   const actions = toolbar.children.filter(item => item.tag === "button").slice(1);
   assert.deepEqual(actions.map(item => item.text), ["REPAIR COMP", "SWAP COMP", "LAUNCH COMP", "CLOSE REPORT"]);
+  const existing = state.compGroups[2].tracks[0];
+  Object.assign(existing, {status: "blue", completed: false, artwork_present: true, save_existing_sha256: "a".repeat(64)});
+  context.renderArtistCompReport();
+  const saveExisting = report.children[0].children.find(button => button.text === "SAVE COMP");
+  assert.ok(!saveExisting.disabled);
+  assert.match(saveExisting.title, /record 1 existing COMP thumbnail/);
+  await saveExisting.listeners.click();
+  assert.deepEqual(savedRequests, [["/api/fallback/save-existing-artwork", {
+    artist_id: "artist-1", tracks: [{album_id: "comp-3", track_key: "three", sha256: "a".repeat(64)}],
+  }]]);
+  assert.equal(existing.status, "green");
+  assert.ok(!report.children[0].children.some(button => button.text === "SAVE COMP"));
   assert.equal(actions[1].className, "fallback-swap");
   assert.equal(actions[2].className, "fallback-launch");
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);

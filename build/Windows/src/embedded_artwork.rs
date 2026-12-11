@@ -66,6 +66,22 @@ pub fn embedded_front_metadata(track_path: &Path) -> Result<Option<(u32, u32, u6
     )))
 }
 
+pub fn verified_front_artwork_at_size(track_path: &Path, side: u32) -> Result<Vec<u8>, String> {
+    let tagged = lofty::read_from_path(track_path).map_err(|error| error.to_string())?;
+    let picture = tagged.tags().iter().flat_map(|tag| tag.pictures())
+        .find(|picture| picture.pic_type() == PictureType::CoverFront)
+        .ok_or("No embedded front artwork")?;
+    let reader = || image::ImageReader::new(Cursor::new(picture.data())).with_guessed_format();
+    let dimensions = reader().map_err(|error| error.to_string())?
+        .into_dimensions().map_err(|error| error.to_string())?;
+    if dimensions != (side, side) {
+        return Err("Artwork needs the configured COMP thumbnail size".into());
+    }
+    reader().map_err(|error| error.to_string())?
+        .decode().map_err(|error| error.to_string())?;
+    Ok(picture.data().to_vec())
+}
+
 fn sha256_hex(value: &[u8]) -> String {
     use std::fmt::Write as _;
     let digest = Sha256::digest(value);
@@ -182,6 +198,31 @@ mod tests {
             ((value >> 7) & 0x7f) as u8,
             (value & 0x7f) as u8,
         ])
+    }
+
+    #[test]
+    fn verifies_preferred_embedded_front_artwork_without_touching_the_track() {
+        let directory = tempfile::tempdir().unwrap();
+        let track = directory.path().join("existing.mp3");
+        let mut image = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(10, 10).write_to(&mut image, image::ImageFormat::Png).unwrap();
+        let artwork = image.into_inner();
+        let mut frame = b"\x00image/png\x00\x03\x00".to_vec();
+        frame.extend_from_slice(&artwork);
+        let mut audio = b"ID3\x04\x00\x00".to_vec();
+        audio.extend_from_slice(&encode_synchsafe(10 + frame.len()).unwrap());
+        audio.extend_from_slice(b"APIC");
+        audio.extend_from_slice(&encode_synchsafe(frame.len()).unwrap());
+        audio.extend_from_slice(&[0, 0]);
+        audio.extend_from_slice(&frame);
+        for _ in 0..8 {
+            audio.extend_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
+            audio.extend_from_slice(&[0; 413]);
+        }
+        std::fs::write(&track, &audio).unwrap();
+        assert_eq!(verified_front_artwork_at_size(&track, 10).unwrap(), artwork);
+        assert!(verified_front_artwork_at_size(&track, 11).is_err());
+        assert_eq!(std::fs::read(&track).unwrap(), audio);
     }
 
     #[test]

@@ -2385,7 +2385,8 @@ function renderFallbackOverview() {
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
   launch.title = processing ? "Stop the active COMP run" : state.server?.mode !== "write" ? "Enable Live Write to process COMP tracks" : state.fallbackPreviewMode ? "Turn off saved-art preview mode before launching" : "Review tracks that need artwork or are overridden by Windows in this Fallback album";
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
-  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+  toolbar.append(preview, heading, ...compReportSaveControls(repair, processing,
+    state.fallbackTracks.map(track => ({...track, albumId: album.id}))),
     compReportSwapButton(state.fallbackTracks, processing), launch); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
@@ -2435,21 +2436,49 @@ async function probeFallbackStatuses() {
   setStatus(`COMP report ready · ${state.fallbackTracks.length} tracks · ${validated} recorded thumbnails validated${failures ? ` · ${failures} retry needed` : ""}`, failures ? "error" : "ready");
 }
 
-function compReportSaveControl(repair, processing) {
-  if (!currentCompReportSwap()?.pending) return repair;
+function compReportSaveControls(repair, processing, tracks, artistId = "") {
+  const swapPending = !!currentCompReportSwap()?.pending;
+  const targets = tracks.filter(track => displayedCompTrackStatus(track) === "blue" && track.save_existing_sha256)
+    .map(track => ({album_id: track.albumId, track_key: track.key, sha256: track.save_existing_sha256}));
+  if (!swapPending && !targets.length) return [repair];
   const save = node("button", "fallback-save", "SAVE COMP");
   save.type = "button";
   save.disabled = processing || state.compBusy || state.writePending;
-  save.title = "Save the COMP status change for both clients";
+  save.title = swapPending ? "Save the COMP status change for both clients"
+    : `Verify Recording and Artist IDs and record ${targets.length} existing COMP thumbnails`;
   save.addEventListener("click", async () => {
     if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
+    const selection = state.selectionRequest, report = state.compReportRequest, album = state.album?.id;
+    const current = () => selection === state.selectionRequest
+      && (artistId ? state.artist?.id === artistId && report === state.compReportRequest
+        : album === state.album?.id && state.editorMode === "fallback");
     state.compBusy = true;
     renderHero();
-    try { await saveCompReportSwap(); setStatus("COMP report saved"); }
-    catch (error) { setStatus(error.message || "Unable to save this COMP report", "error"); }
+    try {
+      if (swapPending) {
+        await saveCompReportSwap();
+        setStatus("COMP report saved");
+      } else {
+        setStatus("Verifying existing COMP artwork and track identities…", "busy");
+        const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
+        if (!current()) return;
+        const saved = results.filter(result => result.saved).length;
+        const skipped = results.filter(result => !result.saved);
+        for (const result of results) {
+          if (result.saved) assignVisibleCompTrackStatus(result.album_id, result.track_key,
+            {status: "green", repairable: false, save_existing_sha256: ""});
+        }
+        if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
+        renderReview();
+        setStatus(`Saved ${saved} COMP track${saved === 1 ? "" : "s"}`
+          + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}` : ""),
+        skipped.length ? "error" : "ready");
+      }
+    }
+    catch (error) { if (swapPending || current()) setStatus(error.message || "Unable to save this COMP report", "error"); }
     finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); }
   });
-  return save;
+  return swapPending ? [save] : [repair, save];
 }
 
 function compReportSwapButton(tracks, processing) {
@@ -2504,7 +2533,7 @@ function renderArtistCompReport() {
   launch.addEventListener("click", () => runAction(processing ? stopCandidateWork : activateCandidateWork));
   const close = node("button", "fallback-close", "CLOSE REPORT"); close.type = "button";
   close.addEventListener("click", closeArtistCompReport);
-  toolbar.append(preview, heading, compReportSaveControl(repair, processing),
+  toolbar.append(preview, heading, ...compReportSaveControls(repair, processing, tracks, state.artist?.id),
     compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(

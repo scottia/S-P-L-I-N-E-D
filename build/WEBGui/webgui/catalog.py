@@ -4547,6 +4547,10 @@ class Catalog:
                     width = height = 0
             return {"status": states["pending_artwork"], "repairable": False,
                     "artwork_present": bool(width and height), "width": width, "height": height,
+                    "save_existing_sha256": (
+                        hashlib.sha256(artwork).hexdigest()
+                        if width == height == self.comp_thumbnail_side and artwork else ""
+                    ),
                     "side": self.comp_thumbnail_side, **verified_event}
         if expected_artwork_sha256 and (not artwork or hashlib.sha256(artwork).hexdigest() != expected_artwork_sha256):
             return {"status": "checking", "repairable": False, "width": 0, "height": 0,

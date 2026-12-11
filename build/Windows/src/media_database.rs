@@ -4324,7 +4324,7 @@ fn backfill_windows_comp_track_coordination_with(
              FROM compilation_track_artwork AS artwork \
              JOIN tracks ON lower(tracks.path)=lower(artwork.track_path) \
              WHERE artwork.outcome IN ('embedded-replaced','embedded-existing') \
-             AND lower(COALESCE(artwork.source_kind,'')) <> 'coordination-webgui' \
+             AND lower(COALESCE(artwork.source_kind,'')) NOT IN ('coordination-webgui','existing-embedded-artwork') \
              AND trim(COALESCE(artwork.artwork_sha256,'')) <> '' \
              ORDER BY artwork.applied_at,artwork.track_path",
         )
@@ -4461,6 +4461,68 @@ pub fn record_compilation_artwork_application(
     transaction
         .commit()
         .map_err(db_error("commit compilation artwork transaction"))
+}
+
+pub fn record_existing_compilation_artwork(
+    config: &Config,
+    album_key: &str,
+    album_path: &Path,
+    track_path: &Path,
+    recording: &str,
+    artist_mbids: &str,
+    artwork: &[u8],
+) -> Result<String, String> {
+    if extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty() {
+        return Err("Recording and Artist IDs could not be verified".into());
+    }
+    let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
+    let track = mapper.to_canonical(&track_path.to_string_lossy())?;
+    let album = mapper.to_canonical(&album_path.to_string_lossy())?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(db_error("begin existing COMP artwork transaction"))?;
+    let indexed_count = transaction.query_row(
+        "SELECT albums.track_count FROM tracks JOIN albums USING(album_key) \
+         WHERE lower(tracks.album_key)=lower(?1) AND lower(tracks.path)=lower(?2) \
+           AND lower(albums.path)=lower(?3)",
+        params![album_key, track, album], |row| row.get::<_, i64>(0),
+    ).optional().map_err(db_error("verify indexed COMP track"))?
+        .ok_or("Track is no longer indexed in this COMP album")?.max(0) as usize;
+    let digest = hex_bytes(&Sha256::digest(artwork));
+    let now = sqlite_now(&transaction)?;
+    let written = transaction.execute(
+        "INSERT INTO compilation_track_artwork \
+         (track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) \
+         VALUES (?1,?2,?3,'existing-embedded-artwork','comp-report',?4,'embedded-existing',?5,?6) \
+         ON CONFLICT(track_path) DO UPDATE SET recording_mbid=excluded.recording_mbid, \
+           artist_mbid=excluded.artist_mbid, source_kind=excluded.source_kind, source_locator=excluded.source_locator, \
+           release_mbid=NULL, artwork_sha256=excluded.artwork_sha256, outcome=excluded.outcome, \
+           applied_at=excluded.applied_at, splined_version=excluded.splined_version \
+         WHERE compilation_track_artwork.outcome='embedded-unresolved'",
+        params![track, recording, artist_mbids, digest, now, env!("CARGO_PKG_VERSION")],
+    ).map_err(db_error("record existing COMP artwork"))?;
+    if written != 1 {
+        return Err("Another operation already recorded this track".into());
+    }
+    let completed = transaction.query_row(
+        "SELECT COUNT(DISTINCT lower(tracks.path)) FROM tracks JOIN compilation_track_artwork art \
+           ON lower(art.track_path)=lower(tracks.path) WHERE lower(tracks.album_key)=lower(?1) \
+           AND art.outcome IN ('embedded-existing','embedded-replaced')",
+        [album_key], |row| row.get::<_, i64>(0),
+    ).map_err(db_error("count recorded COMP tracks"))?.max(0) as usize;
+    record_compilation_progress_with_connection(&transaction, &mapper, album_path,
+        indexed_count.max(completed), completed)?;
+    transaction.commit().map_err(db_error("commit existing COMP artwork"))?;
+    Ok(digest)
+}
+
+pub fn saved_existing_comp_artwork_matches(config: &Config, path: &Path, digest: &str) -> Result<bool, String> {
+    let (connection, mapper) = runtime_connection_and_mapper(config)?;
+    let path = mapper.to_canonical(&path.to_string_lossy())?;
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
+           AND source_kind='existing-embedded-artwork' AND outcome='embedded-existing' AND artwork_sha256=?2)",
+        params![path, digest], |row| row.get(0),
+    ).map_err(db_error("verify saved existing COMP artwork"))
 }
 
 pub fn apply_compilation_thumbnail_repair(
@@ -12082,6 +12144,61 @@ mod tests {
                 .unwrap(),
             0,
         );
+    }
+
+    #[test]
+    fn save_existing_comp_artwork_records_completion_without_publishing_a_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("music");
+        let album = root.join("Compilation");
+        let track = album.join("Track.mp3");
+        fs::create_dir_all(&album).unwrap();
+        fs::write(&track, b"original audio").unwrap();
+        let mut config = Config::default();
+        config.mode = crate::config::Mode::Read;
+        config.scan.cache_dir = temp.path().to_string_lossy().into_owned();
+        config.library.music_library = root.to_string_lossy().into_owned();
+        let db = database_path(&config.scan.cache_dir);
+        let connection = open_database(&db, false).unwrap();
+        let mapper = PathMapper::new(&config.library.music_library, &config.library.music_library).unwrap();
+        let album_path = mapper.to_canonical(&album.to_string_lossy()).unwrap();
+        let track_path = mapper.to_canonical(&track.to_string_lossy()).unwrap();
+        let now = sqlite_now(&connection).unwrap();
+        connection.execute(
+            "INSERT INTO artists(artist_key,artist_name,primary_path,created_at,updated_at,last_seen_at,splined_version) \
+             VALUES('artist','Various Artists',?1,?2,?2,?2,'test')",
+            params![root.to_string_lossy(), now],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO albums(album_key,artist_key,album_name,compilation,path,representative_file,tag_signature,track_count,status,created_at,updated_at,last_seen_at,splined_version) \
+             VALUES('album','artist','Compilation',1,?1,?2,'tags',2,'incomplete',?3,?3,?3,'test')",
+            params![album_path, track_path, now],
+        ).unwrap();
+        connection.execute(
+            "INSERT INTO tracks(track_key,album_key,path,title,artist_name,file_size,file_mtime_ns,updated_at,splined_version) \
+             VALUES('track','album',?1,'Fixture','Artist',0,0,?2,'test')",
+            params![track_path, now],
+        ).unwrap();
+        drop(connection);
+        let recording = "11111111-1111-4111-8111-111111111111";
+        let artist = "22222222-2222-4222-8222-222222222222";
+        let record = |key| record_existing_compilation_artwork(
+            &config, key, &album, &track, recording, artist, b"verified front cover",
+        );
+        assert!(record("different-album").is_err());
+        let digest = record("album").unwrap();
+        assert!(record("album").is_err());
+        assert!(saved_existing_comp_artwork_matches(&config, &track, &digest).unwrap());
+        assert_eq!(fs::read(&track).unwrap(), b"original audio");
+        assert_eq!(backfill_windows_comp_track_coordination(&config).unwrap(), 0);
+        let connection = open_database(&db, false).unwrap();
+        let progress: (i64, i64) = connection.query_row(
+            "SELECT total_tracks,completed_tracks FROM compilation_album_progress", [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).unwrap();
+        assert_eq!(progress, (2, 1));
+        assert_eq!(connection.query_row("SELECT COUNT(*) FROM comp_track_write_outbox", [],
+            |row| row.get::<_, i64>(0)).unwrap(), 0);
     }
 
     #[test]

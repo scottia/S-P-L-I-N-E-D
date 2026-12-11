@@ -1497,6 +1497,20 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services.ensure_tracks(id)
         return services.catalog.fallback_tracks(id)
 
+    @app.post("/api/fallback/save-existing-artwork")
+    def save_existing_comp_artwork(payload: dict):
+        artist_id = payload.get("artist_id", "")
+        tracks = payload.get("tracks")
+        if not isinstance(artist_id, str) or not isinstance(tracks, list) or not tracks or any(
+            not isinstance(track, dict)
+            or any(not isinstance(track.get(key), str) or not track[key] for key in ("album_id", "track_key", "sha256"))
+            or len(track["sha256"]) != 64
+            or any(value not in "0123456789abcdef" for value in track["sha256"])
+            for track in tracks
+        ):
+            raise ValueError("Choose verified embedded artwork from the COMP report")
+        return context.require().save_existing_comp_artwork(artist_id, tracks)
+
     @app.get("/api/fallback/track")
     def track(id: str, key: str):
         return context.require().catalog.fallback_track_preview(id, key)

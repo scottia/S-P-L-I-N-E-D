@@ -1178,6 +1178,68 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(status["status"], "blue")
         self.assertFalse(status["artwork_present"])
 
+    def test_save_comp_records_existing_artwork_without_writing_media_or_coordination(self):
+        album, track, target = self.make_comp_track("Existing COMP Artwork")
+        side = self.services.catalog.comp_thumbnail_side
+        self.set_flac_embedded_cover(target, side + 1)
+        keys = album["album_key"], track["track_key"]
+        wrong_size = self.services.catalog.comp_track_status(*keys)
+        self.assertTrue(wrong_size["artwork_present"])
+        self.assertFalse(wrong_size["save_existing_sha256"])
+        self.set_flac_embedded_cover(target, side)
+        status = self.services.catalog.comp_track_status(*keys)
+        self.assertEqual(status["status"], "blue")
+        selection = {"album_id": keys[0], "track_key": keys[1], "sha256": status["save_existing_sha256"]}
+        original = target.read_bytes()
+        catalog_ids = track["musicbrainz_recordingid"], track["musicbrainz_artistid"]
+        self.cfg["mode"] = "read"
+        self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
+
+        with (
+            patch.object(Services, "_comp_track_authority_validated", return_value=False) as verify,
+            TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client,
+        ):
+            client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+            url = "/api/fallback/save-existing-artwork"
+            response = client.post(url, json={"tracks": [{**selection, "sha256": "0" * 64}]})
+            self.assertEqual(response.status_code, 200, response.text)
+            stale = response.json()
+            self.assertFalse(stale[0]["saved"])
+            self.assertIn("Artwork changed", stale[0]["reason"])
+            verify.assert_not_called()
+            invalid = client.post(url, json={"tracks": [selection]}).json()
+            self.assertFalse(invalid[0]["saved"])
+            self.assertIn("IDs could not be verified", invalid[0]["reason"])
+            self.assertEqual(self.services.catalog.comp_track_status(*keys)["status"], "blue")
+            with closing(self.db.connect()) as db, db:
+                db.execute(
+                    "INSERT INTO compilation_track_artwork "
+                    "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                    "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-unresolved', now(), 'test')",
+                    (str(target), selection["sha256"]),
+                )
+            verify.return_value = True
+            response = client.post(url, json={"tracks": [selection]})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertTrue(response.json()[0]["saved"])
+            self.assertFalse(client.post(url, json={"tracks": [selection]}).json()[0]["saved"])
+
+        self.assertEqual(self.services.catalog.comp_track_status(*keys)["status"], "green")
+        self.assertEqual(target.read_bytes(), original)
+        with closing(self.db.connect()) as db:
+            ledger = db.execute(
+                "SELECT outcome,source_kind,artwork_sha256 FROM compilation_track_artwork WHERE track_path=?",
+                (str(target),),
+            ).fetchone()
+            self.assertEqual((ledger["outcome"], ledger["source_kind"], ledger["artwork_sha256"]),
+                             ("embedded-existing", "existing-embedded-artwork", selection["sha256"]))
+            self.assertEqual(db.execute("SELECT count(*) FROM comp_track_write_coordination").fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT completed_tracks FROM compilation_album_progress WHERE album_path=?", (str(target.parent),)
+            ).fetchone()[0], 1)
+        indexed = self.services.indexed_tracks(keys[0], [keys[1]])[0]
+        self.assertEqual((indexed["musicbrainz_recordingid"], indexed["musicbrainz_artistid"]), catalog_ids)
+
     def test_multivalue_id3_artist_is_safe_in_postgresql_job_progress(self):
         path = self.root / "multi-credit.mp3"
         tags = ID3()

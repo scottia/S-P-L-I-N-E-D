@@ -49,7 +49,7 @@ use splined_core::download::DownloadCache;
 use splined_core::embed_queue;
 use splined_core::embedded_artwork::{
     embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
-    replace_embedded_front, replace_embedded_front_with_trace,
+    replace_embedded_front, replace_embedded_front_with_trace, verified_front_artwork_at_size,
 };
 use splined_core::final_artwork::{
     PreparedArtwork, PreparedArtworkInfo, UpscaleBackend, apply_selected_image_adjustments,
@@ -69,7 +69,8 @@ use splined_core::media_database::{
     fallback_tracks_from_folder, load_artist_art_profile, load_unknown_artist_biography,
     media_snapshot, media_snapshot_for_setup_with_progress, pending_database_schema_upgrade,
     persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
-    restore_unknown_artist_biography, save_album_category_override, save_artist_art_identity,
+    record_existing_compilation_artwork, restore_unknown_artist_biography,
+    save_album_category_override, save_artist_art_identity, saved_existing_comp_artwork_matches,
     save_unknown_artist_biography, upgrade_database_schema,
 };
 use splined_core::media_state_policy::{
@@ -5433,6 +5434,7 @@ async fn refresh_comp_report_authority_with_pool(
     let inventory_revision = app.library.artist_inventory_revision;
     let database_path = app.library.database_path.clone();
     let thumbnail_size = app.config.output.embedded_thumbnail_size;
+    let config = app.config.clone();
     drop(app);
     let current_inventory = |app: &ApplicationState| {
         app.library.artist_inventory_revision == inventory_revision
@@ -5564,6 +5566,11 @@ async fn refresh_comp_report_authority_with_pool(
                             .iter()
                             .any(|hash| hash.eq_ignore_ascii_case(&event.artwork_sha256))
                     })
+                })
+                .filter(|event| {
+                    !saved_existing_comp_artwork_matches(
+                        &config, &track.path, &event.artwork_sha256,
+                    ).unwrap_or(false)
                 });
             let Ok(mut app) = state.lock() else {
                 return false;
@@ -14520,6 +14527,19 @@ fn bind_callbacks(
         ui.on_save_compilation_report(move || {
             let Ok(mut app) = state.lock() else { return };
             if app.operation_busy || app.phase != RunPhase::Idle {
+                return;
+            }
+            if pending_compilation_report_swap(&app).is_none() {
+                let targets = existing_comp_report_targets(&app);
+                if targets.is_empty() {
+                    return;
+                }
+                app.operation_busy = true;
+                app.operation_status = "Verifying existing COMP artwork and track identities…".into();
+                let config = app.config.clone();
+                drop(app);
+                refresh_weak(&weak, &state);
+                save_existing_comp_report_artwork(Arc::clone(&state), weak.clone(), config, targets);
                 return;
             }
             let (Some(scope), Some(desired)) = (compilation_report_swap_scope(&app), pending_compilation_report_swap(&app)) else { return };
@@ -24980,6 +25000,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
+    ui.set_compilation_report_existing_can_save(report_tracks.iter().any(|row| {
+        row.status == "Unrecorded" && existing_comp_thumbnail_fingerprint(
+            Path::new(row.path.as_str()), state.config.output.embedded_thumbnail_size,
+        ).is_some()
+    }));
     let shared_changes = compilation_report_swap_scope(&state)
         .map(|scope| shared_compilation_report_swap_changes(&state, &scope, &report_tracks));
     ui.set_compilation_report_can_swap(
@@ -28729,7 +28754,6 @@ fn schedule_visible_compilation_track_checks(
                 .library
                 .compilation_track_rows()
                 .into_iter()
-                .filter(|track| track.embedded_artwork_recorded)
                 .map(|track| track.path)
                 .collect::<Vec<_>>();
             if app.library.show_tracks
@@ -28744,7 +28768,6 @@ fn schedule_visible_compilation_track_checks(
                         .snapshot
                         .compilation_tracks
                         .iter()
-                        .filter(|track| track.embedded_artwork_recorded)
                         .map(|track| track.path.clone()),
                 );
                 paths.sort();
@@ -29717,6 +29740,152 @@ fn write_compilation_report_swap_preferences(
     let mut preferences = splined_core::settings::load_ui_preferences()?;
     preferences.compilation_report_swaps = reports.clone();
     splined_core::settings::save_ui_preferences(&preferences)
+}
+
+fn existing_comp_thumbnail_fingerprint(path: &Path, side: u32) -> Option<(u64, u128)> {
+    let cache = EMBEDDED_METADATA_CACHE.get()?.lock().ok()?;
+    let (length, modified, dimensions) = cache.get(path.to_string_lossy().as_ref())?;
+    dimensions.filter(|(width, height, _)| *width == side && *height == side)?;
+    Some((*length, *modified))
+}
+
+fn existing_comp_report_targets(app: &ApplicationState) -> Vec<(ArtistCompReportTrack, (u64, u128))> {
+    let artist_report = !app.library.show_tracks && app.library.focused_artist.as_deref()
+        .is_some_and(|artist| artist.eq_ignore_ascii_case(&app.compilation_report_artist));
+    let tracks = if artist_report {
+        artist_compilation_report_tracks(app)
+    } else if let Some(album) = focused_album_entry(app).filter(|album| app.library.is_curated_fallback(album)) {
+        let artist = (!app.library.show_tracks).then_some(app.library.focused_artist.as_deref()).flatten();
+        album.snapshot.compilation_tracks.iter()
+            .filter(|track| artist.is_none_or(|name| LibraryState::track_matches_artist_in_album(album, track, name)))
+            .map(|track| ArtistCompReportTrack {
+                album_key: album.snapshot.album_key.clone(),
+                album_title: album.snapshot.title.clone(),
+                album_path: PathBuf::from(&album.snapshot.path),
+                path: PathBuf::from(&track.path),
+                completed: track.embedded_artwork_recorded,
+            }).collect()
+    } else {
+        Vec::new()
+    };
+    let side = app.config.output.embedded_thumbnail_size;
+    tracks.into_iter().filter_map(|track| {
+        let status = presented_comp_track_status(app, &track.path, track.completed, true, side);
+        if comp_track_visual_status(&track.path, status) != "Unrecorded" {
+            return None;
+        }
+        let fingerprint = existing_comp_thumbnail_fingerprint(&track.path, side)?;
+        Some((track, fingerprint))
+    }).collect()
+}
+
+fn save_existing_comp_report_artwork(
+    state: Arc<Mutex<ApplicationState>>,
+    weak: slint::Weak<AppWindow>,
+    config: Config,
+    targets: Vec<(ArtistCompReportTrack, (u64, u128))>,
+) {
+    std::thread::spawn(move || {
+        let result = (|| -> Result<_, String> {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
+                .build().map_err(|error| error.to_string())?;
+            let mut options = config.musicbrainz.clone();
+            options.enabled = true;
+            let client = MusicBrainzClient::new(&options)?;
+            let mut identity_cache = splined_core::compilation::CompilationMatchCache::default();
+            let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
+            let side = config.output.embedded_thumbnail_size;
+            let fingerprint = |path: &Path| -> Result<(u64, u128), String> {
+                let info = fs::metadata(path).map_err(|error| error.to_string())?;
+                let modified = info.modified().ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_nanos()).unwrap_or_default();
+                Ok((info.len(), modified))
+            };
+            let mut saved = Vec::new();
+            let mut errors = Vec::new();
+            for (target, expected) in targets {
+                let verify = (|| -> Result<String, String> {
+                    let folder = fs::canonicalize(&target.album_path).map_err(|error| error.to_string())?;
+                    let path = fs::canonicalize(&target.path).map_err(|error| error.to_string())?;
+                    if !folder.starts_with(&library) || !path.starts_with(&folder) {
+                        return Err("Track is outside its indexed COMP album".into());
+                    }
+                    if fingerprint(&path)? != expected {
+                        return Err("Artwork changed. Reopen the report to check it again".into());
+                    }
+                    let artwork = verified_front_artwork_at_size(&path, side)?;
+                    let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                    let (recording, artists) = splined_core::compilation::track_authority(&track);
+                    let recording = recording.ok_or("Recording and Artist IDs could not be verified")?;
+                    let artists = artists.join(",");
+                    let identity = runtime.block_on(identity_cache.edited_authority_matches(
+                        &client, &recording, &artists, "", &track.artist, &track.title,
+                    )).map_err(|_| "Recording and Artist IDs could not be verified".to_string())?;
+                    if identity.identity_status != "valid" || identity.recording_status != "valid"
+                        || identity.artist_status != "valid" {
+                        return Err("Recording and Artist IDs could not be verified".into());
+                    }
+                    if fingerprint(&path)? != expected || fs::canonicalize(&target.path).ok().as_ref() != Some(&path) {
+                        return Err("Track changed. Reopen the report to check it again".into());
+                    }
+                    record_existing_compilation_artwork(&config, &target.album_key, &target.album_path,
+                        &target.path, &recording, &artists, &artwork)
+                })();
+                match verify {
+                    Ok(digest) => saved.push((target, digest)),
+                    Err(error) => errors.push(error),
+                }
+            }
+            Ok((saved, errors))
+        })();
+        if let Ok(mut app) = state.lock() {
+            app.operation_busy = false;
+            match result {
+                Ok((saved, errors)) => {
+                    let count = saved.len();
+                    if app.config.scan.cache_dir == config.scan.cache_dir
+                        && app.config.library.music_library == config.library.music_library
+                    {
+                        for (target, digest) in saved {
+                            let path = target.path.to_string_lossy().to_ascii_lowercase();
+                            if app.comp_track_postgres_completion.get(&path)
+                                == Some(&PostgresCompCompletion::UnresolvedWrite) {
+                                let verified = app.comp_track_report_events.get(&path)
+                                    .is_some_and(|event| event.artwork_sha256.eq_ignore_ascii_case(&digest));
+                                if !verified {
+                                    continue;
+                                }
+                                app.comp_track_postgres_completion.remove(&path);
+                            }
+                            if let Some(album) = app.library.albums.iter().find(|album| {
+                                album.snapshot.album_key == target.album_key
+                                    && Path::new(&album.snapshot.path) == target.album_path
+                            }) {
+                                let mut tracks = album.snapshot.compilation_tracks.clone();
+                                for track in &mut tracks {
+                                    if track.path.eq_ignore_ascii_case(&path) {
+                                        track.embedded_artwork_recorded = true;
+                                    }
+                                }
+                                replace_fallback_tracks_and_invalidate(&mut app, &target.album_key, tracks);
+                            }
+                        }
+                    }
+                    app.operation_status = format!("Saved {count} COMP track{}", if count == 1 { "" } else { "s" });
+                    app.operation_tone = if errors.is_empty() { "green" } else { "orange" }.into();
+                    if let Some(first) = errors.first() {
+                        app.operation_status.push_str(&format!(" · {} skipped · {first}", errors.len()));
+                    }
+                }
+                Err(error) => {
+                    app.operation_status = error;
+                    app.operation_tone = "red".into();
+                }
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || refresh_weak(&weak, &state));
+    });
 }
 
 fn select_fallback_compilation_report_tracks(
@@ -35146,6 +35315,9 @@ mod tests {
         assert!(!pending_card.fully_complete);
         let unrecorded = super::fallback_album_report_track_ui_rows(&app);
         assert_eq!(unrecorded.last().unwrap().status.as_str(), "Unrecorded");
+        let savable = super::existing_comp_report_targets(&app);
+        assert_eq!(savable.len(), 1);
+        assert_eq!(savable[0].0.path, PathBuf::from(&track_set.last().unwrap().path));
         assert!(super::pending_compilation_report_rows(&unrecorded).is_empty());
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert(track_set.last().unwrap().path.clone(), (1, 1, None));
