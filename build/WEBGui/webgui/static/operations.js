@@ -350,6 +350,7 @@ async function refreshLibraryAfterReconciliation(options) {
       state.artist = overview.artist;
       state.artistMetadata = overview.metadata || state.artistMetadata;
       state.compAlbums = overview.comp_albums || [];
+      if (!state.compReportVisible) state.compGroups = [];
     } catch (error) {
       if (selection !== state.selectionRequest) return;
       if (error.httpStatus !== 404) throw error;
@@ -373,6 +374,7 @@ async function refreshLibraryAfterReconciliation(options) {
       state.album = null; state.fallbackTrack = null; state.fallbackTracks = [];
     }
   }
+  if (state.artist && typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
   renderLibrary(); renderHero(); renderReview();
 }
 function componentPayload(kind, imageURL, extra = {}) {
@@ -1448,6 +1450,7 @@ async function refreshCompletedAlbum(albumId) {
     if (state.selectionRequest === selection && state.artist?.id === refreshArtistId) {
       state.artist = overview.artist;
       state.compAlbums = overview.comp_albums || [];
+      if (!state.compReportVisible) state.compGroups = [];
       publishAlbumStatus(album);
       if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
       renderLibrary(); renderHero();

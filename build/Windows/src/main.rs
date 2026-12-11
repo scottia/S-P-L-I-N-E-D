@@ -14,7 +14,8 @@ use slint::{
 use splined_core::application::{
     AdjustmentState, AlbumEmbeddedCheck, AlbumEntry, AlbumLibraryGroup, AlbumState,
     ApplicationState,
-    ArtistClassificationIndex, ArtistOverviewCacheEntry, CandidateState, LastKnownClassification,
+    ArtistClassificationIndex, ArtistNameEvidence, ArtistOverviewCacheEntry, CandidateState,
+    LastKnownClassification, SavedArtistName,
     LaunchMode, LibraryRow, LibraryState, LibraryView,
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section,
@@ -27061,49 +27062,45 @@ fn projected_artist_featured_album_keys(
         .collect()
 }
 
-fn artist_file_list_policy_state_from_conditions(
-    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
+fn artist_name_evidence(
     artist_art_present: Option<bool>,
     indices: &[usize],
     mut conditions_for: impl FnMut(usize) -> Vec<&'static str>,
-) -> (String, &'static str) {
-    let mut evidence = HashSet::<&'static str>::new();
-    if artist_art_present == Some(false) {
-        evidence.insert("missing_artist_art");
-    }
-    let mut all_complete_or_overridden = artist_art_present == Some(true) && !indices.is_empty();
+) -> ArtistNameEvidence {
+    let mut evidence = ArtistNameEvidence {
+        missing_artist_art: artist_art_present == Some(false),
+        complete: artist_art_present == Some(true) && !indices.is_empty(),
+        ..Default::default()
+    };
     for &index in indices {
         let conditions = conditions_for(index);
-        if conditions.contains(&"missing_art") {
-            evidence.insert("missing_art");
-        }
-        if conditions.contains(&"embedding_issues") {
-            evidence.insert("embedding_issues");
-        }
-        if conditions.contains(&"incomplete_tracks") {
-            evidence.insert("incomplete_tracks");
-        }
-        let complete_or_overridden =
+        evidence.missing_album_art |= conditions.contains(&"missing_art");
+        evidence.embedding_issues |= conditions.contains(&"embedding_issues");
+        evidence.incomplete_tracks |= conditions.contains(&"incomplete_tracks");
+        evidence.complete &=
             conditions.contains(&"tracks_complete") || conditions.contains(&"opposing_override");
-        all_complete_or_overridden &= complete_or_overridden;
     }
-    if all_complete_or_overridden {
-        evidence.insert("all_albums_complete_or_overridden");
-    }
+    evidence
+}
+
+fn artist_name_presentation(
+    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
+    evidence: ArtistNameEvidence,
+) -> (String, &'static str) {
     let key = settings.name_choice("ARTIST", [
-        evidence.contains("missing_artist_art").then_some("artist_missing_art"),
-        evidence.contains("missing_art").then_some("album_name_missing_art"),
-        evidence.contains("embedding_issues").then_some("album_name_mismatched"),
-        evidence.contains("all_albums_complete_or_overridden").then_some("artist_complete"),
-        evidence.contains("incomplete_tracks").then_some("album_name_error"),
+        evidence.missing_artist_art.then_some("artist_missing_art"),
+        evidence.missing_album_art.then_some("album_name_missing_art"),
+        evidence.embedding_issues.then_some("album_name_mismatched"),
+        evidence.complete.then_some("artist_complete"),
+        evidence.incomplete_tracks.then_some("album_name_error"),
     ].into_iter().flatten()).unwrap_or_default();
-    let status = if evidence.contains("missing_artist_art") || evidence.contains("missing_art") {
+    let status = if evidence.missing_artist_art || evidence.missing_album_art {
         "bypassed"
-    } else if evidence.contains("embedding_issues") {
+    } else if evidence.embedding_issues {
         "partial"
-    } else if all_complete_or_overridden {
+    } else if evidence.complete {
         "albumsComplete"
-    } else if evidence.contains("incomplete_tracks") {
+    } else if evidence.incomplete_tracks {
         "incomplete"
     } else {
         ""
@@ -27204,10 +27201,10 @@ fn remembered_shared_comp_track(state: &ApplicationState, path: &str) -> bool {
         && state.last_known_classification.shared_comp_thumbs.contains(path)
 }
 
-fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistClassificationIndex) {
+fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistClassificationIndex) -> bool {
     let saved = &mut state.last_known_classification;
     if saved.file.is_none() || (index.dirty_artists.is_empty() && index.dirty_album_paths.is_empty()) {
-        return;
+        return false;
     }
     let side = state.config.output.embedded_thumbnail_size;
     let mut changed = false;
@@ -27269,9 +27266,7 @@ fn remember_windows_classification(state: &mut ApplicationState, index: &ArtistC
             }
         }
     }
-    if changed {
-        save_windows_classification(saved);
-    }
+    changed
 }
 
 fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize {
@@ -27327,7 +27322,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             }
         }
     }
-    remember_windows_classification(state, &index);
+    let mut saved_changed = remember_windows_classification(state, &index);
     index.dirty_album_paths.clear();
 
     // Only Artists associated with newly published evidence are revisited.
@@ -27338,9 +27333,11 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         let Some((artist, albums)) = index.albums_by_artist.get(&identity) else {
             continue;
         };
-        let (key, status) = artist_file_list_policy_state_from_conditions(
-            &state.config.media_classification,
-            state.library.artist_art_presence.get(&identity).copied(),
+        let art_present = state.library.artist_art_presence.get(&identity).copied();
+        let mut verified = art_present.is_some() && !albums.is_empty();
+        let mut unresolved_write = false;
+        let evidence = artist_name_evidence(
+            art_present,
             albums,
             |album_index| {
                 let album = &state.library.albums[album_index];
@@ -27389,6 +27386,18 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                 } else {
                     *ordinary_check
                 };
+                unresolved_write |= *fallback && album.snapshot.compilation_tracks.iter().any(|track| {
+                    !track.embedded_artwork_recorded
+                        && state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase())
+                            == Some(&PostgresCompCompletion::UnresolvedWrite)
+                        && LibraryState::track_matches_artist_in_album(album, track, artist)
+                });
+                verified &= *overridden || embedded_check.is_some_and(|check|
+                    if *fallback {
+                        progress.is_some_and(|(_, total)| check.tracks == total)
+                    } else {
+                        check.tracks as i64 == album.snapshot.track_count
+                    });
                 album_policy_conditions_from_evidence(
                     state,
                     album,
@@ -27400,18 +27409,44 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                 )
             },
         );
-        // No verified match during hydration leaves the last verified
-        // classification in place. A cold Artist stays neutral.
-        if !key.is_empty() || !status.is_empty() {
-            state.artist_indicator_keys.insert(identity.clone(), key);
-        }
-        if !status.is_empty() {
+        let mut members = albums.iter()
+            .map(|&position| {
+                let album = &state.library.albums[position];
+                format!("{}:{}:{}", album.snapshot.album_key, album.snapshot.track_count,
+                        state.library.is_curated_fallback(album))
+            })
+            .collect::<Vec<_>>();
+        members.sort_unstable();
+        let scope = splined_core::storage::sha256_hex(
+            format!("{side}:{coordinated}:{}", members.join("\n")).as_bytes());
+        let saved = &mut state.last_known_classification.artist_names;
+        let published = if verified || evidence.missing_artist_art || evidence.complete
+            || evidence.embedding_issues || unresolved_write
+        {
+            let current = SavedArtistName { scope, evidence };
+            if saved.get(&identity) != Some(&current) {
+                saved.insert(identity.clone(), current);
+                saved_changed = true;
+            }
+            evidence
+        } else {
+            saved.get(&identity).filter(|known| known.scope == scope)
+                .map_or(evidence, |known| known.evidence)
+        };
+        let (key, status) = artist_name_presentation(&state.config.media_classification, published);
+        state.artist_indicator_keys.insert(identity.clone(), key);
+        if status.is_empty() {
+            state.library.artist_classification_statuses.remove(&identity);
+        } else {
             state
                 .library
                 .artist_classification_statuses
                 .insert(identity, status.to_string());
         }
         classified += 1;
+    }
+    if saved_changed && state.last_known_classification.file.is_some() {
+        save_windows_classification(&state.last_known_classification);
     }
     state.library.artist_classification_index = index;
     classified
@@ -36253,6 +36288,31 @@ mod tests {
         let check = super::scoped_comp_embedded_check_from_cache(
             &cold.library.albums[1].snapshot, &paths, side, &cold);
         assert!(super::comp_album_thumbnails_verified(&cold, &paths, check));
+
+        // The sidebar can recover its own verified semantic state even when
+        // the catalog cannot recreate the constituent checks at startup.
+        cold.last_known_classification.albums.clear();
+        cold.last_known_classification.compilation_thumbs.clear();
+        cold.library.artist_classification_index = Default::default();
+        super::refresh_artist_classification_statuses(&mut cold);
+        assert_eq!(cold.artist_indicator_keys["abba"], "artist_complete");
+        cold.config.media_classification.enabled.insert("artist_complete".into(), false);
+        super::refresh_artist_classification_statuses(&mut cold);
+        assert!(cold.artist_indicator_keys["abba"].is_empty());
+        cold.config.media_classification.enabled.insert("artist_complete".into(), true);
+
+        // New verified evidence replaces the remembered name and reranks
+        // through the configured Artist classification.
+        cold.config.media_classification.types.insert("album_name_mismatched".into(), "ARTIST".into());
+        super::album_embedded_check_cache().lock().unwrap().insert(album_key.clone(),
+            Some(AlbumEmbeddedCheck {tracks: 1, missing: 0, wrong_size: 1}));
+        cold.library.mark_album_classification_evidence(0);
+        super::refresh_artist_classification_statuses(&mut cold);
+        assert_eq!(cold.artist_indicator_keys["abba"], "album_name_mismatched");
+        assert!(cold.last_known_classification.artist_names["abba"].evidence.embedding_issues);
+        super::flush_windows_classification();
+        super::album_embedded_check_cache().lock().unwrap().remove(&album_key);
+
         cold.comp_track_postgres_completion.insert(track_key.to_ascii_lowercase(),
             super::PostgresCompCompletion::UnresolvedWrite);
         assert!(super::scoped_comp_embedded_check_from_cache(

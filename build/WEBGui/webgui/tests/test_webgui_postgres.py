@@ -1281,10 +1281,31 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 page.goto(f"http://127.0.0.1:{port}")
                 name = page.locator(f'#artistList [data-artist-id="{artist_id}"]')
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
-                name.click()
+                def classification_response(response, **expected):
+                    if urlsplit(response.url).path != "/api/artist/classification":
+                        return False
+                    data = response.request.post_data_json
+                    return data["id"] == artist_id and all(
+                        data["classification"].get(key) == value for key, value in expected.items()
+                    )
+
+                with page.expect_response(lambda response: classification_response(
+                    response, all_albums_complete_or_overridden=True,
+                )) as saved:
+                    name.click()
+                self.assertTrue(saved.value.ok)
                 expect(name).to_have_attribute("data-media-status", "albumsComplete")
+                def stale_index(route):
+                    response = route.fetch()
+                    body = response.json()
+                    item = next(row for row in body["artists"] if row["id"] == artist_id)
+                    self.assertTrue(item["last_known_classification"]["all_albums_complete_or_overridden"])
+                    item.update(status="incomplete", has_albums_remaining=True, all_albums_complete_or_overridden=False)
+                    route.fulfill(response=response, json=body)
+
                 # Prevent a fresh thumbnail check from masking a failed restoration.
                 page.route("**/api/fallback/track-status?**", lambda route: route.abort())
+                page.route("**/api/artists?**", stale_index)
                 page.reload()
                 expect(name).to_have_attribute("data-media-status", "albumsComplete")
                 self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
@@ -1296,6 +1317,34 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     ".frameRule?.condition === 'frame_complete')",
                     arg=album_id,
                 )
+                page.unroute("**/api/artists?**")
+                page.unroute("**/api/fallback/track-status?**")
+                self.set_flac_embedded_cover(self.files[0], None)
+                with closing(self.db.connect()) as db, db:
+                    db.execute("UPDATE albums SET embedded_validation_status='unknown' WHERE album_key=?", (album_id,))
+                self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+                page.reload()
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
+                with page.expect_response(lambda response: classification_response(
+                    response, has_embedding_issues=True, all_albums_complete_or_overridden=False,
+                )) as updated:
+                    name.click()
+                self.assertTrue(updated.value.ok)
+                page.reload()
+                expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
+                self.assertTrue(page.evaluate(
+                    "id => state.artists.find(row => row.id === id).last_known_classification.has_embedding_issues",
+                    artist_id,
+                ))
+                page.evaluate("""() => {
+                    const settings = activeMediaClassification();
+                    settings.types.album_name_mismatched = "ARTIST";
+                    settings.colors.album_name_mismatched = ["#123456"];
+                    renderLibrary();
+                }""")
+                expect(name).to_have_attribute("data-media-status", "partial")
+                self.assertEqual(name.evaluate("row => row.style.getPropertyValue('--status-color')"), "#123456")
                 browser.close()
             finally:
                 server.should_exit = True

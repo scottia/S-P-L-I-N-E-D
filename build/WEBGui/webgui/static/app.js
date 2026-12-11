@@ -552,14 +552,16 @@ function classifyMediaState(scope, conditions, settings = activeMediaClassificat
 }
 function artistFileListName(artist, settings = activeMediaClassification()) {
   const status = rawMediaStatusKey(artist);
+  const known = artist.last_known_classification || artist;
+  const missingArtistArt = artist.missing_artist_art ?? known.missing_artist_art;
   const evidence = [
-    artist?.missing_artist_art === true && "missing_artist_art",
-    artist.has_missing_album_art === true && "missing_art",
-    artist.missing_artist_art === false
-      && (artist.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
+    missingArtistArt === true && "missing_artist_art",
+    known.has_missing_album_art === true && "missing_art",
+    missingArtistArt === false
+      && (known.all_albums_complete_or_overridden ?? (status === "albumsComplete"))
       && "all_albums_complete_or_overridden",
-    (artist.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
-    (artist.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
+    (known.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
+    (known.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
   ].filter(Boolean);
   return classifyMediaState("artist", evidence, settings);
 }
@@ -1188,16 +1190,33 @@ function refreshLibraryArtistRow(artistId, {statusOnly = false} = {}) {
   if (statusOnly && (state.libraryLoading || $("albumSearch").value.trim())) return false;
   const artist = state.artists.find(item => String(item.id) === String(artistId));
   if (!artist) return false;
-  const row = Array.from($("artistList").querySelectorAll(".library-row[data-artist-id]"))
+  const list = $("artistList");
+  const row = Array.from(list.querySelectorAll(".library-row[data-artist-id]"))
     .find(item => item.dataset.artistId === String(artistId));
   if (statusOnly && Boolean(row) !== mediaMatches(artist, "artist")) {
     renderLibrary();
     return true;
   }
-  if (statusOnly) renderMediaStatusChips();
-  if (!row) return false;
+  if (!row) {
+    if (statusOnly) renderMediaStatusChips();
+    return false;
+  }
   applyArtistFileListName(row, artist);
-  if (statusOnly) return true;
+  if (statusOnly) {
+    if (state.artist?.id === artist.id) {
+      const albumRows = new Map(Array.from(list.querySelectorAll(".album-child[data-album-id]"),
+        button => [button.dataset.albumId, button]));
+      const albums = (state.artist.albums || [])
+        .filter(album => artistFileListAlbum(album) && mediaMatches(album, "album", state.artist));
+      if (albums.length !== albumRows.size || albums.some(album => !albumRows.has(String(album.id)))) {
+        renderLibrary();
+        return true;
+      }
+      for (const album of albums) applyAlbumFileListName(albumRows.get(String(album.id)), album, state.artist);
+    }
+    renderMediaStatusChips();
+    return true;
+  }
   const orbit = row.querySelector(".status-orbit");
   if (orbit) {
     const selected = selectedMedia(artist);
@@ -1503,6 +1522,7 @@ function applyAlbumFileListName(button, album, artist = null) {
 function albumRow(album, child) {
   const shell = node("div", "album-row-shell" + (child ? " album-child-shell" : ""));
   const button = node("button", "library-row album-row" + (child ? " album-child" : "")); button.type = "button";
+  button.dataset.albumId = String(album.id);
   const orbit = node("span", "status-orbit" + (selectedMedia(album) ? " selected" : ""), selectedMedia(album) ? "●" : "○"); button.append(orbit);
   applyAlbumFileListName(button, album, child ? state.artist : null);
   button.append(albumArtworkNode(album, "library-thumb", ""));
@@ -1903,6 +1923,29 @@ function syncSelectedArtistStatus() {
   };
   Object.assign(artist, evidence);
   if (listed) Object.assign(listed, evidence);
+  if (!artist.classification_observation || typeof missingArtistArt !== "boolean") return status;
+  const pendingAlbum = (artist.albums || []).some(album =>
+    artistAlbumNeedsEmbeddingCheck(album) && album.embedded_validation !== "verified");
+  const pendingComp = (state.compAlbums || []).some(album =>
+    artistCompAlbumTracks(album.id).some(track => ["checking", "check-error"].includes(normalizedCompTrackStatus(track))));
+  if (missingArtistArt || complete
+      || relevant.some(card => card.embeddingIssues || (!pendingComp && card.incomplete)
+        || card.missingCover || card.bypassed)
+      || (cards.length && !pendingAlbum && !pendingComp)) {
+    const {status: _, ...classification} = evidence;
+    if (listed) listed.last_known_classification = classification;
+    const signature = JSON.stringify(classification);
+    if (signature !== artist.classificationSignature) {
+      artist.classificationSignature = signature;
+      const revision = artist.classificationRevision = (artist.classificationRevision || 0) + 1;
+      void api("/api/artist/classification", {
+        method: "POST", headers: {"Content-Type": "application/json"}, keepalive: true,
+        body: JSON.stringify({id: artist.id, observation: artist.classification_observation, revision, classification}),
+      }).catch(() => {
+        if (revision === artist.classificationRevision) delete artist.classificationSignature;
+      });
+    }
+  }
   return status;
 }
 function renderAlbumCountSummary(albums, artist = state.artist) {
@@ -4042,12 +4085,15 @@ async function hydrateArtistThumbnails(request) {
     if (changed) { renderLibrary(); if (typeof renderHero === "function") renderHero(); }
   } catch { /* Local Artist Art remains available when Navidrome is offline. */ }
 }
+function artistAlbumNeedsEmbeddingCheck(album) {
+  return !album.fallback && album.static_cover_found === true
+    && ["unprocessed", "processed", "incomplete"].includes(rawMediaStatusKey(album));
+}
 async function probeArtistAlbumStatuses(artistId, selectionRequest) {
   const isCurrent = () => selectionRequest === state.selectionRequest && state.artist?.id === artistId;
   if (!isCurrent()) return;
   const unresolved = (state.artist?.albums || []).filter(album =>
-    !album.fallback && album.static_cover_found === true
-    && ["unprocessed", "processed", "incomplete"].includes(rawMediaStatusKey(album))
+    artistAlbumNeedsEmbeddingCheck(album)
     && (album.embedded_classification_cached || String(album.embedded_validation || "unknown").toLowerCase() !== "verified"));
   for (let offset = 0; offset < unresolved.length; offset += 3) {
     const batch = unresolved.slice(offset, offset + 3);

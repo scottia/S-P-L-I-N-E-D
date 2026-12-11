@@ -6,6 +6,7 @@ import base64
 from collections import Counter, OrderedDict
 from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
+from datetime import datetime
 import hashlib
 import hmac
 from hashlib import sha256
@@ -70,6 +71,11 @@ ARTIST_PROJECTION_CACHE_KEY = "webgui:artist-projection:v2"
 ARTIST_CREDIT_EVIDENCE_VERSION = 13
 ARTIST_SEARCH_NAVIDROME_VARIANT = "web-artist-search-native-v1"
 WEB_ARTIST_CLASSIFICATION = "webgui-artist-classification-v1"
+WEB_ARTIST_PRESENTATION = "webgui-artist-presentation-v1"
+ARTIST_PRESENTATION_FIELDS = (
+    "missing_artist_art", "has_missing_album_art", "has_albums_remaining",
+    "has_embedding_issues", "all_albums_complete_or_overridden",
+)
 WEB_ALBUM_CLASSIFICATION = "webgui-album-classification-v1"
 WEB_COVER_CLASSIFICATION = "webgui-album-cover-classification-v1"
 WEB_COMP_CLASSIFICATION = "webgui-comp-classification-v1"
@@ -640,9 +646,9 @@ class Catalog:
     def _remember_classification(self, kind, identity, evidence, album_key=None):
         self._remember_classifications(kind, [(identity, evidence, album_key)])
 
-    def _remember_classifications(self, kind, entries):
+    def _remember_classifications(self, kind, entries, *, ordered=False):
         if not entries or not isinstance(self.database, Database):
-            return
+            return False
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         try:
             with closing(self.connect()) as db, db:
@@ -650,15 +656,63 @@ class Catalog:
                     "INSERT INTO cache_entries(cache_key,cache_type,album_key,payload_json,created_at,updated_at) "
                     "VALUES(?,?,?,?,?,?) ON CONFLICT(cache_key) DO UPDATE SET "
                     "payload_json=excluded.payload_json,updated_at=excluded.updated_at "
-                    "WHERE cache_entries.payload_json IS DISTINCT FROM excluded.payload_json",
+                    "WHERE cache_entries.payload_json IS DISTINCT FROM excluded.payload_json"
+                    + (" AND cache_entries.payload_json::jsonb->>'order' < excluded.payload_json::jsonb->>'order'"
+                       if ordered else ""),
                     [
                         (f"{kind}:{identity}", kind, album_key,
                          json.dumps(evidence, separators=(",", ":"), sort_keys=True), now, now)
                         for identity, evidence, album_key in entries
                     ],
                 )
+            return True
         except Exception as error:
             LOGGER.debug("WebGUI classification cache write unavailable: %s", type(error).__name__)
+            return False
+
+    def _artist_presentation_scope(self, db, token=None):
+        token = token or self._artist_projection_token(self._artist_projection_generation(db), db)
+        return f"{token}:{self.comp_thumbnail_side}:{(self.cover_stem or 'cover').strip().casefold()}"
+
+    def _artist_presentation_signature(self, artist_id, scope, seen):
+        message = json.dumps([artist_id, scope, seen], separators=(",", ":")).encode()
+        return hmac.new(self.image_key, message, sha256).hexdigest()
+
+    def remember_artist_presentation(self, payload):
+        artist_id = payload.get("id")
+        observation = payload.get("observation")
+        values = payload.get("classification")
+        revision = payload.get("revision")
+        if (not isinstance(artist_id, str) or not isinstance(observation, dict)
+                or not isinstance(values, dict) or type(revision) is not int or not 0 < revision < 2**32):
+            raise ValueError("Invalid Artist classification observation")
+        scope, seen, signature = (observation.get(key) for key in ("scope", "seen", "signature"))
+        if (not isinstance(scope, str) or not isinstance(seen, str) or not re.fullmatch(r"[0-9]{19}", seen)
+                or not isinstance(signature, str) or not re.fullmatch(r"[0-9a-f]{64}", signature)
+                or not hmac.compare_digest(signature, self._artist_presentation_signature(artist_id, scope, seen))
+                or any(type(values.get(key)) is not bool for key in ARTIST_PRESENTATION_FIELDS)):
+            raise ValueError("Invalid Artist classification observation")
+        return self._remember_classifications(WEB_ARTIST_PRESENTATION, [(artist_id, {
+            "scope": scope, "order": f"{seen}:{revision:08x}",
+            "saved_at": time.time_ns(),
+            "classification": {key: values[key] for key in ARTIST_PRESENTATION_FIELDS},
+        }, None)], ordered=True)
+
+    def _saved_artist_presentations(self, db):
+        scope = self._artist_presentation_scope(db)
+        saved = {}
+        for entry in db.execute(
+            "SELECT cache_key,payload_json FROM cache_entries WHERE cache_type=?",
+            (WEB_ARTIST_PRESENTATION,),
+        ):
+            try:
+                evidence = json.loads(entry["payload_json"])
+                if evidence["scope"] == scope:
+                    artist_id = entry["cache_key"].removeprefix(WEB_ARTIST_PRESENTATION + ":")
+                    saved[artist_id] = evidence
+            except (TypeError, ValueError, KeyError):
+                continue
+        return saved
 
     def remember_album_classification(self, row, embedded):
         if not row["inventory_fingerprint"]:
@@ -742,7 +796,8 @@ class Catalog:
         scope = "" if album_ids is None else " AND tracks.album_key IN (" + ",".join("?" for _ in album_ids) + ")"
         parameters = (WEB_COMP_CLASSIFICATION + ":", WEB_COMP_CLASSIFICATION, *(album_ids or ()))
         rows = db.execute(
-            "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,cache_entries.payload_json "
+            "SELECT tracks.track_key,tracks.album_key,tracks.path,tracks.file_size,tracks.file_mtime_ns,"
+            "cache_entries.payload_json,cache_entries.updated_at AS verified_at "
             "FROM cache_entries JOIN tracks ON cache_entries.cache_key=?||tracks.track_key "
             "AND cache_entries.album_key=tracks.album_key AND cache_entries.cache_type=? "
             "WHERE EXISTS (SELECT 1 FROM compilation_track_artwork "
@@ -757,6 +812,7 @@ class Catalog:
                     and evidence.get("status") in {"green", "purple"}):
                 result[str(row["track_key"])] = {
                     **evidence, "album_key": row["album_key"],
+                    "verified_at": row["verified_at"],
                     # The indexed Artist credit paths use this same catalog form.
                     "path": str(row["path"]).replace("\\", "/").strip("/"),
                 }
@@ -3071,7 +3127,9 @@ class Catalog:
                 db, allow_build=not nonblocking_projection
             )
             saved_artist_art = {}
+            saved_presentations = {}
             if isinstance(self.database, Database):
+                saved_presentations = self._saved_artist_presentations(db)
                 saved_artist_art = {
                     row["cache_key"].removeprefix(WEB_ARTIST_CLASSIFICATION + ":"): row["payload_json"] == "true"
                     for row in db.execute(
@@ -3079,10 +3137,8 @@ class Catalog:
                         (WEB_ARTIST_CLASSIFICATION,),
                     )
                 }
-            comp_by_path = {
-                entry["path"]: entry["status"]
-                for entry in self._saved_comp_classifications(db).values()
-            }
+            comp_evidence = {entry["path"]: entry for entry in self._saved_comp_classifications(db).values()}
+            comp_by_path = {path: entry["status"] for path, entry in comp_evidence.items()}
             try:
                 status_rows = self._restore_album_classifications(db, self._artist_owner_inputs(db))
                 status_rows = self._restore_cover_classifications(db, status_rows)
@@ -3117,6 +3173,9 @@ class Catalog:
             album_evidence = {
                 "album_key": album_key,
                 "status": effective_status,
+                "verified_at": row.get("embedded_validated_at")
+                    if row.get("embedded_validation_status") == "verified"
+                    and not row.get("embedded_classification_cached") else None,
                 "conditions": self._artist_album_state_conditions(
                     row, coordination.get(album_key, {})
                 ),
@@ -3190,18 +3249,20 @@ class Catalog:
                                 coordination.get(album_key, {}),
                             ),
                         })
-                status_group.extend(
-                    {
-                        "status": status,
-                        "conditions": self._comp_rollup_conditions(
-                            status,
-                            (path for identity in identities for path in
-                             projected.get(identity, {}).get("track_credits", {}).get(album_key, ())),
-                            comp_by_path,
-                        ),
+                for album_key, status in appearance.get("comp_statuses", {}).items():
+                    paths = {
+                        path.replace("\\", "/").strip("/")
+                        for identity in identities for path in
+                        projected.get(identity, {}).get("track_credits", {}).get(album_key, ())
                     }
-                    for album_key, status in appearance.get("comp_statuses", {}).items()
-                )
+                    conditions = self._comp_rollup_conditions(status, paths, comp_by_path)
+                    verified_status = "purple" if "embedding_issues" in conditions else "green"
+                    latest = max((comp_evidence[path]["verified_at"] for path in paths
+                                  if comp_by_path.get(path) == verified_status), default="")
+                    status_group.append({
+                        "status": status, "conditions": conditions,
+                        "verified_at": datetime.fromisoformat(latest) if latest else None,
+                    })
             artist_evidence = self._aggregate_album_evidence(status_group)
             artist_status = (
                 self._artist_status_from_evidence(artist_evidence)
@@ -3243,6 +3304,22 @@ class Catalog:
             })
             if selection_id in saved_artist_art:
                 result[-1]["missing_artist_art"] = saved_artist_art[selection_id]
+            saved = saved_presentations.get(selection_id)
+            if saved:
+                presentation = saved["classification"]
+                fresh_verdicts = [
+                    item for item in status_group
+                    if isinstance(item.get("verified_at"), datetime)
+                    and item["verified_at"].timestamp() * 1_000_000_000 > saved.get("saved_at", 0)
+                ]
+                if any("embedding_issues" in item["conditions"] for item in fresh_verdicts):
+                    presentation = {**presentation, "has_embedding_issues": True,
+                                    "all_albums_complete_or_overridden": False}
+                elif fresh_verdicts and result[-1]["all_albums_complete_or_overridden"]:
+                    presentation = {**presentation, **{
+                        field: result[-1][field] for field in ARTIST_PRESENTATION_FIELDS if field in result[-1]
+                    }}
+                result[-1]["last_known_classification"] = presentation
         result.sort(
             key=lambda item: (
                 artist_display_sort_key(item["name"]),
@@ -4011,9 +4088,11 @@ class Catalog:
         return cover, {"cover": reference, "directory_stamp": stamp, "indexed_cover": indexed, "cover_stem": stem}
 
     def artist(self, artist_id: str, *, require_eligible: bool = False,
-               materialize=False, refresh_card=False) -> dict[str, object]:
+               materialize=False, refresh_card=False, observe_classification=False) -> dict[str, object]:
+        observe_classification = (materialize or observe_classification) and isinstance(self.database, Database)
         materialize = materialize and self.storage is not None
         seen = time.time_ns()
+        observation = {}
         with closing(self._connect_artist_catalog()) as db:
             if materialize:
                 artist, aliases, token, album_inputs = self._overview_identity(db, artist_id, require_eligible=require_eligible)
@@ -4022,6 +4101,12 @@ class Catalog:
                 artist, aliases = self._artist_identity_rows(
                     db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
                 )
+            if observe_classification:
+                scope = self._artist_presentation_scope(db, token if materialize else None)
+                observation = {
+                    "scope": scope, "seen": str(seen),
+                    "signature": self._artist_presentation_signature(artist["selection_id"], scope, str(seen)),
+                }
             primary_keys = {
                 str(row["art004_album_key"]) for row in aliases if "art004_album_key" in row
             }
@@ -4251,6 +4336,7 @@ class Catalog:
         artist_evidence = self._aggregate_album_evidence(status_group)
         return {
             "id": artist["selection_id"], "name": artist["artist_name"],
+            **({"classification_observation": observation} if observation else {}),
             "mbid": artist["musicbrainz_artistid"] or "",
             "status": self._artist_status_from_evidence(artist_evidence), "albums": albums,
             "missing_artist_art": missing_artist_art,

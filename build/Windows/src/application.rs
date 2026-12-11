@@ -4339,6 +4339,23 @@ pub struct LastKnownClassification {
     pub shared_comp_thumbs: HashSet<String>,
     #[serde(default)]
     pub static_covers: HashSet<String>,
+    #[serde(default)]
+    pub artist_names: HashMap<String, SavedArtistName>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ArtistNameEvidence {
+    pub missing_artist_art: bool,
+    pub missing_album_art: bool,
+    pub embedding_issues: bool,
+    pub incomplete_tracks: bool,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct SavedArtistName {
+    pub scope: String,
+    pub evidence: ArtistNameEvidence,
 }
 
 #[derive(Debug, Clone)]

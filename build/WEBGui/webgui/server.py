@@ -1340,7 +1340,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
 
     @app.get("/api/artist")
     def artist(id: str):
-        return context.require().catalog.artist(id, require_eligible=True)
+        return context.require().catalog.artist(id, require_eligible=True, observe_classification=True)
 
     @app.get("/api/artist/overview")
     def artist_overview(id: str):
@@ -1353,6 +1353,16 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             "comp_albums": catalog.artist_comp_albums(artist_id, overview=catalog.storage is not None),
             "metadata": catalog.artist_overview_seed(artist, seen=seen),
         }
+
+    @app.post("/api/artist/classification")
+    def remember_artist_classification(payload: dict):
+        try:
+            saved = context.require().catalog.remember_artist_presentation(payload)
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+        if not saved:
+            return JSONResponse({"error": "Artist classification could not be saved"}, status_code=503)
+        return {"saved": True}
 
     @app.get("/api/artist/thumbnail")
     def artist_thumbnail(id: str, evidence: bool = False):

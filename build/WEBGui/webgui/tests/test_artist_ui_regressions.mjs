@@ -938,7 +938,7 @@ const hydrateFunction = between(
 );
 const artistAlbumStatusFunction = between(
   appSource,
-  "async function probeArtistAlbumStatuses",
+  "function artistAlbumNeedsEmbeddingCheck",
   "async function chooseArtist",
 );
 const queuedAlbumFunction = between(
