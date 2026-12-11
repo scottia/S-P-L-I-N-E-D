@@ -16935,13 +16935,7 @@ fn bind_callbacks(
                         return Ok(());
                     }
                     if app.library.show_tracks && app.library.focused_album_key.is_some() {
-                        let allowed = compilation_track_ui_rows(&app).into_iter()
-                            .filter(|track| !media_indicator_hidden(&app, "COMP", track.key_indicator.as_str()))
-                            .map(|track| track.path.to_ascii_lowercase())
-                            .collect::<BTreeSet<_>>();
-                        app.scan_scope = ScanScope::Selected;
-                        app.library.select_all_for_review();
-                        app.library.selected_compilation_track_paths.retain(|path| allowed.contains(path));
+                        select_filtered_comp_tracks(&mut app);
                         return Ok(());
                     }
                     let eligible = (!app.media_indicator_exclusions.is_empty()).then(|| {
@@ -28196,6 +28190,28 @@ fn set_media_indicator_selection(state: &mut ApplicationState, all: bool) -> boo
     true
 }
 
+fn select_filtered_comp_tracks(state: &mut ApplicationState) {
+    let album_visible = focused_album_entry(state).is_some_and(|album| {
+        let rules = album_file_list_name_rules(state, album, None);
+        let key = state.config.media_classification.name_choice("ALBUM", rules).unwrap_or_default();
+        !media_indicator_hidden(state, "ALBUM", &key)
+    });
+    state.scan_scope = ScanScope::Selected;
+    if album_visible {
+        let allowed = compilation_track_ui_rows(state).into_iter()
+            .filter(|track| !media_indicator_hidden(state, "COMP", track.key_indicator.as_str()))
+            .map(|track| track.path.to_ascii_lowercase())
+            .collect::<BTreeSet<_>>();
+        state.library.select_all_for_review();
+        state.library.selected_compilation_track_paths.retain(|path| allowed.contains(path));
+        if !state.library.selected_compilation_track_paths.is_empty() {
+            return;
+        }
+    }
+    // An Album selection without Track selections queues the whole Album.
+    state.library.select_none();
+}
+
 fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
     let settings = &state.config.media_classification;
     let mut counts = HashMap::<String, i32>::new();
@@ -35178,6 +35194,20 @@ mod tests {
         assert_eq!(tracks.iter().filter(|row| row.overridden).count(), 94);
         assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Green" && !row.overridden).count(), 5);
         assert_eq!(tracks.iter().filter(|row| row.status.as_str() == "Blue").count(), 1);
+        app.library.albums[0].state = super::AlbumState::Incomplete;
+        super::select_filtered_comp_tracks(&mut app);
+        assert_eq!(app.library.selected_compilation_track_paths.len(), 100);
+        app.config.media_classification.types.insert("artist_complete".into(), "COMP".into());
+        app.media_indicator_exclusions.insert("artist_complete".into());
+        super::select_filtered_comp_tracks(&mut app);
+        assert!(app.library.queue(super::ScanScope::Selected).is_empty());
+        app.media_indicator_exclusions.clear();
+        app.config.media_classification.types.insert("artist_complete".into(), "ARTIST".into());
+        app.media_indicator_exclusions.insert("album_name_comp_pending".into());
+        super::select_filtered_comp_tracks(&mut app);
+        assert!(app.library.queue(super::ScanScope::Selected).is_empty());
+        app.media_indicator_exclusions.clear();
+        app.library.albums[0].state = super::AlbumState::TimeoutActive;
         let report = group_compilation_report_rows(&tracks, &HashSet::new());
         let pending = report.last().unwrap();
         assert_eq!(pending.album_title.as_str(), "1-100 Track.mp3");
