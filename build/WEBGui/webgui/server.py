@@ -857,6 +857,9 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     if r
                     else 1200,
                     "comp_repair": bool(r and r.cfg.get("mode") == "write"),
+                    "skip_save_comp_identity_verification": bool(
+                        r and r.cfg.get("output", {}).get("skip_save_comp_identity_verification")
+                    ),
                     "animate_webp_preview": bool(
                         r and r.cfg.get("webgui_ui", {}).get("animate_webp_preview", False)
                     ),

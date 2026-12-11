@@ -66,7 +66,7 @@ pub fn embedded_front_metadata(track_path: &Path) -> Result<Option<(u32, u32, u6
     )))
 }
 
-pub fn verified_front_artwork_at_size(track_path: &Path, side: u32) -> Result<Vec<u8>, String> {
+pub fn front_artwork_at_size(track_path: &Path, side: u32, verify_pixels: bool) -> Result<Vec<u8>, String> {
     let tagged = lofty::read_from_path(track_path).map_err(|error| error.to_string())?;
     let picture = tagged.tags().iter().flat_map(|tag| tag.pictures())
         .find(|picture| picture.pic_type() == PictureType::CoverFront)
@@ -77,8 +77,10 @@ pub fn verified_front_artwork_at_size(track_path: &Path, side: u32) -> Result<Ve
     if dimensions != (side, side) {
         return Err("Artwork needs the configured COMP thumbnail size".into());
     }
-    reader().map_err(|error| error.to_string())?
-        .decode().map_err(|error| error.to_string())?;
+    if verify_pixels {
+        reader().map_err(|error| error.to_string())?
+            .decode().map_err(|error| error.to_string())?;
+    }
     Ok(picture.data().to_vec())
 }
 
@@ -220,8 +222,8 @@ mod tests {
             audio.extend_from_slice(&[0; 413]);
         }
         std::fs::write(&track, &audio).unwrap();
-        assert_eq!(verified_front_artwork_at_size(&track, 10).unwrap(), artwork);
-        assert!(verified_front_artwork_at_size(&track, 11).is_err());
+        assert_eq!(front_artwork_at_size(&track, 10, true).unwrap(), artwork);
+        assert!(front_artwork_at_size(&track, 11, true).is_err());
         assert_eq!(std::fs::read(&track).unwrap(), audio);
     }
 

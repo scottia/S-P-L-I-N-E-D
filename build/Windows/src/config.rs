@@ -270,6 +270,7 @@ pub struct CredentialsConfig {
 #[serde(default)]
 pub struct OutputConfig {
     pub preserve_file: bool,
+    pub skip_save_comp_identity_verification: bool,
     pub file_formats: Vec<String>,
     pub file_name: String,
     pub square: bool,
@@ -519,6 +520,7 @@ impl Default for OutputConfig {
     fn default() -> Self {
         Self {
             preserve_file: true,
+            skip_save_comp_identity_verification: false,
             file_formats: vec!["jpeg".to_string(), "png".to_string(), "webp".to_string()],
             file_name: "cover".to_string(),
             square: true,

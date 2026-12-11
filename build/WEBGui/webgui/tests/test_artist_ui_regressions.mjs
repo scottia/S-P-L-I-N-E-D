@@ -2351,7 +2351,13 @@ test("Artist COMP renders all album groups and previews only the selected curren
   context.renderArtistCompReport();
   const saveExisting = report.children[0].children.find(button => button.text === "SAVE COMP");
   assert.ok(!saveExisting.disabled);
-  assert.match(saveExisting.title, /record 1 existing COMP thumbnail/);
+  assert.match(saveExisting.title, /Record 1 existing COMP thumbnail/);
+  state.server.skip_save_comp_identity_verification = true;
+  context.renderArtistCompReport();
+  const ready = report.children.filter(row => row.className.startsWith("fallback-track")).at(-1);
+  assert.ok(ready.classList.values.includes("complete"));
+  assert.match(ready.children[2].text, /Ready to save existing artwork/);
+  assert.equal(existing.completed, false);
   await saveExisting.listeners.click();
   assert.deepEqual(savedRequests, [["/api/fallback/save-existing-artwork", {
     artist_id: "artist-1", tracks: [{album_id: "comp-3", track_key: "three", sha256: "a".repeat(64)}],

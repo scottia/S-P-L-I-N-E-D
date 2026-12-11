@@ -2241,6 +2241,7 @@ export component AppWindow inherits Window {
     in-out property <string> settings-file-formats: "jpeg, png, webp";
     in-out property <string> settings-file-name: "cover";
     in-out property <bool> settings-preserve-file: true;
+    in-out property <bool> settings-skip-save-comp-identity-verification: false;
     in-out property <bool> settings-animate-webp-preview: false;
     in-out property <bool> settings-square: true;
     in-out property <string> settings-square-mode: "Crop";
@@ -4344,6 +4345,8 @@ export component AppWindow inherits Window {
                                 }
                                 SettingToggle { label: "Preserve Existing cover.* / artist.* / banner.*"; value <=> root.settings-preserve-file; }
                                 Text { text: "On keeps existing art and uses a numbered filename. Off leaves one static canonical cover across JPEG and PNG. WebP source material is always retained."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
+                                SettingToggle { label: "Skip Identity Verification for Save Comp"; value <=> root.settings-skip-save-comp-identity-verification; toggled(value) => { root.settings-section-dirty = true; } }
+                                Text { text: "On accepts existing COMP artwork without verifying Recording or Artist IDs. Off checks the local library first, then MusicBrainz."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
                                 SettingToggle { label: "Play Animated cover.webp Preview"; value <=> root.settings-animate-webp-preview; }
                                 Text { text: "On previews suitable cover.webp animation once, then shows the still and blue info. Large or long animations use the still. WRITE Cover always preserves WebP source material."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (50px * AppTheme.ui-scale); wrap: word-wrap; }
                                 SettingToggle { label: "Square Artwork"; value <=> root.settings-square; }

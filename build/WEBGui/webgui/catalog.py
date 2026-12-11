@@ -4380,7 +4380,7 @@ class Catalog:
         return result
 
     def artist_comp_report(
-        self, artist_id: str, album_ids: list[str] | None = None
+        self, artist_id: str, album_ids: list[str] | None = None, *, verify_tracks: bool = True
     ) -> list[dict[str, object]]:
         """Project a focused artist's verified tracks for an opened COMP report."""
         selected = (
@@ -4389,7 +4389,7 @@ class Catalog:
             else list(dict.fromkeys(str(value) for value in album_ids if str(value)))
         )
         return self._artist_comp_groups(
-            artist_id, verify_tracks=True, album_ids=selected
+            artist_id, verify_tracks=verify_tracks, album_ids=selected
         )
 
     def _artist_comp_groups(

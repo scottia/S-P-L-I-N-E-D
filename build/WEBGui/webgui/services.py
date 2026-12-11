@@ -3601,11 +3601,10 @@ class Services:
             ) from error
         return True
 
-    def _comp_track_authority_validated(self, path, *, track=None):
+    def _comp_track_authority_validated(self, path):
         """Validate the file's current Recording/Artist relationship."""
         try:
-            if track is None:
-                track = core.read_track(Path(path))
+            track = core.read_track(Path(path))
             options = core.compilation_credential_options(
                 self.runtime.config_file, self.runtime.cfg
             )
@@ -3629,21 +3628,21 @@ class Services:
         )
 
     def _record_comp_track_artwork(
-        self, row, record, body, outcome, *, authority_validated, existing_only=False
+        self, row, record, body, outcome, *, authority_validated, existing_only=False, operator_accepted=False
     ):
         now = tags.utc_now()
         track_path = str(record["path"])
-        recording = core.valid_mbid(
-            str(record.get("musicbrainz_recordingid") or "")
-        )
-        artists = sorted(
-            compilation._mbids(record.get("musicbrainz_artistid") or "")
-        )
-        authoritative = bool(authority_validated and recording and artists)
-        if existing_only and not authoritative:
+        recording = ""
+        artists = []
+        if authority_validated:
+            recording = core.valid_mbid(str(record.get("musicbrainz_recordingid") or ""))
+            artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
+        authoritative = bool(recording and artists)
+        recorded = authoritative or (existing_only and operator_accepted)
+        if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
-            if authoritative:
+            if recorded:
                 conflict = (
                     "DO UPDATE SET recording_mbid=excluded.recording_mbid,artist_mbid=excluded.artist_mbid,"
                     "source_kind=excluded.source_kind,source_locator=excluded.source_locator,"
@@ -3667,9 +3666,11 @@ class Services:
                     "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(track_path) " + conflict,
                     (
                         track_path,
-                        recording,
-                        "; ".join(artists),
-                        "existing-embedded-artwork" if existing_only else "webgui-selected-artwork",
+                        recording if authoritative else "",
+                        "; ".join(artists) if authoritative else "",
+                        "operator-accepted-existing-artwork" if operator_accepted else (
+                            "existing-embedded-artwork" if existing_only else "webgui-selected-artwork"
+                        ),
                         "comp-report",
                         None,
                         hashlib.sha256(body).hexdigest(),
@@ -3719,7 +3720,7 @@ class Services:
                 ),
             )
         self.catalog.invalidate_artist_projection()
-        return authoritative
+        return recorded
 
     @serialized
     def save_existing_comp_artwork(self, artist_id, tracks):
@@ -3728,21 +3729,71 @@ class Services:
         groups = {}
         for target in tracks:
             groups.setdefault(target["album_id"], []).append(target)
+        scope = {
+            group["id"]: {track["key"] for track in group["tracks"]}
+            for group in self.catalog.artist_comp_report(artist_id, list(groups), verify_tracks=False)
+        } if artist_id else None
         selected = []
         for album_id, targets in groups.items():
             wanted = [target["track_key"] for target in targets]
-            self._validate_comp_payload({"artist_id": artist_id, "album_id": album_id, "track_keys": wanted})
+            if len(set(wanted)) != len(wanted):
+                raise ValueError("Choose each indexed COMP track once")
+            if scope is not None and not set(wanted).issubset(scope.get(album_id, ())):
+                raise ValueError("Track is not in this Artist's COMP report")
             album = self.album_row(album_id)
-            if not self.catalog.is_fallback_album(album):
+            if str(album["musicbrainz_albumid"] or "").strip() or not self.catalog.is_fallback_album(album):
                 raise ValueError("Choose a COMP album from the report")
             indexed = {record["track_key"]: record for record in self.indexed_tracks(album_id, wanted)}
             selected.append((album, targets, indexed))
+        saved_identities = {}
+        recording_credits = {}
+        musicbrainz = None
+        operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
+
+        def verified_identity(recording, artists):
+            nonlocal musicbrainz
+            if recording not in saved_identities:
+                with closing(self.runtime.database.connect()) as db:
+                    rows = db.execute(
+                        "SELECT artist_mbid, artwork_sha256, '' AS release_mbid FROM compilation_track_artwork "
+                        "WHERE lower(recording_mbid)=? AND outcome IN ('embedded-existing','embedded-replaced') "
+                        "AND source_kind NOT IN ('coordination-windows','coordination-webgui','operator-accepted-existing-artwork') "
+                        "UNION ALL SELECT t.musicbrainz_artistid, '', a.musicbrainz_albumid "
+                        "FROM tracks t JOIN albums a USING(album_key) WHERE lower(t.musicbrainz_recordingid)=? "
+                        "AND coalesce(a.musicbrainz_albumid,'') <> ''",
+                        (recording, recording),
+                    ).fetchall()
+                saved_identities[recording] = {
+                    frozenset(compilation._mbids(row["artist_mbid"]))
+                    for row in rows
+                    if core.valid_mbid(str(row["release_mbid"] or "")) or (
+                        len(str(row["artwork_sha256"] or "")) == 64
+                        and all(char in "0123456789abcdef" for char in row["artwork_sha256"].casefold())
+                    )
+                }
+            if frozenset(artists) in saved_identities[recording]:
+                return True
+            if recording not in recording_credits:
+                if musicbrainz is None:
+                    try:
+                        config, cfg = self.runtime.config_file, self.runtime.cfg
+                        headers, _ = core.mb_headers(config, cfg)
+                        options = core.compilation_credential_options(config, cfg)
+                        musicbrainz = (core.Http(), headers, options)
+                    except Exception:
+                        musicbrainz = ()
+                recording_credits[recording] = (
+                    compilation.lookup_recording_artist_ids(core, *musicbrainz, recording)
+                    if musicbrainz else set()
+                )
+            return artists.issubset(recording_credits[recording])
+
         for album, targets, indexed in selected:
             for target in targets:
                 key = target["track_key"]
                 record = indexed.get(key)
                 try:
-                    reason = self._save_existing_comp_track(album, record, target["sha256"])
+                    reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
                 except (OSError, ValueError):
                     reason = "Unable to verify the embedded artwork"
                 results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason})
@@ -3752,7 +3803,7 @@ class Services:
         })
         return results
 
-    def _save_existing_comp_track(self, album, record, expected_sha256):
+    def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, operator_override):
         if record is None:
             return "Track is no longer indexed"
         path, folder = Path(record["path"]), Path(album["path"])
@@ -3766,18 +3817,22 @@ class Services:
             side = self.catalog.comp_thumbnail_side
             if image.size != (side, side):
                 return "Artwork needs the configured COMP thumbnail size"
-            image.load()
-        track = core.read_track(path)
-        recording = core.valid_mbid(str(track.recording_mbid or ""))
-        artists = compilation._mbids(track.artist_mbid or "")
-        if not recording or not artists or not self._comp_track_authority_validated(path, track=track):
-            return "Recording and Artist IDs could not be verified"
+            if not operator_override:
+                image.load()
+        evidence = record
+        if not operator_override:
+            track = core.read_track(path)
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid or "")
+            if not recording or not artists or not verified_identity(recording, artists):
+                return "Recording and Artist IDs could not be verified"
+            evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino) or not inside(path, folder):
             return "Track changed. Reopen the report to check it again"
-        evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
         if not self._record_comp_track_artwork(
-            album, evidence, artwork, "embedded-existing", authority_validated=True, existing_only=True,
+            album, evidence, artwork, "embedded-existing", authority_validated=not operator_override,
+            existing_only=True, operator_accepted=operator_override,
         ):
             return "Another operation recorded or changed this track"
         return ""

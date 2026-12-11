@@ -822,6 +822,23 @@ def _request_musicbrainz_entity(
     return None, last_error or "MusicBrainz attempt budget exhausted"
 
 
+def lookup_recording_artist_ids(
+    core: Any,
+    http: Any,
+    headers: dict[str, str],
+    options: MusicBrainzOptions,
+    recording_mbid: str,
+) -> set[str]:
+    """Read direct recording credits for an already selected embedded cover."""
+    recording, _ = _request_musicbrainz_entity(
+        http, f"{core.MB_BASE}/recording/{recording_mbid}",
+        {"fmt": "json", "inc": "artist-credits"}, headers, options, "Recording",
+    )
+    if not recording or str(recording.get("id") or "").casefold() != recording_mbid:
+        return set()
+    return _credit_mbids(recording.get("artist-credit"))
+
+
 def _resolve_work_release_candidates(
     core: Any,
     http: Any,

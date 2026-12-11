@@ -941,13 +941,17 @@ function compClassificationKey(track, settings = activeMediaClassification()) {
   const applicable = [];
   if (compTrackNeedsArtwork(track)) applicable.push("comp_default");
   if (status === "purple") applicable.push("comp_mismatched");
-  if (status === "green") applicable.push("comp_complete");
+  if (status === "green" || compTrackReadyToSave(track)) applicable.push("comp_complete");
   if (status === "dark_grey") applicable.push("comp_override");
   if (status === "check-error" || track.checkError) applicable.push("comp_error");
   return rankedClassification(applicable, "comp_override", settings);
 }
 function compTrackNeedsArtwork(track) {
   return displayedCompTrackStatus(track) === "blue" && track.artwork_present === false;
+}
+function compTrackReadyToSave(track) {
+  return state.server?.skip_save_comp_identity_verification === true
+    && displayedCompTrackStatus(track) === "blue" && Boolean(track.save_existing_sha256);
 }
 function compFileListName(track, settings = activeMediaClassification()) {
   const status = displayedCompTrackStatus(track);
@@ -976,7 +980,7 @@ function applyCompTrackPalette(row, track) {
 }
 function compTrackStatusClass(track) {
   const status = displayedCompTrackStatus(track);
-  if (status === "green") return "complete";
+  if (status === "green" || compTrackReadyToSave(track)) return "complete";
   if (status === "purple") return "purple";
   if (status === "dark_grey") return "opposing-track-override";
   if (status === "checking") return "checking";
@@ -986,6 +990,7 @@ function compTrackStatusClass(track) {
 }
 function compTrackStatusLabel(track) {
   const status = displayedCompTrackStatus(track);
+  if (compTrackReadyToSave(track)) return "Ready to save existing artwork";
   if (status === "blue" && track.image) return "Artwork present · completion unrecorded";
   if (status === "blue" && track.artwork_present !== false) {
     return track.artwork_present ? "Artwork present · completion unrecorded" : "Checking thumbnail";
@@ -2445,7 +2450,7 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
   save.type = "button";
   save.disabled = processing || state.compBusy || state.writePending;
   save.title = swapPending ? "Save the COMP status change for both clients"
-    : `Verify Recording and Artist IDs and record ${targets.length} existing COMP thumbnails`;
+    : `Record ${targets.length} existing COMP thumbnail${targets.length === 1 ? "" : "s"}`;
   save.addEventListener("click", async () => {
     if (state.launchActive || state.compBusy || state.writePending || activeLaunchJobs().length) return;
     const selection = state.selectionRequest, report = state.compReportRequest, album = state.album?.id;
@@ -2459,7 +2464,7 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
         await saveCompReportSwap();
         setStatus("COMP report saved");
       } else {
-        setStatus("Verifying existing COMP artwork and track identities…", "busy");
+        setStatus(`Saving ${targets.length} existing COMP tracks…`, "busy");
         const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
         if (!current()) return;
         const saved = results.filter(result => result.saved).length;

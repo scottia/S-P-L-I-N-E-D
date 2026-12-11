@@ -1192,11 +1192,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         selection = {"album_id": keys[0], "track_key": keys[1], "sha256": status["save_existing_sha256"]}
         original = target.read_bytes()
         catalog_ids = track["musicbrainz_recordingid"], track["musicbrainz_artistid"]
+        copies = []
+        for title in ("Same Recording in Another COMP Album", "Use Saved COMP Identity"):
+            other, other_track, other_path = self.make_comp_track(title)
+            self.set_flac_embedded_cover(other_path, side)
+            other_status = self.services.catalog.comp_track_status(other["album_key"], other_track["track_key"])
+            copies.append({
+                "album_id": other["album_key"], "track_key": other_track["track_key"],
+                "sha256": other_status["save_existing_sha256"],
+            })
+        # Remove the independent tagged album match to exercise the cold lookup.
+        audio = FLAC(self.files[0])
+        audio["musicbrainz_trackid"] = "55555555-5555-4555-8555-555555555555"
+        audio.save()
+        self.services.hydrate_tracks(self.row["album_key"])
         self.cfg["mode"] = "read"
         self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
 
         with (
-            patch.object(Services, "_comp_track_authority_validated", return_value=False) as verify,
+            patch.object(core, "mb_headers", return_value=({}, "anonymous")),
+            patch.object(core, "compilation_credential_options", return_value=compilation.MusicBrainzOptions(1, 1.0, 10.0)),
+            patch.object(compilation, "lookup_recording_artist_ids", return_value=set()) as verify,
             TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client,
         ):
             client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
@@ -1218,11 +1234,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     "VALUES(?, '', '', 'fixture', 'fixture', ?, 'embedded-unresolved', now(), 'test')",
                     (str(target), selection["sha256"]),
                 )
-            verify.return_value = True
-            response = client.post(url, json={"tracks": [selection]})
+            verify.reset_mock()
+            verify.return_value = compilation._mbids(catalog_ids[1])
+            response = client.post(url, json={"tracks": [selection, copies[0]]})
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertTrue(response.json()[0]["saved"])
+            self.assertEqual([result["saved"] for result in response.json()], [True, True], response.text)
+            verify.assert_called_once()
+            verify.reset_mock()
+            verify.return_value = set()
+            self.assertTrue(client.post(url, json={"tracks": [copies[1]]}).json()[0]["saved"])
             self.assertFalse(client.post(url, json={"tracks": [selection]}).json()[0]["saved"])
+            verify.assert_not_called()
 
         self.assertEqual(self.services.catalog.comp_track_status(*keys)["status"], "green")
         self.assertEqual(target.read_bytes(), original)
@@ -1239,6 +1261,49 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             ).fetchone()[0], 1)
         indexed = self.services.indexed_tracks(keys[0], [keys[1]])[0]
         self.assertEqual((indexed["musicbrainz_recordingid"], indexed["musicbrainz_artistid"]), catalog_ids)
+
+    def test_save_comp_uses_local_library_and_operator_override_skips_identity_entirely(self):
+        album, track, target = self.make_comp_track("Local Recording Proof")
+        manual_album, manual_track, manual_file = self.make_comp_track("Operator COMP Artwork", recording_id=False)
+        side = self.services.catalog.comp_thumbnail_side
+        for path in (target, manual_file):
+            self.set_flac_embedded_cover(path, side)
+        keys = (album["album_key"], track["track_key"])
+        manual_keys = (manual_album["album_key"], manual_track["track_key"])
+        url = "/api/fallback/save-existing-artwork"
+        with patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("local proof is available")):
+            with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+                client.headers["X-SPLINED-CSRF"] = client.get("/api/status").json()["csrf"]
+                status = client.get("/api/fallback/track-status", params={"id": keys[0], "key": keys[1]}).json()
+                result = client.post(url, json={"tracks": [
+                    {"album_id": keys[0], "track_key": keys[1], "sha256": status["save_existing_sha256"]},
+                ]})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertTrue(result.json()[0]["saved"], result.text)
+
+        original = manual_file.read_bytes()
+        self.cfg["output"]["skip_save_comp_identity_verification"] = True
+        self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
+        with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+            app_status = client.get("/api/status").json()
+            self.assertTrue(app_status["skip_save_comp_identity_verification"])
+            client.headers["X-SPLINED-CSRF"] = app_status["csrf"]
+            status = client.get("/api/fallback/track-status", params={"id": manual_keys[0], "key": manual_keys[1]}).json()
+            with patch.object(core, "read_track", side_effect=AssertionError("identity read with override enabled")):
+                result = client.post(url, json={"tracks": [
+                    {"album_id": manual_keys[0], "track_key": manual_keys[1], "sha256": status["save_existing_sha256"]},
+                ]})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertTrue(result.json()[0]["saved"], result.text)
+        with closing(self.db.connect()) as db:
+            saved = db.execute(
+                "SELECT outcome, source_kind, recording_mbid, artist_mbid FROM compilation_track_artwork WHERE track_path=?",
+                (str(manual_file),),
+            ).fetchone()
+        self.assertEqual(saved["outcome"], "embedded-existing")
+        self.assertEqual(saved["source_kind"], "operator-accepted-existing-artwork")
+        self.assertEqual((saved["recording_mbid"], saved["artist_mbid"]), ("", ""))
+        self.assertEqual(manual_file.read_bytes(), original)
 
     def test_multivalue_id3_artist_is_safe_in_postgresql_job_progress(self):
         path = self.root / "multi-credit.mp3"

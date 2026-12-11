@@ -49,7 +49,7 @@ use splined_core::download::DownloadCache;
 use splined_core::embed_queue;
 use splined_core::embedded_artwork::{
     embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
-    replace_embedded_front, replace_embedded_front_with_trace, verified_front_artwork_at_size,
+    front_artwork_at_size, replace_embedded_front, replace_embedded_front_with_trace,
 };
 use splined_core::final_artwork::{
     PreparedArtwork, PreparedArtworkInfo, UpscaleBackend, apply_selected_image_adjustments,
@@ -71,7 +71,7 @@ use splined_core::media_database::{
     persist_opposing_album_artwork, record_album_outcome, record_album_outcome_from_runtime,
     record_existing_compilation_artwork, restore_unknown_artist_biography,
     save_album_category_override, save_artist_art_identity, saved_existing_comp_artwork_matches,
-    save_unknown_artist_biography, upgrade_database_schema,
+    save_unknown_artist_biography, upgrade_database_schema, verified_comp_recording_artists,
 };
 use splined_core::media_state_policy::{
     PostgresPolicySnapshot as MediaStatePostgresPolicySnapshot,
@@ -14535,7 +14535,7 @@ fn bind_callbacks(
                     return;
                 }
                 app.operation_busy = true;
-                app.operation_status = "Verifying existing COMP artwork and track identities…".into();
+                app.operation_status = format!("Saving {} existing COMP tracks…", targets.len());
                 let config = app.config.clone();
                 drop(app);
                 refresh_weak(&weak, &state);
@@ -21686,6 +21686,7 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
     ui.set_settings_preserve_file(config.output.preserve_file);
+    ui.set_settings_skip_save_comp_identity_verification(config.output.skip_save_comp_identity_verification);
     ui.set_settings_square(config.output.square);
     ui.set_settings_square_mode(
         if config.output.square_mode.eq_ignore_ascii_case("crop") {
@@ -21869,6 +21870,7 @@ fn apply_settings_ui(
     config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
     config.output.file_name = ui.get_settings_file_name().trim().to_string();
     config.output.preserve_file = ui.get_settings_preserve_file();
+    config.output.skip_save_comp_identity_verification = ui.get_settings_skip_save_comp_identity_verification();
     config.output.square = ui.get_settings_square();
     config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
     config.output.square_round_to =
@@ -21973,6 +21975,7 @@ fn apply_settings_section_ui(
             config.scan.shared_artist_art_dir = artist_art.trim().to_owned();
             config.samples.sample_dir = samples.trim().to_owned();
             config.output.preserve_file = ui.get_settings_preserve_file();
+            config.output.skip_save_comp_identity_verification = ui.get_settings_skip_save_comp_identity_verification();
             config.output.square = ui.get_settings_square();
             config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
             config.output.square_round_to =
@@ -25001,7 +25004,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
     ui.set_compilation_report_existing_can_save(report_tracks.iter().any(|row| {
-        row.status == "Unrecorded" && existing_comp_thumbnail_fingerprint(
+        matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave") && existing_comp_thumbnail_fingerprint(
             Path::new(row.path.as_str()), state.config.output.embedded_thumbnail_size,
         ).is_some()
     }));
@@ -25020,7 +25023,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
         !compilation_report_track_is_excluded(row, &state)
-            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue" | "Unrecorded"))
+            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue" | "Unrecorded" | "ReadyToSave"))
     }));
     for row in ui.get_status_filter_rows().iter() {
         legend_counts.insert(row.key.to_string(), row.count);
@@ -29357,7 +29360,7 @@ fn comp_track_presentation_key(
     overridden: bool,
 ) -> String {
     let default_rule = match status {
-        "Green" | "green" => "comp_complete",
+        "Green" | "green" | "ReadyToSave" => "comp_complete",
         "Purple" | "purple" => "comp_mismatched",
         "Error" | "error" => "comp_error",
         "Checking" | "checking" | "Unrecorded" => "",
@@ -29428,7 +29431,7 @@ fn artist_compilation_report_track_ui_rows(app: &ApplicationState) -> Vec<UiComp
                 side,
             );
             let error = comp_report_thumbnail_error(&track.path);
-            let status = comp_track_visual_status(&track.path, status);
+            let status = comp_report_visual_status(app, &track.path, status);
             let (name_color, overridden) =
                 comp_track_presentation(app, &track.path, status, error);
             UiCompilationReportRow {
@@ -29488,7 +29491,7 @@ fn album_comp_report_track_ui_rows(
             );
             let path = Path::new(&track.path);
             let error = comp_report_thumbnail_error(path);
-            let status = comp_track_visual_status(path, status);
+            let status = comp_report_visual_status(app, path, status);
             let (name_color, overridden) =
                 comp_track_presentation(app, path, status, error);
             UiCompilationReportRow {
@@ -29791,10 +29794,12 @@ fn save_existing_comp_report_artwork(
                 .build().map_err(|error| error.to_string())?;
             let mut options = config.musicbrainz.clone();
             options.enabled = true;
-            let client = MusicBrainzClient::new(&options)?;
-            let mut identity_cache = splined_core::compilation::CompilationMatchCache::default();
+            let mut client = None;
+            let mut saved_identities = HashMap::new();
+            let mut recording_credits = HashMap::new();
             let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
             let side = config.output.embedded_thumbnail_size;
+            let operator_override = config.output.skip_save_comp_identity_verification;
             let fingerprint = |path: &Path| -> Result<(u64, u128), String> {
                 let info = fs::metadata(path).map_err(|error| error.to_string())?;
                 let modified = info.modified().ok()
@@ -29814,23 +29819,34 @@ fn save_existing_comp_report_artwork(
                     if fingerprint(&path)? != expected {
                         return Err("Artwork changed. Reopen the report to check it again".into());
                     }
-                    let artwork = verified_front_artwork_at_size(&path, side)?;
-                    let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
-                    let (recording, artists) = splined_core::compilation::track_authority(&track);
-                    let recording = recording.ok_or("Recording and Artist IDs could not be verified")?;
-                    let artists = artists.join(",");
-                    let identity = runtime.block_on(identity_cache.edited_authority_matches(
-                        &client, &recording, &artists, "", &track.artist, &track.title,
-                    )).map_err(|_| "Recording and Artist IDs could not be verified".to_string())?;
-                    if identity.identity_status != "valid" || identity.recording_status != "valid"
-                        || identity.artist_status != "valid" {
-                        return Err("Recording and Artist IDs could not be verified".into());
-                    }
+                    let artwork = front_artwork_at_size(&path, side, !operator_override)?;
+                    let identity = if operator_override {
+                        None
+                    } else {
+                        let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                        let (recording, artists) = splined_core::compilation::track_authority(&track);
+                        let recording = recording.filter(|_| !artists.is_empty())
+                            .ok_or("Recording and Artist IDs could not be verified")?;
+                        let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
+                            verified_comp_recording_artists(&config, &recording).unwrap_or_default()
+                        });
+                        if !saved.contains(&artists) {
+                            let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
+                                client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
+                                    .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
+                                    .unwrap_or_default()
+                            });
+                            if !artists.iter().all(|artist| credits.contains(artist)) {
+                                return Err("Recording and Artist IDs could not be verified".into());
+                            }
+                        }
+                        Some((recording, artists.join(",")))
+                    };
                     if fingerprint(&path)? != expected || fs::canonicalize(&target.path).ok().as_ref() != Some(&path) {
                         return Err("Track changed. Reopen the report to check it again".into());
                     }
                     record_existing_compilation_artwork(&config, &target.album_key, &target.album_path,
-                        &target.path, &recording, &artists, &artwork)
+                        &target.path, identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())), &artwork)
                 })();
                 match verify {
                     Ok(digest) => saved.push((target, digest)),
@@ -29960,6 +29976,16 @@ fn comp_track_visual_status<'a>(path: &Path, status: &'a str) -> &'a str {
     }
 }
 
+fn comp_report_visual_status(app: &ApplicationState, path: &Path, status: &'static str) -> &'static str {
+    let status = comp_track_visual_status(path, status);
+    if status == "Unrecorded" && app.config.output.skip_save_comp_identity_verification
+        && existing_comp_thumbnail_fingerprint(path, app.config.output.embedded_thumbnail_size).is_some()
+    {
+        return "ReadyToSave";
+    }
+    status
+}
+
 fn presented_comp_track_status(
     app: &ApplicationState,
     path: &Path,
@@ -30080,7 +30106,7 @@ fn group_compilation_report_rows(
             .iter()
             .filter(|row| row.status.as_str() == "Checking")
             .count();
-        let unrecorded = group.iter().filter(|row| row.status == "Unrecorded").count();
+        let unrecorded = group.iter().filter(|row| matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave")).count();
         let errors = group
             .iter()
             .filter(|row| row.status.as_str() == "Error")
@@ -30160,6 +30186,7 @@ fn group_compilation_report_rows(
                         "Purple" => "COMP status · thumbnail repair",
                         "Checking" => "COMP status · checking thumbnail",
                         "Unrecorded" => "COMP status · artwork present · completion unrecorded",
+                        "ReadyToSave" => "COMP status · ready to save existing artwork",
                         "Error" => "COMP status · validation error",
                         _ => "COMP status · needs artwork",
                     }
@@ -32773,10 +32800,12 @@ mod tests {
         assert_eq!(original.tint_color, "#FFB36B");
         assert_eq!(app.adjustment_presets[0].values[0], 16);
         ui.set_settings_preserve_file(!enhancement.output.preserve_file);
+        ui.set_settings_skip_save_comp_identity_verification(true);
         ui.set_settings_range_ideal("1700".into());
         super::apply_settings_section_ui(&ui, &mut enhancement, "Embedding").unwrap();
         assert_eq!(enhancement.range.ideal, 1700);
         assert_ne!(enhancement.output.preserve_file, app.config.output.preserve_file);
+        assert!(enhancement.output.skip_save_comp_identity_verification);
         assert_eq!(enhancement.output.upscale_tint_percent, 35);
 
         enhancement.scan.sqlite_shared = true;
@@ -35318,6 +35347,11 @@ mod tests {
         let savable = super::existing_comp_report_targets(&app);
         assert_eq!(savable.len(), 1);
         assert_eq!(savable[0].0.path, PathBuf::from(&track_set.last().unwrap().path));
+        app.config.output.skip_save_comp_identity_verification = true;
+        let ready = super::fallback_album_report_track_ui_rows(&app);
+        assert_eq!(ready.last().unwrap().status.as_str(), "ReadyToSave");
+        assert!(!ready.last().unwrap().recorded);
+        app.config.output.skip_save_comp_identity_verification = false;
         assert!(super::pending_compilation_report_rows(&unrecorded).is_empty());
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert(track_set.last().unwrap().path.clone(), (1, 1, None));

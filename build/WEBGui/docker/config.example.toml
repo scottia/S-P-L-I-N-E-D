@@ -32,6 +32,7 @@ artist_separator_profile = "Navidrome default"
 file_name = "cover"
 file_formats = ["jpeg", "png", "webp"]
 preserve_file = true
+skip_save_comp_identity_verification = false
 square = true
 square_mode = "crop"
 square_round_to = 16
