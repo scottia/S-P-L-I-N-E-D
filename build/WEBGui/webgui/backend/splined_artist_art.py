@@ -158,17 +158,18 @@ def _valid_mbid(value: str) -> str:
 def artist_targets(
     albums: Iterable[ArtistAlbum], artist: str, managed_directory: Path,
     *, allow_managed_without_owned_album: bool = False,
+    include_unidentified_for_read: bool = False,
 ) -> list[ArtistArtTarget]:
     """Return Artist folder targets, then one managed shared-folder target."""
     if not artist.strip():
         return []
     selected_identity = _presentation_identity(artist)
-    eligible = [
+    owned = [
         album for album in albums
         if _presentation_identity(album.artist) == selected_identity
-        and album.album_mbid.strip()
     ]
-    if not eligible and not allow_managed_without_owned_album:
+    eligible = [album for album in owned if album.album_mbid.strip()]
+    if not eligible and not allow_managed_without_owned_album and not (include_unidentified_for_read and owned):
         return []
     direct: dict[str, tuple[Path, int]] = {}
     artist_ids: set[str] = set()
@@ -176,6 +177,7 @@ def artist_targets(
         valid_id = _valid_mbid(album.artist_mbid)
         if valid_id:
             artist_ids.add(valid_id)
+    for album in owned if include_unidentified_for_read else eligible:
         parent = album.path.parent
         if _artist_key(parent.name) != _artist_key(artist):
             continue

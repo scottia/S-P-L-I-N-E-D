@@ -429,6 +429,9 @@ function activeCompPrepared() {
 function invalidateCompThumbnail() {
   state.compThumbnailPreview = null;
 }
+function finishQueuedCompWrite(job) {
+  if (state.pendingCompWrite?.jobId === job.id) clearCompDerivedPreview();
+}
 async function prepareCompThumbnail({announce = true} = {}) {
   if (!compContextActive()) throw new Error("Choose a COMP track first");
   const source = compCandidateSource(), scope = compTargetScope();
@@ -452,6 +455,7 @@ function coverPayload() {
     {album_id: state.album.id, upscale: !!state.upscalePreview});
 }
 async function writeArtwork() {
+  if (state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
     // Hover changes only the preview.  A write must stay bound to the row the
@@ -468,7 +472,7 @@ async function writeArtwork() {
         artwork: {image: existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
-      if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
       await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
@@ -484,7 +488,7 @@ async function writeArtwork() {
           adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
-      if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
       await submitQueuedDecision(value, {embeddingComp: true});
       return;
     }
@@ -498,7 +502,8 @@ async function writeArtwork() {
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       })
       : candidate.queueValue;
-    if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner, jobId: decision.jobId};
+    if (decision.jobKind === "comp")
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
     await submitQueuedDecision(value, {embeddingComp: decision.jobKind === "comp"});
     return;
   }
@@ -593,6 +598,11 @@ async function writeArtworkOnce() {
   state.writePending = true;
   renderReview();
   try { await writeArtwork(); }
+  catch (error) {
+    if (state.pendingCompWrite?.jobId || state.pendingCompWrite?.preview)
+      clearCompDerivedPreview();
+    throw error;
+  }
   finally { state.writePending = false; renderReview(); }
 }
 const previewReview = renderReview;
@@ -604,11 +614,12 @@ renderReview = function () {
     && !!(state.selectedPortrait?.image || state.selectedBanner?.image || state.artist?.portrait || state.artist?.banner);
   const writeUnavailable = entry ? !state.artist : !writable || (state.editorMode === "album" ? !editableArtworkSource()
     : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !state.compTrack?.image : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
-  $("writeButton").disabled = state.writePending || writeUnavailable;
+  const compWritePending = !!state.pendingCompWrite?.jobId;
+  $("writeButton").disabled = state.writePending || compWritePending || writeUnavailable;
   const compContext = compContextActive();
   const staged = state.editorMode === "album" && albumEmbedIsStaged(state.album?.id);
   $("writeButton").textContent = compContext ? "EMBED Comp" : $("writeButton").textContent;
-  if (state.writePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
+  if (state.writePending || compWritePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
   $("embedBatchButton").textContent = "EMBED Batch";
   $("embedBatchButton").classList.add("action-purple");
   $("embedBatchButton").classList.remove("action-cyan");
@@ -635,8 +646,9 @@ renderReview = function () {
     const compCandidate = decision.jobKind === "comp" && !!(decision.selected || musicBrainzArtworkSource(musicBrainz) || existing?.image);
     $("upscaleButton").disabled = !editableArtworkSource()
       || decision.jobKind === "comp" && !compCandidate;
-    $("writeButton").textContent = decision.jobKind === "comp" ? "EMBED Comp" : "WRITE Cover";
-    $("writeButton").disabled = state.writePending || !writable || (musicBrainzResults
+    $("writeButton").textContent = decision.jobKind === "comp"
+      ? (compWritePending || state.writePending ? "EMBEDDING…" : "EMBED Comp") : "WRITE Cover";
+    $("writeButton").disabled = state.writePending || compWritePending || !writable || (musicBrainzResults
       ? !(existing?.image && Number.isInteger(decision.selectedExisting))
         && !(musicBrainzArtworkSource(musicBrainz) && Number.isInteger(decision.selectedResult))
       : !decision.selected);
@@ -1124,6 +1136,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     } catch (error) {
       if (error?.message !== "This decision is no longer current") throw error;
       if (scanPromptWasReplaced()) return;
+      if (embeddingComp) finishQueuedCompWrite({id: decision.jobId});
       clearQueuedDecision();
       setStatus("Queued decision changed · refreshing the authoritative queue…", "busy");
       await pollJobs();
@@ -1214,7 +1227,8 @@ async function presentQueuedCandidates(job, prompt, options) {
   if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   if (existingCandidate) state.pendingMusicBrainzExisting = null;
-  if (state.pendingCompWrite && state.pendingCompWrite.owner !== compThumbnailOwner()) state.pendingCompWrite = null;
+  if (state.pendingCompWrite?.jobId === job.id && state.pendingCompWrite.nonce !== prompt.nonce)
+    finishQueuedCompWrite(job);
   // Polling repeats the same waiting prompt. Replacing the candidate DOM on
   // every poll can cancel a touch/click in progress (especially on iPad) and
   // makes a retained selection appear to clear. The nonce identifies the
@@ -1609,6 +1623,15 @@ async function refreshQueuedAlbumAfterSave(job = null) {
     const trackKeys = [...new Set(job.payload?.track_keys || [])];
     if (albumId && trackKeys.length) {
       await refreshVisibleCompTrackStatuses(trackKeys.map(trackKey => ({albumId, trackKey})));
+      const selected = state.compTrack;
+      if (selected?.albumId === albumId && trackKeys.includes(selected.key)) {
+        const saved = await api("/api/fallback/track?id=" + encodeURIComponent(albumId)
+          + "&key=" + encodeURIComponent(selected.key)).catch(() => null);
+        if (saved && state.compTrack === selected && state.artist?.id === scopeArtistId) {
+          const {image, width, height, bytes} = saved;
+          Object.assign(selected, {image, width, height, bytes});
+        }
+      }
       return;
     }
   }
@@ -1902,6 +1925,12 @@ async function performJobsPoll() {
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    const pendingCompJob = jobs.find(job => job.id === state.pendingCompWrite?.jobId);
+    if (pendingCompJob && ["done", "failed", "cancelled"].includes(pendingCompJob.state)
+        && pendingCompJob.id !== state.reviewJobId) {
+      finishQueuedCompWrite(pendingCompJob);
+      renderReview();
+    }
     renderIndexProgress();
     if (finishedIndex) reportIndexOutcome(finishedIndex);
     const waitingEmbedStatus = renderQueue();
@@ -1973,7 +2002,11 @@ async function performJobsPoll() {
       if (job && job.kind !== "index" && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
         if (job.state === "done") {
-          await refreshQueuedAlbumAfterSave(job);
+          try { await refreshQueuedAlbumAfterSave(job); }
+          finally {
+            finishQueuedCompWrite(job);
+            if (job.kind === "comp") { renderPanes(); renderReview(); }
+          }
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
             && String(item.payload?.artist_id || "") === scopeArtistId && !["done", "failed", "cancelled"].includes(item.state))
@@ -1988,8 +2021,12 @@ async function performJobsPoll() {
           else setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") + (nextComp ? " · continuing this Artist's next COMP album" : ""));
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
+          finishQueuedCompWrite(job);
+          if (job.kind === "comp") renderReview();
           setStatus(job.error || "Queued artwork failed", "error");
         } else if (job.state === "cancelled") {
+          finishQueuedCompWrite(job);
+          if (job.kind === "comp") renderReview();
           setStatus("Queued artwork cancelled", "ready");
         }
       }

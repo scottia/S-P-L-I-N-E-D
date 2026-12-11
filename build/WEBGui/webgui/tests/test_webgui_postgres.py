@@ -2355,11 +2355,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         )
         provider_portrait = storage.path("navidrome") / "navidrome-192-fixture.png"
         Image.new("RGB", (192, 192), "purple").save(provider_portrait)
+        provider_banner = storage.path("navidrome") / "navidrome-banner-fixture.png"
+        Image.new("RGB", (320, 180), "blue").save(provider_banner)
+        local_banner = self.artist_portrait.with_name("banner.png")
+        Image.new("RGB", (320, 180), "yellow").save(local_banner)
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=NULL WHERE album_key=?", (self.row["album_key"],))
         artist_id = str(self.row["artist_key"])
         store = Store(storage, "Test Artist")
         provider = provider_key(server)
         attempt = store.begin(provider, False)
-        store.finish(provider, attempt, overview(portrait=store.reference(provider_portrait)))
+        store.finish(provider, attempt, overview(
+            portrait=store.reference(provider_portrait), banner=store.reference(provider_banner),
+        ))
         config = tomlkit.parse(self.config.read_text(encoding="utf-8"))
         storage.apply_to(config)
         storage.config_file.parent.mkdir(parents=True)
@@ -2370,6 +2378,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 TestClient(create_app(storage.config_file, self.url, token="", start_worker=False)) as client:
             detail = client.get("/api/artist/overview", params={"id": artist_id})
             self.assertEqual(detail.status_code, 200, detail.text)
+            artist = detail.json()["artist"]
+            self.assertEqual(client.get(artist["portrait"]).content, self.artist_portrait.read_bytes())
+            self.assertEqual(client.get(artist["banner"]).content, local_banner.read_bytes())
             self.assertTrue(store.read()["card"]["art"]["images"])
             with patch("webgui.catalog.local_candidates",
                        side_effect=AssertionError("unchanged thumbnail rediscovered Artist Art")):
@@ -2382,6 +2393,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(updated.content, self.artist_portrait.read_bytes())
 
             self.artist_portrait.unlink()
+            local_banner.unlink()
             fallback = client.get("/api/artist/thumbnail", params={"id": artist_id})
             self.assertEqual(fallback.status_code, 200, fallback.text[:160])
             self.assertEqual(fallback.content, provider_portrait.read_bytes())
@@ -9041,6 +9053,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "760 × 620"
                     )
                     self.assertEqual(embedded_track_artwork_bytes(target), initial_target_art)
+                    candidate_search.click()
+                    preferred = page.locator("#candidateGrid .candidate-image-button").first
+                    expect(preferred).to_be_visible(timeout=15000)
+                    preferred.click()
                     page.locator("#upscaleButton").click()
                     expect(page.locator("#selectedDimensions")).to_have_text("300 × 300")
                     expect(page.locator("#selectedQuality")).to_have_text("Postgres")
@@ -9049,7 +9065,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     )
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
-                        and "webgui-embed-release" in (response.request.post_data or ""),
+                        and "webgui-embed-track" in (response.request.post_data or ""),
                         timeout=15000,
                     ) as action_response:
                         page.locator("#writeButton").click()
@@ -9060,6 +9076,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#statusText")).to_have_text(
                         re.compile(r"COMP (track artwork work complete|report ready)"),
                         timeout=15000,
+                    )
+                    page.wait_for_function(
+                        "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
                     )
                     self.assertIsNone(embedded_track_artwork_bytes(other))
 

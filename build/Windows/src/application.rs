@@ -5191,7 +5191,8 @@ impl ApplicationState {
                     && self
                         .compilation_report_preview_track_path
                         .eq_ignore_ascii_case(&self.compilation_track_preview_owner))
-                || (self.library.show_tracks
+                || ((self.library.show_tracks
+                    || self.compilation_report_preview_mode && self.library.view == LibraryView::Artists)
                     && self
                         .library
                         .focused_album_key

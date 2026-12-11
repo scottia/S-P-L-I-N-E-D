@@ -1067,6 +1067,10 @@ const pollJobsFunction = between(
   operationsSource,
   "let jobsPolling",
   "async function reviewJob",
+) + between(
+  operationsSource,
+  "function finishQueuedCompWrite",
+  "async function prepareCompThumbnail",
 );
 const sharedStatePollFunctions = between(
   operationsSource,
@@ -2625,6 +2629,8 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
       embedQueue: [],
       jobs: [{...current, state: "waiting"}], reviewJobId: current.id,
       reviewJobState: "waiting",
+      pendingCompWrite: {jobId: current.id, preview: {prepared_id: "consumed"}},
+      compThumbnailPreview: {prepared_id: "consumed"}, upscalePreview: {image: "/preview"},
     };
     const statuses = [];
     const context = load(pollJobsFunction, {
@@ -2632,13 +2638,21 @@ test("completed COMP work chains only within an explicit Artist scope", async ()
       api: async path => path === "/api/jobs" ? returned.map(job => ({progress: {}, ...job}))
         : {pause_after_album: false, pause_all_albums: false},
       renderQueue() {}, refreshCompletedAlbum: async () => {}, refreshQueuedAlbumAfterSave: async () => {},
-      renderHero() {}, renderReview() {}, renderJob: async () => {},
+      renderHero() {}, renderReview() {}, renderPanes() {}, renderJob: async () => {},
+      clearCompDerivedPreview() {
+        state.pendingCompWrite = null;
+        state.compThumbnailPreview = null;
+        state.upscalePreview = null;
+      },
       setStatus: (...values) => { statuses.push(values); },
       applyAlbumCoordination() { return false; },
       applyCompTrackCoordination() { return []; },
       $: () => ({open: false}),
     });
     await context.pollJobs();
+    assert.equal(state.pendingCompWrite, null);
+    assert.equal(state.compThumbnailPreview, null);
+    assert.equal(state.upscalePreview, null);
     return {reviewJobId: state.reviewJobId, statuses};
   }
 
@@ -2863,6 +2877,9 @@ test("queued EMBED Comp accepts an already prepared thumbnail identity and diges
   assert.equal(decisions[0].artwork.prepared_id, prepared.prepared_id);
   assert.equal(decisions[0].artwork.prepared_sha256, prepared.sha256);
   assert.equal(state.pendingCompWrite.preview.image, "/prepared");
+  state.queuedDecision = null;
+  await context.writeArtwork();
+  assert.equal(decisions.length, 1, "a consumed preview cannot submit a second write while the job is in flight");
 });
 
 test("selected existing library artwork embeds directly without a second candidate screen", async () => {
@@ -3041,7 +3058,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /const previewExisting = \(\) => \{[\s\S]*?clearCompDerivedPreview\(\);[\s\S]*?decision\.hoveredExisting = index; renderReview\(\);/);
   assert.match(appSource, /addEventListener\("mouseenter", previewExisting\)/);
   assert.doesNotMatch(appSource, /musicbrainz-release-actions[\s\S]*?const embed = node\("button", "primary", "EMBED Comp"\)/);
-  assert.match(operationsSource, /\$\("writeButton"\)\.textContent = decision\.jobKind === "comp" \? "EMBED Comp"/);
+  assert.match(operationsSource, /\$\("writeButton"\)\.textContent = decision\.jobKind === "comp"\s+\? \(compWritePending \|\| state\.writePending \? "EMBEDDING…" : "EMBED Comp"\)/);
   assert.match(appSource, /"Generate Candidate Artwork"/);
   assert.match(appSource, /Search every enabled artwork source for this selected MusicBrainz release/);
   assert.match(appSource, /candidates\.addEventListener\("click", \(\) => runAction\(\(\) => submitQueuedDecision\(resultIndex \+ 1\)\)\)/);

@@ -8403,6 +8403,44 @@ fn cache_compilation_report_thumb_metadata(
     }
 }
 
+fn selected_compilation_report_album(app: &ApplicationState) -> Option<&AlbumEntry> {
+    if app.library.show_tracks
+        || (app.library.view == LibraryView::Artists && app.library.focused_artist.is_some())
+    {
+        return focused_album_entry(app).filter(|album| app.library.is_curated_fallback(album));
+    }
+    None
+}
+
+fn artist_compilation_report_is_current(app: &ApplicationState) -> bool {
+    app.library.view == LibraryView::Artists
+        && !app.library.show_tracks
+        && !app.compilation_report_artist.is_empty()
+        && app.library.focused_artist.as_deref()
+            .is_some_and(|artist| artist.eq_ignore_ascii_case(&app.compilation_report_artist))
+}
+
+fn compilation_report_contains_preview_track(
+    app: &ApplicationState,
+    album_key: &str,
+    track_path: &str,
+) -> bool {
+    if artist_compilation_report_is_current(app) {
+        return artist_compilation_report_tracks(app).iter().any(|track| {
+            track.album_key.eq_ignore_ascii_case(album_key)
+                && track.path.to_string_lossy().eq_ignore_ascii_case(track_path)
+        });
+    }
+    selected_compilation_report_album(app).is_some_and(|album| {
+        album.snapshot.album_key.eq_ignore_ascii_case(album_key)
+            && album.snapshot.compilation_tracks.iter().any(|track| {
+                track.path.eq_ignore_ascii_case(track_path)
+                    && (app.library.show_tracks || app.library.focused_artist.as_deref()
+                        .is_some_and(|artist| LibraryState::track_matches_artist_in_album(album, track, artist)))
+            })
+    })
+}
+
 fn preview_compilation_report_track(
     weak: &slint::Weak<AppWindow>,
     state: &Arc<Mutex<ApplicationState>>,
@@ -8410,35 +8448,10 @@ fn preview_compilation_report_track(
     track_path: &str,
 ) {
     let preview_request = if let Ok(mut app) = state.lock() {
-        let fallback_report = app.library.show_tracks
-            && app
-                .library
-                .focused_album_key
-                .as_deref()
-                .is_some_and(|key| key.eq_ignore_ascii_case(album_key));
-        let valid_track = if fallback_report {
-            app.library.albums.iter().any(|album| {
-                album.snapshot.album_key.eq_ignore_ascii_case(album_key)
-                    && album
-                        .snapshot
-                        .compilation_tracks
-                        .iter()
-                        .any(|track| track.path.eq_ignore_ascii_case(track_path))
-            })
-        } else {
-            artist_compilation_report_tracks(&app).iter().any(|track| {
-                track.album_key.eq_ignore_ascii_case(album_key)
-                    && track
-                        .path
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(track_path)
-            })
-        };
         if !app.compilation_report_preview_mode
-            || (!fallback_report && app.compilation_report_artist.is_empty())
             || app.phase != RunPhase::Idle
             || app.operation_busy
-            || !valid_track
+            || !compilation_report_contains_preview_track(&app, album_key, track_path)
         {
             None
         } else {
@@ -8476,6 +8489,7 @@ fn preview_compilation_report_track(
                         || !app
                             .compilation_report_preview_track_path
                             .eq_ignore_ascii_case(&track_path)
+                        || !compilation_report_contains_preview_track(&app, &album_key, &track_path)
                     {
                         return;
                     }
@@ -14491,11 +14505,8 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_set_compilation_report_preview(move |enabled| {
             if let Ok(mut app) = state.lock() {
-                let report_visible = (app.library.show_tracks
-                    && app.library.focused_album_key.is_some())
-                    || (!app.compilation_report_artist.is_empty()
-                        && app.library.focused_artist.as_deref()
-                            == Some(app.compilation_report_artist.as_str()));
+                let report_visible = artist_compilation_report_is_current(&app)
+                    || selected_compilation_report_album(&app).is_some();
                 if report_visible && app.phase == RunPhase::Idle && !app.operation_busy {
                     app.compilation_report_preview_mode = enabled;
                     app.compilation_report_auto_close_armed = false;
@@ -24988,8 +24999,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     sync_ui_rows(ui.get_compilation_track_rows(), compilation_tracks, |rows| {
         ui.set_compilation_track_rows(rows);
     });
-    let report_preview_active = (artist_report_visible || fallback_report_visible)
-        && state.compilation_report_preview_mode;
+    let report_preview_active = report_visible && state.compilation_report_preview_mode;
     ui.set_compilation_report_visible(report_visible);
     ui.set_compilation_report_artist_album(artist_album_report_visible);
     ui.set_compilation_report_preview_mode(report_preview_active);
@@ -33730,6 +33740,14 @@ mod tests {
             .unwrap();
         app.library.view = LibraryView::Artists;
         app.library.focused_artist = Some("98°".into());
+        app.library.focused_album_key = Some("comp".into());
+        assert!(super::compilation_report_contains_preview_track(
+            &app, "comp", "C:/Music/COMP/two.mp3",
+        ));
+        assert!(!super::compilation_report_contains_preview_track(
+            &app, "comp", "C:/Music/COMP/three.mp3",
+        ));
+        app.library.focused_album_key = None;
         app.artist_overview_track_paths
             .insert("comp".into(), vec!["C:/Music/COMP/one.mp3".into()]);
         assert_eq!(
@@ -37811,6 +37829,11 @@ mod tests {
         let paths = preview_image_source_paths(&app);
         assert_eq!(paths.len(), 1);
         assert!(paths.contains("C:/cache/embedded.jpg"));
+        app.library.show_tracks = false;
+        app.library.view = LibraryView::Artists;
+        assert_eq!(preview_image_source_paths(&app), paths);
+        app.library.focused_album_key = Some("comp-b".into());
+        assert!(app.active_compilation_track_preview().is_none());
     }
 
     #[test]

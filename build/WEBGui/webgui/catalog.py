@@ -3277,6 +3277,7 @@ class Catalog:
             str(artist["artist_name"]),
             self.artist_art,
             allow_managed_without_owned_album=allow_managed_without_owned_album,
+            include_unidentified_for_read=True,
         )
         if not base:
             return []
@@ -3910,17 +3911,19 @@ class Catalog:
             artist_images, card_art = self._overview_artwork(targets, prior_card.get("art"), refresh=refresh_card)
             portrait = next((path for role, path, _ in artist_images if role == "artist"), None)
             banner = next((path for role, path, _ in artist_images if role == "banner"), None)
-            portrait = portrait or banner
             candidate_meta = {path: meta for _, path, meta in artist_images}
             choices = ((role, path) for role, path, _ in artist_images)
         else:
             package = saved_package(targets)
             portrait, banner = package.portrait, package.banner
             choices = local_candidates(targets)
-        saved_art = portrait or banner
-        if saved_art is None and document is not None:
+        if document is not None:
             local = document["local"]
-            saved_art = store.artwork(local["portrait"]) or store.artwork(local["banner"])
+            portrait = portrait or store.artwork(local["portrait"])
+            banner = banner or store.artwork(local["banner"])
+        if materialize:
+            portrait = portrait or banner
+        saved_art = portrait or banner
         if saved_art is None:
             saved_art = next((
                 path for row in [artist, *(item for item in aliases if item is not artist)]
