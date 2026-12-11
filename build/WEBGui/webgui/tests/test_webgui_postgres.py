@@ -5762,10 +5762,17 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     artist = page.locator("#artistList .library-row[data-artist-id]").first
                     artist_name = artist.locator(".row-copy strong")
                     expect(artist_name).to_have_css("color", "rgb(33, 216, 255)", timeout=20000)
-                    artist.click()
+                    with page.expect_response("**/api/album/embedded-status?*", timeout=20000) as first_probe:
+                        artist.click()
+                    self.assertEqual(first_probe.value.json()["status"], "verified")
                     expect(artist.locator(".expand-mark")).to_have_text("−")
                     expect(artist_name).to_have_css("color", "rgb(33, 216, 255)")
                     self.artist_portrait.write_bytes(saved)
+                    with closing(self.db.connect()) as db, db:
+                        db.execute(
+                            "UPDATE albums SET embedded_tracks=0, embedded_validation_status='unknown' WHERE album_key=?",
+                            (self.row["album_key"],),
+                        )
                     page.reload()
                     expect(artist).to_contain_text("Test Artist", timeout=20000)
                     page.locator("#mediaFilterToggle").click()
@@ -5780,7 +5787,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(indicators.first).to_be_disabled()
                     page.locator("#mediaFilterLock").click()
                     expect(indicators.first).to_be_enabled()
-                    artist.click()
+                    with page.expect_response("**/api/album/embedded-status?*", timeout=20000) as probe:
+                        artist.click()
+                    self.assertEqual(probe.value.json()["embedded_tracks"], len(self.files))
                     expect(artist).to_have_attribute("data-media-status", "albumsComplete", timeout=20000)
                     expect(artist_name).to_have_css("color", "rgb(50, 221, 160)")
                     expect(filter_panel.locator(".artist-album-total-count")).to_have_text("1")

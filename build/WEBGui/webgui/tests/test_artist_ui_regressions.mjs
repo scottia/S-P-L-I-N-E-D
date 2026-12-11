@@ -4554,6 +4554,19 @@ test("an unhydrated shared settings poll retains the active revision", () => {
   assert.equal(state.server.media_classification.ranks.artist_complete, 2);
 });
 
+test("background Artist metadata cannot discard completed Album verification", async () => {
+  const album = {id: "album", album_mbid: "release", tracks: 2, embedded: 2, embedded_validation: "verified"};
+  const state = {artist: {id: "artist", albums: [album]}, artistMetadataRequest: 0};
+  const context = load(between(appSource, "async function loadArtistMetadata", "async function searchArtist"), {
+    state,
+    api: async () => ({artist: {id: "artist", albums: [{...album, embedded: 0, embedded_validation: "unknown"}]}}),
+    renderLibrary() {}, renderHero() {}, renderSources() {},
+  });
+  await context.loadArtistMetadata("artist");
+  assert.equal(state.artist.albums[0].embedded, 2);
+  assert.equal(state.artist.albums[0].embedded_validation, "verified");
+});
+
 test("Artist rank sees both missing art and embedding issues across selection", () => {
   const listed = {id: "artist", status: "bypassed", missing_artist_art: true, has_embedding_issues: true};
   const artist = {...listed, albums: [{

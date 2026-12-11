@@ -4068,6 +4068,18 @@ async function loadArtistMetadata(id, refresh = false) {
       : await api("/api/artist/metadata?id=" + encodeURIComponent(id));
     if (request !== state.artistMetadataRequest || state.artist?.id !== id) return;
     if (metadata.artist?.id === id) {
+      if (!refresh) {
+        const verified = new Map((state.artist.albums || [])
+          .filter(album => album.embedded_validation === "verified").map(album => [album.id, album]));
+        for (const album of metadata.artist.albums || []) {
+          const previous = verified.get(album.id);
+          if (previous && previous.tracks === album.tracks && previous.album_mbid === album.album_mbid
+              && ["unknown", "checking", undefined].includes(album.embedded_validation)) {
+            album.embedded = previous.embedded;
+            album.embedded_validation = previous.embedded_validation;
+          }
+        }
+      }
       state.artist = metadata.artist;
       const listed = (state.artists || []).find(item => item.id === id);
       if (listed && metadata.artist.portrait) listed.portrait = metadata.artist.portrait;
