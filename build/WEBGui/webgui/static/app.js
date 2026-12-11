@@ -2162,7 +2162,8 @@ function renderHeroContents() {
     button.dataset.albumId = String(album.id);
     button.dataset.compAlbum = compIds.has(album.id) ? "true" : "false";
     button.disabled = compIds.has(album.id) && state.compReportLoading;
-    const cardState = albumCardState(album, artist); button.style.setProperty("--frame-color", cardState.frame);
+    const cardState = albumCardState(album, artist);
+    if (cardState.frame !== "transparent") button.style.setProperty("--frame-color", cardState.frame);
     const stagedForEmbedding = albumEmbedIsStaged(album.id);
     const cardPresentation = albumCardPresentation(cardState, stagedForEmbedding);
     button.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true);
@@ -2266,7 +2267,7 @@ function renderFallbackOverview() {
     const card = node("div", "album-card windows-card fallback-album-card");
     card.dataset.albumId = String(album.id);
     const cardState = albumCardState(reportAlbum, state.artist);
-    card.style.setProperty("--frame-color", cardState.frame);
+    if (cardState.frame !== "transparent") card.style.setProperty("--frame-color", cardState.frame);
     card.classList.toggle("opposing-override", cardState.frameRule?.grayscale_thumbnail === true);
     if (cardState.mixedFrame) {
       card.classList.add("mixed-frame");

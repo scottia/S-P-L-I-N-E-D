@@ -4283,6 +4283,14 @@ test("Album file-list and COMP tracks use typed settings with retained Fallback 
   assert.equal(context.albumFileListName(album).key, "album_name_error");
 });
 
+test("Album and COMP cards retain a neutral outline when no frame rule matches", () => {
+  assert.match(cssSource, /\.album-card\.windows-card\{[^}]*border:2px solid var\(--frame-color,var\(--muted\)\)/);
+  assert.match(cssSource, /\.album-card\.windows-card:hover[^}]*border-color:var\(--frame-color,var\(--muted\)\)/);
+  for (const card of ["button", "card"]) {
+    assert.ok(appSource.includes('if (cardState.frame !== "transparent") ' + card + '.style.setProperty("--frame-color", cardState.frame)'));
+  }
+});
+
 test("Album cards keep unknown validation separate from confirmed missing thumbnails", () => {
   const state = {graphicalEnhancement: {frame_styles: {
     complete: {color: "theme-complete"}, in_process: {color: "theme-process"},
@@ -4310,7 +4318,7 @@ test("Album cards keep unknown validation separate from confirmed missing thumbn
     assert.equal(unknown.validating, false, `${type.name} is processed, not actively validating`);
     assert.equal(unknown.checkEmbedded, false, `${type.name} is not falsely purple`);
     assert.equal(unknown.dots.some(([color]) => color === "#7c4dff"), false);
-    assert.equal(unknown.frame, "transparent", `${type.name} uses the configured Cover Present frame`);
+    assert.equal(unknown.frame, "transparent", `${type.name} has no classified frame before verification`);
     assert.equal(unknown.mixedFrame, "");
 
     const checking = context.albumCardState({...base, embedded_validation: "checking"}, artist);
