@@ -3774,22 +3774,28 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
   assert.equal(workspaceRenders, 1);
 });
 
-test("artist package upscale preview reports both portrait and fitted banner results", async () => {
+test("themed artist package sends banner fitment and reports each preview size", async () => {
   const state = {
-    radioCurrent: true, editorMode: "artist", selectionRequest: 1,
-    fx: {}, fit: {}, renderedPreview: {},
+    radioArtist: true, radioBanner: true, themedPackaging: true, editorMode: "artist", selectionRequest: 1,
+    artist: {portrait: "/portrait", banner: "/banner"},
+    fx: {package: {Brightness: -12}},
+    fit: {banner: {zoom: 5, x: 20, y: -15}}, renderedPreview: {},
   };
-  const components = [{kind: "artist", source: "/portrait"}, {kind: "banner", source: "/banner"}];
   const statuses = [];
   const context = load(upscalePreviewStatusFunction
+    + between(operationsSource, "function artistPreviewSnapshot", "function artistComponentEdited")
     + between(operationsSource, "async function upscaleArtist", '$("startStaged").addEventListener'), {
     state,
-    artistPreviewSnapshot: () => ({components}),
-    componentPayload: (kind, image) => ({kind, image}),
-    async post(path, {kind}) {
+    componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
+    async post(path, {kind, image, fit, package_adjustments}) {
       assert.equal(path, "/api/preview/upscale");
+      assert.equal(package_adjustments.Brightness, -12);
+      if (kind === "banner") {
+        assert.equal(image, "/banner");
+        assert.deepEqual(fit, {zoom: 5, x: 20, y: -15});
+      }
       return kind === "banner"
-        ? {image: "/prepared/banner", upscaled: false, reason: "Fitted 1920 × 1080 banner to 1920 × 823"}
+        ? {image: "/prepared/banner", upscaled: true, reason: "Upscaled 1920 × 1080 banner to 4200 × 1800"}
         : {image: "/prepared/portrait", upscaled: true, reason: "Upscaled 1000 × 1000 → 1800 × 1800"};
     },
     cancelArtworkPreviewRender() {}, renderPanes() {}, renderReview() {},
@@ -3798,9 +3804,24 @@ test("artist package upscale preview reports both portrait and fitted banner res
 
   await context.upscaleArtist();
 
-  assert.equal(state.selectedBanner.name, "Prepared banner");
+  assert.equal(state.selectedBanner.name, "Upscaled banner");
   assert.equal(state.selectedPortrait.name, "Upscaled artist");
-  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Fitted .*1920 × 823/);
+  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Upscaled .*4200 × 1800/);
+});
+
+test("Selected Artwork shows distinct dimensions for a themed portrait and banner", () => {
+  const cells = [];
+  const host = {append: cell => cells.push(cell), classList: {add() {}}};
+  const context = load(between(appSource, "function renderSelectedArtworkMetadata", "function renderPanes"), {
+    $: () => host, clear() {}, size: bytes => String(bytes),
+    node: (_tag, _className, text) => ({text}),
+  });
+  context.renderSelectedArtworkMetadata({
+    source: "Prepared",
+    packageParts: [["Portrait", {width: 1800, height: 1800}], ["Banner", {width: 4200, height: 1800}]],
+  });
+  assert.equal(cells.find(cell => cell.id === "selectedPortraitDimensions").text, "1800 × 1800");
+  assert.equal(cells.find(cell => cell.id === "selectedBannerDimensions").text, "4200 × 1800");
 });
 
 test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {

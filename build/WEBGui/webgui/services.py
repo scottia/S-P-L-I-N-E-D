@@ -3115,9 +3115,10 @@ class Services:
             package_values=payload.get("package_adjustments"),
             fit=payload.get("fit"),
             kind=kind,
-            # Windows enhances the source and fits the banner once at its
-            # source width (capped at 4096). The fitted canvas is the result.
             banner_enhancement=output if banner_preview and apply_upscale else None,
+            upscale=banner_preview and apply_upscale,
+            upscale_ideal=ideal,
+            upscale_max_percent=max_percent,
         )
         policy_source_width, policy_source_height = (
             (source_width, source_height) if banner_preview else image.size
@@ -3169,8 +3170,17 @@ class Services:
         )
         upscale_limited = bool(upscaled and output_short < ideal)
         if banner_preview:
-            applied_percent = requested_percent = 100.0
-            reason = f"Fitted {source_width} × {source_height} banner to {width} × {height}"
+            if source_width and source_height:
+                applied_percent = max(100.0, min(width / source_width, height / source_height) * 100)
+                requested_percent = max(
+                    100.0, ideal / max(source_height, source_width / imaging.BANNER_ASPECT) * 100
+                )
+            upscaled = apply_upscale and applied_percent > 100.0
+            upscale_limited = upscaled and height < ideal
+            verb = "Upscaled" if upscaled else "Fitted"
+            reason = f"{verb} {source_width} × {source_height} banner to {width} × {height}"
+            if upscale_limited:
+                reason += f" ({applied_percent:.0f}% ceiling)"
         elif upscaled:
             if upscale_limited:
                 reason = (

@@ -3472,13 +3472,24 @@ function paneImage(frame, src, label, portrait = false) {
   if (portrait) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(src, "portrait-preview", label)); frame.append(mask); }
   else frame.append(criticalImage(src, "", label));
 }
-function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric}) {
+function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric, packageParts}) {
   const host = $("artMetadata"); clear(host);
   const cell = (text, className = "", id = "") => {
     const value = node("div", className, text);
     if (id) value.id = id;
     host.append(value);
   };
+  if (packageParts?.length) {
+    host.classList.add("comparison");
+    for (const heading of ["Source", "Type", "Dimensions", "File Size"]) cell(heading, "meta-heading");
+    for (const [label, part] of packageParts) {
+      cell(part?.source || source);
+      cell(label);
+      cell(part?.width && part?.height ? `${part.width} × ${part.height}` : "—", "", `selected${label}Dimensions`);
+      cell(part?.bytes ? size(part.bytes) : "—");
+    }
+    return;
+  }
   if (!prepared || !preview) {
     host.classList.remove("comparison");
     for (const [label, value, id] of [
@@ -3539,6 +3550,7 @@ function renderPanes() {
 function selectedImage() {
   const frame = $("selectedFrame"); clear(frame);
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
+  let packageParts = null;
   let upscale = state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
@@ -3605,8 +3617,13 @@ function selectedImage() {
   } else if (queuedComp) {
     type = "COMP Track"; source = "Loading selected track"; quality = "Loading";
   } else if ((state.workspace === "enhance" && state.radioCurrent) || (!state.radioCurrent && state.radioArtist && state.radioBanner)) {
-    const banner = state.radioCurrent ? state.selectedBanner?.image || state.artist?.banner : state.renderedPreview.banner?.image || state.selectedBanner?.image || state.artist?.banner;
-    const portrait = state.radioCurrent ? state.selectedPortrait?.image || state.artist?.portrait : state.renderedPreview.artist?.image || state.selectedPortrait?.image || state.artist?.portrait;
+    const bannerPreview = (!state.radioCurrent && state.renderedPreview.banner) || state.selectedBanner;
+    const portraitPreview = (!state.radioCurrent && state.renderedPreview.artist) || state.selectedPortrait;
+    const banner = bannerPreview?.image || state.artist?.banner;
+    const portrait = portraitPreview?.image || state.artist?.portrait;
+    packageParts = [];
+    if (portrait) packageParts.push(["Portrait", portraitPreview || state.artist?.portrait_meta]);
+    if (banner) packageParts.push(["Banner", bannerPreview || state.artist?.banner_meta]);
     const packageView = node("div", "selected-package");
     if (banner) packageView.append(criticalImage(banner, "banner-art", "Artist banner"));
     if (portrait) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(portrait, "portrait-art", "Artist portrait")); packageView.append(mask); }
@@ -3640,7 +3657,7 @@ function selectedImage() {
     prepared: preparedComp, preview: upscale, existing,
     candidate: preparedComp ? decision?.selected : candidate,
     originSource: upscale ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
-    metric: metadata,
+    metric: metadata, packageParts,
   });
   applyDatabaseMonitor(state.databaseMonitor);
   $("review").classList.toggle("comp-thumbnail-ready", !!preparedComp && !state.pendingCompWrite);
