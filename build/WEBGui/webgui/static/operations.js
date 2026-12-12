@@ -12,6 +12,15 @@ async function runAction(action) {
   if (!inherited) state.activeActionId = pending || newActionId();
   if (pending) state.pendingActionId = "";
   const actionId = state.activeActionId;
+  const control = state.clickedActionControl;
+  state.clickedActionControl = null;
+  const label = control && String(control.getAttribute("aria-label") || control.textContent || "").trim();
+  const activity = control && label !== "STOP PROCESS" ? {label: label || "Working…", control} : null;
+  if (activity) {
+    workspaceActions.add(activity);
+    control.setAttribute("aria-busy", "true");
+  }
+  renderProcessingStatus();
   try {
     const result = await action();
     auditEvent("browser-action", "completed", {action_id: actionId, request_status: "completed", elapsed_ms: performance.now() - started});
@@ -20,10 +29,162 @@ async function runAction(action) {
     auditEvent("browser-action", "failed", {severity: "error", action_id: actionId, request_status: "failed", elapsed_ms: performance.now() - started, error: error.message});
     setErrorStatus(error);
   } finally {
+    if (activity) {
+      workspaceActions.delete(activity);
+      control.removeAttribute("aria-busy");
+    }
+    renderProcessingStatus();
     if (!inherited) state.activeActionId = "";
   }
 }
 const post = (path, value = {}, options = {}) => api(path, {...options, method: "POST", headers: {...options.headers, "Content-Type": "application/json"}, body: JSON.stringify(value)});
+
+const processingKinds = new Set(["scan", "comp", "embed-album"]);
+const processingControls = "#searchButton, #writeButton, #upscaleButton, #embedBatchButton, #embedAllAlbums, "
+  + "#musicbrainzButton, #bypassButton, #startStaged, #removeAllStaged, #compReportButton, "
+  + "#fallbackReport :is(.fallback-launch,.fallback-repair,.fallback-save,.fallback-swap,.fallback-track), "
+  + ":is(#musicbrainzReview,#compDecisionTools) button, .fallback-library-track, [data-processing-control]";
+let processingCommand = "";
+let processingOutcome = null;
+const workspaceActions = new Set();
+
+function processingQueueJob() {
+  const jobs = (state.jobs || []).filter(job => processingKinds.has(job.kind));
+  const queuePaused = state.queueControls?.pause_after_album || state.queueControls?.pause_all_albums;
+  return jobs.find(job => job.state === "running")
+    || jobs.find(job => job.state === "waiting")
+    || jobs.findLast(job => job.state === "queued" && (!queuePaused || job.kind !== "embed-album"));
+}
+
+function processingPromptReady(job) {
+  const decision = activeArtworkDecision();
+  return job?.state === "waiting" && !job.decision && !!job.progress?.prompt?.nonce
+    && decision?.jobId === job.id && decision.nonce === job.progress.prompt.nonce;
+}
+
+function canOpenProcessingReview(job) {
+  return job?.state === "waiting" && !job.decision && !!job.progress?.prompt?.nonce
+    && state.reviewJobId !== job.id;
+}
+
+function processingBlocked(job = processingQueueJob()) {
+  return !!(processingCommand || state.writePending || state.queuedDecisionPending
+    || state.launchActive || state.launchStopping || state.compBusy
+    || (job && !processingPromptReady(job)));
+}
+
+function processingControlBlocked(control, blocked) {
+  if (control.textContent === "STOP PROCESS") return false;
+  // Opening a report row can automatically launch another COMP track.
+  // Saved-art preview is still available while the worker is awaiting input.
+  if (control.matches(".fallback-track, .fallback-library-track")) {
+    const preview = !control.classList.contains("fallback-library-track")
+      && (state.editorMode === "fallback" ? state.fallbackPreviewMode : state.compPreviewMode);
+    return blocked || (!preview && !!processingQueueJob());
+  }
+  return blocked;
+}
+
+function processingJobResult(job) {
+  const label = job.kind === "scan" ? "Artist Album review" : job.kind === "comp" ? "COMP work" : "Album embedding";
+  const album = job.payload?.name;
+  if (job.state === "failed") return ["Failed", job.error || `${label} failed`, "error"];
+  if (job.state === "cancelled") return ["Stopped", [label, album].filter(Boolean).join(" · "), "idle"];
+  if (job.state === "paused") return ["Paused", [label, album].filter(Boolean).join(" · "), "staged"];
+  if (job.state === "staged") return ["Staged", album || "Album ready for Start Staged", "staged"];
+  if (job.kind === "embed-album") return job.result?.verified
+    ? ["Verified", completedEmbedStatusMessage(job), "done"] : ["Embedding finished", album || label, "idle"];
+  if (job.kind === "scan") return ["Review finished", `${job.result?.total ?? 0} Albums in the batch`, "idle"];
+  const result = job.result || {};
+  if (result.unresolved || result.failed) return ["COMP needs review",
+    [album, result.unresolved ? `${result.unresolved} unresolved` : "", result.failed ? `${result.failed} failed` : ""].filter(Boolean).join(" · "), "error"];
+  return ["COMP finished", album || "Track processing finished", "idle"];
+}
+
+function setProcessingOutcome(label, detail, tone = "idle") {
+  processingOutcome = [label, detail, tone];
+  renderProcessingStatus();
+}
+
+function renderProcessingStatus() {
+  const phase = $("processingPhase");
+  if (!phase) return;
+  const job = processingQueueJob();
+  const prompt = job?.progress?.prompt;
+  const ready = processingPromptReady(job);
+  const unopened = canOpenProcessingReview(job);
+  const staged = (state.jobs || []).filter(item => item.kind === "embed-album" && item.state === "staged").length;
+  const activity = state.launchStopping ? "Stopping processing…"
+    : processingCommand || (state.queuedDecisionPending ? "Applying the current decision…" : "");
+  const indexJob = activeIndexJob();
+  const albumQueuePaused = state.queueControls?.pause_after_album || state.queueControls?.pause_all_albums;
+  const pausedEmbeds = (state.jobs || []).filter(item => item.kind === "embed-album"
+    && (item.state === "paused" || (albumQueuePaused && item.state === "queued"))).length;
+  const workspaceAction = [...workspaceActions].at(-1);
+  const progress = job?.progress || {};
+  const total = Number(progress.total || (job?.kind === "embed-album" ? job?.payload?.tracks : 0) || 0);
+  const count = total ? `${Number(progress.completed || 0)}/${total} ${job.kind === "scan" ? "Albums" : "tracks"}` : "";
+  const subject = job?.kind === "scan" ? "Artist Album review" : job?.kind === "comp" ? "COMP track" : "Album embedding";
+  const next = activity ? ["In process", activity, "busy"]
+    : ready ? ["Your turn", [prompt.context?.track_title || prompt.context?.album, prompt.label].filter(Boolean).join(" · "), "choice"]
+    : unopened ? ["Review waiting", [subject, prompt.context?.track_title || prompt.context?.album].filter(Boolean).join(" · "), "choice"]
+    : job?.state === "waiting" ? ["In process", job.decision ? "Applying the current decision…" : "Loading the current review…", "busy"]
+    : job?.state === "running" ? ["In process", [job.kind === "embed-album" ? job.payload?.name : "", progress.message || subject].filter(Boolean).join(" · "), "busy"]
+    : job ? ["Queued", [subject, job.payload?.name].filter(Boolean).join(" · "), "busy"]
+    : processingBlocked(job) || indexJob || state.statusType === "busy" ? ["In process", $("statusText").textContent, "busy"]
+    : workspaceAction ? ["In process", workspaceAction.label, "busy"]
+    : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
+    : staged ? ["Ready to embed", "Start Staged in Album Track Embedding", "staged"]
+    : ["Ready", "No active Album or COMP work", "idle"];
+  const [lastLabel, lastDetail, tone] = processingOutcome || ["Last result", "No processing results yet", "idle"];
+  const parts = [[phase, next[0]], [$("processingDetail"), next[1]],
+    [$("processingCount"), [count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ")],
+    [$("processingOutcomeLabel"), lastLabel], [$("processingOutcome"), lastDetail]];
+  for (const [element, value] of parts) {
+    if (element.textContent !== value) { element.textContent = value; element.title = value; }
+  }
+  phase.dataset.tone = next[2];
+  const resume = $("processingResume");
+  if (resume) resume.hidden = !unopened || !!activity;
+  $("processingOutcomeLabel").dataset.tone = tone;
+  $("status").dataset.working = String(next[2] === "busy");
+  const mirror = $("dialogActivity");
+  if (mirror) {
+    const activityText = [next[0], next[1], count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ");
+    const workspaceText = $("statusText").textContent;
+    const outcomeText = [lastLabel, lastDetail].join(" · ");
+    for (const [line, value] of [[mirror.children[0], activityText], [mirror.children[1], workspaceText], [mirror.children[2], outcomeText]]) {
+      if (line.textContent !== value) { line.textContent = value; line.title = value; }
+    }
+    mirror.dataset.tone = next[2];
+  }
+  const blocked = processingBlocked(job);
+  document.querySelectorAll(processingControls).forEach(control => {
+    if (processingControlBlocked(control, blocked)) control.setAttribute("aria-disabled", "true");
+    else control.removeAttribute("aria-disabled");
+  });
+}
+
+async function runProcessingCommand(message, action) {
+  if (processingBlocked()) return;
+  processingCommand = message;
+  renderProcessingStatus();
+  try { return await action(); }
+  finally {
+    processingCommand = "";
+    renderProcessingStatus();
+  }
+}
+
+document.addEventListener("click", event => {
+  const control = event.target.closest?.("button");
+  if (control && control.textContent !== "STOP PROCESS" && (control.getAttribute("aria-busy") === "true"
+    || (control.matches(processingControls) && processingControlBlocked(control, processingBlocked())))) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);
+
 function actionButton(label, action, host = $("dialogBody")) {
   const button = node("button", "operation-button", label); button.type = "button";
   button.addEventListener("click", () => runAction(async () => {
@@ -843,6 +1004,7 @@ async function stopCandidateWork() {
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
   await refreshOpenCompReportAfterCoordination();
   renderCandidates(); renderHero(); renderWorkspace(); renderReview();
+  setProcessingOutcome("Stopped", "Album or COMP processing stopped");
   setStatus("Processing stopped");
 }
 async function activateCandidateWork() {
@@ -924,6 +1086,8 @@ async function stageAlbum() {
       && job.progress?.prompt?.nonce === scanReview.nonce);
   setStatus("Staging cover and Album embedding…", "busy");
   const result = await post("/api/jobs", {kind: "embed-album", payload: coverPayload()});
+  if (typeof setProcessingOutcome === "function") setProcessingOutcome(
+    result.already_queued ? "Already queued" : "Staged", albumName, "staged");
   if (!selectionIsCurrent() || (scanReview && !scanPromptIsCurrent())) {
     await pollJobs();
     return;
@@ -1118,6 +1282,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   const scanPromptWasReplaced = () => decision.jobKind === "scan"
     && (state.queuedDecision?.jobId !== decision.jobId || state.queuedDecision?.nonce !== decision.nonce);
   state.queuedDecisionPending = true;
+  if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   try {
     if (decision.jobKind === "direct-musicbrainz") {
       const selected = Number.isInteger(decision.selectedResult)
@@ -1163,6 +1328,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     await pollJobs();
   } finally {
     state.queuedDecisionPending = false;
+    if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }
 async function selectExistingMusicBrainzArtwork(index) {
@@ -1318,9 +1484,11 @@ function renderQueue() {
     if (job.state === "done") copy.append(node("p", "operation-success", `Completed write · ${total} tracks verified`));
     if (job.error) copy.append(node("p", "operation-error", job.error)); card.append(copy);
     actionButton("Review", () => reviewStagedAlbum(job.id), card);
-    if (["failed", "paused"].includes(job.state)) actionButton(job.state === "failed" ? "Retry" : "Resume", () => queueAction("retry", job.id), card);
+    if (["failed", "paused"].includes(job.state)) actionButton(job.state === "failed" ? "Retry" : "Resume",
+      () => runProcessingCommand("Resuming Album embedding · " + title, () => queueAction("retry", job.id)), card).dataset.processingControl = "";
     if (["running", "waiting", "queued"].includes(job.state)) actionButton("Pause", () => queueAction("pause", job.id), card);
-    else actionButton("Remove", () => queueAction("remove", job.id), card);
+    else actionButton("Remove", () => runProcessingCommand("Removing Album from the queue · " + title,
+      () => queueAction("remove", job.id)), card).dataset.processingControl = "";
     host.append(card);
   }
   const pending = jobs.filter(job => !["done", "failed", "cancelled"].includes(job.state));
@@ -1681,6 +1849,24 @@ async function refreshQueuedAlbumAfterSave(job = null) {
   renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
 }
 let jobsPolling = null, jobsPollAgain = false, lastPrompt = "";
+const completedAlbumRefreshes = new Set();
+let refreshingCompletedAlbums = false;
+async function queueCompletedAlbumRefresh(albums) {
+  for (const id of albums) completedAlbumRefreshes.add(id);
+  if (refreshingCompletedAlbums || !completedAlbumRefreshes.size) return;
+  refreshingCompletedAlbums = true;
+  try {
+    for (const id of completedAlbumRefreshes) {
+      try { await refreshCompletedAlbum(id); }
+      catch (error) {
+        auditEvent("post-write-refresh-failed", error.endpoint || "/api/album", {
+          severity: "warning", request_status: "failed", error: error.message, details: {album_id: id},
+        });
+      }
+      completedAlbumRefreshes.delete(id);
+    }
+  } finally { refreshingCompletedAlbums = false; }
+}
 let sharedStatePolling = null;
 let sharedStateNextPollAt = 0;
 let sharedStateFailures = 0;
@@ -1935,6 +2121,13 @@ async function performJobsPoll() {
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    const latestResult = jobs.filter(job => processingKinds.has(job.kind)
+      && ["staged", "done", "failed", "cancelled", "paused"].includes(job.state)
+      && priorJobs.get(job.id)?.state !== job.state
+      && (priorJobs.has(job.id) || !processingOutcome))
+      .sort((left, right) => String(right.updated_at || "").localeCompare(String(left.updated_at || "")))[0];
+    if (latestResult) processingOutcome = processingJobResult(latestResult);
+    renderProcessingStatus();
     const pendingCompJob = jobs.find(job => job.id === state.pendingCompWrite?.jobId);
     if (pendingCompJob && ["done", "failed", "cancelled"].includes(pendingCompJob.state)
         && pendingCompJob.id !== state.reviewJobId) {
@@ -1975,7 +2168,6 @@ async function performJobsPoll() {
     const completedEmbedJobs = state.jobs.filter(job => job.kind === "embed-album" && job.state === "done"
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
     const completedAlbums = completedEmbedJobs.map(job => job.payload?.album_id).filter(Boolean);
-    for (const albumId of completedAlbums) await refreshCompletedAlbum(albumId);
     const deferredApplied = state.jobs.some(job => job.kind === "index" && job.payload?.deferred_library_review
       && job.state === "done" && (job.result?.library_sync?.applied || job.result?.library_sync?.changed_albums?.length)
       && priorJobs.has(job.id) && priorJobs.get(job.id).state !== "done");
@@ -1996,7 +2188,8 @@ async function performJobsPoll() {
         setStatus(message, interrupted.state === "failed" ? "error" : "ready");
       }
     }
-    if (stagedChanged && !completedAlbums.length) { renderHero(); renderReview(); }
+    if (stagedChanged) { renderHero(); renderReview(); }
+    void queueCompletedAlbumRefresh(completedAlbums);
     if (state.reviewJobId) {
       const job = state.jobs.find(item => item.id === state.reviewJobId);
       const key = job?.id + ":" + job?.state + ":" + job?.progress.prompt?.nonce
@@ -2041,7 +2234,7 @@ async function performJobsPoll() {
         }
       }
     }
-  } finally { /* the single-flight wrapper owns poll lifecycle state */ }
+  } finally { renderProcessingStatus(); }
 }
 async function reviewJob(id, quietRunning = false) {
   state.reviewJobId = id; lastPrompt = "";
@@ -3912,7 +4105,12 @@ async function upscaleArtist() {
   };
   renderPanes(); renderReview(); setStatus(upscalePreviewStatus(summary), "ready");
 }
-$("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
+$("startStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
+  "Starting staged Album embedding…", () => queueAction("start", null, null, null, "embed-album"))));
+$("processingResume").addEventListener("click", () => runAction(async () => {
+  const job = processingQueueJob();
+  if (canOpenProcessingReview(job)) await reviewJob(job.id);
+}));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
   await pollJobs();
   const job = state.jobs.find(item => item.kind === "scan" && item.state === "waiting" && item.progress?.prompt?.nonce);
@@ -3945,6 +4143,8 @@ document.addEventListener("webkitfullscreenchange", updateFullscreenButton);
 document.addEventListener("click", event => {
   const button = event.target.closest?.("button");
   if (!button || !document.body.classList.contains("authenticated")) return;
+  state.clickedActionControl = button;
+  queueMicrotask(() => { if (state.clickedActionControl === button) state.clickedActionControl = null; });
   const actionId = state.activeActionId || state.pendingActionId || newActionId();
   if (!state.activeActionId) {
     state.pendingActionId = actionId;
@@ -4002,10 +4202,12 @@ async function stageAllArtistAlbums() {
   let staged = 0, existing = 0, failed = 0;
   const albums = (albumOverview ? [state.album] : state.artist.albums)
     .filter(item => albumEmbeddingEligible(item) && item.cover);
-  for (const album of albums) {
+  for (const [index, album] of albums.entries()) {
+    setStatus(`Staging Album ${index + 1}/${albums.length} · ${album.name}`, "busy");
     try {
       const result = await post("/api/jobs", {kind: "embed-album", payload: {album_id: album.id, image: album.cover}});
       if (result.already_queued) existing++; else staged++;
+      setProcessingOutcome(result.already_queued ? "Already queued" : "Staged", album.name, "staged");
     } catch (error) {
       failed++;
       setStatus(`Unable to stage ${album.name} · ${error.message}`, "error");
@@ -4014,7 +4216,8 @@ async function stageAllArtistAlbums() {
   await pollJobs();
   setStatus(`${staged} Albums staged${existing ? ` · ${existing} already queued` : ""}${failed ? ` · ${failed} failed` : ""}`, failed ? "error" : "ready");
 }
-$("embedAllAlbums").addEventListener("click", () => runAction(stageAllArtistAlbums));
+$("embedAllAlbums").addEventListener("click", () => runAction(() => runProcessingCommand(
+  "Staging Artist Albums…", stageAllArtistAlbums)));
 function useUploadedArtwork(candidate) {
   // An upload is neutral Artist Art. Start it in the blue portrait role and
   // let the card's pink radio explicitly opt the same image into banner use.

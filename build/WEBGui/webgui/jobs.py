@@ -710,7 +710,9 @@ class JobQueue:
                     )
             elif action == "decision":
                 result = db.raw.execute(
-                    "UPDATE web_jobs SET decision=%s,updated_at=now() WHERE id=%s AND state='waiting' AND progress->'prompt'->>'nonce'=%s",
+                    "UPDATE web_jobs SET decision=%s,updated_at=now() "
+                    "WHERE id=%s AND state='waiting' AND decision IS NULL "
+                    "AND progress->'prompt'->>'nonce'=%s",
                     (Jsonb({"nonce": nonce, "value": str(value)}), job_id, nonce),
                 )
                 if not result.rowcount:

@@ -164,33 +164,21 @@ const SOURCES = [
   ["Deezer", "deezer", "deezer"],
 ];
 
-let statusDismissTimer = null;
 function setStatus(message, type = "ready") {
   const status = $("status");
   const statusText = $("statusText");
-  if (type === "busy" && !status.hidden && state.statusType === type && statusText.textContent === message) {
+  if (type === "busy" && state.statusType === type && statusText.textContent === message) {
     return state.statusRevision;
   }
   state.statusRevision = Number(state.statusRevision || 0) + 1;
   state.statusType = type;
   const revision = state.statusRevision;
-  if (statusDismissTimer !== null) clearTimeout(statusDismissTimer);
-  statusDismissTimer = null;
-  status.hidden = false;
   statusText.textContent = message;
-  status.className = "status" + (type === "ready" ? "" : " " + type);
+  statusText.title = message;
+  status.classList.toggle("busy", type === "busy");
+  status.classList.toggle("error", type === "error");
   updateStatusBarPreview();
-  // Busy work and failures remain visible until the operator or a successful
-  // result supersedes them. Completed/ready notices are transient so a save,
-  // write, refresh, or selection cannot leave a permanent banner in the
-  // application header.
-  if (type === "ready") statusDismissTimer = setTimeout(() => {
-    statusDismissTimer = null;
-    if (state.statusRevision === revision && state.statusType === "ready") {
-      status.hidden = true;
-      updateStatusBarPreview();
-    }
-  }, 4200);
+  if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   return revision;
 }
 function normalizeStatusBar(value = {}) {
@@ -213,9 +201,8 @@ function setStatusBarAppearance(bar) {
 function updateStatusBarPreview() {
   const preview = $("settingsStatusPreview");
   if (!preview) return;
-  const status = $("status"), demo = status.hidden;
-  preview.className = "status settings-status-preview" + (demo ? " busy" : state.statusType === "ready" || !state.statusType ? "" : " " + state.statusType);
-  preview.firstElementChild.textContent = demo ? "Working · Artwork Search Status Preview" : $("statusText").textContent;
+  preview.className = "status settings-status-preview" + (state.statusType === "ready" || !state.statusType ? "" : " " + state.statusType);
+  preview.firstElementChild.textContent = $("statusText").textContent;
   setStatusBarAppearance(preview);
 }
 function setErrorStatus(error) {
@@ -1156,7 +1143,9 @@ function renderFallbackLibraryAlbums(list, albums) {
         row.append(node("span", "fallback-library-status", "●"),
           node("span", "fallback-library-file", track.file),
           node("span", "fallback-library-select", selected ? "●" : "○"));
-        row.addEventListener("click", () => selectFallbackTrack(track.key, false)); list.append(row);
+        row.addEventListener("click", () => runProcessingCommand("Loading COMP track · " + track.file,
+          () => selectFallbackTrack(track.key, false)));
+        list.append(row);
       }
     }
   }
@@ -2454,7 +2443,7 @@ function renderFallbackOverview() {
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = !state.compRepairEnabled || !state.fallbackTracks.some(item => normalizedCompTrackStatus(item) === "purple" && item.repairable);
   repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing in this full Fallback album" : "No tracks need thumbnail repair";
-  repair.addEventListener("click", () => runAction(repairFallback));
+  repair.addEventListener("click", () => runAction(() => runProcessingCommand("Repairing COMP thumbnails…", repairFallback)));
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.fallbackPreviewMode || !reprocessable;
@@ -2480,7 +2469,8 @@ function renderFallbackOverview() {
     toggle: () => { state.fallbackReportExpanded = !state.fallbackReportExpanded; renderHero(); },
     selected: item => track?.key === item.key,
     processing: item => state.launchActive && state.activeCompLaunch === compLaunchIdentity("", album.id, item.key),
-    activate: item => selectFallbackTrack(item.key, state.fallbackPreviewMode, !state.fallbackPreviewMode),
+    activate: item => runProcessingCommand("Loading COMP track · " + item.file,
+      () => selectFallbackTrack(item.key, state.fallbackPreviewMode, !state.fallbackPreviewMode)),
   });
   $("topSongs").textContent = "";
 }
@@ -2531,6 +2521,7 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
     renderHero();
     try {
       if (swapPending) {
+        setStatus("Saving COMP report changes…", "busy");
         await saveCompReportSwap();
         setStatus("COMP report saved");
       } else {
@@ -2551,7 +2542,7 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
       }
     }
     catch (error) { if (swapPending || current()) setStatus(error.message || "Unable to save this COMP report", "error"); }
-    finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); }
+    finally { state.compBusy = false; renderLibrary(); renderHero(); renderCandidates(); renderProcessingStatus(); }
   });
   return swapPending ? [save] : [repair, save];
 }
@@ -2600,7 +2591,7 @@ function renderArtistCompReport() {
   const repair = node("button", "fallback-repair", "REPAIR COMP"); repair.type = "button";
   repair.disabled = state.compBusy || !state.compRepairEnabled || !tracks.some(track => normalizedCompTrackStatus(track) === "purple" && track.repairable);
   repair.title = !state.compRepairEnabled ? "COMP repairs are disabled in this test service" : purple ? "Repair readable thumbnails that need resizing across this Artist's COMP albums" : "No tracks need thumbnail repair";
-  repair.addEventListener("click", repairArtistComp);
+  repair.addEventListener("click", () => runAction(() => runProcessingCommand("Repairing Artist COMP thumbnails…", repairArtistComp)));
   const processing = state.launchActive || (typeof activeLaunchJobs === "function" && activeLaunchJobs().length > 0);
   const launch = node("button", "fallback-launch", processing ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : "LAUNCH COMP"); launch.type = "button";
   launch.disabled = processing ? state.launchStopping : state.server?.mode !== "write" || state.compPreviewMode || !reprocessable || state.compBusy;
@@ -2628,7 +2619,8 @@ function renderArtistCompReport() {
     selected: (track, id) => state.compTrack?.key === track.key && state.compTrack?.albumId === id,
     processing: (track, id) => state.launchActive && state.activeCompLaunch === compLaunchIdentity(state.artist?.id, id, track.key),
     thumbnail: track => state.compPreviewMode ? state.compTrack?.image || track.thumbnail : null,
-    activate: (track, id) => selectArtistCompTrack(id, track.key, !state.compPreviewMode),
+    activate: (track, id) => runProcessingCommand("Loading COMP track · " + track.file,
+      () => selectArtistCompTrack(id, track.key, !state.compPreviewMode)),
   });
 }
 
@@ -4574,7 +4566,8 @@ $("refreshArtistInfo").addEventListener("click", () => state.artist && runAction
 $("musicbrainzArtistButton").addEventListener("click", () => {
   if (state.artist?.mbid) window.open("https://musicbrainz.org/artist/" + encodeURIComponent(state.artist.mbid), "_blank", "noopener");
 });
-$("writeButton").addEventListener("click", () => runAction(writeArtworkOnce));
+$("writeButton").addEventListener("click", () => runAction(() => runProcessingCommand(
+  compContextActive() ? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce)));
 $("themedPackaging").addEventListener("click", () => { state.themedPackaging = !state.themedPackaging; renderReview(); setStatus(state.themedPackaging ? "Themed Packaging adjustments active" : "Themed Packaging preview off"); });
 $("compareButton").addEventListener("click", () => {
   const choices = state.candidates.filter(candidate => state.compare.has(candidate.image));
@@ -4620,9 +4613,10 @@ async function showUpscalePreview() {
   } catch (error) { if (isCurrent()) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
 }
-$("upscaleButton").addEventListener("click", showUpscalePreview);
-$("embedBatchButton").addEventListener("click", () => runAction(stageAlbumOnce));
-$("removeAllStaged").addEventListener("click", () => runAction(() => queueAction("clear", null, null, null, "embed-album")));
+$("upscaleButton").addEventListener("click", () => runAction(() => runProcessingCommand("Preparing upscale preview…", showUpscalePreview)));
+$("embedBatchButton").addEventListener("click", () => runAction(() => runProcessingCommand("Staging Album · " + (state.album?.name || ""), stageAlbumOnce)));
+$("removeAllStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
+  "Clearing staged Albums…", () => queueAction("clear", null, null, null, "embed-album"))));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
 for (const [buttonId, panelId, otherId] of [["mediaFilterToggle", "mediaFilter", "candidateFilter"], ["candidateFilterToggle", "candidateFilter", "mediaFilter"]]) {
   $(buttonId).addEventListener("click", () => { const open = $(panelId).hidden; $(panelId).hidden = !open; $(otherId).hidden = true; for (const [id, panel] of [["mediaFilterToggle", "mediaFilter"], ["candidateFilterToggle", "candidateFilter"]]) { const active = !$(panel).hidden; $(id).classList.toggle("active", active); $(id).setAttribute("aria-expanded", String(active)); $(id).querySelector("b").textContent = active ? "−" : "+"; } });

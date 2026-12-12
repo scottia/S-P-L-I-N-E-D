@@ -3754,6 +3754,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             ).fetchone()[0]
         self.assertEqual(active, 1)
 
+    def test_a_second_decision_cannot_replace_an_accepted_prompt(self):
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job = self.queue.enqueue("scan", {"artist_id": "artist-1", "album_ids": ["album-1"]})
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "UPDATE web_jobs SET state='waiting', progress=?::jsonb WHERE id=?",
+                ('{"prompt":{"nonce":"current-prompt"}}', job["id"]),
+            )
+        self.queue.action("decision", job["id"], "__batch_return__", "current-prompt")
+        with self.assertRaisesRegex(ValueError, "This decision is no longer current"):
+            self.queue.action("decision", job["id"], "k", "current-prompt")
+        recorded = next(row for row in self.queue.list() if row["id"] == job["id"])
+        self.assertEqual(recorded["decision"], {"nonce": "current-prompt", "value": "__batch_return__"})
+
     def test_queue_start_leaves_paused_work_paused_and_retry_clears_stale_review(self):
         self.queue = JobQueue(self.services)
         self.queue.close()
@@ -8992,6 +9007,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         [portrait, cover],
                     ))
+                    status_box = page.locator("#status").bounding_box()
                     with page.expect_request(
                         lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
                     ) as queued_batch:
@@ -9022,7 +9038,32 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                             expect(page.locator("#statusText")).to_contain_text("Upscale preview")
                             self.assertEqual(self.cover.read_bytes(), before_preview)
                         expect(page.locator("#embedBatchButton")).to_be_enabled()
-                        page.locator("#embedBatchButton").click()
+                        if album_name == "Test Album":
+                            held_stage = []
+
+                            def hold_album_stage(route):
+                                request = route.request
+                                if request.method == "POST" and request.post_data_json["kind"] == "embed-album":
+                                    held_stage.append(route)
+                                else:
+                                    route.continue_()
+
+                            page.route("**/api/jobs", hold_album_stage)
+                            page.locator("#embedBatchButton").click()
+                            expect(page.locator("#processingDetail")).to_contain_text("Staging Album · Test Album")
+                            expect(page.locator("#searchButton")).to_be_disabled()
+                            expect(page.locator("#writeButton")).to_be_disabled()
+                            expect(page.locator("#upscaleButton")).to_be_disabled()
+                            page.evaluate("document.querySelector('#embedBatchButton').click()")
+                            page.evaluate("document.querySelector('#searchButton').click()")
+                            self.assertEqual(len(held_stage), 1)
+                            self.assertEqual(page.locator("#status").bounding_box(), status_box)
+                            held_stage[0].continue_()
+                            page.unroute("**/api/jobs", hold_album_stage)
+                            expect(page.locator("#processingOutcomeLabel")).to_have_text("Staged")
+                            expect(page.locator("#processingOutcome")).to_have_text("Test Album")
+                        else:
+                            page.locator("#embedBatchButton").click()
                     expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
                     page.locator("#embedTab").click()
                     expect(page.locator(".queue-card.state-staged")).to_have_count(2)
@@ -9054,6 +9095,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     wait_for_embedded_art(self.files[0])
                     wait_for_embedded_art(second_batch_track)
                     expect(page.locator(".queue-card.state-done")).to_have_count(2)
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("Verified")
+                    expect(page.locator("#processingOutcome")).to_contain_text("completed and verified")
                     with closing(self.db.connect()) as db:
                         completed = list(db.execute(
                             "SELECT job.payload->>'album_id' AS album_id,audit.state_from,audit.state_to "
@@ -9437,12 +9480,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#selectedQuality")).to_have_attribute(
                         "data-health", "good"
                     )
+                    held_comp_write = []
+
+                    def hold_comp_write(route):
+                        if "webgui-embed-track" in (route.request.post_data or ""):
+                            held_comp_write.append(route)
+                        else:
+                            route.continue_()
+
+                    page.route("**/api/jobs/action", hold_comp_write)
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
                         and "webgui-embed-track" in (response.request.post_data or ""),
                         timeout=15000,
                     ) as action_response:
                         page.locator("#writeButton").click()
+                        expect(page.locator("#processingPhase")).to_have_text("In process")
+                        expect(page.locator("#writeButton")).to_be_disabled()
+                        expect(page.locator("#upscaleButton")).to_be_disabled()
+                        page.evaluate("document.querySelector('#writeButton').click()")
+                        page.wait_for_function("() => state.queuedDecisionPending")
+                        self.assertEqual(len(held_comp_write), 1)
+                        held_comp_write[0].continue_()
+                        page.unroute("**/api/jobs/action", hold_comp_write)
                     self.assertTrue(action_response.value.ok, action_response.value.text())
                     target_art = wait_for_embedded_art(target, initial_target_art)
                     with Image.open(BytesIO(target_art)) as embedded:
@@ -9454,6 +9514,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.wait_for_function(
                         "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
                     )
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("COMP finished")
                     expect(page.locator("#selectedSource")).to_have_text("Embedded track")
                     expect(page.locator("#musicbrainzButton")).to_be_enabled()
                     expect(page.locator("#upscaleButton")).to_be_enabled()

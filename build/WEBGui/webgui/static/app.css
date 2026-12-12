@@ -713,3 +713,27 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
 .candidate-source-radio input{margin:0;accent-color:var(--cyan)}
 .candidate-result-controls button{white-space:nowrap}
 .candidate-result-controls:not([hidden]) ~ .candidate-grid{flex:1;min-height:0}
+
+/* Workspace activity stays in the same place through ready, review and work. */
+:root{--workspace-header-height:132px}
+.app-header{position:sticky;top:0;z-index:10;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:50px auto;height:var(--workspace-header-height);gap:3px 10px;background:var(--window);border-bottom:1px solid var(--line)}
+.app-header::before{display:none}
+.app-header>.workspace-status{grid-column:1/-1;grid-row:2;align-self:stretch;display:grid;grid-template-rows:repeat(3,minmax(0,1fr));align-items:center;justify-content:stretch;height:auto;margin:0;padding:2px 8px 4px;white-space:normal;border-color:var(--line);background:var(--panel);color:var(--text)}
+.workspace-status-row{display:grid;grid-template-columns:9.4em minmax(0,1fr) auto auto;gap:8px;align-items:center;min-width:0}
+.workspace-status-row>span,.dialog-activity>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.workspace-status-label{justify-self:start;max-width:100%;padding:1px 6px;border-radius:3px;background:var(--card);color:var(--muted);font-size:.92em}
+.workspace-status-label[data-tone=busy],.dialog-activity[data-tone=busy]>span:first-child{color:var(--yellow)}
+.workspace-status-label[data-tone=choice],.workspace-status-label[data-tone=staged],.dialog-activity:is([data-tone=choice],[data-tone=staged])>span:first-child{color:var(--cyan)}
+.workspace-status-label[data-tone=done]{color:var(--green)}
+.workspace-status-label[data-tone=error],.workspace-status.error #statusText{color:var(--danger)}
+.workspace-status-count{color:var(--cyan);font-variant-numeric:tabular-nums}
+#processingResume{padding:1px 6px;font-size:inherit}
+.workspace-status[data-working=true]:not([data-intensity=off],.index-progress) .status-progress{animation:progress 1.5s linear infinite;background:linear-gradient(90deg,transparent,var(--yellow),transparent);background-size:45% 100%}
+.workspace-status[data-working=false]:not(.index-progress) .status-progress{animation:none;background:none}
+button[aria-disabled=true],button[aria-busy=true]:not(#searchButton,.fallback-launch){opacity:.62;cursor:not-allowed}
+.dialog-activity{display:grid;gap:2px;padding:4px 8px;border-bottom:1px solid var(--line);font-size:var(--ui-font-sm);color:var(--muted);height:55px}
+.settings-dialog #dialogBody{height:calc(100% - 105px)}
+.dialog-activity>span:first-child{color:var(--text);font-weight:700}
+@media(min-width:801px){.workspace{height:calc(100dvh - var(--workspace-header-height))}.hero{height:calc(100dvh - var(--workspace-header-height) - var(--dock-height) - 153px)}}
+@media(max-width:800px){.app-header{height:auto;min-height:var(--workspace-header-height);grid-template-rows:auto minmax(70px,auto)}.workspace-status-row{grid-template-columns:7.9em minmax(0,1fr) auto auto;gap:4px}.header-actions{flex-wrap:wrap}}
+@media(prefers-reduced-motion:reduce){.workspace-status[data-working=true] .status-progress{animation:none}}

@@ -1065,7 +1065,12 @@ const refreshCompletedAlbumFunction = publishAlbumStatusFunction + between(
   "async function refreshCompletedAlbum",
   "async function refreshOpposingAlbumThumbnails",
 );
-const pollJobsFunction = between(
+const processingStatusFunctions = between(
+  operationsSource,
+  "const processingKinds",
+  'document.addEventListener("click", event => {',
+);
+const pollJobsFunction = processingStatusFunctions + "\nrenderProcessingStatus = () => {};\n" + between(
   operationsSource,
   "function renderApplyLibraryChanges",
   "async function checkLibraryChanges",
@@ -2335,7 +2340,7 @@ test("Artist COMP renders all album groups and previews only the selected curren
     compTrackIsReprocessable: track => ["blue", "purple", "green"].includes(track?.status),
     setStatus() {}, runAction() {}, repairArtistComp() {}, launchArtistComp() {},
     activeLaunchJobs: () => [], renderHero: () => context.renderArtistCompReport(), renderCandidates() {},
-    renderLibrary() {}, renderReview() {},
+    renderLibrary() {}, renderReview() {}, renderProcessingStatus() {},
     async post(path, payload) {
       savedRequests.push([path, JSON.parse(JSON.stringify(payload))]);
       return [{album_id: "comp-3", track_key: "three", saved: true}];
@@ -3053,8 +3058,8 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.textContent = "EMBED Batch"/);
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.disabled = compContext \|\|/);
   assert.doesNotMatch(operationsSource, /textContent = compContext \? "EMBED Thumbs"/);
-  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(writeArtworkOnce\)\)/);
-  assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(stageAlbumOnce\)\)/);
+  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?writeArtworkOnce\)\)\)/);
+  assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?stageAlbumOnce\)\)\)/);
   assert.match(operationsSource, /Writing selected cover…/);
   assert.match(operationsSource, /Writing selected Artist Art…/);
   assert.match(operationsSource, /Embedding selected COMP artwork…/);
@@ -3452,7 +3457,11 @@ test("Album Track Embedding shows album details and excludes COMP and scan jobs"
   const context = load(renderQueueFunction, {
     state, $: id => elements[id], clear: element => element.replaceChildren(), node,
     image: (src, className, alt) => ({tag: "img", src, className, alt}),
-    actionButton: (label, action, host) => host.append({tag: "button", label, action}),
+    actionButton: (label, action, host) => {
+      const button = {tag: "button", label, action, dataset: {}};
+      host.append(button);
+      return button;
+    },
     reviewJob() {}, queueAction() {},
   });
 
@@ -5707,35 +5716,81 @@ test("Artist Art pages expand each role independently and a grouped source can b
   assert.ok(visible().visible.includes(local));
 });
 
-test("completed status notices dismiss while busy and error states remain", () => {
-  const source = between(appSource, "let statusDismissTimer", "function setErrorStatus");
+test("the workspace status remains visible through completion, activity and error", () => {
+  const source = between(appSource, "function setStatus", "function setErrorStatus");
   const preview = {dataset: {}, firstElementChild: {}};
-  const elements = {status: {hidden: true, className: ""}, statusText: {textContent: ""}, settingsStatusPreview: preview};
+  const elements = {status: {hidden: false, classList: {toggle() {}}}, statusText: {textContent: ""}, settingsStatusPreview: preview};
   const state = {statusRevision: 0, statusType: "ready", statusBar: {intensity: "Full", position: "Top", size: "Small"}};
-  let timer = null;
   const context = load(source, {
     state,
     $: id => elements[id],
-    setTimeout: callback => { timer = callback; return 1; },
-    clearTimeout: () => { timer = null; },
+    setTimeout: () => assert.fail("Status should never schedule dismissal"),
   });
   context.setStatus("Cover written");
   assert.equal(elements.status.hidden, false);
   assert.equal(preview.firstElementChild.textContent, "Cover written");
-  assert.equal(typeof timer, "function");
-  timer();
-  timer = null;
-  assert.equal(elements.status.hidden, true);
-  assert.match(preview.firstElementChild.textContent, /Artwork Search Status Preview/);
   context.setStatus("Writing cover", "busy");
   assert.equal(elements.status.hidden, false);
-  assert.equal(timer, null);
   context.setStatus("Write failed", "error");
   assert.equal(elements.status.hidden, false);
-  assert.equal(timer, null);
+  assert.equal(preview.firstElementChild.textContent, "Write failed");
 });
 
-test("WebGUI status sizing grows from header center and artwork footer is blue", () => {
+test("workspace activity preserves the staged result while advancing the next Album and COMP track", async () => {
+  const elements = Object.fromEntries([
+    "status", "statusText", "processingPhase", "processingDetail", "processingCount",
+    "processingOutcomeLabel", "processingOutcome",
+  ].map(id => [id, {textContent: "", dataset: {}}]));
+  const attributes = new Map();
+  const control = {textContent: "EMBED Batch", matches: () => false,
+    setAttribute: (name, value) => attributes.set(name, value),
+    removeAttribute: name => attributes.delete(name)};
+  const job = {id: "travis-album-batch", kind: "scan", state: "running",
+    progress: {completed: 1, total: 3, message: "Searching artwork sources · The Restless Kind"}};
+  const state = {jobs: [job], queueControls: {}};
+  let decision = null, release;
+  const context = load(processingStatusFunctions, {
+    state, $: id => elements[id], document: {querySelectorAll: () => [control]},
+    activeIndexJob: () => null, activeArtworkDecision: () => decision,
+  });
+  context.setProcessingOutcome("Staged", "Down the Road I Go", "staged");
+  assert.equal(elements.processingPhase.textContent, "In process");
+  assert.equal(elements.processingDetail.textContent, job.progress.message);
+  assert.equal(elements.processingCount.textContent, "1/3 Albums");
+  assert.equal(elements.processingOutcome.textContent, "Down the Road I Go");
+  assert.equal(attributes.get("aria-disabled"), "true");
+  job.state = "waiting";
+  job.progress.prompt = {nonce: "next-album", label: "Choose album artwork", context: {album: "The Restless Kind"}};
+  context.renderProcessingStatus();
+  assert.equal(elements.processingPhase.textContent, "Review waiting");
+  state.reviewJobId = job.id;
+  context.renderProcessingStatus();
+  assert.equal(elements.processingDetail.textContent, "Loading the current review…");
+  decision = {jobId: job.id, nonce: job.progress.prompt.nonce};
+  context.renderProcessingStatus();
+  assert.equal(elements.processingPhase.textContent, "Your turn");
+  assert.equal(attributes.has("aria-disabled"), false);
+  let submitted = 0;
+  const action = () => { submitted++; return new Promise(resolve => { release = resolve; }); };
+  const first = context.runProcessingCommand("Staging The Restless Kind…", action);
+  await context.runProcessingCommand("Staging The Restless Kind…", action);
+  assert.equal(submitted, 1);
+  assert.equal(elements.processingPhase.textContent, "In process");
+  job.decision = {nonce: decision.nonce};
+  release();
+  await first;
+  assert.equal(elements.processingDetail.textContent, "Applying the current decision…");
+  assert.equal(attributes.get("aria-disabled"), "true");
+  state.jobs = [{id: "travis-comp", kind: "comp", state: "running",
+    progress: {completed: 0, total: 1, message: "Verifying COMP artwork · It's a Great Day to Be Alive"}}];
+  elements.statusText.textContent = "Find & Match Artwork ready";
+  context.renderProcessingStatus();
+  assert.match(elements.processingDetail.textContent, /^Verifying COMP artwork/);
+  assert.equal(elements.processingCount.textContent, "0/1 tracks");
+  assert.equal(elements.processingOutcome.textContent, "Down the Road I Go");
+});
+
+test("WebGUI status sizing keeps its progress indicator settings and artwork footer is blue", () => {
   assert.match(cssSource, /\.status\[data-size=small\]\{height:28px/);
   assert.match(cssSource, /\.status\[data-size\]\{align-self:center\}/);
   assert.match(cssSource, /\.status\[data-position=top\] \.status-progress\{top:2px;bottom:auto\}/);

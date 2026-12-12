@@ -3988,6 +3988,8 @@ class Services:
         backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
         backups = []
+        if progress:
+            progress({"completed": 0, "total": len(files), "message": "Embedding track artwork"})
         for index, path in enumerate(files, 1):
             if cancelled and cancelled():
                 raise core.InteractionCancelled()
@@ -4024,6 +4026,8 @@ class Services:
                 progress(
                     {"completed": index, "total": len(files), "message": path.name}
                 )
+        if progress:
+            progress({"completed": len(files), "total": len(files), "message": "Verifying embedded artwork across the Album"})
         for path in files:
             verified = embedded_track_artwork_bytes(path)
             if not verified or hashlib.sha256(verified).digest() != hashlib.sha256(
@@ -4428,6 +4432,8 @@ class Services:
                 })
 
         def prepare_selected_artwork(request):
+            if callable(progress):
+                progress({"message": "Preparing COMP artwork · " + adapter.context.get("track_title", "")})
             request = dict(
                 request,
                 artist_id=scope_artist_id,
@@ -4456,9 +4462,13 @@ class Services:
                     request, normalized
                 )
             adapter.context["prepared_id"] = str(request.get("prepared_id", ""))
+            if callable(progress):
+                progress({"message": "Embedding COMP artwork · " + adapter.context.get("track_title", "")})
             return body, info, image_format
 
         def verify_selected_artwork(track, body, info):
+            if callable(progress):
+                progress({"message": "Verifying COMP artwork · " + adapter.context.get("track_title", "")})
             result = self._verify_comp_embedded(track, body, info)
             self._remove_prepared_comp(adapter.context.pop("prepared_id", ""))
             return result
@@ -4554,7 +4564,7 @@ class Services:
         if not isinstance(album_ids, list) or not album_ids:
             raise ValueError("Choose albums to process")
         reviewed = 0
-        adapter.progress({"completed": 0, "total": len(album_ids), "message": "Ready"})
+        adapter.progress({"completed": 0, "total": len(album_ids), "message": "Loading Artist Albums"})
         for position, album_id in enumerate(album_ids, 1):
             if adapter.cancelled():
                 raise core.InteractionCancelled()
@@ -4564,6 +4574,11 @@ class Services:
                 "album": row["album_name"],
                 "artist": row["artist_name"],
             }
+            adapter.progress({
+                "completed": position - 1,
+                "total": len(album_ids),
+                "message": "Searching artwork sources · " + row["album_name"],
+            })
             result = self.search_album(row["album_key"])
             candidates = result["candidates"]
             if not candidates:
@@ -4600,6 +4615,7 @@ class Services:
                 adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
                 continue
             if self.runtime.cfg.get("mode") == "write":
+                adapter.progress({"message": "Writing cover artwork · " + row["album_name"]})
                 self.write_cover(
                     {"album_id": row["album_key"], "image": candidate["image"]}
                 )

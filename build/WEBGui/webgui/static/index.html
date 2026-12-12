@@ -39,8 +39,13 @@
   </section>
   <header class="app-header">
     <div class="brand" aria-label="S.P.L.I.N.E.D."><img class="brand-icon" src="/assets/splined-app-icon.png" alt=""><div class="brand-type"><strong><span>S</span><span>:</span><span>P</span><span>:</span><span>L</span><span>:</span><span>I</span><span>:</span><span>N</span><span>:</span><span>E</span><span>:</span><span>D</span></strong><img src="/assets/splined-slogan.svg" alt="Searchable. Focused. Linked. Identified. Normalized. Enriched. Defined."></div></div>
-    <div id="status" class="status" role="status" aria-live="polite"><span id="statusText">Loading library…</span><span class="status-progress"></span></div>
     <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><button id="themeButton" type="button">▣ Theme</button><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
+    <div id="status" class="status workspace-status" role="status" aria-live="polite">
+      <div class="workspace-status-row"><span id="processingPhase" class="workspace-status-label" data-tone="idle">Ready</span><span id="processingDetail">No active Album or COMP work</span><span id="processingCount" class="workspace-status-count"></span><button id="processingResume" type="button" hidden>Open review</button></div>
+      <div class="workspace-status-row"><span class="workspace-status-label">Workspace</span><span id="statusText">Loading library…</span></div>
+      <div class="workspace-status-row"><span id="processingOutcomeLabel" class="workspace-status-label">Last result</span><span id="processingOutcome">No processing results yet</span></div>
+      <span class="status-progress" aria-hidden="true"></span>
+    </div>
   </header>
   <div class="workspace">
     <aside class="library panel" aria-label="Media Library">
@@ -86,6 +91,6 @@
     <div id="reviewSplitter" class="pane-splitter review-splitter" role="separator" aria-label="Resize Selected Artwork" aria-orientation="vertical" tabindex="0"></div>
     <div id="candidateSplitter" class="pane-splitter candidate-splitter" role="separator" aria-label="Resize Candidate Artwork" aria-orientation="horizontal" tabindex="0"></div>
   </div>
-  <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="settingsFullscreen" type="button" aria-pressed="false" hidden>Full Screen</button><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogBody"></div></dialog>
+  <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="settingsFullscreen" type="button" aria-pressed="false" hidden>Full Screen</button><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="dialog-activity" role="status"><span></span><span></span><span></span></div><div id="dialogBody"></div></dialog>
 </body>
 </html>
