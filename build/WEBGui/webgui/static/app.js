@@ -68,7 +68,7 @@ const state = {
   libraryMode: "artists", libraryCategory: "", editorMode: "artist", workspace: "find",
   libraryAlbumQueries: {artists: "", albums: "", fallback: ""},
   candidates: [], selectedPortrait: null, selectedBanner: null, selectedCover: null, reviewCleared: false,
-  upscalePreview: null, renderedPreview: {}, compThumbnailPreview: null, pendingCompWrite: null,
+  upscalePreview: null, renderedPreview: {}, artistUpscaleSources: {}, compThumbnailPreview: null, pendingCompWrite: null,
   fallbackTracks: [], fallbackTrack: null, fallbackPreviewOnly: false, fallbackRun: false, fallbackTrackRequest: 0, fallbackStatusRequest: 0,
   compPendingOnly: false,
   fallbackPreviewMode: false, fallbackReportExpanded: true, fallbackHelpExpanded: false,
@@ -421,6 +421,7 @@ function resetFocusAdjustments() {
   state.fx = {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}};
   state.fit = {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}};
   state.renderedPreview = {};
+  state.artistUpscaleSources = {};
   state.themedPackaging = false;
 }
 function size(bytes) {
@@ -3451,10 +3452,14 @@ function selectCandidate(candidate, target) {
   if (state.editorMode === "album") state.selectedCover = candidate;
   else if (target === "banner") {
     state.selectedBanner = candidate; state.radioCurrent = false; state.radioBanner = true;
+    delete state.artistUpscaleSources.banner;
+    artistPreviewSignature = "";
     state.fx.banner = {}; state.fit.banner = {zoom: 1, x: 0, y: 0};
   }
   else {
     state.selectedPortrait = candidate; state.radioCurrent = false; state.radioArtist = true;
+    delete state.artistUpscaleSources.artist;
+    artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
   renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
@@ -3617,8 +3622,8 @@ function selectedImage() {
   } else if (queuedComp) {
     type = "COMP Track"; source = "Loading selected track"; quality = "Loading";
   } else if ((state.workspace === "enhance" && state.radioCurrent) || (!state.radioCurrent && state.radioArtist && state.radioBanner)) {
-    const bannerPreview = (!state.radioCurrent && state.renderedPreview.banner) || state.selectedBanner;
-    const portraitPreview = (!state.radioCurrent && state.renderedPreview.artist) || state.selectedPortrait;
+    const bannerPreview = state.renderedPreview.banner || state.selectedBanner;
+    const portraitPreview = state.renderedPreview.artist || state.selectedPortrait;
     const banner = bannerPreview?.image || state.artist?.banner;
     const portrait = portraitPreview?.image || state.artist?.portrait;
     packageParts = [];

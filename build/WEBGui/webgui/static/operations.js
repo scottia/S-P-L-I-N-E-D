@@ -556,24 +556,12 @@ async function writeArtwork() {
   }
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
   const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
-  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage) {
+  const artwork = selectedArtistPreviewComponents(artistPreviewSnapshot());
+  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage
+      && !artwork.some(component => component.upscale)) {
     enterArtistArt(); return;
   }
-  const components = [];
-  if (editingThemedPackage) {
-    for (const {kind, source, ...edits} of artistPreviewSnapshot().components) {
-      if (source) components.push(componentPayload(kind, source, edits));
-    }
-  } else if (editingCurrentPackage) {
-    const adjustments = state.fx.current || {}, fit = state.fit.current || {zoom: 1, x: 0, y: 0};
-    const portrait = state.selectedPortrait?.image || state.artist.portrait;
-    const banner = state.selectedBanner?.image || state.artist.banner;
-    if (portrait) components.push(componentPayload("artist", portrait, {adjustments, fit}));
-    if (banner) components.push(componentPayload("banner", banner, {adjustments, fit}));
-  } else {
-    if (state.radioArtist && (state.selectedPortrait?.image || state.artist.portrait)) components.push(componentPayload("artist", state.selectedPortrait?.image || state.artist.portrait));
-    if (state.radioBanner && (state.selectedBanner?.image || state.artist.banner)) components.push(componentPayload("banner", state.selectedBanner?.image || state.artist.banner));
-  }
+  const components = artwork.map(({kind, source, ...edits}) => componentPayload(kind, source, edits));
   if (!components.length) throw new Error("Choose the artist image or banner radio before writing");
   const artistId = state.artist.id;
   const artistName = state.artist.name;
@@ -595,6 +583,7 @@ async function writeArtwork() {
     listedArtist.status = state.artist.status;
   }
   state.selectedPortrait = null; state.selectedBanner = null; state.renderedPreview = {};
+  state.artistUpscaleSources = {};
   state.fx.current = {}; state.fx.artist = {}; state.fx.banner = {};
   state.fit.artist = {zoom: 1, x: 0, y: 0}; state.fit.banner = {zoom: 1, x: 0, y: 0};
   refreshLibraryArtistRow(state.artist.id); renderHero(); renderPanes(); renderReview(); setStatus("Written: " + result.written.join(", "));
@@ -3896,26 +3885,25 @@ async function chooseMusicBrainz(signal = null) {
 async function upscaleArtist() {
   const snapshot = artistPreviewSnapshot();
   const request = state.selectionRequest;
-  const selected = state.radioCurrent || state.radioArtist && state.radioBanner
-    ? snapshot.components : snapshot.components.filter(component => component.kind === (state.radioBanner ? "banner" : "artist"));
-  const components = selected.filter(component => component.source);
+  const components = selectedArtistPreviewComponents(snapshot);
   if (!components.length) throw new Error("Choose artist artwork before upscaling");
   const signature = JSON.stringify(snapshot);
+  const rendered = signature === artistPreviewSignature ? state.renderedPreview : {};
   cancelArtworkPreviewRender();
+  const generation = previewGeneration;
   setStatus("Preparing upscale preview…", "busy");
-  const previews = await Promise.all(components.map(async ({kind, source, ...edits}) => [
-    kind, await post("/api/preview/upscale", componentPayload(kind, source, edits)),
-  ]));
-  if (request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
+  const previews = await Promise.all(components.map(async ({kind, source, upscale, ...edits}) => {
+    const result = (upscale && rendered[kind])
+      || await post("/api/preview/upscale", componentPayload(kind, source, {...edits, upscale: true}));
+    return [kind, result];
+  }));
+  if (generation !== previewGeneration || request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
       || state.editorMode !== "artist" || state.compReportVisible) return;
+  for (const {kind, source} of components) state.artistUpscaleSources[kind] = source;
   for (const [kind, result] of previews) {
-    const candidate = {...result, name: (result.upscaled ? "Upscaled " : "Prepared ") + kind, source: "Prepared", kind};
-    if (kind === "banner") state.selectedBanner = candidate; else state.selectedPortrait = candidate;
-    state.renderedPreview[kind] = null;
-    state.fx[kind] = {}; state.fit[kind] = {zoom: 1, x: 0, y: 0};
+    state.renderedPreview[kind] = {...result, source: "Prepared"};
   }
-  if (state.radioCurrent) state.fx.current = {};
-  if (state.themedPackaging) state.fx.package = {};
+  artistPreviewSignature = JSON.stringify(artistPreviewSnapshot());
   const summary = previews.length === 1 ? previews[0][1] : {
     reason: previews.map(([kind, result]) =>
       kind === "artist" ? "Portrait: " + result.reason : result.reason).join(" · "),
@@ -4120,17 +4108,22 @@ function artistPreviewSnapshot() {
   const current=!!state.radioCurrent;
   const themed=!current&&state.themedPackaging;
   const component=(kind,source)=>{
-    const {fromTheme,...fit}=current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0};
-    const upscale=Boolean(kind==="banner" && themed && state.selectedBanner?.source!=="Prepared");
+    const {fromTheme,...fit}=state.fit[current ? "current" : kind]||{zoom:1,x:0,y:0};
+    const themedBanner=kind==="banner" && themed;
+    const upscale=Boolean(themedBanner || source && state.artistUpscaleSources[kind]===source);
     return {
       kind,source,upscale,
       adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
       package_adjustments:themed ? state.fx.package||{} : {},
-      fit:upscale && (fromTheme || !artistFitEdited(fit)) ? {...fit,fill:true} : fit,
+      fit:themedBanner && (fromTheme || !artistFitEdited(fit)) ? {...fit,fill:true} : fit,
     };
   };
   return {portrait,banner,current,artist:state.radioArtist,bannerSelected:state.radioBanner,
     components:[component("artist",portrait),component("banner",banner)]};
+}
+function selectedArtistPreviewComponents(snapshot) {
+  return snapshot.components.filter(({kind, source}) =>
+    source && (snapshot.current || (kind === "banner" ? snapshot.bannerSelected : snapshot.artist)));
 }
 function artistFitEdited(fit) {
   return Number(fit.zoom??1)!==1 || Number(fit.x||0)!==0 || Number(fit.y||0)!==0;
