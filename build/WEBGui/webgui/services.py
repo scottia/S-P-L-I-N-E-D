@@ -3054,14 +3054,23 @@ class Services:
         output = self.runtime.cfg.get("output", {})
         ranges = self.runtime.cfg.get("range", {})
         upscale_requested = bool(payload.get("upscale"))
-        upscale_enabled = bool(output.get("upscale_below_ideal", False))
+        artist_art = kind in {"artist", "banner"}
+        upscale_enabled = artist_art or bool(output.get("upscale_below_ideal", False))
+        banner_preview = upscale_requested and kind == "banner"
+        apply_upscale = upscale_requested and upscale_enabled
         ideal = int(ranges.get("ideal", 1800))
         max_percent = int(output.get("upscale_max_percent", 200))
+        if artist_art:
+            ideal = (round(imaging.ARTIST_BANNER_WIDTH / imaging.BANNER_ASPECT)
+                     if kind == "banner" else imaging.ARTIST_PORTRAIT_IDEAL)
+            max_percent = imaging.ARTIST_UPSCALE_MAX_PERCENT
         source_format = ""
         try:
             with Image.open(source if isinstance(source, Path) else BytesIO(source)) as opened:
                 source_format = str(opened.format or "").casefold().replace("jpg", "jpeg")
                 source_width, source_height = opened.size
+                if banner_preview and opened.getexif().get(274) in {5, 6, 7, 8}:
+                    source_width, source_height = source_height, source_width
                 animated_webp = source_format == "webp" and int(getattr(opened, "n_frames", 1)) > 1
         except (OSError, ValueError):
             source_width = source_height = 0
@@ -3071,7 +3080,8 @@ class Services:
         fit = payload.get("fit") or {}
         edited = any(float(value or 0) for value in adjustments.values() if isinstance(value, (int, float))) \
             or any(float(value or 0) for value in package_adjustments.values() if isinstance(value, (int, float))) \
-            or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0)))
+            or any(float(fit.get(key, default) or default) != default for key, default in (("zoom", 1), ("x", 0), ("y", 0))) \
+            or (kind == "banner" and fit.get("fill") is True)
         bundled_art = {
             "artist": ((1800, 1800), "e4737df5582593b3632d1fbc7f078108aa7d442e26f7fe17117962e226a17be8"),
             "banner": ((1920, 1080), "1aca4587ae5994ed7e2c6502eb4b003753fa8cd6a94f67e8e3037cbe9dedc154"),
@@ -3111,12 +3121,16 @@ class Services:
             package_values=payload.get("package_adjustments"),
             fit=payload.get("fit"),
             kind=kind,
+            banner_enhancement=output if banner_preview and apply_upscale else None,
+            upscale=banner_preview and apply_upscale,
         )
-        policy_source_width, policy_source_height = image.size
-        if upscale_requested and upscale_enabled and kind in {"cover", "artist", "banner"}:
+        policy_source_width, policy_source_height = (
+            (source_width, source_height) if banner_preview else image.size
+        )
+        if apply_upscale and kind in {"cover", "artist"}:
             image = imaging.apply_enhancement_defaults(image, output)
         upscaled = False
-        if upscale_requested and upscale_enabled and kind != "cover":
+        if apply_upscale and kind not in {"cover", "banner"}:
             image, upscaled, _ = imaging.upscale_to_policy(
                 image, ideal, max_percent
             )
@@ -3159,7 +3173,20 @@ class Services:
             else 100.0
         )
         upscale_limited = bool(upscaled and output_short < ideal)
-        if upscaled:
+        if banner_preview:
+            if source_width and source_height:
+                fit_scale = max if fit.get("fill") is True else min
+                applied_percent = max(100.0, fit_scale(width / source_width, height / source_height) * 100)
+                requested_percent = max(
+                    100.0, fit_scale(imaging.ARTIST_BANNER_WIDTH / source_width, ideal / source_height) * 100
+                )
+            upscaled = apply_upscale and applied_percent > 100.0
+            upscale_limited = upscaled and height < ideal
+            verb = "Upscaled" if upscaled else "Fitted"
+            reason = f"{verb} {source_width} × {source_height} banner to {width} × {height}"
+            if upscale_limited:
+                reason += f" ({applied_percent:.0f}% ceiling)"
+        elif upscaled:
             if upscale_limited:
                 reason = (
                     f"Upscaled {policy_source_width} × {policy_source_height} → "

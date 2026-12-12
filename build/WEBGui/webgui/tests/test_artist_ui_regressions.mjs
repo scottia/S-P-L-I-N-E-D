@@ -157,6 +157,12 @@ test("Artist Overview renders the saved banner without a tint layer", () => {
   assert.doesNotMatch(cssSource, /\.hero-shade/);
   assert.match(appSource, /const heroArtwork = albumOverview \? state\.album\?\.static_cover : artist\?\.banner \|\| artist\?\.portrait/);
   assert.match(appSource, /\$\("hero"\)\.style\.backgroundImage = heroArtwork/);
+  assert.match(appSource, /classList\.toggle\("artist-art-background", Boolean\(artist && heroArtwork\)\)/);
+  const lettering = cssSource.match(/\.hero\.artist-art-background :is\([^}]+\}/)?.[0];
+  assert.match(lettering, /\.artist-biography/);
+  assert.match(lettering, /paint-order:stroke fill/);
+  assert.match(lettering, /text-shadow:/);
+  assert.doesNotMatch(lettering, /(?:background|filter):/);
 });
 
 test("cold Artist projection hydrates in one bounded background sequence", () => {
@@ -3774,6 +3780,82 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
   assert.equal(workspaceRenders, 1);
 });
 
+test("themed upscale keeps the fitted banner and renders edits from the original artwork", async () => {
+  const originalBanner = {image: "/banner", source: "Local"};
+  const autoBanner = {image: "/prepared/banner", upscaled: true, reason: "Upscaled 1920 × 1080 banner to 3840 × 1646"};
+  const state = {
+    radioArtist: true, radioBanner: true, themedPackaging: true, editorMode: "artist", selectionRequest: 1,
+    artist: {portrait: "/portrait", banner: "/banner"},
+    selectedBanner: originalBanner, artistUpscaleSources: {},
+    fx: {package: {Brightness: -12}},
+    fit: {banner: {zoom: 5, x: 20, y: -15}}, renderedPreview: {banner: autoBanner},
+  };
+  const statuses = [], requests = [];
+  const context = load(upscalePreviewStatusFunction
+    + between(operationsSource, "function artistPreviewSnapshot", "function restoreArtistPreviewSource")
+    + between(operationsSource, "async function upscaleArtist", '$("startStaged").addEventListener'), {
+    state, artistPreviewSignature: "", previewGeneration: 0,
+    componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
+    criticalImage: () => ({decode: async () => {}}),
+    async post(path, {kind, image, fit, package_adjustments, upscale}) {
+      assert.equal(path, "/api/preview/upscale");
+      assert.equal(package_adjustments.Brightness, -12);
+      assert.equal(upscale, true);
+      requests.push({kind, image, fit});
+      return kind === "banner"
+        ? {...autoBanner, image: "/prepared/reframed"}
+        : {image: "/prepared/portrait", upscaled: true, reason: "Upscaled 1000 × 1000 → 1800 × 1800"};
+    },
+    cancelArtworkPreviewRender() {}, renderPanes() {}, renderReview() {},
+    setStatus: message => statuses.push(message),
+  });
+
+  const manualFit = state.fit.banner;
+  delete state.fit.banner;
+  const [portrait, banner] = context.artistPreviewSnapshot().components;
+  assert.equal(portrait.upscale, false);
+  assert.equal(banner.upscale, true);
+  assert.equal(banner.fit.fill, true);
+  assert.equal(banner.fit.zoom, 1);
+  state.fit.banner = manualFit;
+  context.artistPreviewSignature = JSON.stringify(context.artistPreviewSnapshot());
+  const prepared = context.artistPreviewSnapshot().components[1];
+  state.renderedPreview.banner = {...autoBanner, renderKey: JSON.stringify(prepared)};
+
+  await context.upscaleArtist();
+
+  assert.deepEqual(requests.map(request => request.kind), ["artist"]);
+  assert.equal(state.renderedPreview.banner.image, autoBanner.image);
+  assert.equal(state.renderedPreview.artist.image, "/prepared/portrait");
+  assert.equal(state.selectedBanner, originalBanner);
+  assert.equal(state.fit.banner, manualFit);
+  assert.equal(state.fx.package.Brightness, -12);
+  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Upscaled .*3840 × 1646/);
+
+  state.fit.banner = {...manualFit, zoom: 3};
+  await context.upscaleArtist();
+  const edited = requests.find(request => request.kind === "banner");
+  assert.equal(edited.image, "/banner");
+  assert.deepEqual({...edited.fit}, {zoom: 3, x: 20, y: -15});
+  assert.equal(state.renderedPreview.banner.image, "/prepared/reframed");
+  assert.equal(state.selectedBanner, originalBanner);
+});
+
+test("Selected Artwork shows distinct dimensions for a themed portrait and banner", () => {
+  const cells = [];
+  const host = {append: cell => cells.push(cell), classList: {add() {}}};
+  const context = load(between(appSource, "function renderSelectedArtworkMetadata", "function renderPanes"), {
+    $: () => host, clear() {}, size: bytes => String(bytes),
+    node: (_tag, _className, text) => ({text}),
+  });
+  context.renderSelectedArtworkMetadata({
+    source: "Prepared",
+    packageParts: [["Portrait", {width: 1800, height: 1800}], ["Banner", {width: 3840, height: 1646}]],
+  });
+  assert.equal(cells.find(cell => cell.id === "selectedPortraitDimensions").text, "1800 × 1800");
+  assert.equal(cells.find(cell => cell.id === "selectedBannerDimensions").text, "3840 × 1646");
+});
+
 test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {
   const calls = [];
   const state = {compPreviewMode: true, pendingCompWrite: null};
@@ -5249,15 +5331,22 @@ test("artist artwork write refreshes the corresponding list row without rebuildi
     artist: {id: "artist-1", portrait: "old", banner: null},
     artists: [listed],
     renderedPreview: {artist: "stale"},
+    artistUpscaleSources: {artist: "candidate"},
     fx: {current: {}, artist: {}, banner: {}, package: {}},
     fit: {current: {zoom: 1, x: 0, y: 0}, artist: {}, banner: {}},
     themedPackaging: false,
   };
-  const context = load(writeArtworkFunction, {
+  const context = load(writeArtworkFunction
+    + between(operationsSource, "function artistPreviewSnapshot", "function artistComponentEdited"), {
     state,
-    post: async () => ({written: ["artist.png"]}),
+    post: async (path, {components}) => {
+      assert.equal(path, "/api/artwork/artist");
+      assert.equal(components[0].image, "candidate");
+      assert.equal(components[0].upscale, true);
+      return {written: ["artist.png"]};
+    },
     api: async () => ({id: "artist-1", portrait: "fresh", banner: null, status: "processed"}),
-    componentPayload: kind => ({kind}),
+    componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
     renderLibrary: () => { libraryRenders += 1; },
     refreshLibraryArtistRow: id => { assert.equal(id, "artist-1"); artistRowRefreshes += 1; },
     renderHero() {},
@@ -5479,12 +5568,60 @@ test("About and Help use the native information contract and repository guide", 
 });
 
 test("Artist enhancement rerenders restart from the explicit source", () => {
-  assert.match(operationsSource, /previewController\.abort\(\)/);
+  assert.match(operationsSource, /previewController\?\.abort\(\)/);
   assert.match(operationsSource, /artistPreviewSignature/);
   assert.match(operationsSource, /restoreArtistPreviewSource\(selector,component\.source\)/);
-  assert.match(operationsSource, /Promise\.all\(edited\.map/);
+  assert.match(operationsSource, /Promise\.all\(dirty\.map/);
   assert.match(operationsSource, /generation!==previewGeneration \|\| signature!==artistPreviewSignature/);
   assert.match(cssSource, /package-banner,.selected-package img\.banner-art\{object-fit:contain/);
+});
+
+test("an Artist filter edit keeps the fitted banner until the new image is decoded", async () => {
+  const fitted = {image: "/fitted", width: 3840, height: 1646};
+  const banner = {src: fitted.image, style: {}, getAttribute: () => banner.src};
+  const state = {
+    editorMode: "artist", radioArtist: true, radioBanner: true, themedPackaging: true,
+    artist: {banner: "/original"}, artistUpscaleSources: {}, renderedPreview: {},
+    fx: {package: {}}, fit: {banner: {zoom: 1, x: 0, y: 0}}, server: {authenticated: true},
+  };
+  let timer, decoded, startDecode;
+  const decoding = new Promise(resolve => { startDecode = resolve; });
+  const scheduler = between(operationsSource, "const quickPreview=applyPreviewEffects",
+    '  artistPreviewSignature="";\n  cancelArtworkPreviewRender();\n  const generation=previewGeneration;\n  quickPreview();') + "\n};";
+  const context = load(scheduler, {
+    state, AbortController,
+    activeCompPrepared: () => null,
+    document: {querySelector: selector => selector.includes("banner") ? banner : null},
+    applyPreviewEffects: () => { banner.style.transform = "scale(1.2)"; },
+    clearTimeout() {}, setTimeout: run => { timer = run; },
+    componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
+    async post(path, payload) {
+      assert.equal(path, "/api/preview/render");
+      assert.equal(payload.image, "/original");
+      assert.equal(payload.package_adjustments.Contrast, 20);
+      return {...fitted, image: "/filtered"};
+    },
+    criticalImage: () => ({decode: () => new Promise(resolve => { decoded = resolve; startDecode(); })}),
+    renderPanes() {}, renderReview() { banner.src = state.renderedPreview.banner.image; },
+    setErrorStatus: error => { throw error; },
+  });
+  const component = context.artistPreviewSnapshot().components.find(part => part.kind === "banner");
+  state.renderedPreview.banner = {
+    ...fitted, fitKey: context.artistPreviewFitKey(component), renderKey: JSON.stringify(component),
+  };
+
+  state.fx.package.Contrast = 20;
+  context.applyPreviewEffects();
+  const update = timer();
+  await Promise.race([decoding, update]);
+
+  assert.equal(banner.src, "/fitted");
+  assert.equal(banner.style.transform, "none");
+  assert.equal(state.renderedPreview.banner.image, "/fitted");
+  decoded();
+  await update;
+  assert.equal(banner.src, "/filtered");
+  assert.equal(state.renderedPreview.banner.width, 3840);
 });
 
 test("selecting a different Artist Art candidate clears its prior crop", () => {

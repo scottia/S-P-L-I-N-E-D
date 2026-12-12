@@ -555,18 +555,13 @@ async function writeArtwork() {
     renderHero(); renderCandidates(); renderReview(); setStatus("Cover written · " + state.album.name); return;
   }
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
-  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage) { enterArtistArt(); return; }
-  const components = [];
-  if (editingCurrentPackage) {
-    const adjustments = state.fx.current || {}, fit = state.fit.current || {zoom: 1, x: 0, y: 0};
-    const portrait = state.selectedPortrait?.image || state.artist.portrait;
-    const banner = state.selectedBanner?.image || state.artist.banner;
-    if (portrait) components.push(componentPayload("artist", portrait, {adjustments, fit}));
-    if (banner) components.push(componentPayload("banner", banner, {adjustments, fit}));
-  } else {
-    if (state.radioArtist && (state.selectedPortrait?.image || state.artist.portrait)) components.push(componentPayload("artist", state.selectedPortrait?.image || state.artist.portrait));
-    if (state.radioBanner && (state.selectedBanner?.image || state.artist.banner)) components.push(componentPayload("banner", state.selectedBanner?.image || state.artist.banner));
+  const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
+  const artwork = selectedArtistPreviewComponents(artistPreviewSnapshot());
+  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage
+      && !artwork.some(component => component.upscale)) {
+    enterArtistArt(); return;
   }
+  const components = artwork.map(({kind, source, ...edits}) => componentPayload(kind, source, edits));
   if (!components.length) throw new Error("Choose the artist image or banner radio before writing");
   const artistId = state.artist.id;
   const artistName = state.artist.name;
@@ -588,6 +583,7 @@ async function writeArtwork() {
     listedArtist.status = state.artist.status;
   }
   state.selectedPortrait = null; state.selectedBanner = null; state.renderedPreview = {};
+  state.artistUpscaleSources = {};
   state.fx.current = {}; state.fx.artist = {}; state.fx.banner = {};
   state.fit.artist = {zoom: 1, x: 0, y: 0}; state.fit.banner = {zoom: 1, x: 0, y: 0};
   refreshLibraryArtistRow(state.artist.id); renderHero(); renderPanes(); renderReview(); setStatus("Written: " + result.written.join(", "));
@@ -3889,27 +3885,32 @@ async function chooseMusicBrainz(signal = null) {
 async function upscaleArtist() {
   const snapshot = artistPreviewSnapshot();
   const request = state.selectionRequest;
-  const selected = state.radioCurrent || state.radioArtist && state.radioBanner
-    ? snapshot.components : snapshot.components.filter(component => component.kind === (state.radioBanner ? "banner" : "artist"));
-  const components = selected.filter(component => component.source);
+  const components = selectedArtistPreviewComponents(snapshot);
   if (!components.length) throw new Error("Choose artist artwork before upscaling");
   const signature = JSON.stringify(snapshot);
   cancelArtworkPreviewRender();
+  const generation = previewGeneration;
   setStatus("Preparing upscale preview…", "busy");
-  const previews = await Promise.all(components.map(async ({kind, source, ...edits}) => [
-    kind, await post("/api/preview/upscale", componentPayload(kind, source, edits)),
-  ]));
-  if (request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
+  const previews = await Promise.all(components.map(async component => {
+    const request = {...component, upscale: true};
+    const rendered = state.renderedPreview[request.kind];
+    const result = rendered?.renderKey === JSON.stringify(request)
+      ? rendered
+      : await renderArtistPreview("/api/preview/upscale", request);
+    return [request.kind, result];
+  }));
+  if (generation !== previewGeneration || request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
       || state.editorMode !== "artist" || state.compReportVisible) return;
+  for (const {kind, source} of components) state.artistUpscaleSources[kind] = source;
   for (const [kind, result] of previews) {
-    const candidate = {...result, name: "Upscaled " + kind, source: "Prepared", kind};
-    if (kind === "banner") state.selectedBanner = candidate; else state.selectedPortrait = candidate;
-    state.renderedPreview[kind] = null;
-    state.fx[kind] = {}; state.fit[kind] = {zoom: 1, x: 0, y: 0};
+    state.renderedPreview[kind] = {...result, source: "Prepared"};
   }
-  if (state.radioCurrent) state.fx.current = {};
-  if (state.themedPackaging) state.fx.package = {};
-  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(previews[0][1]), "ready");
+  artistPreviewSignature = JSON.stringify(artistPreviewSnapshot());
+  const summary = previews.length === 1 ? previews[0][1] : {
+    reason: previews.map(([kind, result]) =>
+      kind === "artist" ? "Portrait: " + result.reason : result.reason).join(" · "),
+  };
+  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(summary), "ready");
 }
 $("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
@@ -4107,20 +4108,40 @@ function artistPreviewSnapshot() {
   const portrait=state.selectedPortrait?.image||state.artist?.portrait||"";
   const banner=state.selectedBanner?.image||state.artist?.banner||"";
   const current=!!state.radioCurrent;
-  const component=(kind,source)=>({
-    kind,source,
-    adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
-    package_adjustments:!current&&state.themedPackaging ? state.fx.package||{} : {},
-    fit:current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0},
-  });
+  const themed=!current&&state.themedPackaging;
+  const component=(kind,source)=>{
+    const {fromTheme,...fit}=state.fit[current ? "current" : kind]||{zoom:1,x:0,y:0};
+    const themedBanner=kind==="banner" && themed;
+    const upscale=Boolean(themedBanner || source && state.artistUpscaleSources[kind]===source);
+    return {
+      kind,source,upscale,
+      adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
+      package_adjustments:themed ? state.fx.package||{} : {},
+      fit:themedBanner && (fromTheme || !artistFitEdited(fit)) ? {...fit,fill:true} : fit,
+    };
+  };
   return {portrait,banner,current,artist:state.radioArtist,bannerSelected:state.radioBanner,
     components:[component("artist",portrait),component("banner",banner)]};
 }
+function selectedArtistPreviewComponents(snapshot) {
+  return snapshot.components.filter(({kind, source}) =>
+    source && (snapshot.current || (kind === "banner" ? snapshot.bannerSelected : snapshot.artist)));
+}
+function artistFitEdited(fit) {
+  return Number(fit.zoom??1)!==1 || Number(fit.x||0)!==0 || Number(fit.y||0)!==0;
+}
 function artistComponentEdited(component) {
   const values=[...Object.values(component.adjustments||{}),...Object.values(component.package_adjustments||{})];
-  const fit=component.fit||{};
-  return values.some(value=>Number(value||0)!==0)
-    || Number(fit.zoom??1)!==1 || Number(fit.x||0)!==0 || Number(fit.y||0)!==0;
+  return component.upscale || values.some(value=>Number(value||0)!==0) || artistFitEdited(component.fit||{});
+}
+function artistPreviewFitKey({source, fit, upscale}) {
+  return JSON.stringify([source, fit, upscale]);
+}
+async function renderArtistPreview(endpoint, component, signal) {
+  const {kind, source, ...edits} = component;
+  const result = await post(endpoint, componentPayload(kind, source, edits), {signal});
+  await criticalImage(result.image).decode();
+  return {...result, fitKey: artistPreviewFitKey(component), renderKey: JSON.stringify(component)};
 }
 function restoreArtistPreviewSource(selector,source) {
   const element=document.querySelector(selector);
@@ -4132,17 +4153,16 @@ function clearArtistPreviewStyle(selector) {
   element.style.filter="none";element.style.transform="none";
 }
 applyPreviewEffects=function () {
-  clearTimeout(previewTimer);const generation=++previewGeneration;
   if (activeCompPrepared()) {
+    artistPreviewSignature="";
+    cancelArtworkPreviewRender();
     for (const element of document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')) {
       element.style.filter='none';element.style.transform='none';
     }
     return;
   }
-  // A completed server preview already contains the prior adjustments. A new
-  // gesture starts from the explicit source, and the prior network generation
-  // is aborted. This prevents late renders from repainting an older crop after
-  // the operator has moved or zoomed the banner.
+  // A filter edit keeps the fitted pixels visible until the next render is
+  // decoded. A new source or fit still starts from the selected original.
   if (state.editorMode==='artist' && !state.compReportVisible) {
     const snapshot=artistPreviewSnapshot();
     const signature=JSON.stringify(snapshot);
@@ -4157,23 +4177,29 @@ applyPreviewEffects=function () {
       }
       return;
     }
+    cancelArtworkPreviewRender();
+    const generation=previewGeneration;
     artistPreviewSignature=signature;
-    if (previewController) {previewController.abort();previewController=null;}
+    const edited=snapshot.components.filter(component=>component.source&&artistComponentEdited(component));
     for (const component of snapshot.components) {
+      if (edited.includes(component)
+          && state.renderedPreview[component.kind]?.fitKey===artistPreviewFitKey(component)) continue;
       state.renderedPreview[component.kind]=null;
       for (const selector of selectors[component.kind]) restoreArtistPreviewSource(selector,component.source);
     }
     quickPreview();
-    const edited=snapshot.components.filter(component=>component.source&&artistComponentEdited(component));
-    if (!edited.length || !state.server?.authenticated) return;
+    for (const {kind} of edited) {
+      if (state.renderedPreview[kind])
+        for (const selector of selectors[kind]) clearArtistPreviewStyle(selector);
+    }
+    const dirty=edited.filter(component=>state.renderedPreview[component.kind]?.renderKey!==JSON.stringify(component));
+    if (!dirty.length || !state.server?.authenticated) return;
     previewTimer=setTimeout(async()=>{
       const controller=new AbortController();previewController=controller;
       try {
-        const rendered=await Promise.all(edited.map(async component=>[
+        const rendered=await Promise.all(dirty.map(async component=>[
           component.kind,
-          await post('/api/preview/render',componentPayload(component.kind,component.source,{
-            adjustments:component.adjustments,package_adjustments:component.package_adjustments,fit:component.fit,
-          }),{signal:controller.signal}),
+          await renderArtistPreview('/api/preview/render',component,controller.signal),
         ]));
         if (generation!==previewGeneration || signature!==artistPreviewSignature) return;
         for (const [kind,result] of rendered) state.renderedPreview[kind]=result;
@@ -4183,13 +4209,19 @@ applyPreviewEffects=function () {
             for (const selector of selectors[component.kind]) clearArtistPreviewStyle(selector);
         }
       } catch(error) {
-        if (error?.name!=='AbortError') setErrorStatus(error);
+        if (error?.name!=='AbortError' && generation===previewGeneration) {
+          artistPreviewSignature="";
+          setErrorStatus(error);
+        }
       } finally {
         if (previewController===controller) previewController=null;
       }
     },220);
     return;
   }
+  artistPreviewSignature="";
+  cancelArtworkPreviewRender();
+  const generation=previewGeneration;
   quickPreview();
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{

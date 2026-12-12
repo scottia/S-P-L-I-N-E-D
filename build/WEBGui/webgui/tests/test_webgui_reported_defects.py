@@ -17,7 +17,7 @@ import unittest
 
 from webgui.services import Services, _web_image_signing_key
 from webgui.catalog import Catalog, provider_artist_genres
-from webgui.imaging import framed
+from webgui.imaging import apply_enhancement_defaults, framed
 from PIL import Image
 
 
@@ -130,7 +130,7 @@ class ReportedDefectTests(unittest.TestCase):
         release = Event()
         calls = []
 
-        def load(artist_id):
+        def load(artist_id, *, prefer_provider=False, selected_artist):
             calls.append(artist_id)
             started.set()
             self.assertTrue(release.wait(2))
@@ -139,7 +139,7 @@ class ReportedDefectTests(unittest.TestCase):
                 catalog.metadata_cache[artist_id] = cached
             return {
                 **cached,
-                "artist": catalog.artist(artist_id),
+                "artist": selected_artist,
                 "comp_albums": [],
             }
 
@@ -337,6 +337,77 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertEqual(banner.getpixel((172, 128))[:3], (255, 0, 0))
         self.assertEqual(banner.getpixel((428, 128))[:3], (0, 0, 255))
         self.assertEqual(banner.getpixel((599, 128))[3], 0)
+
+    def test_upscale_preview_enhances_banner_before_fitting_once(self):
+        source = Image.new("RGBA", (1920, 1080), "red")
+        source.paste("blue", (960, 0, 1920, 1080))
+        encoded_source = BytesIO()
+        source.save(encoded_source, format="PNG")
+        output = {"upscale_below_ideal": True, "upscale_max_percent": 200}
+        service = SimpleNamespace(
+            runtime=SimpleNamespace(cfg={"output": output, "range": {"ideal": 1800}}),
+            catalog=SimpleNamespace(image_source=lambda _: encoded_source.getvalue()),
+        )
+
+        preview = Services.preview(service, {"kind": "banner", "upscale": True}, publish=False)
+
+        self.assertEqual((preview["source_width"], preview["source_height"]), (1920, 1080))
+        self.assertEqual((preview["width"], preview["height"]), (3840, 1646))
+        self.assertTrue(preview["upscaled"])
+        self.assertFalse(preview["upscale_limited"])
+        self.assertAlmostEqual(preview["upscale_percent"], 100 * 1646 / 1080)
+        self.assertIn("3840 × 1646", preview["reason"])
+        expected = Image.new("RGBA", (3840, 1646))
+        enhanced = apply_enhancement_defaults(source, output)
+        expected.paste(enhanced.resize((2926, 1646), Image.Resampling.LANCZOS), (457, 0))
+        with Image.open(BytesIO(preview["_body"])) as rendered:
+            self.assertEqual(rendered.getbbox(), (457, 0, 3383, 1646))
+            self.assertEqual(rendered.tobytes(), expected.tobytes())
+
+        service.catalog.image_source = lambda _: preview["_body"]
+        prepared = Services.preview(service, {"kind": "banner"}, publish=False)
+        with Image.open(BytesIO(prepared["_body"])) as rendered:
+            self.assertEqual(rendered.tobytes(), expected.tobytes())
+
+    def test_upscale_preview_keeps_banner_fit_when_native_pixels_limit_output(self):
+        image = Image.new("RGBA", (1400, 600), "red")
+        image.paste("blue", (700, 0, 1400, 600))
+        source = BytesIO()
+        image.save(source, format="PNG")
+        output = {"upscale_below_ideal": True, "upscale_max_percent": 200}
+        service = SimpleNamespace(
+            runtime=SimpleNamespace(cfg={"output": output, "range": {"ideal": 1800}}),
+            catalog=SimpleNamespace(image_source=lambda _: source.getvalue()),
+        )
+        preview = Services.preview(service, {
+            "kind": "banner", "upscale": True, "fit": {"zoom": 8, "x": 20, "y": -25},
+            "package_adjustments": {"Brightness": -12},
+        }, publish=False)
+        self.assertEqual((preview["width"], preview["height"]), (2800, 1200))
+        self.assertEqual(preview["upscale_percent"], 200)
+        self.assertTrue(preview["upscale_limited"])
+        with Image.open(BytesIO(preview["_body"])) as rendered:
+            self.assertEqual(rendered.getbbox(), (0, 0, 2800, 1200))
+            self.assertGreater(rendered.getpixel((1500, 650))[0], rendered.getpixel((1500, 650))[2])
+
+    def test_themed_banner_fills_its_panel_independently_of_album_settings(self):
+        source = BytesIO()
+        Image.new("RGB", (1920, 1080), "teal").save(source, format="PNG")
+        service = SimpleNamespace(
+            runtime=SimpleNamespace(cfg={
+                "output": {"upscale_below_ideal": False, "upscale_max_percent": 125},
+                "range": {"ideal": 1000},
+            }),
+            catalog=SimpleNamespace(image_source=lambda _: source.getvalue()),
+        )
+        preview = Services.preview(service, {
+            "kind": "banner", "upscale": True, "fit": {"fill": True},
+        }, publish=False)
+        self.assertEqual((preview["width"], preview["height"]), (3840, 1646))
+        self.assertEqual(preview["upscale_percent"], 200)
+        self.assertFalse(preview["upscale_limited"])
+        with Image.open(BytesIO(preview["_body"])) as rendered:
+            self.assertEqual(rendered.getbbox(), (0, 0, 3840, 1646))
 
     def test_webgui_formatting_uses_visible_settings_and_configured_artwork_range(self):
         repository = Path(__file__).parents[4]
