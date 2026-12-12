@@ -3779,6 +3779,10 @@ function defaultResetButton(action) {
   button.addEventListener("click", action);
   return button;
 }
+function startArtistFitAdjustment(target) {
+  if (target === "banner" && state.themedPackaging && !artistFitEdited(state.fit.banner))
+    state.fit.banner.fromTheme = true;
+}
 function sliderRow(host, label, target, field, minimum = -100, maximum = 100, initial = 0) {
   const defaultRow = label === "Default" && field === "fx" && state.editorMode === "artist" && !state.compReportVisible;
   const row = node(defaultRow ? "div" : "label", "adjustment-row");
@@ -3795,8 +3799,10 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
   range.addEventListener("input", () => {
     if (!target) return;
     if (target === "comp") invalidateCompThumbnail();
-    if (field === "fit") state.fit[target].zoom = fitZoom(range.value);
-    else state.fx[target][label] = Number(range.value);
+    if (field === "fit") {
+      startArtistFitAdjustment(target);
+      state.fit[target].zoom = fitZoom(range.value);
+    } else state.fx[target][label] = Number(range.value);
     updateLabel(); applyPreviewEffects();
   });
   range.addEventListener("dblclick", () => { range.value = String(initial); range.dispatchEvent(new Event("input")); });
@@ -4815,6 +4821,7 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   host.addEventListener("wheel", event => {
     const target = fitGestureTarget(host, event);
     if (!target) return;
+    startArtistFitAdjustment(target);
     const old = state.fit[target].zoom;
     state.fit[target].zoom = clamp(old + (event.deltaY < 0 ? .1 : -.1) * Math.max(1, old / 2), .5, 8);
     renderEnhancementMenus(); applyPreviewEffects(); event.preventDefault();
@@ -4828,6 +4835,7 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   });
   host.addEventListener("pointermove", event => {
     if (!drag || drag.pointerId !== event.pointerId) return;
+    startArtistFitAdjustment(drag.target);
     const box = host.getBoundingClientRect();
     state.fit[drag.target].x = clamp(drag.startX + (event.clientX - drag.x) / box.width * 100, -100, 100);
     state.fit[drag.target].y = clamp(drag.startY + (event.clientY - drag.y) / box.height * 100, -100, 100);

@@ -555,9 +555,16 @@ async function writeArtwork() {
     renderHero(); renderCandidates(); renderReview(); setStatus("Cover written · " + state.album.name); return;
   }
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
-  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage) { enterArtistArt(); return; }
+  const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
+  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage) {
+    enterArtistArt(); return;
+  }
   const components = [];
-  if (editingCurrentPackage) {
+  if (editingThemedPackage) {
+    for (const {kind, source, ...edits} of artistPreviewSnapshot().components) {
+      if (source) components.push(componentPayload(kind, source, edits));
+    }
+  } else if (editingCurrentPackage) {
     const adjustments = state.fx.current || {}, fit = state.fit.current || {zoom: 1, x: 0, y: 0};
     const portrait = state.selectedPortrait?.image || state.artist.portrait;
     const banner = state.selectedBanner?.image || state.artist.banner;
@@ -4111,20 +4118,26 @@ function artistPreviewSnapshot() {
   const portrait=state.selectedPortrait?.image||state.artist?.portrait||"";
   const banner=state.selectedBanner?.image||state.artist?.banner||"";
   const current=!!state.radioCurrent;
-  const component=(kind,source)=>({
-    kind,source,
-    adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
-    package_adjustments:!current&&state.themedPackaging ? state.fx.package||{} : {},
-    fit:current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0},
-  });
+  const themed=!current&&state.themedPackaging;
+  const component=(kind,source)=>{
+    const {fromTheme,...fit}=current ? {zoom:1,x:0,y:0} : state.fit[kind]||{zoom:1,x:0,y:0};
+    const upscale=Boolean(kind==="banner" && themed && state.selectedBanner?.source!=="Prepared");
+    return {
+      kind,source,upscale,
+      adjustments:current ? state.fx.current||{} : state.fx[kind]||{},
+      package_adjustments:themed ? state.fx.package||{} : {},
+      fit:upscale && (fromTheme || !artistFitEdited(fit)) ? {...fit,fill:true} : fit,
+    };
+  };
   return {portrait,banner,current,artist:state.radioArtist,bannerSelected:state.radioBanner,
     components:[component("artist",portrait),component("banner",banner)]};
 }
+function artistFitEdited(fit) {
+  return Number(fit.zoom??1)!==1 || Number(fit.x||0)!==0 || Number(fit.y||0)!==0;
+}
 function artistComponentEdited(component) {
   const values=[...Object.values(component.adjustments||{}),...Object.values(component.package_adjustments||{})];
-  const fit=component.fit||{};
-  return values.some(value=>Number(value||0)!==0)
-    || Number(fit.zoom??1)!==1 || Number(fit.x||0)!==0 || Number(fit.y||0)!==0;
+  return component.upscale || values.some(value=>Number(value||0)!==0) || artistFitEdited(component.fit||{});
 }
 function restoreArtistPreviewSource(selector,source) {
   const element=document.querySelector(selector);
@@ -4136,8 +4149,9 @@ function clearArtistPreviewStyle(selector) {
   element.style.filter="none";element.style.transform="none";
 }
 applyPreviewEffects=function () {
-  clearTimeout(previewTimer);const generation=++previewGeneration;
   if (activeCompPrepared()) {
+    artistPreviewSignature="";
+    cancelArtworkPreviewRender();
     for (const element of document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')) {
       element.style.filter='none';element.style.transform='none';
     }
@@ -4161,8 +4175,9 @@ applyPreviewEffects=function () {
       }
       return;
     }
+    cancelArtworkPreviewRender();
+    const generation=previewGeneration;
     artistPreviewSignature=signature;
-    if (previewController) {previewController.abort();previewController=null;}
     for (const component of snapshot.components) {
       state.renderedPreview[component.kind]=null;
       for (const selector of selectors[component.kind]) restoreArtistPreviewSource(selector,component.source);
@@ -4176,7 +4191,8 @@ applyPreviewEffects=function () {
         const rendered=await Promise.all(edited.map(async component=>[
           component.kind,
           await post('/api/preview/render',componentPayload(component.kind,component.source,{
-            adjustments:component.adjustments,package_adjustments:component.package_adjustments,fit:component.fit,
+            adjustments:component.adjustments,package_adjustments:component.package_adjustments,
+            fit:component.fit,upscale:component.upscale,
           }),{signal:controller.signal}),
         ]));
         if (generation!==previewGeneration || signature!==artistPreviewSignature) return;
@@ -4187,13 +4203,19 @@ applyPreviewEffects=function () {
             for (const selector of selectors[component.kind]) clearArtistPreviewStyle(selector);
         }
       } catch(error) {
-        if (error?.name!=='AbortError') setErrorStatus(error);
+        if (error?.name!=='AbortError' && generation===previewGeneration) {
+          artistPreviewSignature="";
+          setErrorStatus(error);
+        }
       } finally {
         if (previewController===controller) previewController=null;
       }
     },220);
     return;
   }
+  artistPreviewSignature="";
+  cancelArtworkPreviewRender();
+  const generation=previewGeneration;
   quickPreview();
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{

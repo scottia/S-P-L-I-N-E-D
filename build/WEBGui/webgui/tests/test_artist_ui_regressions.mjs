@@ -3792,21 +3792,30 @@ test("themed artist package sends banner fitment and reports each preview size",
       assert.equal(package_adjustments.Brightness, -12);
       if (kind === "banner") {
         assert.equal(image, "/banner");
-        assert.deepEqual(fit, {zoom: 5, x: 20, y: -15});
+        assert.deepEqual({...fit}, {zoom: 5, x: 20, y: -15});
       }
       return kind === "banner"
-        ? {image: "/prepared/banner", upscaled: true, reason: "Upscaled 1920 × 1080 banner to 4200 × 1800"}
+        ? {image: "/prepared/banner", upscaled: true, reason: "Upscaled 1920 × 1080 banner to 3840 × 1646"}
         : {image: "/prepared/portrait", upscaled: true, reason: "Upscaled 1000 × 1000 → 1800 × 1800"};
     },
     cancelArtworkPreviewRender() {}, renderPanes() {}, renderReview() {},
     setStatus: message => statuses.push(message),
   });
 
+  const manualFit = state.fit.banner;
+  delete state.fit.banner;
+  const [portrait, banner] = context.artistPreviewSnapshot().components;
+  assert.equal(portrait.upscale, false);
+  assert.equal(banner.upscale, true);
+  assert.equal(banner.fit.fill, true);
+  assert.equal(banner.fit.zoom, 1);
+  state.fit.banner = manualFit;
+
   await context.upscaleArtist();
 
   assert.equal(state.selectedBanner.name, "Upscaled banner");
   assert.equal(state.selectedPortrait.name, "Upscaled artist");
-  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Upscaled .*4200 × 1800/);
+  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Upscaled .*3840 × 1646/);
 });
 
 test("Selected Artwork shows distinct dimensions for a themed portrait and banner", () => {
@@ -3818,10 +3827,10 @@ test("Selected Artwork shows distinct dimensions for a themed portrait and banne
   });
   context.renderSelectedArtworkMetadata({
     source: "Prepared",
-    packageParts: [["Portrait", {width: 1800, height: 1800}], ["Banner", {width: 4200, height: 1800}]],
+    packageParts: [["Portrait", {width: 1800, height: 1800}], ["Banner", {width: 3840, height: 1646}]],
   });
   assert.equal(cells.find(cell => cell.id === "selectedPortraitDimensions").text, "1800 × 1800");
-  assert.equal(cells.find(cell => cell.id === "selectedBannerDimensions").text, "4200 × 1800");
+  assert.equal(cells.find(cell => cell.id === "selectedBannerDimensions").text, "3840 × 1646");
 });
 
 test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {
@@ -5529,7 +5538,7 @@ test("About and Help use the native information contract and repository guide", 
 });
 
 test("Artist enhancement rerenders restart from the explicit source", () => {
-  assert.match(operationsSource, /previewController\.abort\(\)/);
+  assert.match(operationsSource, /previewController\?\.abort\(\)/);
   assert.match(operationsSource, /artistPreviewSignature/);
   assert.match(operationsSource, /restoreArtistPreviewSource\(selector,component\.source\)/);
   assert.match(operationsSource, /Promise\.all\(edited\.map/);

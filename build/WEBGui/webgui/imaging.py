@@ -12,6 +12,9 @@ from splined import enhancement_output_values
 from splined_artist_art import AdjustmentProfile, apply_adjustments
 
 BANNER_ASPECT = 1400 / 600
+ARTIST_BANNER_WIDTH = 3840
+ARTIST_PORTRAIT_IDEAL = 1800
+ARTIST_UPSCALE_MAX_PERCENT = 200
 
 
 def apply_enhancement_defaults(image, output):
@@ -95,20 +98,20 @@ def adjusted(source, values=None):
     return image
 
 
-def _banner_frame_size(source_size, upscale=None):
+def _banner_frame_size(source_size, upscale=None, *, fill=False):
     source_width, source_height = source_size
     # Preserve already fitted artwork when it is used for an explicit write.
     fitted = source_height == max(1, round(source_width / BANNER_ASPECT))
     width = source_width if fitted else min(source_width, 4096)
-    if upscale is not None:
-        ideal, max_percent = upscale
-        if ideal < 1 or not 100 <= max_percent <= 800:
-            raise ValueError("Upscale settings are outside their allowed range")
-        # At neutral fit, the source fills either the frame's width or height.
-        # Apply the ceiling to that native image, before padding or zoom.
-        native_fit_width = max(source_width, source_height * BANNER_ASPECT)
+    if upscale is not None or fill:
+        target_width, max_percent = upscale or (width, 100)
+        # Measure the native side that controls fit, before padding or zoom.
+        fit_side = min if fill else max
+        native_fit_width = fit_side(source_width, source_height * BANNER_ASPECT)
         ceiling = math.floor(native_fit_width * max_percent / 100)
-        width = max(width, min(round(ideal * BANNER_ASPECT), ceiling))
+        if fill:
+            width = min(width, ceiling)
+        width = max(width, min(target_width, ceiling))
     return width, max(1, round(width / BANNER_ASPECT))
 
 
@@ -150,21 +153,17 @@ def framed(image, kind, fit=None, *, banner_upscale=None):
         or not -100 <= y <= 100
     ):
         raise ValueError("Fitment is outside its allowed range")
+    fill = kind == "artist" or (kind == "banner" and fit.get("fill") is True)
     if kind == "banner":
-        width, height = _banner_frame_size(image.size, banner_upscale)
+        width, height = _banner_frame_size(image.size, banner_upscale, fill=fill)
     else:
         width = height = min(image.size)
     if width * height > 64 * 1024 * 1024:
         raise ValueError("Fitted artwork exceeds the pixel limit")
-    # Portraits intentionally fill their square frame. Banners are different:
-    # at neutral fitment the complete source must remain visible regardless of
-    # the current browser panel aspect ratio. An explicit zoom above 1 may
-    # still crop/pan the banner as an operator choice.
-    scale = (
-        max(width / image.width, height / image.height)
-        if kind == "artist"
-        else min(width / image.width, height / image.height)
-    ) * zoom
+    # A plain banner contains its entire source. Themed Packaging can fill
+    # the frame from the center when the operator has not set a fit.
+    fit_scale = max if fill else min
+    scale = fit_scale(width / image.width, height / image.height) * zoom
     scaled = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
     position = (
         round((width - scaled[0]) / 2 + width * x / 100),
@@ -241,7 +240,7 @@ def render(
     image = adjusted(source, values)
     if banner_enhancement is not None:
         image = apply_enhancement_defaults(image, banner_enhancement)
-    banner_upscale = (upscale_ideal, upscale_max_percent) if upscale and kind == "banner" else None
+    banner_upscale = (ARTIST_BANNER_WIDTH, ARTIST_UPSCALE_MAX_PERCENT) if upscale and kind == "banner" else None
     image = framed(image, kind, fit, banner_upscale=banner_upscale)
     if package_values:
         image = adjusted_bytes(image, package_values)
