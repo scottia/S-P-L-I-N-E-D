@@ -2186,6 +2186,7 @@ function renderHeroContents() {
     $("overviewHeading").textContent = "V/A OST Album Selection";
     $("overviewArtist").textContent = "";
     $("hero").style.backgroundImage = "none";
+    $("hero").classList.remove("artist-art-background");
     $("albumStatusHelp").hidden = true;
     $("fallbackReport").hidden = true;
     document.querySelector(".overview-actions").hidden = true;
@@ -2283,6 +2284,7 @@ function renderHeroContents() {
   }
   const heroArtwork = albumOverview ? state.album?.static_cover : artist?.banner || artist?.portrait;
   $("hero").style.backgroundImage = heroArtwork ? `url("${heroArtwork}")` : "none";
+  $("hero").classList.toggle("artist-art-background", Boolean(artist && heroArtwork));
   renderHeroPortrait(artist);
   $("artistArtEntry").disabled = !artist;
   $("artistArtEntry").title = "Open Artist Art Enhancements";
@@ -2382,7 +2384,7 @@ function renderFallbackOverview() {
   const {green, purple, missing, unrecorded, checking, checkErrors, overridden} = compTrackStatusCounts(state.fallbackTracks);
   const reprocessable = state.fallbackTracks.some(compTrackIsReprocessable);
   const hero = $("hero");
-  hero.classList.remove("album-overview");
+  hero.classList.remove("album-overview", "artist-art-background");
   hero.classList.add("fallback-overview");
   hero.style.backgroundImage = "none";
   $("overviewHeading").textContent = "COMPILATION Fallback Track Embedding";

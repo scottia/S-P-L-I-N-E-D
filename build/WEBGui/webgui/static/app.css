@@ -555,6 +555,14 @@ html[data-theme=light] .library-row small{color:var(--muted)}
 .top-songs-copy{color:var(--text);font-size:var(--ui-font-sm);line-height:1.3}
 html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-shadow:none;color:var(--text)}
 
+/* Keep text readable on bright Artist Art without covering the image. */
+.hero.artist-art-background :is(.artist-biography,.biography-related,.similar-name,.similar-heading span,.top-genres-copy,.top-songs-copy){
+  color:#fff;
+  paint-order:stroke fill;
+  -webkit-text-stroke:1px rgb(12 16 22 / 85%);
+  text-shadow:0 1px 2px rgb(12 16 22 / 88%),0 0 4px rgb(12 16 22 / 40%);
+}
+
 /* Theme-aware native control tones: active green, write amber, and embed
    violet. Keep every control on the active palette instead of allowing the
    original dark-blue literals to bleed through Chalk or Light. */

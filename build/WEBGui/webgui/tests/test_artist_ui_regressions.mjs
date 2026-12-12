@@ -157,6 +157,12 @@ test("Artist Overview renders the saved banner without a tint layer", () => {
   assert.doesNotMatch(cssSource, /\.hero-shade/);
   assert.match(appSource, /const heroArtwork = albumOverview \? state\.album\?\.static_cover : artist\?\.banner \|\| artist\?\.portrait/);
   assert.match(appSource, /\$\("hero"\)\.style\.backgroundImage = heroArtwork/);
+  assert.match(appSource, /classList\.toggle\("artist-art-background", Boolean\(artist && heroArtwork\)\)/);
+  const lettering = cssSource.match(/\.hero\.artist-art-background :is\([^}]+\}/)?.[0];
+  assert.match(lettering, /\.artist-biography/);
+  assert.match(lettering, /paint-order:stroke fill/);
+  assert.match(lettering, /text-shadow:/);
+  assert.doesNotMatch(lettering, /(?:background|filter):/);
 });
 
 test("cold Artist projection hydrates in one bounded background sequence", () => {
@@ -3786,10 +3792,11 @@ test("themed upscale keeps the fitted banner and renders edits from the original
   };
   const statuses = [], requests = [];
   const context = load(upscalePreviewStatusFunction
-    + between(operationsSource, "function artistPreviewSnapshot", "function artistComponentEdited")
+    + between(operationsSource, "function artistPreviewSnapshot", "function restoreArtistPreviewSource")
     + between(operationsSource, "async function upscaleArtist", '$("startStaged").addEventListener'), {
     state, artistPreviewSignature: "", previewGeneration: 0,
     componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
+    criticalImage: () => ({decode: async () => {}}),
     async post(path, {kind, image, fit, package_adjustments, upscale}) {
       assert.equal(path, "/api/preview/upscale");
       assert.equal(package_adjustments.Brightness, -12);
@@ -3812,6 +3819,8 @@ test("themed upscale keeps the fitted banner and renders edits from the original
   assert.equal(banner.fit.zoom, 1);
   state.fit.banner = manualFit;
   context.artistPreviewSignature = JSON.stringify(context.artistPreviewSnapshot());
+  const prepared = context.artistPreviewSnapshot().components[1];
+  state.renderedPreview.banner = {...autoBanner, renderKey: JSON.stringify(prepared)};
 
   await context.upscaleArtist();
 
@@ -5562,9 +5571,57 @@ test("Artist enhancement rerenders restart from the explicit source", () => {
   assert.match(operationsSource, /previewController\?\.abort\(\)/);
   assert.match(operationsSource, /artistPreviewSignature/);
   assert.match(operationsSource, /restoreArtistPreviewSource\(selector,component\.source\)/);
-  assert.match(operationsSource, /Promise\.all\(edited\.map/);
+  assert.match(operationsSource, /Promise\.all\(dirty\.map/);
   assert.match(operationsSource, /generation!==previewGeneration \|\| signature!==artistPreviewSignature/);
   assert.match(cssSource, /package-banner,.selected-package img\.banner-art\{object-fit:contain/);
+});
+
+test("an Artist filter edit keeps the fitted banner until the new image is decoded", async () => {
+  const fitted = {image: "/fitted", width: 3840, height: 1646};
+  const banner = {src: fitted.image, style: {}, getAttribute: () => banner.src};
+  const state = {
+    editorMode: "artist", radioArtist: true, radioBanner: true, themedPackaging: true,
+    artist: {banner: "/original"}, artistUpscaleSources: {}, renderedPreview: {},
+    fx: {package: {}}, fit: {banner: {zoom: 1, x: 0, y: 0}}, server: {authenticated: true},
+  };
+  let timer, decoded, startDecode;
+  const decoding = new Promise(resolve => { startDecode = resolve; });
+  const scheduler = between(operationsSource, "const quickPreview=applyPreviewEffects",
+    '  artistPreviewSignature="";\n  cancelArtworkPreviewRender();\n  const generation=previewGeneration;\n  quickPreview();') + "\n};";
+  const context = load(scheduler, {
+    state, AbortController,
+    activeCompPrepared: () => null,
+    document: {querySelector: selector => selector.includes("banner") ? banner : null},
+    applyPreviewEffects: () => { banner.style.transform = "scale(1.2)"; },
+    clearTimeout() {}, setTimeout: run => { timer = run; },
+    componentPayload: (kind, image, edits) => ({kind, image, ...edits}),
+    async post(path, payload) {
+      assert.equal(path, "/api/preview/render");
+      assert.equal(payload.image, "/original");
+      assert.equal(payload.package_adjustments.Contrast, 20);
+      return {...fitted, image: "/filtered"};
+    },
+    criticalImage: () => ({decode: () => new Promise(resolve => { decoded = resolve; startDecode(); })}),
+    renderPanes() {}, renderReview() { banner.src = state.renderedPreview.banner.image; },
+    setErrorStatus: error => { throw error; },
+  });
+  const component = context.artistPreviewSnapshot().components.find(part => part.kind === "banner");
+  state.renderedPreview.banner = {
+    ...fitted, fitKey: context.artistPreviewFitKey(component), renderKey: JSON.stringify(component),
+  };
+
+  state.fx.package.Contrast = 20;
+  context.applyPreviewEffects();
+  const update = timer();
+  await Promise.race([decoding, update]);
+
+  assert.equal(banner.src, "/fitted");
+  assert.equal(banner.style.transform, "none");
+  assert.equal(state.renderedPreview.banner.image, "/fitted");
+  decoded();
+  await update;
+  assert.equal(banner.src, "/filtered");
+  assert.equal(state.renderedPreview.banner.width, 3840);
 });
 
 test("selecting a different Artist Art candidate clears its prior crop", () => {

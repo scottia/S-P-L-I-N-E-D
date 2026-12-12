@@ -3888,14 +3888,16 @@ async function upscaleArtist() {
   const components = selectedArtistPreviewComponents(snapshot);
   if (!components.length) throw new Error("Choose artist artwork before upscaling");
   const signature = JSON.stringify(snapshot);
-  const rendered = signature === artistPreviewSignature ? state.renderedPreview : {};
   cancelArtworkPreviewRender();
   const generation = previewGeneration;
   setStatus("Preparing upscale preview…", "busy");
-  const previews = await Promise.all(components.map(async ({kind, source, upscale, ...edits}) => {
-    const result = (upscale && rendered[kind])
-      || await post("/api/preview/upscale", componentPayload(kind, source, {...edits, upscale: true}));
-    return [kind, result];
+  const previews = await Promise.all(components.map(async component => {
+    const request = {...component, upscale: true};
+    const rendered = state.renderedPreview[request.kind];
+    const result = rendered?.renderKey === JSON.stringify(request)
+      ? rendered
+      : await renderArtistPreview("/api/preview/upscale", request);
+    return [request.kind, result];
   }));
   if (generation !== previewGeneration || request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
       || state.editorMode !== "artist" || state.compReportVisible) return;
@@ -4132,6 +4134,15 @@ function artistComponentEdited(component) {
   const values=[...Object.values(component.adjustments||{}),...Object.values(component.package_adjustments||{})];
   return component.upscale || values.some(value=>Number(value||0)!==0) || artistFitEdited(component.fit||{});
 }
+function artistPreviewFitKey({source, fit, upscale}) {
+  return JSON.stringify([source, fit, upscale]);
+}
+async function renderArtistPreview(endpoint, component, signal) {
+  const {kind, source, ...edits} = component;
+  const result = await post(endpoint, componentPayload(kind, source, edits), {signal});
+  await criticalImage(result.image).decode();
+  return {...result, fitKey: artistPreviewFitKey(component), renderKey: JSON.stringify(component)};
+}
 function restoreArtistPreviewSource(selector,source) {
   const element=document.querySelector(selector);
   if (element&&source&&element.getAttribute("src")!==source) element.src=source;
@@ -4150,10 +4161,8 @@ applyPreviewEffects=function () {
     }
     return;
   }
-  // A completed server preview already contains the prior adjustments. A new
-  // gesture starts from the explicit source, and the prior network generation
-  // is aborted. This prevents late renders from repainting an older crop after
-  // the operator has moved or zoomed the banner.
+  // A filter edit keeps the fitted pixels visible until the next render is
+  // decoded. A new source or fit still starts from the selected original.
   if (state.editorMode==='artist' && !state.compReportVisible) {
     const snapshot=artistPreviewSnapshot();
     const signature=JSON.stringify(snapshot);
@@ -4171,22 +4180,26 @@ applyPreviewEffects=function () {
     cancelArtworkPreviewRender();
     const generation=previewGeneration;
     artistPreviewSignature=signature;
+    const edited=snapshot.components.filter(component=>component.source&&artistComponentEdited(component));
     for (const component of snapshot.components) {
+      if (edited.includes(component)
+          && state.renderedPreview[component.kind]?.fitKey===artistPreviewFitKey(component)) continue;
       state.renderedPreview[component.kind]=null;
       for (const selector of selectors[component.kind]) restoreArtistPreviewSource(selector,component.source);
     }
     quickPreview();
-    const edited=snapshot.components.filter(component=>component.source&&artistComponentEdited(component));
-    if (!edited.length || !state.server?.authenticated) return;
+    for (const {kind} of edited) {
+      if (state.renderedPreview[kind])
+        for (const selector of selectors[kind]) clearArtistPreviewStyle(selector);
+    }
+    const dirty=edited.filter(component=>state.renderedPreview[component.kind]?.renderKey!==JSON.stringify(component));
+    if (!dirty.length || !state.server?.authenticated) return;
     previewTimer=setTimeout(async()=>{
       const controller=new AbortController();previewController=controller;
       try {
-        const rendered=await Promise.all(edited.map(async component=>[
+        const rendered=await Promise.all(dirty.map(async component=>[
           component.kind,
-          await post('/api/preview/render',componentPayload(component.kind,component.source,{
-            adjustments:component.adjustments,package_adjustments:component.package_adjustments,
-            fit:component.fit,upscale:component.upscale,
-          }),{signal:controller.signal}),
+          await renderArtistPreview('/api/preview/render',component,controller.signal),
         ]));
         if (generation!==previewGeneration || signature!==artistPreviewSignature) return;
         for (const [kind,result] of rendered) state.renderedPreview[kind]=result;
