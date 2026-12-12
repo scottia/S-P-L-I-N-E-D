@@ -17,7 +17,7 @@ import unittest
 
 from webgui.services import Services, _web_image_signing_key
 from webgui.catalog import Catalog, provider_artist_genres
-from webgui.imaging import framed
+from webgui.imaging import apply_enhancement_defaults, framed
 from PIL import Image
 
 
@@ -337,6 +337,36 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertEqual(banner.getpixel((172, 128))[:3], (255, 0, 0))
         self.assertEqual(banner.getpixel((428, 128))[:3], (0, 0, 255))
         self.assertEqual(banner.getpixel((599, 128))[3], 0)
+
+    def test_upscale_preview_enhances_banner_before_fitting_once(self):
+        source = Image.new("RGBA", (1920, 1080), "red")
+        source.paste("blue", (960, 0, 1920, 1080))
+        encoded_source = BytesIO()
+        source.save(encoded_source, format="PNG")
+        output = {"upscale_below_ideal": True, "upscale_max_percent": 200}
+        service = SimpleNamespace(
+            runtime=SimpleNamespace(cfg={"output": output, "range": {"ideal": 1800}}),
+            catalog=SimpleNamespace(image_source=lambda _: encoded_source.getvalue()),
+        )
+
+        preview = Services.preview(service, {"kind": "banner", "upscale": True}, publish=False)
+
+        self.assertEqual((preview["source_width"], preview["source_height"]), (1920, 1080))
+        self.assertEqual((preview["width"], preview["height"]), (1920, 823))
+        self.assertFalse(preview["upscaled"])
+        self.assertFalse(preview["upscale_limited"])
+        self.assertEqual(preview["upscale_percent"], 100)
+        self.assertIn("1920 × 823", preview["reason"])
+        self.assertEqual(preview["kind"], "banner")
+        expected = framed(apply_enhancement_defaults(source, output), "banner")
+        with Image.open(BytesIO(preview["_body"])) as rendered:
+            self.assertEqual(rendered.getbbox(), (228, 0, 1691, 823))
+            self.assertEqual(rendered.tobytes(), expected.tobytes())
+
+        service.catalog.image_source = lambda _: preview["_body"]
+        prepared = Services.preview(service, {"kind": "banner"}, publish=False)
+        with Image.open(BytesIO(prepared["_body"])) as rendered:
+            self.assertEqual(rendered.tobytes(), expected.tobytes())
 
     def test_webgui_formatting_uses_visible_settings_and_configured_artwork_range(self):
         repository = Path(__file__).parents[4]

@@ -188,14 +188,18 @@ def render(
     package_values=None,
     fit=None,
     kind="cover",
+    banner_enhancement=None,
     upscale=False,
     upscale_ideal=1800,
     upscale_max_percent=200,
 ):
-    image = framed(adjusted(source, values), kind, fit)
+    image = adjusted(source, values)
+    if banner_enhancement is not None:
+        image = apply_enhancement_defaults(image, banner_enhancement)
+    image = framed(image, kind, fit)
     if package_values:
         image = adjusted_bytes(image, package_values)
-    if upscale:
+    if upscale and kind != "banner":
         image, _, _ = upscale_to_policy(image, upscale_ideal, upscale_max_percent)
     return image
 

@@ -3055,6 +3055,8 @@ class Services:
         ranges = self.runtime.cfg.get("range", {})
         upscale_requested = bool(payload.get("upscale"))
         upscale_enabled = bool(output.get("upscale_below_ideal", False))
+        banner_preview = upscale_requested and kind == "banner"
+        apply_upscale = upscale_requested and upscale_enabled
         ideal = int(ranges.get("ideal", 1800))
         max_percent = int(output.get("upscale_max_percent", 200))
         source_format = ""
@@ -3062,6 +3064,8 @@ class Services:
             with Image.open(source if isinstance(source, Path) else BytesIO(source)) as opened:
                 source_format = str(opened.format or "").casefold().replace("jpg", "jpeg")
                 source_width, source_height = opened.size
+                if banner_preview and opened.getexif().get(274) in {5, 6, 7, 8}:
+                    source_width, source_height = source_height, source_width
                 animated_webp = source_format == "webp" and int(getattr(opened, "n_frames", 1)) > 1
         except (OSError, ValueError):
             source_width = source_height = 0
@@ -3111,12 +3115,17 @@ class Services:
             package_values=payload.get("package_adjustments"),
             fit=payload.get("fit"),
             kind=kind,
+            # Windows enhances the source and fits the banner once at its
+            # source width (capped at 4096). The fitted canvas is the result.
+            banner_enhancement=output if banner_preview and apply_upscale else None,
         )
-        policy_source_width, policy_source_height = image.size
-        if upscale_requested and upscale_enabled and kind in {"cover", "artist", "banner"}:
+        policy_source_width, policy_source_height = (
+            (source_width, source_height) if banner_preview else image.size
+        )
+        if apply_upscale and kind in {"cover", "artist"}:
             image = imaging.apply_enhancement_defaults(image, output)
         upscaled = False
-        if upscale_requested and upscale_enabled and kind != "cover":
+        if apply_upscale and kind not in {"cover", "banner"}:
             image, upscaled, _ = imaging.upscale_to_policy(
                 image, ideal, max_percent
             )
@@ -3159,7 +3168,10 @@ class Services:
             else 100.0
         )
         upscale_limited = bool(upscaled and output_short < ideal)
-        if upscaled:
+        if banner_preview:
+            applied_percent = requested_percent = 100.0
+            reason = f"Fitted {source_width} × {source_height} banner to {width} × {height}"
+        elif upscaled:
             if upscale_limited:
                 reason = (
                     f"Upscaled {policy_source_width} × {policy_source_height} → "

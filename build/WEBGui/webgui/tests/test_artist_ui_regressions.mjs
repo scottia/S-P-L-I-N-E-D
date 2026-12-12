@@ -3774,6 +3774,35 @@ test("staging or awaiting Album embedding closes direct MusicBrainz results", as
   assert.equal(workspaceRenders, 1);
 });
 
+test("artist package upscale preview reports both portrait and fitted banner results", async () => {
+  const state = {
+    radioCurrent: true, editorMode: "artist", selectionRequest: 1,
+    fx: {}, fit: {}, renderedPreview: {},
+  };
+  const components = [{kind: "artist", source: "/portrait"}, {kind: "banner", source: "/banner"}];
+  const statuses = [];
+  const context = load(upscalePreviewStatusFunction
+    + between(operationsSource, "async function upscaleArtist", '$("startStaged").addEventListener'), {
+    state,
+    artistPreviewSnapshot: () => ({components}),
+    componentPayload: (kind, image) => ({kind, image}),
+    async post(path, {kind}) {
+      assert.equal(path, "/api/preview/upscale");
+      return kind === "banner"
+        ? {image: "/prepared/banner", upscaled: false, reason: "Fitted 1920 × 1080 banner to 1920 × 823"}
+        : {image: "/prepared/portrait", upscaled: true, reason: "Upscaled 1000 × 1000 → 1800 × 1800"};
+    },
+    cancelArtworkPreviewRender() {}, renderPanes() {}, renderReview() {},
+    setStatus: message => statuses.push(message),
+  });
+
+  await context.upscaleArtist();
+
+  assert.equal(state.selectedBanner.name, "Prepared banner");
+  assert.equal(state.selectedPortrait.name, "Upscaled artist");
+  assert.match(statuses.at(-1), /Portrait: Upscaled .*1800 × 1800 · Fitted .*1920 × 823/);
+});
+
 test("MusicBrainz opens the selected COMP preview track and can return to its results", async () => {
   const calls = [];
   const state = {compPreviewMode: true, pendingCompWrite: null};

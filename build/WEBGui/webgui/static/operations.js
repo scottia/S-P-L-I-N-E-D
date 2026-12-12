@@ -3902,14 +3902,18 @@ async function upscaleArtist() {
   if (request !== state.selectionRequest || signature !== JSON.stringify(artistPreviewSnapshot())
       || state.editorMode !== "artist" || state.compReportVisible) return;
   for (const [kind, result] of previews) {
-    const candidate = {...result, name: "Upscaled " + kind, source: "Prepared", kind};
+    const candidate = {...result, name: (result.upscaled ? "Upscaled " : "Prepared ") + kind, source: "Prepared", kind};
     if (kind === "banner") state.selectedBanner = candidate; else state.selectedPortrait = candidate;
     state.renderedPreview[kind] = null;
     state.fx[kind] = {}; state.fit[kind] = {zoom: 1, x: 0, y: 0};
   }
   if (state.radioCurrent) state.fx.current = {};
   if (state.themedPackaging) state.fx.package = {};
-  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(previews[0][1]), "ready");
+  const summary = previews.length === 1 ? previews[0][1] : {
+    reason: previews.map(([kind, result]) =>
+      kind === "artist" ? "Portrait: " + result.reason : result.reason).join(" · "),
+  };
+  renderPanes(); renderReview(); setStatus(upscalePreviewStatus(summary), "ready");
 }
 $("startStaged").addEventListener("click", () => runAction(() => queueAction("start", null, null, null, "embed-album")));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
