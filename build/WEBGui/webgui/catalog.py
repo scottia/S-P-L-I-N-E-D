@@ -5313,10 +5313,11 @@ class Catalog:
                 if evidence is None and not result.get("biography"):
                     old_provider = store.provider_for(store.read(), key)
                     result["biography"] = old_provider["biography"]
-            elif needs_provider_biography:
-                result = self._load_artist_metadata(artist_id, prefer_provider=True)
             else:
-                result = self._load_artist_metadata(artist_id)
+                result = self._load_artist_metadata(
+                    artist_id, prefer_provider=bool(needs_provider_biography),
+                    selected_artist=artist,
+                )
             provider_biography = result.pop("_provider_biography", "")
             with self._artist_metadata_commit(artist_name) as db:
                 current = self._unknown_artist_biography(artist_id, artist_name, connection=db)

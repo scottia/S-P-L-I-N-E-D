@@ -1292,9 +1292,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     wait_for_sidebar()
 
                 def select_artist():
-                    # Invoke the row's click handler in one event. Network-driven
-                    # redraws can replace the row between pointer down and up.
-                    name.dispatch_event("click")
+                    name.click()
                     page.wait_for_function("id => state.artist?.id === id", arg=artist_id)
 
                 wait_for_sidebar()
@@ -1307,10 +1305,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         data["classification"].get(key) == value for key, value in expected.items()
                     )
 
+                # Let metadata replace the overview before the Album's artwork
+                # verification completes. Either response order must persist the status.
+                embedded_status = "**/api/album/embedded-status?**"
+                held_checks = []
+                page.route(embedded_status, lambda route: held_checks.append(route))
                 with page.expect_response(lambda response: classification_response(
                     response, all_albums_complete_or_overridden=True,
                 )) as saved:
-                    select_artist()
+                    with page.expect_response(
+                        lambda response: urlsplit(response.url).path == "/api/artist/metadata"
+                        and dict(parse_qsl(urlsplit(response.url).query)).get("id") == artist_id
+                    ) as metadata:
+                        select_artist()
+                    self.assertTrue(
+                        metadata.value.json()["artist"].get("classification_observation"),
+                        "Artist metadata must carry the signed classification observation",
+                    )
+                    page.wait_for_function("id => state.artistMetadata?.artist?.id === id", arg=artist_id)
+                    for check in held_checks:
+                        check.continue_()
+                    page.unroute(embedded_status)
                 self.assertTrue(saved.value.ok)
                 expect(name).to_have_attribute("data-media-status", "albumsComplete")
                 def stale_index(route):

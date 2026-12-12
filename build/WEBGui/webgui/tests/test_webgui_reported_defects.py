@@ -130,7 +130,7 @@ class ReportedDefectTests(unittest.TestCase):
         release = Event()
         calls = []
 
-        def load(artist_id):
+        def load(artist_id, *, prefer_provider=False, selected_artist):
             calls.append(artist_id)
             started.set()
             self.assertTrue(release.wait(2))
@@ -139,7 +139,7 @@ class ReportedDefectTests(unittest.TestCase):
                 catalog.metadata_cache[artist_id] = cached
             return {
                 **cached,
-                "artist": catalog.artist(artist_id),
+                "artist": selected_artist,
                 "comp_albums": [],
             }
 
