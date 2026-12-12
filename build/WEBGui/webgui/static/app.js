@@ -68,7 +68,7 @@ const state = {
   libraryMode: "artists", libraryCategory: "", editorMode: "artist", workspace: "find",
   libraryAlbumQueries: {artists: "", albums: "", fallback: ""},
   candidates: [], selectedPortrait: null, selectedBanner: null, selectedCover: null, reviewCleared: false,
-  upscalePreview: null, renderedPreview: {}, compThumbnailPreview: null, pendingCompWrite: null,
+  upscalePreview: null, renderedPreview: {}, artistUpscaleSources: {}, compThumbnailPreview: null, pendingCompWrite: null,
   fallbackTracks: [], fallbackTrack: null, fallbackPreviewOnly: false, fallbackRun: false, fallbackTrackRequest: 0, fallbackStatusRequest: 0,
   compPendingOnly: false,
   fallbackPreviewMode: false, fallbackReportExpanded: true, fallbackHelpExpanded: false,
@@ -421,6 +421,7 @@ function resetFocusAdjustments() {
   state.fx = {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}};
   state.fit = {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}};
   state.renderedPreview = {};
+  state.artistUpscaleSources = {};
   state.themedPackaging = false;
 }
 function size(bytes) {
@@ -2185,6 +2186,7 @@ function renderHeroContents() {
     $("overviewHeading").textContent = "V/A OST Album Selection";
     $("overviewArtist").textContent = "";
     $("hero").style.backgroundImage = "none";
+    $("hero").classList.remove("artist-art-background");
     $("albumStatusHelp").hidden = true;
     $("fallbackReport").hidden = true;
     document.querySelector(".overview-actions").hidden = true;
@@ -2282,6 +2284,7 @@ function renderHeroContents() {
   }
   const heroArtwork = albumOverview ? state.album?.static_cover : artist?.banner || artist?.portrait;
   $("hero").style.backgroundImage = heroArtwork ? `url("${heroArtwork}")` : "none";
+  $("hero").classList.toggle("artist-art-background", Boolean(artist && heroArtwork));
   renderHeroPortrait(artist);
   $("artistArtEntry").disabled = !artist;
   $("artistArtEntry").title = "Open Artist Art Enhancements";
@@ -2381,7 +2384,7 @@ function renderFallbackOverview() {
   const {green, purple, missing, unrecorded, checking, checkErrors, overridden} = compTrackStatusCounts(state.fallbackTracks);
   const reprocessable = state.fallbackTracks.some(compTrackIsReprocessable);
   const hero = $("hero");
-  hero.classList.remove("album-overview");
+  hero.classList.remove("album-overview", "artist-art-background");
   hero.classList.add("fallback-overview");
   hero.style.backgroundImage = "none";
   $("overviewHeading").textContent = "COMPILATION Fallback Track Embedding";
@@ -3451,10 +3454,14 @@ function selectCandidate(candidate, target) {
   if (state.editorMode === "album") state.selectedCover = candidate;
   else if (target === "banner") {
     state.selectedBanner = candidate; state.radioCurrent = false; state.radioBanner = true;
+    delete state.artistUpscaleSources.banner;
+    artistPreviewSignature = "";
     state.fx.banner = {}; state.fit.banner = {zoom: 1, x: 0, y: 0};
   }
   else {
     state.selectedPortrait = candidate; state.radioCurrent = false; state.radioArtist = true;
+    delete state.artistUpscaleSources.artist;
+    artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
   renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
@@ -3472,13 +3479,24 @@ function paneImage(frame, src, label, portrait = false) {
   if (portrait) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(src, "portrait-preview", label)); frame.append(mask); }
   else frame.append(criticalImage(src, "", label));
 }
-function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric}) {
+function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric, packageParts}) {
   const host = $("artMetadata"); clear(host);
   const cell = (text, className = "", id = "") => {
     const value = node("div", className, text);
     if (id) value.id = id;
     host.append(value);
   };
+  if (packageParts?.length) {
+    host.classList.add("comparison");
+    for (const heading of ["Source", "Type", "Dimensions", "File Size"]) cell(heading, "meta-heading");
+    for (const [label, part] of packageParts) {
+      cell(part?.source || source);
+      cell(label);
+      cell(part?.width && part?.height ? `${part.width} × ${part.height}` : "—", "", `selected${label}Dimensions`);
+      cell(part?.bytes ? size(part.bytes) : "—");
+    }
+    return;
+  }
   if (!prepared || !preview) {
     host.classList.remove("comparison");
     for (const [label, value, id] of [
@@ -3539,6 +3557,7 @@ function renderPanes() {
 function selectedImage() {
   const frame = $("selectedFrame"); clear(frame);
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
+  let packageParts = null;
   let upscale = state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
@@ -3605,8 +3624,13 @@ function selectedImage() {
   } else if (queuedComp) {
     type = "COMP Track"; source = "Loading selected track"; quality = "Loading";
   } else if ((state.workspace === "enhance" && state.radioCurrent) || (!state.radioCurrent && state.radioArtist && state.radioBanner)) {
-    const banner = state.radioCurrent ? state.selectedBanner?.image || state.artist?.banner : state.renderedPreview.banner?.image || state.selectedBanner?.image || state.artist?.banner;
-    const portrait = state.radioCurrent ? state.selectedPortrait?.image || state.artist?.portrait : state.renderedPreview.artist?.image || state.selectedPortrait?.image || state.artist?.portrait;
+    const bannerPreview = state.renderedPreview.banner || state.selectedBanner;
+    const portraitPreview = state.renderedPreview.artist || state.selectedPortrait;
+    const banner = bannerPreview?.image || state.artist?.banner;
+    const portrait = portraitPreview?.image || state.artist?.portrait;
+    packageParts = [];
+    if (portrait) packageParts.push(["Portrait", portraitPreview || state.artist?.portrait_meta]);
+    if (banner) packageParts.push(["Banner", bannerPreview || state.artist?.banner_meta]);
     const packageView = node("div", "selected-package");
     if (banner) packageView.append(criticalImage(banner, "banner-art", "Artist banner"));
     if (portrait) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(portrait, "portrait-art", "Artist portrait")); packageView.append(mask); }
@@ -3640,7 +3664,7 @@ function selectedImage() {
     prepared: preparedComp, preview: upscale, existing,
     candidate: preparedComp ? decision?.selected : candidate,
     originSource: upscale ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
-    metric: metadata,
+    metric: metadata, packageParts,
   });
   applyDatabaseMonitor(state.databaseMonitor);
   $("review").classList.toggle("comp-thumbnail-ready", !!preparedComp && !state.pendingCompWrite);
@@ -3762,6 +3786,10 @@ function defaultResetButton(action) {
   button.addEventListener("click", action);
   return button;
 }
+function startArtistFitAdjustment(target) {
+  if (target === "banner" && state.themedPackaging && !artistFitEdited(state.fit.banner))
+    state.fit.banner.fromTheme = true;
+}
 function sliderRow(host, label, target, field, minimum = -100, maximum = 100, initial = 0) {
   const defaultRow = label === "Default" && field === "fx" && state.editorMode === "artist" && !state.compReportVisible;
   const row = node(defaultRow ? "div" : "label", "adjustment-row");
@@ -3778,8 +3806,10 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
   range.addEventListener("input", () => {
     if (!target) return;
     if (target === "comp") invalidateCompThumbnail();
-    if (field === "fit") state.fit[target].zoom = fitZoom(range.value);
-    else state.fx[target][label] = Number(range.value);
+    if (field === "fit") {
+      startArtistFitAdjustment(target);
+      state.fit[target].zoom = fitZoom(range.value);
+    } else state.fx[target][label] = Number(range.value);
     updateLabel(); applyPreviewEffects();
   });
   range.addEventListener("dblclick", () => { range.value = String(initial); range.dispatchEvent(new Event("input")); });
@@ -4798,6 +4828,7 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   host.addEventListener("wheel", event => {
     const target = fitGestureTarget(host, event);
     if (!target) return;
+    startArtistFitAdjustment(target);
     const old = state.fit[target].zoom;
     state.fit[target].zoom = clamp(old + (event.deltaY < 0 ? .1 : -.1) * Math.max(1, old / 2), .5, 8);
     renderEnhancementMenus(); applyPreviewEffects(); event.preventDefault();
@@ -4811,6 +4842,7 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   });
   host.addEventListener("pointermove", event => {
     if (!drag || drag.pointerId !== event.pointerId) return;
+    startArtistFitAdjustment(drag.target);
     const box = host.getBoundingClientRect();
     state.fit[drag.target].x = clamp(drag.startX + (event.clientX - drag.x) / box.width * 100, -100, 100);
     state.fit[drag.target].y = clamp(drag.startY + (event.clientY - drag.y) / box.height * 100, -100, 100);

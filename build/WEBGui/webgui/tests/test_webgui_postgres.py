@@ -1278,8 +1278,24 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 }
                 browser = playwright.chromium.launch(**options)
                 page = browser.new_page()
-                page.goto(f"http://127.0.0.1:{port}")
+                page.set_default_timeout(10_000)
+                page.goto(f"http://127.0.0.1:{port}", wait_until="domcontentloaded")
                 name = page.locator(f'#artistList [data-artist-id="{artist_id}"]')
+
+                def wait_for_sidebar():
+                    # Startup populates the first Artist and redraws the sidebar.
+                    page.wait_for_function("() => typeof state !== 'undefined' && state.artist?.name === 'AAA'")
+                    expect(name).to_be_visible()
+
+                def reload_sidebar():
+                    page.reload(wait_until="domcontentloaded")
+                    wait_for_sidebar()
+
+                def select_artist():
+                    name.click()
+                    page.wait_for_function("id => state.artist?.id === id", arg=artist_id)
+
+                wait_for_sidebar()
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
                 def classification_response(response, **expected):
                     if urlsplit(response.url).path != "/api/artist/classification":
@@ -1289,10 +1305,27 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         data["classification"].get(key) == value for key, value in expected.items()
                     )
 
+                # Let metadata replace the overview before the Album's artwork
+                # verification completes. Either response order must persist the status.
+                embedded_status = "**/api/album/embedded-status?**"
+                held_checks = []
+                page.route(embedded_status, lambda route: held_checks.append(route))
                 with page.expect_response(lambda response: classification_response(
                     response, all_albums_complete_or_overridden=True,
                 )) as saved:
-                    name.click()
+                    with page.expect_response(
+                        lambda response: urlsplit(response.url).path == "/api/artist/metadata"
+                        and dict(parse_qsl(urlsplit(response.url).query)).get("id") == artist_id
+                    ) as metadata:
+                        select_artist()
+                    self.assertTrue(
+                        metadata.value.json()["artist"].get("classification_observation"),
+                        "Artist metadata must carry the signed classification observation",
+                    )
+                    page.wait_for_function("id => state.artistMetadata?.artist?.id === id", arg=artist_id)
+                    for check in held_checks:
+                        check.continue_()
+                    page.unroute(embedded_status)
                 self.assertTrue(saved.value.ok)
                 expect(name).to_have_attribute("data-media-status", "albumsComplete")
                 def stale_index(route):
@@ -1306,10 +1339,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 # Prevent a fresh thumbnail check from masking a failed restoration.
                 page.route("**/api/fallback/track-status?**", lambda route: route.abort())
                 page.route("**/api/artists?**", stale_index)
-                page.reload()
+                reload_sidebar()
                 expect(name).to_have_attribute("data-media-status", "albumsComplete")
                 self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
-                name.click()
+                select_artist()
                 page.wait_for_function(
                     "id => state.artist?.albums.some(album => album.id === id && "
                     "albumFileListName(album, state.artist).key === 'album_name_cover_present') && "
@@ -1323,15 +1356,15 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 with closing(self.db.connect()) as db, db:
                     db.execute("UPDATE albums SET embedded_validation_status='unknown' WHERE album_key=?", (album_id,))
                 self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
-                page.reload()
+                reload_sidebar()
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
                 self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
                 with page.expect_response(lambda response: classification_response(
                     response, has_embedding_issues=True, all_albums_complete_or_overridden=False,
                 )) as updated:
-                    name.click()
+                    select_artist()
                 self.assertTrue(updated.value.ok)
-                page.reload()
+                reload_sidebar()
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
                 self.assertTrue(page.evaluate(
                     "id => state.artists.find(row => row.id === id).last_known_classification.has_embedding_issues",
