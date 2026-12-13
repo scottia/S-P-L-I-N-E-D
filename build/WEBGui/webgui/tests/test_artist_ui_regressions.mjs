@@ -1926,6 +1926,12 @@ test("Artist LAUNCH uses Artwork when no Album batch is available", async () => 
   assert.equal(button.disabled, true);
   await context.launchCandidateWork();
   assert.deepEqual(calls, ["artwork", "batch"]);
+
+  state.workspace = "enhance"; albums = ["mismatch"];
+  context.renderCandidateLaunchControl();
+  assert.equal(button.disabled, false);
+  await context.launchCandidateWork();
+  assert.deepEqual(calls, ["artwork", "batch", "artwork"]);
 });
 
 test("Artist COMP durably submits the complete Album batch before review", async () => {
