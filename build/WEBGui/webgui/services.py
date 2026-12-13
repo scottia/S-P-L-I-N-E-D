@@ -1405,6 +1405,8 @@ class Services:
         }
         summary["membership"] = indexer.membership_summary(summary)
         summary["outstanding"] = sum(summary["membership"].values())
+        if cancelled and cancelled():
+            raise core.InteractionCancelled()
         indexer.update_change_summary(r.database, summary)
         return summary
 
@@ -3988,6 +3990,8 @@ class Services:
         backup_root = _storage_path(self.runtime, "embedded_originals", "embedded-backups")
         backup_root.mkdir(exist_ok=True)
         backups = []
+        if progress:
+            progress({"completed": 0, "total": len(files), "message": "Embedding track artwork"})
         for index, path in enumerate(files, 1):
             if cancelled and cancelled():
                 raise core.InteractionCancelled()
@@ -4024,6 +4028,8 @@ class Services:
                 progress(
                     {"completed": index, "total": len(files), "message": path.name}
                 )
+        if progress:
+            progress({"completed": len(files), "total": len(files), "message": "Verifying embedded artwork across the Album"})
         for path in files:
             verified = embedded_track_artwork_bytes(path)
             if not verified or hashlib.sha256(verified).digest() != hashlib.sha256(
@@ -4428,6 +4434,8 @@ class Services:
                 })
 
         def prepare_selected_artwork(request):
+            if callable(progress):
+                progress({"message": "Preparing COMP artwork · " + adapter.context.get("track_title", "")})
             request = dict(
                 request,
                 artist_id=scope_artist_id,
@@ -4456,9 +4464,13 @@ class Services:
                     request, normalized
                 )
             adapter.context["prepared_id"] = str(request.get("prepared_id", ""))
+            if callable(progress):
+                progress({"message": "Embedding COMP artwork · " + adapter.context.get("track_title", "")})
             return body, info, image_format
 
         def verify_selected_artwork(track, body, info):
+            if callable(progress):
+                progress({"message": "Verifying COMP artwork · " + adapter.context.get("track_title", "")})
             result = self._verify_comp_embedded(track, body, info)
             self._remove_prepared_comp(adapter.context.pop("prepared_id", ""))
             return result
@@ -4544,30 +4556,46 @@ class Services:
                     row["album_key"]
                     for row in db.execute(
                         "SELECT album_key FROM albums WHERE artist_key=? "
-                        "AND trim(coalesce(musicbrainz_albumid,''))<>'' "
-                        "AND bypassed=0 AND lower(coalesce(status,''))<>'timeout' "
-                        "AND NOT (lower(coalesce(status,''))='processed' AND cover_found<>0 "
-                        "AND embedded_tracks>=track_count)",
+                        "AND bypassed=0 AND lower(coalesce(status,''))<>'timeout'",
                         (payload["artist_id"],),
                     )
                 ]
         if not isinstance(album_ids, list) or not album_ids:
             raise ValueError("Choose albums to process")
+        rows = self.catalog.artist_album_review_rows(
+            [self.album_row(album_id) for album_id in dict.fromkeys(map(str, album_ids))]
+        )
+        total = len(rows)
         reviewed = 0
-        adapter.progress({"completed": 0, "total": len(album_ids), "message": "Ready"})
-        for position, album_id in enumerate(album_ids, 1):
+        missing_releases = 0
+        adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
+        for position, row in enumerate(rows, 1):
             if adapter.cancelled():
                 raise core.InteractionCancelled()
-            row = self.album_row(str(album_id))
             adapter.context = {
                 "album_id": row["album_key"],
                 "album": row["album_name"],
                 "artist": row["artist_name"],
             }
-            result = self.search_album(row["album_key"])
+            release_id = str(row["musicbrainz_albumid"] or "").strip()
+            if not release_id:
+                release_id = self.catalog.album_release_id(row, self.album_files(row))
+            if not core.valid_mbid(release_id):
+                missing_releases += 1
+                adapter.progress({
+                    "completed": position, "total": total,
+                    "message": "MusicBrainz release needed · " + row["album_name"],
+                })
+                continue
+            adapter.progress({
+                "completed": position - 1,
+                "total": total,
+                "message": "Searching artwork sources · " + row["album_name"],
+            })
+            result = self.search_album(row["album_key"], release_id=release_id)
             candidates = result["candidates"]
             if not candidates:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
             adapter.emit("candidates", {"items": items})
@@ -4582,10 +4610,10 @@ class Services:
             )
             if answer == "b":
                 self.bypass(row["album_key"], True)
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer in {"k", "__batch_return__"}:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer == "__cancel__":
                 raise core.InteractionCancelled()
@@ -4597,9 +4625,10 @@ class Services:
             elif answer.isdigit() and 1 <= int(answer) <= len(candidates):
                 candidate = candidates[int(answer) - 1]
             else:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if self.runtime.cfg.get("mode") == "write":
+                adapter.progress({"message": "Writing cover artwork · " + row["album_name"]})
                 self.write_cover(
                     {"album_id": row["album_key"], "image": candidate["image"]}
                 )
@@ -4607,13 +4636,14 @@ class Services:
             adapter.progress(
                 {
                     "completed": position,
-                    "total": len(album_ids),
+                    "total": total,
                     "message": row["album_name"],
                 }
             )
         return {
             "reviewed": reviewed,
-            "total": len(album_ids),
+            "total": total,
+            "missing_releases": missing_releases,
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 

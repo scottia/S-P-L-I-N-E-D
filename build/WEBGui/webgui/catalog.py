@@ -694,7 +694,7 @@ class Catalog:
             raise ValueError("Invalid Artist classification observation")
         return self._remember_classifications(WEB_ARTIST_PRESENTATION, [(artist_id, {
             "scope": scope, "order": f"{seen}:{revision:08x}",
-            "saved_at": time.time_ns(),
+            "saved_at": time.time_ns(),  # Compatibility with earlier WebGUI readers.
             "classification": {key: values[key] for key in ARTIST_PRESENTATION_FIELDS},
         }, None)], ordered=True)
 
@@ -707,9 +707,12 @@ class Catalog:
         ):
             try:
                 evidence = json.loads(entry["payload_json"])
-                if evidence["scope"] == scope:
+                if evidence["scope"] != scope:
+                    continue
+                observed_ns = str(evidence["order"]).partition(":")[0]
+                if re.fullmatch(r"[0-9]{19}", observed_ns):
                     artist_id = entry["cache_key"].removeprefix(WEB_ARTIST_PRESENTATION + ":")
-                    saved[artist_id] = evidence
+                    saved[artist_id] = {**evidence, "observed_ns": int(observed_ns)}
             except (TypeError, ValueError, KeyError):
                 continue
         return saved
@@ -1620,6 +1623,33 @@ class Catalog:
         return conditions
 
     @staticmethod
+    def _album_has_verified_embeds(row):
+        tracks = int(row["track_count"] or 0)
+        return (
+            str(row["embedded_validation_status"] or "").casefold() == "verified"
+            and tracks > 0
+            and int(row["embedded_tracks"] or 0) >= tracks
+        )
+
+    def artist_album_review_rows(self, rows):
+        """Resolve completion for the requested Albums before provider search."""
+        with closing(self.connect()) as db:
+            rows = self._restore_album_classifications(db, rows)
+        review = []
+        for row in rows:
+            if self.is_fallback_album(row):
+                continue
+            status = str(row["status"] or "").casefold()
+            complete = (
+                status not in {"bypassed", "partial", "timeout", "error"}
+                and self._album_has_verified_embeds(row)
+                and self.album_cover_path(row, static_only=True) is not None
+            )
+            if not complete:
+                review.append(row)
+        return review
+
+    @staticmethod
     def _effective_album_status(row, coordination: dict[str, object] | None = None) -> str:
         """Classify current Album authority without trusting a stale status column.
 
@@ -1641,14 +1671,7 @@ class Catalog:
             "embedded_tracks",
             "embedded_validation_status",
         }.issubset(keys):
-            track_count = int(row["track_count"] or 0)
-            if (
-                Catalog._static_cover_for_classification(row)
-                and track_count > 0
-                and str(row["embedded_validation_status"] or "").casefold()
-                == "verified"
-                and int(row["embedded_tracks"] or 0) >= track_count
-            ):
+            if Catalog._static_cover_for_classification(row) and Catalog._album_has_verified_embeds(row):
                 return "processed"
         return status
 
@@ -3307,10 +3330,12 @@ class Catalog:
             saved = saved_presentations.get(selection_id)
             if saved:
                 presentation = saved["classification"]
+                # A browser can submit an older signed observation after newer
+                # Album or COMP verification has already committed.
                 fresh_verdicts = [
                     item for item in status_group
                     if isinstance(item.get("verified_at"), datetime)
-                    and item["verified_at"].timestamp() * 1_000_000_000 > saved.get("saved_at", 0)
+                    and item["verified_at"].timestamp() * 1_000_000_000 > saved["observed_ns"]
                 ]
                 if any("embedding_issues" in item["conditions"] for item in fresh_verdicts):
                     presentation = {**presentation, "has_embedding_issues": True,
@@ -4365,6 +4390,7 @@ class Catalog:
             return ""
         folder = Path(row["path"])
         title = str(row["album_name"]).strip().casefold()
+        title_key = normalized_album_identity(title)
         owner = normalized_artist_identity(row["artist_name"])
         releases = set()
         for path in files:
@@ -4377,8 +4403,14 @@ class Catalog:
             except (OSError, ValueError):
                 return ""
             release = valid_mbid(fields["album_mbid"])
+            tagged_title = fields["album"].strip().casefold()
+            # A catalog title derived from a folder can omit punctuation
+            # retained in the track tags, such as a colon in a subtitle.
+            title_matches = tagged_title == title or (
+                title_key and normalized_album_identity(tagged_title) == title_key
+            )
             if (
-                not release or fields["album"].strip().casefold() != title
+                not release or not title_matches
                 or normalized_artist_identity(first_artist_value(fields["album_artist"])) != owner
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
             ):

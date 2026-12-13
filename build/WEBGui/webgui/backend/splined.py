@@ -2405,6 +2405,14 @@ def lastfm_signature(params: dict[str, str], secret: str) -> str:
 
 
 
+def report_musicbrainz_retry(operation, attempt, retry_max, reason):
+    debug_log(f"musicbrainz.{operation}.retry attempt={attempt + 1}/{retry_max + 1} reason={reason}")
+    emit_ui(
+        "activity", category="authority", state="retry", source="musicbrainz",
+        message=f"MusicBrainz retry {attempt + 2}/{retry_max + 1}",
+    )
+
+
 def lookup_release(http: Http, config_file: Path, cfg: dict[str, Any], mbid: str) -> Release:
     lookup_started = time.perf_counter()
     headers, _ = mb_headers(config_file, cfg)
@@ -2441,13 +2449,7 @@ def lookup_release(http: Http, config_file: Path, cfg: dict[str, Any], mbid: str
             )
         except requests.RequestException as exc:
             if attempt < retry_max:
-                emit_ui(
-                    "activity",
-                    category="authority",
-                    state="retry",
-                    source="musicbrainz",
-                    message=f"MusicBrainz retry {attempt + 2}/{retry_max + 1}",
-                )
+                report_musicbrainz_retry("lookup", attempt, retry_max, type(exc).__name__)
                 continue
             raise SplinedError(
                 f"Unable to query MusicBrainz release {mbid} after {attempt + 1} attempt(s): {exc}"
@@ -2458,6 +2460,7 @@ def lookup_release(http: Http, config_file: Path, cfg: dict[str, Any], mbid: str
         if r.status_code == 401:
             raise SplinedError("MusicBrainz OAuth authentication was rejected.")
         if (r.status_code == 429 or 500 <= r.status_code <= 599) and attempt < retry_max:
+            report_musicbrainz_retry("lookup", attempt, retry_max, f"HTTP {r.status_code}")
             continue
         if r.status_code != 200:
             raise SplinedError(
@@ -4257,10 +4260,12 @@ def musicbrainz_search_releases(
             )
         except requests.RequestException as exc:
             if attempt < retry_max:
+                report_musicbrainz_retry("release_search", attempt, retry_max, type(exc).__name__)
                 continue
             raise SplinedError(f"MusicBrainz release search failed after {attempt + 1} attempt(s): {exc}") from exc
 
         if (response.status_code == 429 or 500 <= response.status_code <= 599) and attempt < retry_max:
+            report_musicbrainz_retry("release_search", attempt, retry_max, f"HTTP {response.status_code}")
             continue
         if response.status_code != 200:
             raise SplinedError(f"MusicBrainz release search returned HTTP {response.status_code}")
@@ -4304,6 +4309,7 @@ def musicbrainz_search_releases(
                 "status": str(item.get("status") or "").strip(),
                 "release_class": release_class,
                 "release_group_id": str(release_group.get("id") or "").strip(),
+                "release_group_title": str(release_group.get("title") or "").strip(),
             })
             out[-1]["track"] = ""
             out[-1]["group"] = (
