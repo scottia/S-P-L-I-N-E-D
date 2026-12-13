@@ -4390,6 +4390,7 @@ class Catalog:
             return ""
         folder = Path(row["path"])
         title = str(row["album_name"]).strip().casefold()
+        title_key = normalized_album_identity(title)
         owner = normalized_artist_identity(row["artist_name"])
         releases = set()
         for path in files:
@@ -4402,8 +4403,14 @@ class Catalog:
             except (OSError, ValueError):
                 return ""
             release = valid_mbid(fields["album_mbid"])
+            tagged_title = fields["album"].strip().casefold()
+            # A catalog title derived from a folder can omit punctuation
+            # retained in the track tags, such as a colon in a subtitle.
+            title_matches = tagged_title == title or (
+                title_key and normalized_album_identity(tagged_title) == title_key
+            )
             if (
-                not release or fields["album"].strip().casefold() != title
+                not release or not title_matches
                 or normalized_artist_identity(first_artist_value(fields["album_artist"])) != owner
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
             ):

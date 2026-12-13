@@ -3475,6 +3475,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
         album_id = self.row["album_key"]
+        for path in self.files:
+            audio = FLAC(path)
+            audio["album"] = "Test: Album"
+            audio.save()
         audio = FLAC(self.files[1])
         audio["artist"] = ["Test Artist", "Guest Artist"]
         audio.save()
@@ -3491,6 +3495,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.services.album_row(album_id)["musicbrainz_albumid"], "")
         self.assertEqual([path.read_bytes() for path in self.files], before)
         audio = FLAC(self.files[1])
+        audio["album"] = "Test Album (Live)"
+        audio.save()
+        self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
+        audio["album"] = "Test: Album"
         audio["musicbrainz_albumid"] = str(uuid4())
         audio.save()
         self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
@@ -6222,6 +6230,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.skipTest(f"Playwright is unavailable: {error}")
 
         self.make_comp_track("Local First COMP")
+        for path in self.files:
+            audio = FLAC(path)
+            audio["album"] = "Test: Album"
+            audio.save()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (self.row["album_key"],))
         release = compilation.DiscoveryCandidate(
             recording_mbid="44444444-4444-4444-8444-000000000001", recording_title="Track 1",
             recording_artist="Test Artist", artist_mbids_key="22222222-2222-4222-8222-222222222222",
