@@ -1623,6 +1623,33 @@ class Catalog:
         return conditions
 
     @staticmethod
+    def _album_has_verified_embeds(row):
+        tracks = int(row["track_count"] or 0)
+        return (
+            str(row["embedded_validation_status"] or "").casefold() == "verified"
+            and tracks > 0
+            and int(row["embedded_tracks"] or 0) >= tracks
+        )
+
+    def artist_album_review_rows(self, rows):
+        """Resolve completion for the requested Albums before provider search."""
+        with closing(self.connect()) as db:
+            rows = self._restore_album_classifications(db, rows)
+        review = []
+        for row in rows:
+            if self.is_fallback_album(row):
+                continue
+            status = str(row["status"] or "").casefold()
+            complete = (
+                status not in {"bypassed", "partial", "timeout", "error"}
+                and self._album_has_verified_embeds(row)
+                and self.album_cover_path(row, static_only=True) is not None
+            )
+            if not complete:
+                review.append(row)
+        return review
+
+    @staticmethod
     def _effective_album_status(row, coordination: dict[str, object] | None = None) -> str:
         """Classify current Album authority without trusting a stale status column.
 
@@ -1644,14 +1671,7 @@ class Catalog:
             "embedded_tracks",
             "embedded_validation_status",
         }.issubset(keys):
-            track_count = int(row["track_count"] or 0)
-            if (
-                Catalog._static_cover_for_classification(row)
-                and track_count > 0
-                and str(row["embedded_validation_status"] or "").casefold()
-                == "verified"
-                and int(row["embedded_tracks"] or 0) >= track_count
-            ):
+            if Catalog._static_cover_for_classification(row) and Catalog._album_has_verified_embeds(row):
                 return "processed"
         return status
 

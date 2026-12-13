@@ -4555,20 +4555,21 @@ class Services:
                     for row in db.execute(
                         "SELECT album_key FROM albums WHERE artist_key=? "
                         "AND trim(coalesce(musicbrainz_albumid,''))<>'' "
-                        "AND bypassed=0 AND lower(coalesce(status,''))<>'timeout' "
-                        "AND NOT (lower(coalesce(status,''))='processed' AND cover_found<>0 "
-                        "AND embedded_tracks>=track_count)",
+                        "AND bypassed=0 AND lower(coalesce(status,''))<>'timeout'",
                         (payload["artist_id"],),
                     )
                 ]
         if not isinstance(album_ids, list) or not album_ids:
             raise ValueError("Choose albums to process")
+        rows = self.catalog.artist_album_review_rows(
+            [self.album_row(album_id) for album_id in dict.fromkeys(map(str, album_ids))]
+        )
+        total = len(rows)
         reviewed = 0
-        adapter.progress({"completed": 0, "total": len(album_ids), "message": "Loading Artist Albums"})
-        for position, album_id in enumerate(album_ids, 1):
+        adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
+        for position, row in enumerate(rows, 1):
             if adapter.cancelled():
                 raise core.InteractionCancelled()
-            row = self.album_row(str(album_id))
             adapter.context = {
                 "album_id": row["album_key"],
                 "album": row["album_name"],
@@ -4576,13 +4577,13 @@ class Services:
             }
             adapter.progress({
                 "completed": position - 1,
-                "total": len(album_ids),
+                "total": total,
                 "message": "Searching artwork sources · " + row["album_name"],
             })
             result = self.search_album(row["album_key"])
             candidates = result["candidates"]
             if not candidates:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             items = [dict(item, index=n) for n, item in enumerate(candidates, 1)]
             adapter.emit("candidates", {"items": items})
@@ -4597,10 +4598,10 @@ class Services:
             )
             if answer == "b":
                 self.bypass(row["album_key"], True)
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer in {"k", "__batch_return__"}:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if answer == "__cancel__":
                 raise core.InteractionCancelled()
@@ -4612,7 +4613,7 @@ class Services:
             elif answer.isdigit() and 1 <= int(answer) <= len(candidates):
                 candidate = candidates[int(answer) - 1]
             else:
-                adapter.progress({"completed": position, "total": len(album_ids), "message": row["album_name"]})
+                adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
                 continue
             if self.runtime.cfg.get("mode") == "write":
                 adapter.progress({"message": "Writing cover artwork · " + row["album_name"]})
@@ -4623,13 +4624,13 @@ class Services:
             adapter.progress(
                 {
                     "completed": position,
-                    "total": len(album_ids),
+                    "total": total,
                     "message": row["album_name"],
                 }
             )
         return {
             "reviewed": reviewed,
-            "total": len(album_ids),
+            "total": total,
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 

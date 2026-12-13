@@ -515,6 +515,7 @@ class ReportedDefectTests(unittest.TestCase):
     def test_scan_skip_advances_batch_and_reports_progress_without_writing_in_read_mode(self):
         services = Services.__new__(Services)
         services.runtime = SimpleNamespace(cfg={"mode": "read"})
+        services.catalog = SimpleNamespace(artist_album_review_rows=lambda rows: rows)
         rows = {
             "one": {"album_key": "one", "album_name": "One", "artist_name": "Artist"},
             "two": {"album_key": "two", "album_name": "Two", "artist_name": "Artist"},

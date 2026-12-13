@@ -485,12 +485,16 @@ function load(source, values) {
     + between(appSource, "function activeMediaStatePolicy", "const CANDIDATE_TYPES")
     + (source.includes("const RAW_MEDIA_STATUSES") ? "" : between(appSource, "const RAW_MEDIA_STATUSES", "function activeMediaStatePolicy"))
     + between(appSource, "function rawMediaStatusKey", "function validMusicBrainzId")
+    + between(appSource, "function albumHasStaticCover", "function artistAlbumBatchEligible")
     + between(appSource, "function compareCompReportGroups", "function albumOverride")
     + between(appSource, "function compareMediaNames", "const ALBUM_CATEGORY_CHOICES")
     + between(appSource, "function fallbackAlbumNameEvidence", "function albumFileListName")
     + between(appSource, "function compTrackStatusCounts", "function renderFallbackOverview"), context,
   );
-  Object.assign(context, {compReportTrackIsOverridden: () => false, compTrackOverride: () => null}, values);
+  Object.assign(context, {
+    compReportTrackIsOverridden: () => false, compTrackOverride: () => null,
+    refreshDefaultArtistBatchSelection: () => false, renderCandidateLaunchControl() {},
+  }, values);
   vm.runInContext(source, context);
   return context;
 }
@@ -3620,37 +3624,49 @@ test("lazy thumbnail hydration updates matching artists and rerenders", async ()
   assert.equal(renders, 1);
 });
 
-test("Artist LAUNCH reprocesses every explicitly selected identified release and preserves selection", async () => {
+test("Artist LAUNCH excludes completed Albums and keeps all five thumbnail mismatches", async () => {
   const calls = [];
-  const selected = new Set(["artist-1", "own", "featured", "complete", "bypassed", "timeout", "comp"]);
-  const batchAlbumIds = between(appSource, "function selectedArtistBatchAlbumIds", "function albumEmbeddingEligible");
-  const context = load(batchAlbumIds + launchArtistFunction, {
-    state: {
-      artist: {id: "artist-1", portrait: "artist", albums: [
-        {id: "own", album_mbid: "release-own", status: "incomplete", tracks: 2, embedded: 0, cover: "cover", cover_found: true},
-        {id: "featured", album_mbid: "release-featured", status: "unprocessed", tracks: 1, embedded: 0, cover: "cover", cover_found: true, featured: true},
-        {id: "complete", album_mbid: "release-complete", status: "processed", tracks: 2, embedded: 2, cover: "cover", cover_found: true},
-        {id: "bypassed", album_mbid: "release-bypassed", status: "bypassed", tracks: 1, embedded: 0},
-        {id: "timeout", album_mbid: "release-timeout", status: "timeout", tracks: 1, embedded: 0},
-        {id: "comp", album_mbid: "", status: "incomplete", tracks: 1, embedded: 0},
-      ]},
-      mediaSelected: selected,
-    },
+  const ready = {album_mbid: "33333333-3333-4333-8333-333333333333", static_cover_found: true,
+    status: "processed", tracks: 2, embedded: 2, embedded_validation: "verified"};
+  const mismatches = [
+    {...ready, id: "mismatch-a", embedded: 1},
+    {...ready, id: "mismatch-b", embedded: 0, featured: true},
+    {...ready, id: "mismatch-c", status: "partial"},
+    {...ready, id: "mismatch-d", embedded_validation: "unknown"},
+    {...ready, id: "mismatch-e", embedded_classification_cached: true},
+  ];
+  const artist = {id: "artist-1", albums: [
+    {...ready, id: "complete-a"}, {...ready, id: "complete-b"},
+    {...ready, id: "soundtrack", status: "unprocessed", library_group: "soundtracks"},
+    {...ready, id: "comp", fallback: true, status: "incomplete"}, ...mismatches,
+  ]};
+  const state = {artist, mediaSelected: new Set(), editorMode: "artist"};
+  const selection = between(appSource, "function markSelectedArtist", "function selectLibraryMedia");
+  const context = load(albumEligibilityFunctions + selection + launchArtistFunction, {
+    state,
     post: async (path, payload) => { calls.push([path, payload]); return {id: "job-1"}; },
     reviewJob: async () => {},
     setStatus: () => {},
-    artistAlbumReprocessable: album => !!album.album_mbid,
   });
 
+  context.markSelectedArtist(artist);
+  assert.deepEqual([...context.selectedArtistBatchAlbumIds()], mismatches.slice(0, 4).map(album => album.id));
+  Object.assign(mismatches[3], {embedded: 1, embedded_validation: "verified"});
+  Object.assign(mismatches[4], {embedded: 1, embedded_classification_cached: false});
+  assert.equal(context.refreshDefaultArtistBatchSelection(), true);
+  for (const album of artist.albums) state.mediaSelected.add(album.id);
   await context.launchArtist();
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0][0], "/api/jobs");
   assert.equal(calls[0][1].kind, "scan");
   assert.equal(calls[0][1].payload.artist_id, "artist-1");
-  assert.deepEqual([...calls[0][1].payload.album_ids], ["own", "featured", "complete", "bypassed", "timeout"]);
-  assert.deepEqual([...selected], ["artist-1", "own", "featured", "complete", "bypassed", "timeout", "comp"]);
-  selected.clear();
+  assert.deepEqual([...calls[0][1].payload.album_ids], mismatches.map(album => album.id));
+  assert.equal(state.mediaSelected.size, 10);
+  context.markSelectedAlbum(mismatches[0]);
+  assert.equal(context.refreshDefaultArtistBatchSelection(), false);
+  assert.deepEqual([...state.mediaSelected], ["mismatch-a"]);
+  state.mediaSelected.clear();
   await assert.rejects(context.launchArtist(), /Select at least one identified Album/);
   assert.equal(calls.length, 1);
 });

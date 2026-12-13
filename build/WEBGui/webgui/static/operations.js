@@ -862,7 +862,7 @@ function skipAlbumSearch() {
 async function launchArtist() {
   if (!state.artist || (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest)) return;
   const ids = selectedArtistBatchAlbumIds();
-  if (!ids.length) throw new Error("Select at least one identified Album for this Artist");
+  if (!ids.length) throw new Error("Select at least one identified Album that needs review");
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
   const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
   if (result.already_queued) setStatus("Resuming the active Album review before starting another batch", "busy");
@@ -1016,10 +1016,16 @@ async function stopCandidateWork() {
   setStatus("Processing stopped");
 }
 async function activateCandidateWork() {
+  if (state.queuedDecisionPending) return;
   const decision = activeArtworkDecision();
-  const skipping = decision?.jobKind === "scan"
-    || !decision && state.albumSearchActive && state.albumSearchAlbumId === state.album?.id;
-  if (!skipping && (state.launchActive || activeLaunchJobs().length)) return stopCandidateWork();
+  if (decision?.jobKind === "scan") return skipQueuedAlbum();
+  if (!decision && state.albumSearchActive && state.albumSearchAlbumId === state.album?.id) return skipAlbumSearch();
+  // A still-visible Skip after its decision changed cannot become a Stop.
+  if ($("searchButton").textContent === "SKIP ALBUM") {
+    renderCandidateLaunchControl(decision);
+    return;
+  }
+  if (state.launchActive || activeLaunchJobs().length) return stopCandidateWork();
   const controller = new AbortController();
   state.launchActive = true; state.launchStopping = false; state.launchAbort = controller;
   renderCandidateLaunchControl(decision);
@@ -1273,6 +1279,7 @@ async function focusQueuedAlbum(decision) {
   decision.previousCandidates = fallback ? [] : album.candidates || [];
   if (scanArtistId) {
     state.libraryMode = "artists";
+    state.artistBatchDefaultId = null;
     state.mediaSelected.clear();
     state.mediaSelected.add(scanArtistId);
     for (const selectedId of decision.payload?.album_ids || []) state.mediaSelected.add(selectedId);
@@ -1290,6 +1297,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   const scanPromptWasReplaced = () => decision.jobKind === "scan"
     && (state.queuedDecision?.jobId !== decision.jobId || state.queuedDecision?.nonce !== decision.nonce);
   state.queuedDecisionPending = true;
+  if (decision.jobKind === "scan") renderCandidateLaunchControl();
   if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   try {
     if (decision.jobKind === "direct-musicbrainz") {
@@ -1326,6 +1334,8 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     clearQueuedDecision();
     if (stagedAlbum) {
       setStatus(`Album staged · ${stagedAlbum} · continuing Artist batch`, "busy");
+    } else if (decision.jobKind === "scan" && value === "k") {
+      setStatus(`Album skipped · ${decision.context.album} · continuing Artist batch`, "busy");
     } else if (embeddingComp) {
       setStatus("Preparing and verifying COMP artwork" + (track ? " · " + track : ""), "busy");
     } else if (musicBrainz) {
@@ -1336,6 +1346,7 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     await pollJobs();
   } finally {
     state.queuedDecisionPending = false;
+    if (decision.jobKind === "scan") renderCandidateLaunchControl();
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }

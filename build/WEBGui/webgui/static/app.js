@@ -80,7 +80,7 @@ const state = {
   activeSource: "", radioCurrent: true, radioArtist: false, radioBanner: false, themedPackaging: false,
   quickCandidateSource: null, artistArtPage: null,
   mediaExcludedStates: new Set(),
-  mediaSelected: new Set(), fallbackTrackSelection: null, candidateFilters: new Map(), mediaFilterLocked: false, candidateFilterLocked: false,
+  mediaSelected: new Set(), artistBatchDefaultId: null, fallbackTrackSelection: null, candidateFilters: new Map(), mediaFilterLocked: false, candidateFilterLocked: false,
   sourceDiagnostics: [],
   fx: {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}}, fit: {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}},
   theme: "default", compare: new Set(), graphicalEnhancement: normalizeGraphicalEnhancement(),
@@ -613,34 +613,63 @@ function selectedMedia(item) { return state.mediaSelected.has(item.id); }
 function validMusicBrainzId(value) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || "").trim());
 }
+function albumHasStaticCover(album) {
+  return album.static_cover_found === true
+    || (album.static_cover_found == null && Boolean(album.cover_found || album.cover)
+      && !/\.webp(?:$|[?#])/i.test(String(album.cover_path || album.cover || "")));
+}
+function albumHasVerifiedEmbeds(album) {
+  return String(album.embedded_validation || "").toLowerCase() === "verified"
+    && Number(album.tracks) > 0 && Number(album.embedded) >= Number(album.tracks);
+}
+function albumArtworkIsComplete(
+  album, staticCover = albumHasStaticCover(album), embeddedComplete = albumHasVerifiedEmbeds(album),
+) {
+  const status = String(album.status || "").toLowerCase();
+  return staticCover && embeddedComplete
+    && !status.includes("bypass") && !["partial", "timeout", "error"].includes(status);
+}
+function artistAlbumBatchEligible(album) {
+  return artistAlbumReprocessable(album)
+    && !album.fallback && !["fallback", "misc-curated"].includes(album.library_group)
+    && !albumArtworkIsComplete(album);
+}
 function artistAlbumEligible(album) {
   const status = String(album.status || "").toLowerCase();
-  const complete = status === "processed" && !!album.cover_found
-    && Number(album.tracks || 0) > 0 && Number(album.embedded || 0) >= Number(album.tracks || 0);
-  return validMusicBrainzId(album.album_mbid) && !["bypassed", "timeout"].includes(status) && !complete;
+  return artistAlbumBatchEligible(album) && !["bypassed", "timeout"].includes(status);
 }
 function artistAlbumReprocessable(album) {
-  // Status controls the default Artist selection, not whether an explicit
-  // selection may be reviewed again.  A user-selected identified Album stays
-  // actionable when it is complete, bypassed, timed out, or overridden.
+  // An identified Album remains available for individual review.
   return validMusicBrainzId(album?.album_mbid);
 }
 function selectedArtistBatchAlbumIds() {
   const eligible = new Set((state.artist?.albums || [])
-    .filter(artistAlbumReprocessable).map(album => album.id));
+    .filter(artistAlbumBatchEligible).map(album => album.id));
   return [...state.mediaSelected].filter(id => eligible.has(id));
 }
 function albumEmbeddingEligible(album) {
   return validMusicBrainzId(album?.album_mbid) && Number(album?.tracks || 0) > 0;
 }
 function markSelectedArtist(artist) {
+  state.artistBatchDefaultId = artist.id;
   state.mediaSelected.clear();
   state.mediaSelected.add(artist.id);
   for (const album of artist.albums) {
     if (artistAlbumEligible(album)) state.mediaSelected.add(album.id);
   }
 }
+function refreshDefaultArtistBatchSelection() {
+  const artist = state.artist;
+  if (state.editorMode !== "artist" || !artist || state.artistBatchDefaultId !== artist.id || state.launchActive)
+    return false;
+  const previous = state.mediaSelected;
+  const next = new Set([artist.id, ...artist.albums.filter(artistAlbumEligible).map(album => album.id)]);
+  if (next.size === previous.size && [...next].every(id => previous.has(id))) return false;
+  state.mediaSelected = next;
+  return true;
+}
 function markSelectedAlbum(album) {
+  state.artistBatchDefaultId = null;
   state.mediaSelected.clear();
   state.mediaSelected.add(album.id);
 }
@@ -650,6 +679,7 @@ function selectLibraryMedia(mode) {
   if (mode === "none") {
     state.mediaExcludedStates = new Set(keyIndicatorRows().map(row => row.key));
   }
+  state.artistBatchDefaultId = null;
   state.mediaSelected.clear();
   if (state.pendingArtistSelection?.request === state.selectionRequest)
     state.pendingArtistSelection.selectAlbums = false;
@@ -1769,9 +1799,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   // The catalog sends this evidence separately from the preview URL.
   // Retain filename detection for older, non-indexed test/presentation data.
   const webp = !fallback && Boolean(album.webp_found);
-  const staticCover = !fallback && (album.static_cover_found === true
-    || (album.static_cover_found == null && Boolean(album.cover_found || album.cover)
-      && !/\.webp(?:$|[?#])/i.test(String(album.cover_path || album.cover || ""))));
+  const staticCover = !fallback && albumHasStaticCover(album);
   const missingCover = !fallback && !albumOverridden && !staticCover;
   // Album detail carries owner-art evidence even when a different Artist
   // is still selected. Artist cards without that evidence use their context.
@@ -1792,7 +1820,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   const processed = status === "processed" || status === "artistComplete";
   const embeddedValidation = String(album.embedded_validation || "unknown").toLowerCase();
   const embeddedKnown = embeddedValidation === "verified";
-  const embeddedComplete = embeddedKnown && Number(album.tracks) > 0 && Number(album.embedded) >= Number(album.tracks);
+  const embeddedComplete = albumHasVerifiedEmbeds(album);
   const compAttention = fallback && compTracks.some(track => normalizedCompTrackStatus(track) === "purple");
   // Current cover + verified full embedded-track evidence is authoritative.
   // A stale unprocessed/incomplete database label must not make a completely
@@ -1803,7 +1831,7 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
     album, compTracks, state.editorMode === "fallback" ? Number(album.tracks) : compTracks.length
   ) : null;
   const fullyComplete = fallback ? compEvidence.complete
-    : staticCover && !bypassed && !explicitReview && !["timeout", "error"].includes(rawStatus) && embeddedComplete;
+    : albumArtworkIsComplete(album, staticCover, embeddedComplete);
   const compTrackOverridden = fullyComplete && compTracks.some(track =>
     compReportTrackIsOverridden(track, {forAlbumFrame: true}));
   const overridden = albumOverridden || compTrackOverridden;
@@ -3333,7 +3361,9 @@ function activeLaunchJobs() {
     && ["queued", "running", "waiting"].includes(job.state));
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
-  const skipping = decision?.jobKind === "scan"
+  const advancingAlbum = state.queuedDecisionPending && state.jobs.some(job =>
+    job.id === state.reviewJobId && job.kind === "scan");
+  const skipping = advancingAlbum || decision?.jobKind === "scan"
     || !decision && state.albumSearchActive && state.albumSearchAlbumId === state.album?.id;
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   const fallbackCompLaunch = !decision && state.editorMode === "fallback";
@@ -3346,8 +3376,8 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
   $("searchButton").title = processing ? "Click to stop the active processing run"
-    : emptyArtistBatch && state.artist ? "Select at least one identified Album for this Artist" : "";
-  $("searchButton").disabled = skipping ? Boolean(state.writePending)
+    : emptyArtistBatch && state.artist ? "Select at least one identified Album that needs review" : "";
+  $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
@@ -4149,7 +4179,9 @@ async function probeArtistAlbumStatuses(artistId, selectionRequest) {
       }
     });
     syncSelectedArtistStatus();
-    refreshLibraryArtistRow(artistId, {statusOnly: true});
+    if (refreshDefaultArtistBatchSelection()) renderLibrary();
+    else refreshLibraryArtistRow(artistId, {statusOnly: true});
+    renderCandidateLaunchControl();
     renderHero();
   }
 }
@@ -4336,6 +4368,7 @@ async function loadArtistMetadata(id, refresh = false) {
         }
       }
       state.artist = metadata.artist;
+      refreshDefaultArtistBatchSelection();
       const listed = (state.artists || []).find(item => item.id === id);
       if (listed && metadata.artist.portrait) listed.portrait = metadata.artist.portrait;
     }
@@ -4344,7 +4377,7 @@ async function loadArtistMetadata(id, refresh = false) {
     // A manual Artist info refresh also renews saved COMP cover URLs that are
     // keyed only by Album ID.
     if (refresh) clear($("albumGrid"));
-    state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources();
+    state.artistMetadata = metadata; renderLibrary(); renderHero(); renderSources(); renderCandidateLaunchControl();
     if (metadata.overview_retry_seconds) {
       clearTimeout(artistOverviewTimer);
       const selection = state.selectionRequest;
@@ -4520,6 +4553,7 @@ async function changeLibraryMode(mode) {
   $("albumSearch").value = state.libraryAlbumQueries[mode];
   state.libraryLoading = true;
   state.albumsIndex = [];
+  state.artistBatchDefaultId = null;
   state.libraryMode = mode; state.libraryCategory = ""; state.artist = null; state.artistMetadata = null; state.album = null; state.compAlbums = []; state.mediaSelected.clear();
   state.editorMode = mode === "fallback" ? "fallback" : "artist"; state.workspace = "find";
   auditEvent("navigation", "library-view", {details: {from: document.querySelector(".library-tabs .active")?.id || "", to: mode}});

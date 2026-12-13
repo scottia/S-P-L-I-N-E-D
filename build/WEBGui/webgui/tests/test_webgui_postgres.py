@@ -3478,6 +3478,61 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no longer has a valid MusicBrainz Release ID"):
             self.services.validate_staged_album(staged)
 
+    def test_artist_batch_skips_complete_albums_and_advances_each_thumbnail_mismatch(self):
+        names = ["Green Artist One", "Green Artist Two", "Green Soundtrack", "Curated COMP"]
+        names.extend(f"Mismatched Album {number}" for number in range(1, 6))
+        folders = []
+        for name in names:
+            category = {"Green Soundtrack": "Soundtracks", "Curated COMP": "Compilations"}.get(name, "Test Artist")
+            folder = self.root / "music" / category / name
+            folder.mkdir(parents=True)
+            track = folder / "1.flac"
+            shutil.copyfile(self.files[0], track)
+            tags = FLAC(track)
+            tags["album"] = name
+            tags["musicbrainz_albumid"] = str(uuid4())
+            tags.save()
+            shutil.copyfile(self.cover, folder / "cover.jpg")
+            folders.append(folder)
+        self.services.refresh_index(mode="full")
+        album_ids = []
+        with closing(self.db.connect()) as db, db:
+            for index, folder in enumerate(folders):
+                album_id = db.execute(
+                    "SELECT album_key FROM albums WHERE path=?", (str(folder),),
+                ).fetchone()["album_key"]
+                album_ids.append(album_id)
+                db.execute(
+                    "UPDATE albums SET status=?, embedded_validation_status='verified', "
+                    "embedded_tracks=? WHERE album_key=?",
+                    ("unprocessed" if index == 2 else "processed", int(index < 3), album_id),
+                )
+        self.assertTrue(self.services.catalog.is_fallback_album(self.services.album_row(album_ids[3])))
+        self.queue = JobQueue(self.services)
+        artwork = self.services.catalog.image(self.cover)
+        with patch.object(self.services, "search_album", return_value={
+            "candidates": [{"image": artwork, "acceptable": True}],
+        }) as search:
+            queued = self.queue.enqueue("scan", {"album_ids": album_ids})
+            prior_nonce = None
+            for position, album_id in enumerate(album_ids[4:]):
+                waiting = self.wait_for_job(
+                    queued["id"], lambda job: job["state"] in {"waiting", "done", "failed"}
+                    and job["progress"].get("prompt", {}).get("nonce") != prior_nonce,
+                )
+                self.assertEqual(waiting["state"], "waiting", waiting["error"])
+                self.assertEqual(waiting["progress"]["total"], 5)
+                self.assertEqual(waiting["progress"]["completed"], position)
+                prompt = waiting["progress"]["prompt"]
+                self.assertEqual(prompt["context"]["album_id"], album_id)
+                prior_nonce = prompt["nonce"]
+                self.queue.action("decision", queued["id"], "k", prior_nonce)
+            done = self.wait_for_job(queued["id"], lambda job: job["state"] in {"done", "failed"})
+            self.assertEqual(done["state"], "done", done["error"])
+            self.assertEqual(done["result"]["total"], 5)
+            self.assertEqual(done["progress"]["completed"], 5)
+            self.assertEqual([call.args[0] for call in search.call_args_list], album_ids[4:])
+
     def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
         with closing(self.db.connect()) as db, db:
             db.execute(
@@ -9045,6 +9100,41 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         [portrait, cover],
                     ))
                     status_box = page.locator("#status").bounding_box()
+                    launch = page.locator("#searchButton")
+                    launch.click()
+                    page.wait_for_function(
+                        "() => state.queuedDecision?.context.album === 'Test Album' && state.album?.name === 'Test Album'"
+                    )
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    scan = page.evaluate("() => ({id: state.queuedDecision.jobId, nonce: state.queuedDecision.nonce})")
+                    pending_skip = []
+
+                    def hold_skip(route):
+                        pending_skip.append(route)
+
+                    job_action = "**/api/jobs/action"
+                    page.route(job_action, hold_skip)
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    expect(launch).to_be_disabled()
+                    launch.evaluate("button => button.click()")
+                    self.assertEqual(len(pending_skip), 1)
+                    self.assertEqual(pending_skip[0].request.post_data_json, {
+                        "action": "decision", "value": "k", "id": scan["id"], "nonce": scan["nonce"],
+                    })
+                    pending_skip[0].continue_()
+                    page.unroute(job_action, hold_skip)
+                    page.wait_for_function(
+                        """scan => state.queuedDecision?.jobId === scan.id
+                            && state.queuedDecision.nonce !== scan.nonce
+                            && state.queuedDecision.context.album === 'Test Album Two'
+                            && state.album?.name === 'Test Album Two'""",
+                        arg=scan,
+                    )
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    launch.click()
+                    expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
+                    artist_row.click()
                     with page.expect_request(
                         lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
                     ) as queued_batch:
