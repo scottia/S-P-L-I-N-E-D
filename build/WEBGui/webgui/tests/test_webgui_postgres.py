@@ -9100,6 +9100,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         [portrait, cover],
                     ))
                     status_box = page.locator("#status").bounding_box()
+                    brand_box = page.locator(".app-header .brand").bounding_box()
+                    actions_box = page.locator(".app-header .header-actions").bounding_box()
+                    self.assertLess(brand_box["x"] + brand_box["width"], status_box["x"])
+                    self.assertLess(status_box["x"] + status_box["width"], actions_box["x"])
+                    self.assertLessEqual(status_box["y"], actions_box["y"] + actions_box["height"])
+                    self.assertLessEqual(actions_box["y"], status_box["y"] + status_box["height"])
                     launch = page.locator("#searchButton")
                     launch.click()
                     page.wait_for_function(
@@ -9241,7 +9247,26 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "() => state.artist?.name === 'Test Artist' && state.mediaSelected.has(state.artist.id)"
                     )
                     self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    launch = page.locator("#searchButton")
+                    expect(launch).to_have_text("LAUNCH")
+                    expect(launch).to_be_enabled()
+                    artist_search = "**/api/search/artist"
+                    page.route(artist_search, lambda route: route.fulfill(json={
+                        "candidates": [{
+                            "name": "Fixture Artist Portrait", "source": "Fanart.tv", "kind": "artist",
+                            "image": app.state.context.services.catalog.image(self.cover),
+                            "width": 180, "height": 180, "acceptable": True,
+                        }],
+                        "warnings": [],
+                    }))
+                    with page.expect_request(artist_search) as artwork_request:
+                        launch.click()
+                    self.assertEqual(
+                        artwork_request.value.post_data_json["id"], page.evaluate("state.artist.id"),
+                    )
+                    expect(page.locator("#statusText")).to_have_text("1 online candidates found")
+                    expect(page.locator("#candidateGrid")).to_contain_text("Fixture Artist Portrait")
+                    page.unroute(artist_search)
 
                     # Artist report: the top LAUNCH COMP stays scoped to the
                     # one 10,000 Maniacs track and presents simulated MB 100%.
@@ -9955,6 +9980,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")
                         expect(header_sweep).to_have_css("animation-name", "none")
                         expect(header_rail).to_be_visible()
+                        fresh.set_viewport_size({"width": 1280, "height": 800})
+                        brand_box = fresh.locator(".app-header .brand").bounding_box()
+                        bar_box = header_rail.bounding_box()
+                        actions_box = fresh.locator(".app-header .header-actions").bounding_box()
+                        self.assertLess(brand_box["x"] + brand_box["width"], bar_box["x"])
+                        self.assertLess(bar_box["x"] + bar_box["width"], actions_box["x"])
+                        self.assertLess(brand_box["y"], bar_box["y"])
+                        self.assertLess(bar_box["y"], brand_box["y"] + brand_box["height"])
+                        fresh.set_viewport_size({"width": 480, "height": 800})
+                        brand_box = fresh.locator(".app-header .brand").bounding_box()
+                        bar_box = header_rail.bounding_box()
+                        self.assertLess(brand_box["x"] + brand_box["width"], bar_box["x"])
+                        self.assertLess(bar_box["y"], brand_box["y"] + brand_box["height"])
                     finally:
                         fresh_context.close()
                     status_options.nth(0).select_option("Mild")
