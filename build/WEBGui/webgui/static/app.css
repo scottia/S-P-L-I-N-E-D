@@ -731,13 +731,14 @@ html[data-theme=light]{--findings-magenta:#9d247a;--comp-album-indigo:#49379e}
 .activity-status[data-position=middle] .status-rail{order:2}
 .activity-status[data-position=bottom] .status-rail{order:5}
 .activity-status .status-progress{inset:0;height:100%;border-radius:inherit;background:none;animation:none}
-.activity-status[data-working=true]:not(.index-progress) .status-progress{background:linear-gradient(90deg,transparent,var(--text),transparent);background-size:48% 100%;animation:progress 1.5s linear infinite;opacity:.55}
+.activity-status[data-working=true]:not(.index-progress) .status-rail{background:color-mix(in srgb,var(--rail-color) 28%,var(--panel))}
+.activity-status[data-working=true]:not(.index-progress) .status-progress{background:linear-gradient(90deg,transparent,var(--rail-color),transparent) no-repeat;background-size:45% 100%;animation:progress 1.5s linear infinite alternate}
 .activity-status.index-progress .status-rail{background:color-mix(in srgb,var(--rail-color) 38%,var(--panel))}
 .activity-status.index-progress .status-progress{width:var(--index-progress);background:var(--rail-color)}
 .activity-status[data-intensity=aggressive] .status-rail{box-shadow:0 0 4px var(--rail-color)}
-.activity-status[data-intensity=aggressive] .status-progress{animation-duration:.8s;opacity:.9}
+.activity-status[data-intensity=aggressive] .status-progress{animation-duration:.8s}
 .activity-status[data-intensity=mild][data-summary=workspace]>.status-outcome,.activity-status[data-intensity=mild][data-summary=outcome]>.status-workspace{display:none}
-.activity-status[data-intensity=mild] .status-progress{opacity:.34;animation-duration:2s}
+.activity-status[data-intensity=mild] .status-progress{opacity:.75;animation-duration:2s}
 .activity-status[data-intensity=off]>.status-current,.activity-status[data-intensity=off]>.status-workspace,.activity-status[data-intensity=off]>.status-outcome{display:none}
 .activity-status[data-intensity=off]{background:transparent;border:0;padding-block:2px}
 .workspace-status-row{display:grid;grid-template-columns:9.4em minmax(0,1fr) auto;gap:8px;align-items:center;min-width:0}
@@ -746,9 +747,11 @@ html[data-theme=light]{--findings-magenta:#9d247a;--comp-album-indigo:#49379e}
 .workspace-status-count{color:var(--cyan);font-variant-numeric:tabular-nums}
 button[aria-disabled=true],button[aria-busy=true]:not(#searchButton,.fallback-launch){opacity:.62;cursor:not-allowed}
 .settings-dialog #dialogBody{height:calc(100% - 50px - var(--status-height))}
-.workspace-tabs #toggleCandidateFindings{flex:0 0 32px;font-size:20px;line-height:1;padding:0;text-align:center}
-.workspace-tabs #toggleCandidateFindings[aria-expanded=true],.fallback-report-album[aria-expanded=true] .fallback-report-toggle{color:var(--cyan);border-color:var(--cyan)}
-.workspace-tabs #toggleCandidateFindings[aria-expanded=false],.fallback-report-album[aria-expanded=false] .fallback-report-toggle{color:var(--findings-magenta);border-color:var(--findings-magenta)}
+.workspace-tabs #toggleCandidateFindings{flex:0 0 32px;font-size:20px;line-height:1;padding:0;text-align:center;border:0;background:transparent;box-shadow:none;color:var(--findings-magenta)}
+.workspace-tabs #toggleCandidateFindings[aria-expanded=true]{color:var(--cyan)}
+.workspace-tabs #toggleCandidateFindings:focus-visible{outline:2px solid currentColor;outline-offset:-2px}
+.fallback-report-album[aria-expanded=true] .fallback-report-toggle{color:var(--cyan);border-color:var(--cyan)}
+.fallback-report-album[aria-expanded=false] .fallback-report-toggle{color:var(--findings-magenta);border-color:var(--findings-magenta)}
 .fallback-report .fallback-report-album strong{color:var(--comp-album-indigo)}
 .fallback-report .fallback-report-album .fallback-report-toggle{font-size:15px}
 @media(min-width:801px){.workspace{height:calc(100dvh - var(--workspace-header-height))}#findView>:is(#overviewSection,#musicbrainzReview){grid-row:2}}

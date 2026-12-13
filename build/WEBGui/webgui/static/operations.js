@@ -3846,6 +3846,27 @@ async function openSettings(resetDefault = false) {
   }
   async function saveCurrentSection(section, message = section.label + " settings saved", updateConfig) {
     const ignoredBefore = JSON.stringify(settingValue(saved.config, "library.ignored_subs", []));
+    if (section.id === "runtime" && !saved.setup_required) {
+      const path = "webgui_ui.status_bar";
+      const statusBar = normalizeStatusBar(settingValue(draft, path));
+      const savedStatusBar = normalizeStatusBar(settingValue(saved.config, path));
+      const statusChanged = JSON.stringify(statusBar) !== JSON.stringify(savedStatusBar);
+      const runtimeChanged = (section.fields || []).some(({path, type, default: initial}) => {
+        const input = bindings.find(binding => binding.path === path)?.input;
+        const display = value => type === "boolean" ? Boolean(value) : String(value ?? "");
+        const value = input && !input.disabled ? (type === "boolean" ? input.checked : input.value)
+          : display(settingValue(draft, path, initial));
+        return value !== display(settingValue(saved.config, path, initial));
+      });
+      if (statusChanged && !runtimeChanged) {
+        const preferences = await post("/api/settings/status-bar", statusBar);
+        setSettingValue(saved.config, path, preferences);
+        applyStatusBarPreferences(preferences);
+        setStatus(message);
+        renderSection(active);
+        return;
+      }
+    }
     applySettingsInputs(draft, bindings);
     if (section.id === "library") {
       const separator = String(settingValue(draft, "scan.artist_separator_regex", DEFAULT_ARTIST_SEPARATOR_REGEX));

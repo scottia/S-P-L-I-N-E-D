@@ -980,6 +980,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             shared_revision=payload.get("media_classification_revision"),
         )
 
+    @app.post("/api/settings/status-bar")
+    def save_status_bar(payload: dict):
+        with context.lifecycle_lock:
+            return context.require().runtime.save_status_bar(payload)
+
     @app.post("/api/settings/enhancement-preview")
     def enhancement_preview(output: dict):
         with Image.open(ASSETS / "assets/splined-watermark.png") as sample:

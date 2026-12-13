@@ -154,6 +154,23 @@ class Runtime:
                         result[table][key] = ""
         return result
 
+    def save_status_bar(self, preferences):
+        choices = {
+            "intensity": ("Aggressive", "Full", "Mild", "Off"),
+            "position": ("Top", "Middle", "Bottom"),
+            "size": ("Small", "Medium", "Large"),
+        }
+        if set(preferences) != choices.keys() or any(
+            preferences[key] not in allowed for key, allowed in choices.items()
+        ):
+            raise ValueError("Choose a valid Status Bar intensity, position and size")
+        with self.lock:
+            cfg = deepcopy(self.cfg)
+            cfg.setdefault("webgui_ui", {})["status_bar"] = dict(preferences)
+            self._write_config(cfg)
+            self.cfg = cfg
+        return preferences
+
     def save_settings(self, cfg, *, publish_classification=None, persist=None):
         if not isinstance(cfg, dict):
             raise ValueError("Settings must be an object")

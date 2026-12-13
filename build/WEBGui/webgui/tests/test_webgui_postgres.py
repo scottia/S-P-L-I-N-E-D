@@ -8979,6 +8979,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#searchButton")).to_be_enabled()
                     findings_toggle = page.locator("#toggleCandidateFindings")
                     expect(page.locator("#embedTab + #toggleCandidateFindings")).to_be_visible()
+                    expect(findings_toggle).to_have_css("border-top-width", "0px")
+                    expect(findings_toggle).to_have_css("box-shadow", "none")
                     expanded_height = page.locator("#hero").bounding_box()["height"]
                     findings_toggle.click()
                     expect(findings_toggle).to_have_text("+")
@@ -9789,6 +9791,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(status_preview.locator(".status-workspace")).to_have_text("Fixture artwork search")
                     expect(status_preview.locator(".status-workspace")).to_have_css("color", palette["activity"])
                     expect(status_preview.locator(".status-rail")).to_have_css("order", "0")
+                    sweep = status_preview.locator(".status-progress")
+                    expect(sweep).to_have_css("animation-name", "progress")
+                    expect(sweep).to_have_css("animation-direction", "alternate")
+                    expect(sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
                     status_options.nth(1).select_option("Middle")
                     expect(status_preview.locator(".status-rail")).to_have_css("order", "2")
                     status_options.nth(1).select_option("Bottom")
@@ -9808,11 +9814,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         expect(bar.locator(text_rows)).to_have_count(0)
                         expect(bar.locator(".status-rail")).to_be_visible()
                         expect(bar.locator(".status-rail")).to_have_css("height", "5px")
+                    expect(sweep).to_have_css("animation-name", "progress")
+                    runtime = app.state.context.runtime
+                    save_runtime = page.get_by_role("button", name="Save Processing & Logs")
+                    processing_mode = page.locator(".settings-fields-runtime .setting-field").filter(
+                        has=page.get_by_text("Processing Mode", exact=True),
+                    ).locator("select")
+                    with runtime.job_scope, runtime.processing:
+                        processing_mode.select_option("read")
+                        with page.expect_response(
+                            lambda reply: reply.url.endswith("/api/settings") and reply.request.method == "POST"
+                        ) as blocked:
+                            save_runtime.click()
+                        self.assertEqual(blocked.value.status, 400, blocked.value.text())
+                        expect(page.get_by_role("alert").filter(has_text="Wait for active artwork work")).to_be_visible()
+                        processing_mode.select_option("write")
+                        with page.expect_response(
+                            lambda reply: reply.url.endswith("/api/settings/status-bar") and reply.request.method == "POST"
+                        ) as status_save:
+                            save_runtime.click()
+                        self.assertTrue(status_save.value.ok, status_save.value.text())
+                    page.wait_for_function("() => state.statusBar.intensity === 'Off'")
+                    preferences = {"intensity": "Off", "position": "Bottom", "size": "Large"}
+                    self.assertEqual(
+                        tomllib.loads(self.config.read_text(encoding="utf-8"))["webgui_ui"]["status_bar"], preferences,
+                    )
+                    self.assertEqual(runtime.cfg["mode"], "write")
+                    fresh_context = browser.new_context(storage_state=page.context.storage_state())
+                    try:
+                        fresh = fresh_context.new_page()
+                        fresh.goto(page.url, wait_until="domcontentloaded")
+                        expect(fresh.locator("#status")).to_have_attribute("data-intensity", "off")
+                        expect(fresh.locator("#status")).to_have_attribute("data-size", "large")
+                        expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
+                        expect(fresh.locator("#status .status-rail")).to_be_visible()
+                    finally:
+                        fresh_context.close()
                     status_options.nth(0).select_option("Mild")
                     with page.expect_response(
-                        lambda reply: reply.url.endswith("/api/settings") and reply.request.method == "POST"
+                        lambda reply: reply.url.endswith("/api/settings/status-bar") and reply.request.method == "POST"
                     ) as status_save:
-                        page.get_by_role("button", name="Save Processing & Logs").click()
+                        save_runtime.click()
                     self.assertTrue(status_save.value.ok, status_save.value.text())
                     page.wait_for_function("() => state.statusBar.intensity === 'Mild'")
                     expect(page.locator("#status")).to_have_attribute("data-intensity", "mild")
