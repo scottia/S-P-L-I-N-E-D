@@ -1352,10 +1352,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 )
                 page.unroute("**/api/artists?**")
                 page.unroute("**/api/fallback/track-status?**")
+                # Capture a signed observation while the Artist is complete, then
+                # deliver it only after a newer Album verification has committed.
+                observation = page.evaluate(
+                    "async id => (await api('/api/artist?id=' + encodeURIComponent(id))).classification_observation",
+                    artist_id,
+                )
+                classification = page.evaluate(
+                    "id => state.artists.find(row => row.id === id).last_known_classification",
+                    artist_id,
+                )
+                self.assertTrue(classification["all_albums_complete_or_overridden"])
                 self.set_flac_embedded_cover(self.files[0], None)
                 with closing(self.db.connect()) as db, db:
                     db.execute("UPDATE albums SET embedded_validation_status='unknown' WHERE album_key=?", (album_id,))
-                self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+                verified = self.services.validate_album_embedding(album_id)
+                self.assertEqual(verified["status"], "verified")
+                self.assertLess(verified["embedded_tracks"], verified["track_count"])
+                delayed = page.evaluate(
+                    "payload => post('/api/artist/classification', payload)",
+                    {"id": artist_id, "observation": observation, "revision": 1, "classification": classification},
+                )
+                self.assertTrue(delayed["saved"])
                 reload_sidebar()
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
                 self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
@@ -1934,6 +1952,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertTrue(self.services.embed_album(staged)["verified"])
         self.assertEqual(webp.read_bytes(), original)
 
+    def online_comp_prompt(self, job_id, prompt):
+        if not prompt["context"].get("local_first"):
+            return prompt
+        self.queue.action("decision", job_id, "m", prompt["nonce"])
+        return self.wait_for_job(
+            job_id, lambda item: item["state"] == "waiting"
+            and item["progress"]["prompt"]["context"]["kind"] == "musicbrainz-results"
+            and not item["progress"]["prompt"]["context"].get("local_first"),
+        )["progress"]["prompt"]
+
     def drive_comp_candidate(self, row, track):
         result = self.queue.enqueue(
             "comp",
@@ -1945,7 +1973,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             and value["progress"]["prompt"]["context"].get("kind")
             == "musicbrainz-results",
         )
-        prompt = item["progress"]["prompt"]
+        prompt = self.online_comp_prompt(result["id"], item["progress"]["prompt"])
         self.queue.action("decision", result["id"], "1", prompt["nonce"])
         item = self.wait_for_job(
             result["id"],
@@ -1961,20 +1989,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         )
 
     def test_comp_existing_title_match_uses_the_postgres_catalog(self):
+        target = SimpleNamespace(
+            recording_mbid="55555555-5555-4555-8555-555555555555",
+            artist_mbid="22222222-2222-4222-8222-222222222222",
+            title="Track 1",
+        )
+        compilation_path = self.root / "music" / "Various Artists" / "Billboard"
         rows = core.compilation_local_artwork_rows(
-            self.config,
-            self.cfg,
-            SimpleNamespace(
-                recording_mbid="55555555-5555-4555-8555-555555555555",
-                artist_mbid="22222222-2222-4222-8222-222222222222",
-                title="Track 1",
-            ),
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
+            self.config, self.cfg, target, current_album_path=compilation_path,
         )
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["album_name"], "Test Album")
         self.assertFalse(rows[0]["recording_match"])
         self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=''")
+            before = db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall()
+        rows = core.compilation_local_artwork_rows(
+            self.config, self.cfg, target, current_album_path=compilation_path,
+        )
+        self.assertEqual([row["musicbrainz_albumid"] for row in rows], [self.row["musicbrainz_albumid"]])
+        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
 
     def test_comp_existing_title_uses_representative_evidence_without_an_owner_mbid(self):
         for path in self.files:
@@ -3438,6 +3475,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
     def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
         album_id = self.row["album_key"]
+        for path in self.files:
+            audio = FLAC(path)
+            audio["album"] = "Test: Album"
+            audio.save()
         audio = FLAC(self.files[1])
         audio["artist"] = ["Test Artist", "Guest Artist"]
         audio.save()
@@ -3454,11 +3495,76 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.services.album_row(album_id)["musicbrainz_albumid"], "")
         self.assertEqual([path.read_bytes() for path in self.files], before)
         audio = FLAC(self.files[1])
+        audio["album"] = "Test Album (Live)"
+        audio.save()
+        self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
+        audio["album"] = "Test: Album"
         audio["musicbrainz_albumid"] = str(uuid4())
         audio.save()
         self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
         with self.assertRaisesRegex(ValueError, "no longer has a valid MusicBrainz Release ID"):
             self.services.validate_staged_album(staged)
+
+    def test_artist_batch_skips_complete_albums_and_advances_each_thumbnail_mismatch(self):
+        names = ["Green Artist One", "Green Artist Two", "Green Soundtrack", "Curated COMP"]
+        names.extend(f"Mismatched Album {number}" for number in range(1, 6))
+        folders = []
+        releases = []
+        for name in names:
+            category = {"Green Soundtrack": "Soundtracks", "Curated COMP": "Compilations"}.get(name, "Test Artist")
+            folder = self.root / "music" / category / name
+            folder.mkdir(parents=True)
+            track = folder / "1.flac"
+            shutil.copyfile(self.files[0], track)
+            tags = FLAC(track)
+            tags["album"] = name
+            release_id = str(uuid4())
+            tags["musicbrainz_albumid"] = release_id
+            tags.save()
+            shutil.copyfile(self.cover, folder / "cover.jpg")
+            folders.append(folder)
+            releases.append(release_id)
+        self.services.refresh_index(mode="full")
+        album_ids = []
+        with closing(self.db.connect()) as db, db:
+            for index, folder in enumerate(folders):
+                album_id = db.execute(
+                    "SELECT album_key FROM albums WHERE path=?", (str(folder),),
+                ).fetchone()["album_key"]
+                album_ids.append(album_id)
+                db.execute(
+                    "UPDATE albums SET status=?, embedded_validation_status='verified', "
+                    "embedded_tracks=?, musicbrainz_albumid=? WHERE album_key=?",
+                    ("unprocessed" if index == 2 else "processed", int(index < 3),
+                     releases[index] if index < 4 else "", album_id),
+                )
+        self.assertTrue(self.services.catalog.is_fallback_album(self.services.album_row(album_ids[3])))
+        self.queue = JobQueue(self.services)
+        artwork = self.services.catalog.image(self.cover)
+        with patch.object(self.services, "search_album", return_value={
+            "candidates": [{"image": artwork, "acceptable": True}],
+        }) as search:
+            queued = self.queue.enqueue("scan", {"album_ids": album_ids})
+            prior_nonce = None
+            for position, album_id in enumerate(album_ids[4:]):
+                waiting = self.wait_for_job(
+                    queued["id"], lambda job: job["state"] in {"waiting", "done", "failed"}
+                    and job["progress"].get("prompt", {}).get("nonce") != prior_nonce,
+                )
+                self.assertEqual(waiting["state"], "waiting", waiting["error"])
+                self.assertEqual(waiting["progress"]["total"], 5)
+                self.assertEqual(waiting["progress"]["completed"], position)
+                prompt = waiting["progress"]["prompt"]
+                self.assertEqual(prompt["context"]["album_id"], album_id)
+                prior_nonce = prompt["nonce"]
+                self.queue.action("decision", queued["id"], "k", prior_nonce)
+            done = self.wait_for_job(queued["id"], lambda job: job["state"] in {"done", "failed"})
+            self.assertEqual(done["state"], "done", done["error"])
+            self.assertEqual(done["result"]["total"], 5)
+            self.assertEqual(done["result"]["missing_releases"], 0)
+            self.assertEqual(done["progress"]["completed"], 5)
+            self.assertEqual([call.args[0] for call in search.call_args_list], album_ids[4:])
+            self.assertEqual([call.kwargs["release_id"] for call in search.call_args_list], releases[4:])
 
     def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -3753,6 +3859,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "AND state IN ('waiting','running','queued')"
             ).fetchone()[0]
         self.assertEqual(active, 1)
+
+    def test_a_second_decision_cannot_replace_an_accepted_prompt(self):
+        self.queue = JobQueue(self.services)
+        self.queue.close()
+        job = self.queue.enqueue("scan", {"artist_id": "artist-1", "album_ids": ["album-1"]})
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "UPDATE web_jobs SET state='waiting', progress=?::jsonb WHERE id=?",
+                ('{"prompt":{"nonce":"current-prompt"}}', job["id"]),
+            )
+        self.queue.action("decision", job["id"], "__batch_return__", "current-prompt")
+        with self.assertRaisesRegex(ValueError, "This decision is no longer current"):
+            self.queue.action("decision", job["id"], "k", "current-prompt")
+        recorded = next(row for row in self.queue.list() if row["id"] == job["id"])
+        self.assertEqual(recorded["decision"], {"nonce": "current-prompt", "value": "__batch_return__"})
 
     def test_queue_start_leaves_paused_work_paused_and_retry_clears_stale_review(self):
         self.queue = JobQueue(self.services)
@@ -4482,6 +4603,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             prompt = item["progress"]["prompt"]
             self.assertEqual(prompt["context"]["album_id"], row["album_key"])
             self.assertEqual(prompt["context"]["kind"], "musicbrainz-results")
+            prompt = self.online_comp_prompt(job["id"], prompt)
             self.queue.action(
                 "decision", job["id"],
                 json.dumps({"action": "use-existing", "number": 1}),
@@ -4758,7 +4880,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 and value["progress"]["prompt"]["context"].get("kind")
                 == "musicbrainz-results",
             )
-            prompt = item["progress"]["prompt"]
+            prompt = self.online_comp_prompt(job["id"], item["progress"]["prompt"])
             self.queue.action(
                 "decision",
                 job["id"],
@@ -6101,6 +6223,204 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         shutil.rmtree(self.files[0].parent)
         self.assertEqual(self.services.index_changes()["windows_removed"], 1)
 
+    def test_album_launch_runs_during_index_probe_and_displays_musicbrainz_retries(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        self.make_comp_track("Local First COMP")
+        for path in self.files:
+            audio = FLAC(path)
+            audio["album"] = "Test: Album"
+            audio.save()
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (self.row["album_key"],))
+        release = compilation.DiscoveryCandidate(
+            recording_mbid="44444444-4444-4444-8444-000000000001", recording_title="Track 1",
+            recording_artist="Test Artist", artist_mbids_key="22222222-2222-4222-8222-222222222222",
+            release_mbid="99999999-9999-4999-8999-999999999999", release_group_mbid="artist-family",
+            release_class="album", class_rank=0, release_title="First Edition", release_artist="Test Artist",
+            release_date="1998", country="US", score=80, release_group_title="Artist Album Family",
+        )
+        online_releases = compilation.DiscoveryResolution((
+            replace(release, release_mbid=str(uuid4()), release_group_mbid="various-family",
+                    release_title="Soundtrack Edition", release_group_title="Soundtrack Family",
+                    release_class="soundtrack", release_artist="Various Artists", score=100),
+            release,
+            replace(release, release_mbid=str(uuid4()), release_title="Second Edition"),
+        ))
+        probe_started, release_probe = threading.Event(), threading.Event()
+        release_authority, release_discovery = threading.Event(), threading.Event()
+        detect_changes = Services.detect_index_changes
+
+        def slow_probe(services, progress, cancelled):
+            probe_started.set()
+            if not release_probe.wait(30):
+                raise TimeoutError("Test did not release the inventory probe")
+            return detect_changes(services, progress, cancelled)
+
+        def request_musicbrainz(http, url, **kwargs):
+            release_search = url.endswith("/release/")
+            self.assertTrue(release_search or url.endswith("/release/" + self.row["musicbrainz_albumid"]))
+            if not getattr(http, "fixture_retried", False):
+                http.fixture_retried = True
+                if release_search:
+                    return SimpleNamespace(status_code=429)
+                if threading.current_thread().name == "splined-web-worker":
+                    return SimpleNamespace(status_code=503)
+                raise core.requests.ReadTimeout("Simulated MusicBrainz timeout")
+            if not release_authority.wait(15):
+                raise TimeoutError("Test did not release MusicBrainz")
+            if release_search:
+                return SimpleNamespace(status_code=200, json=lambda: {"releases": [{
+                    "id": self.row["musicbrainz_albumid"], "title": "Test Album",
+                    "artist-credit": ["Test Artist"], "release-group": {"title": "Test Album"},
+                }]})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"title": "Test Album", "artist-credit": ["Test Artist"]},
+            )
+
+        def discover(*args):
+            if not release_discovery.wait(15):
+                raise TimeoutError("Test did not release candidate discovery")
+            return [], []
+
+        with (
+            socket.socket() as listener,
+            patch.object(Services, "detect_index_changes", slow_probe),
+            patch.object(core.Http, "get", request_musicbrainz),
+            patch.object(core, "mb_headers", return_value=({}, None)),
+            patch.object(core, "musicbrainz_settings", return_value={
+                "enabled": True, "retry_max": 1, "mb_min_delay": 0, "mb_recording_timeout": 1,
+            }),
+            patch.object(core, "discover_all", side_effect=discover),
+            patch.object(core, "compilation_credential_options", return_value=compilation.MusicBrainzOptions(1, 0.01, 1)),
+            patch.object(core, "compilation_resolve_interactive_identity", return_value=online_releases) as online,
+        ):
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            url = f"http://127.0.0.1:{port}"
+            app = create_app(self.config, self.url, token="")
+            server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                    }
+                    browser = playwright.chromium.launch(**options)
+                    page = browser.new_page(viewport={"width": 1600, "height": 1000})
+                    page.goto(url)
+                    artist = page.locator("#artistList [data-artist-id]", has_text="Test Artist")
+                    expect(artist).to_be_visible(timeout=15000)
+                    artist.click()
+                    page.wait_for_function("() => selectedArtistBatchAlbumIds().length === 1")
+                    artist_url = page.evaluate("""() => {
+                        let url;
+                        const priorOpen = window.open;
+                        const mbid = state.artist.mbid;
+                        try {
+                            window.open = value => { url = value; };
+                            state.artist.mbid = "";
+                            renderHero();
+                            document.getElementById("musicbrainzArtistButton").click();
+                            return url;
+                        } finally {
+                            state.artist.mbid = mbid;
+                            window.open = priorOpen;
+                            renderHero();
+                        }
+                    }""")
+                    self.assertEqual(artist_url, "https://musicbrainz.org/search?query=Test%20Artist&type=artist&method=indexed")
+
+                    queue = app.state.context.jobs
+                    probe = queue.enqueue("index-probe", {})["id"]
+                    self.assertTrue(probe_started.wait(5))
+                    duplicate = queue.enqueue("index-probe", {})
+                    self.assertEqual((duplicate["id"], duplicate["already_queued"]), (probe, True))
+
+                    launch = page.locator("#searchButton")
+                    detail = page.locator("#processingDetail")
+                    launch.click()
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album", timeout=7000)
+                    self.assertEqual(queue.index_probe_state(), {"id": probe, "state": "running"})
+                    release_authority.set()
+                    expect(detail).to_have_text("Searching artwork sources · Test Album")
+                    release_discovery.set()
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("Review finished")
+
+                    release_authority.clear()
+                    release_discovery.clear()
+                    album_detail = "**/api/album?id=*"
+                    held_details = []
+                    page.route(album_detail, lambda route: held_details.append(route))
+                    with page.expect_request(album_detail):
+                        page.locator(".album-card", has_text="Test Album").click()
+                    page.wait_for_function("() => state.pendingAlbumSelection && !state.album")
+                    launch.click()
+                    expect(launch).to_have_text("STOP PROCESS")
+                    self.assertEqual(len(held_details), 1)
+                    with page.expect_request("**/api/search/album") as direct:
+                        held_details.pop().continue_()
+                    page.unroute(album_detail)
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
+                    search_id = direct.value.post_data_json["search_id"]
+                    progress_url = url + "/api/search/album/progress?" + urlencode({"search_id": search_id})
+                    other_session = playwright.request.new_context()
+                    try:
+                        self.assertIsNone(other_session.get(progress_url).json()["message"])
+                    finally:
+                        other_session.dispose()
+                    release_authority.set()
+                    expect(detail).to_have_text("Searching configured artwork sources…")
+                    release_discovery.set()
+                    expect(page.locator("#statusText")).to_have_text("0 online candidates")
+                    self.assertIsNone(page.request.get(progress_url).json()["message"])
+                    self.assertEqual(queue.index_probe_state(), {"id": probe, "state": "running"})
+                    release_probe.set()
+                    expect(page.locator("#processingPhase")).to_have_text("Ready")
+                    release_authority.clear()
+                    page.locator("#musicbrainzButton").click()
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
+                    release_authority.set()
+                    expect(page.locator("#musicbrainzReview .musicbrainz-release-row")).to_be_visible()
+                    page.locator("#musicbrainzReview").get_by_role("button", name="Keep Current", exact=True).click()
+                    artist.click()
+                    page.locator("#compReportButton").click()
+                    page.locator("#fallbackReport .fallback-launch").click()
+                    review = page.locator("#musicbrainzReview")
+                    expect(review.get_by_role("button", name="SELECT EXISTING")).to_be_visible()
+                    expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Test Album")
+                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
+                    online.assert_not_called()
+                    review.get_by_role("button", name="Search MusicBrainz", exact=True).click()
+                    families = review.locator(".musicbrainz-family")
+                    expect(families).to_have_count(2)
+                    expect(families.first).to_contain_text("Artist Album Family")
+                    expect(families.first.locator(".musicbrainz-release-row")).to_have_count(2)
+                    expect(families.last).to_contain_text("Soundtrack Family")
+                    online.assert_called_once()
+                    review.get_by_role("button", name="Keep Current", exact=True).click()
+                    browser.close()
+                self.queue = queue
+                self.wait_for_job(probe, lambda job: job["state"] == "done")
+            finally:
+                release_authority.set()
+                release_discovery.set()
+                release_probe.set()
+                server.should_exit = True
+                thread.join(timeout=15)
+                self.queue = None
+
     def test_browser_reports_windows_library_changes_after_startup(self):
         try:
             from playwright.sync_api import expect, sync_playwright
@@ -6454,7 +6774,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
                     expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
 
+                    findings_toggle = page.locator("#toggleCandidateFindings")
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    expect(findings_toggle).to_have_attribute("aria-expanded", "false")
                     page.locator("#fallbackTab").click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
                     expect(page.locator("#artistList .album-row", has_text="Fixture Curated Mix")).to_be_visible()
                     expect(page.locator("#albumGrid")).to_contain_text("Select an Album in the Fallback list")
                     expect(chips.first).to_be_disabled()
@@ -8637,7 +8964,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.fail(f"embedded artwork was not readable from {path.name}")
 
         self.services.refresh_index(mode="full")
-        with closing(self.db.connect()) as db:
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "UPDATE albums SET musicbrainz_albumid='' WHERE path=?", (str(second_batch_album),)
+            )
             comp_row = db.execute(
                 "SELECT * FROM albums WHERE path=?", (str(comp),)
             ).fetchone()
@@ -8931,23 +9261,40 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "() => state.artists.length === 1 && state.artists[0].name === 'Test Artist'"
                     )
                     self.assertEqual(page.evaluate("state.selectionRequest"), generation)
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    page.locator("#searchButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Loading the selected Artist's Albums")
                     held_overview[0].continue_()
                     page.unroute(list_pattern, hold_artist_list)
                     page.unroute(overview_pattern, hold_artist_overview)
                     expect(page.locator("#artistName")).to_have_text("Test Artist")
                     expect(page.locator("#searchButton")).to_be_enabled()
+                    findings_toggle = page.locator("#toggleCandidateFindings")
+                    expect(page.locator("#embedTab + #toggleCandidateFindings")).to_be_visible()
+                    expect(findings_toggle).to_have_css("border-top-width", "0px")
+                    expect(findings_toggle).to_have_css("box-shadow", "none")
+                    expanded_height = page.locator("#hero").bounding_box()["height"]
+                    findings_toggle.click()
+                    expect(findings_toggle).to_have_text("+")
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    self.assertGreater(page.locator("#hero").bounding_box()["height"], expanded_height)
+                    findings_toggle.press("Enter")
+                    expect(findings_toggle).to_have_text("−")
+                    expect(page.locator("#candidateFindings")).to_be_visible()
                     batch_albums = page.evaluate(
-                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name}))"
+                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name, mbid: album.album_mbid}))"
                     )
                     self.assertEqual({album["name"] for album in batch_albums}, {"Test Album", "Test Album Two"})
+                    self.assertEqual(next(album["mbid"] for album in batch_albums if album["name"] == "Test Album Two"), "")
                     batch_ids = {album["id"] for album in batch_albums}
                     self.assertEqual(
                         set(page.evaluate("() => [...state.mediaSelected].filter(id => id !== state.artist.id)")),
                         batch_ids,
                     )
                     page.locator("#selectNoMedia").click()
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    page.locator("#searchButton").click()
+                    expect(page.locator("#statusText")).to_have_text("No selected Albums need review")
                     self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
                     page.locator("#enhanceTab").click()
                     self.assertTrue(page.locator("#searchButton").is_enabled())
@@ -8966,7 +9313,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#currentRadio").click()
                     filters_toggle.click()
                     page.locator("#findTab").click()
-                    self.assertTrue(page.locator("#searchButton").is_disabled())
+                    expect(page.locator("#searchButton")).to_be_enabled()
                     expect(artist_row).to_have_count(0)
                     page.locator("#selectAllMedia").click()
                     artist_row.click()
@@ -8992,6 +9339,52 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         [portrait, cover],
                     ))
+                    status_box = page.locator("#status").bounding_box()
+                    brand_box = page.locator(".app-header .brand").bounding_box()
+                    actions_box = page.locator(".app-header .header-actions").bounding_box()
+                    self.assertLess(brand_box["x"] + brand_box["width"], status_box["x"])
+                    self.assertLess(status_box["x"] + status_box["width"], actions_box["x"])
+                    self.assertLessEqual(status_box["y"], actions_box["y"] + actions_box["height"])
+                    self.assertLessEqual(actions_box["y"], status_box["y"] + status_box["height"])
+                    launch = page.locator("#searchButton")
+                    launch.click()
+                    page.wait_for_function(
+                        "() => state.queuedDecision?.context.album === 'Test Album' && state.album?.name === 'Test Album'"
+                    )
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    scan = page.evaluate("() => ({id: state.queuedDecision.jobId, nonce: state.queuedDecision.nonce})")
+                    pending_skip = []
+
+                    def hold_skip(route):
+                        pending_skip.append(route)
+
+                    job_action = "**/api/jobs/action"
+                    page.route(job_action, hold_skip)
+                    launch.click()
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    expect(launch).to_be_disabled()
+                    launch.evaluate("button => button.click()")
+                    self.assertEqual(len(pending_skip), 1)
+                    self.assertEqual(pending_skip[0].request.post_data_json, {
+                        "action": "decision", "value": "k", "id": scan["id"], "nonce": scan["nonce"],
+                    })
+                    pending_skip[0].continue_()
+                    page.unroute(job_action, hold_skip)
+                    page.wait_for_function(
+                        """scan => state.queuedDecision?.jobId === scan.id
+                            && state.queuedDecision.nonce !== scan.nonce
+                            && state.queuedDecision.context.album === 'Test Album Two'
+                            && state.album?.name === 'Test Album Two'""",
+                        arg=scan,
+                    )
+                    expect(launch).to_have_text("SKIP ALBUM")
+                    launch.click()
+                    expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
+                    artist_row.click()
+                    page.wait_for_function(
+                        """() => state.pendingArtistSelection === null && state.artist?.name === 'Test Artist'
+                            && state.editorMode === "artist" && selectedArtistBatchAlbumIds().length === 2"""
+                    )
                     with page.expect_request(
                         lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
                     ) as queued_batch:
@@ -9022,7 +9415,32 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                             expect(page.locator("#statusText")).to_contain_text("Upscale preview")
                             self.assertEqual(self.cover.read_bytes(), before_preview)
                         expect(page.locator("#embedBatchButton")).to_be_enabled()
-                        page.locator("#embedBatchButton").click()
+                        if album_name == "Test Album":
+                            held_stage = []
+
+                            def hold_album_stage(route):
+                                request = route.request
+                                if request.method == "POST" and request.post_data_json["kind"] == "embed-album":
+                                    held_stage.append(route)
+                                else:
+                                    route.continue_()
+
+                            page.route("**/api/jobs", hold_album_stage)
+                            page.locator("#embedBatchButton").click()
+                            expect(page.locator("#processingDetail")).to_contain_text("Staging Album · Test Album")
+                            expect(page.locator("#searchButton")).to_be_disabled()
+                            expect(page.locator("#writeButton")).to_be_disabled()
+                            expect(page.locator("#upscaleButton")).to_be_disabled()
+                            page.evaluate("document.querySelector('#embedBatchButton').click()")
+                            page.evaluate("document.querySelector('#searchButton').click()")
+                            self.assertEqual(len(held_stage), 1)
+                            self.assertEqual(page.locator("#status").bounding_box(), status_box)
+                            held_stage[0].continue_()
+                            page.unroute("**/api/jobs", hold_album_stage)
+                            expect(page.locator("#processingOutcomeLabel")).to_have_text("Staged")
+                            expect(page.locator("#processingOutcome")).to_have_text("Test Album")
+                        else:
+                            page.locator("#embedBatchButton").click()
                     expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
                     page.locator("#embedTab").click()
                     expect(page.locator(".queue-card.state-staged")).to_have_count(2)
@@ -9054,6 +9472,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     wait_for_embedded_art(self.files[0])
                     wait_for_embedded_art(second_batch_track)
                     expect(page.locator(".queue-card.state-done")).to_have_count(2)
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("Verified")
+                    expect(page.locator("#processingOutcome")).to_contain_text("completed and verified")
                     with closing(self.db.connect()) as db:
                         completed = list(db.execute(
                             "SELECT job.payload->>'album_id' AS album_id,audit.state_from,audit.state_to "
@@ -9071,7 +9491,41 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "() => state.artist?.name === 'Test Artist' && state.mediaSelected.has(state.artist.id)"
                     )
                     self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    launch = page.locator("#searchButton")
+                    expect(launch).to_have_text("LAUNCH")
+                    expect(launch).to_be_enabled()
+                    launch.click()
+                    expect(page.locator("#statusText")).to_have_text("No selected Albums need review")
+                    artist_search = "**/api/search/artist"
+                    searches = []
+
+                    def fixture_artist_search(route):
+                        searches.append(route.request.post_data_json)
+                        route.fulfill(json={
+                            "candidates": [{
+                                "name": "Fixture Artist Portrait", "source": "Fanart.tv", "kind": "artist",
+                                "image": app.state.context.services.catalog.image(self.cover),
+                                "width": 180, "height": 180, "acceptable": True,
+                            }],
+                            "warnings": [],
+                        })
+
+                    page.route(artist_search, fixture_artist_search)
+                    artist_art = page.locator("#writeButton")
+                    expect(artist_art).to_have_text("Artist Art")
+                    artist_art.click()
+                    expect(page.locator("#statusText")).to_contain_text("Artist Art ready")
+                    expect(page.locator("#enhanceTab")).to_have_class(re.compile(r"\bactive\b"))
+                    expect(launch).to_be_enabled()
+                    self.assertEqual(searches, [])
+                    with page.expect_request(artist_search) as artwork_request:
+                        launch.click()
+                    self.assertEqual(
+                        artwork_request.value.post_data_json["id"], page.evaluate("state.artist.id"),
+                    )
+                    expect(page.locator("#statusText")).to_have_text("1 online candidates found")
+                    expect(page.locator("#candidateGrid")).to_contain_text("Fixture Artist Portrait")
+                    page.unroute(artist_search)
 
                     # Artist report: the top LAUNCH COMP stays scoped to the
                     # one 10,000 Maniacs track and presents simulated MB 100%.
@@ -9223,6 +9677,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).not_to_contain_text(
                         "Other Song"
                     )
+                    comp_album = page.locator("#fallbackReport .fallback-report-album")
+                    expect(comp_album.locator("strong")).to_have_css("color", "rgb(170, 170, 255)")
+                    comp_album.focus()
+                    comp_album.press("Space")
+                    expect(comp_album).to_be_focused()
+                    expect(comp_album).to_have_attribute("aria-expanded", "false")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(0)
+                    comp_album.press("Enter")
+                    expect(comp_album).to_have_attribute("aria-expanded", "true")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(1)
 
                     # Explicit preview mode remains a direct saved-art path.
                     # Outside preview mode, selecting a track immediately
@@ -9337,6 +9801,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#sourceHeading")).to_have_text(
                         "Find Releases Containing This Recording"
                     )
+                    local_search = page.locator("#musicbrainzReview").get_by_role("button", name="Search MusicBrainz", exact=True)
+                    expect(local_search).to_be_visible()
+                    local_search.click()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )
@@ -9437,12 +9904,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#selectedQuality")).to_have_attribute(
                         "data-health", "good"
                     )
+                    held_comp_write = []
+
+                    def hold_comp_write(route):
+                        if "webgui-embed-track" in (route.request.post_data or ""):
+                            held_comp_write.append(route)
+                        else:
+                            route.continue_()
+
+                    page.route("**/api/jobs/action", hold_comp_write)
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
                         and "webgui-embed-track" in (response.request.post_data or ""),
                         timeout=15000,
                     ) as action_response:
                         page.locator("#writeButton").click()
+                        expect(page.locator("#processingPhase")).to_have_text("In process")
+                        expect(page.locator("#writeButton")).to_be_disabled()
+                        expect(page.locator("#upscaleButton")).to_be_disabled()
+                        page.evaluate("document.querySelector('#writeButton').click()")
+                        page.wait_for_function("() => state.queuedDecisionPending")
+                        self.assertEqual(len(held_comp_write), 1)
+                        held_comp_write[0].continue_()
+                        page.unroute("**/api/jobs/action", hold_comp_write)
                     self.assertTrue(action_response.value.ok, action_response.value.text())
                     target_art = wait_for_embedded_art(target, initial_target_art)
                     with Image.open(BytesIO(target_art)) as embedded:
@@ -9454,6 +9938,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.wait_for_function(
                         "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
                     )
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("COMP finished")
                     expect(page.locator("#selectedSource")).to_have_text("Embedded track")
                     expect(page.locator("#musicbrainzButton")).to_be_enabled()
                     expect(page.locator("#upscaleButton")).to_be_enabled()
@@ -9481,6 +9966,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).to_contain_text(
                         "Other Song", timeout=15000
                     )
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
+                    fallback_album = page.locator("#fallbackReport .fallback-report-album")
+                    fallback_album.click()
+                    expect(fallback_album).to_have_attribute("aria-expanded", "false")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(0)
+                    fallback_album.click()
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(2)
                     full_launch_call_start = len(http_calls)
                     page.locator("#searchButton").click()
                     expect(page.locator("#musicbrainzReview")).to_be_visible(
@@ -9489,6 +9984,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "Other Performer — Other Song", timeout=15000
                     )
+                    local_search.click()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )
@@ -9670,14 +10166,112 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(sorted(entry["y"] for entry in positions), [entry["y"] for entry in positions])
                     page.evaluate("setStatus('Fixture artwork search', 'busy')")
                     status_preview = page.locator("#settingsStatusPreview")
-                    expect(status_preview).to_have_text("Fixture artwork search")
-                    expect(status_preview).to_have_css("border-color", palette["activity"])
+                    expect(status_preview.locator(".status-workspace")).to_have_text("Fixture artwork search")
+                    expect(status_preview.locator(".status-workspace")).to_have_css("color", palette["activity"])
+                    expect(status_preview.locator(".status-rail")).to_have_css("order", "0")
+                    sweep = status_preview.locator(".status-progress")
+                    expect(sweep).to_have_css("animation-name", "progress")
+                    expect(sweep).to_have_css("animation-direction", "alternate")
+                    expect(sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                    status_options.nth(1).select_option("Middle")
+                    expect(status_preview.locator(".status-rail")).to_have_css("order", "2")
                     status_options.nth(1).select_option("Bottom")
                     status_options.nth(2).select_option("Large")
-                    expect(status_preview).to_have_attribute("data-position", "bottom")
-                    expect(status_preview).to_have_attribute("data-size", "large")
-                    expect(status_preview).to_have_css("height", "68px")
+                    status_bars = page.locator("#status, #dialogActivity, #settingsStatusPreview")
+                    text_rows = ".status-current:visible, .status-workspace:visible, .status-outcome:visible"
+                    for bar in status_bars.all():
+                        expect(bar).to_have_attribute("data-position", "bottom")
+                        expect(bar.locator(".status-current")).to_have_css("font-size", "17px")
+                        expect(bar.locator(".status-rail")).to_have_css("order", "5")
+                        expect(bar.locator(text_rows)).to_have_count(3)
+                    status_options.nth(0).select_option("Mild")
+                    for bar in status_bars.all():
+                        expect(bar.locator(text_rows)).to_have_count(2)
+                    status_options.nth(0).select_option("Off")
+                    for bar in status_bars.all():
+                        expect(bar.locator(text_rows)).to_have_count(0)
+                        expect(bar.locator(".status-rail")).to_be_visible()
+                        expect(bar.locator(".status-rail")).to_have_css("height", "5px")
+                    expect(sweep).to_have_css("animation-name", "progress")
+                    runtime = app.state.context.runtime
+                    save_runtime = page.get_by_role("button", name="Save Processing & Logs")
+                    processing_mode = page.locator(".settings-fields-runtime .setting-field").filter(
+                        has=page.get_by_text("Processing Mode", exact=True),
+                    ).locator("select")
+                    with runtime.job_scope, runtime.processing:
+                        processing_mode.select_option("read")
+                        with page.expect_response(
+                            lambda reply: reply.url.endswith("/api/settings") and reply.request.method == "POST"
+                        ) as blocked:
+                            save_runtime.click()
+                        self.assertEqual(blocked.value.status, 400, blocked.value.text())
+                        expect(page.get_by_role("alert").filter(has_text="Wait for active artwork work")).to_be_visible()
+                        processing_mode.select_option("write")
+                        with page.expect_response(
+                            lambda reply: reply.url.endswith("/api/settings/status-bar") and reply.request.method == "POST"
+                        ) as status_save:
+                            save_runtime.click()
+                        self.assertTrue(status_save.value.ok, status_save.value.text())
+                    page.wait_for_function("() => state.statusBar.intensity === 'Off'")
+                    preferences = {"intensity": "Off", "position": "Bottom", "size": "Large"}
+                    self.assertEqual(
+                        tomllib.loads(self.config.read_text(encoding="utf-8"))["webgui_ui"]["status_bar"], preferences,
+                    )
+                    self.assertEqual(runtime.cfg["mode"], "write")
+                    fresh_context = browser.new_context(
+                        storage_state=page.context.storage_state(), reduced_motion="no-preference",
+                    )
+                    try:
+                        fresh = fresh_context.new_page()
+                        fresh.goto(page.url, wait_until="domcontentloaded")
+                        expect(fresh.locator("#status")).to_have_attribute("data-intensity", "off")
+                        expect(fresh.locator("#status")).to_have_attribute("data-size", "large")
+                        expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
+                        header_rail = fresh.locator("#status .status-rail")
+                        expect(header_rail).to_be_visible()
+                        fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
+                        header_sweep = header_rail.locator(".status-progress")
+                        expect(header_sweep).to_be_visible()
+                        expect(header_sweep).to_have_css("height", "5px")
+                        expect(header_sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                        start = header_sweep.evaluate("(element) => getComputedStyle(element).backgroundPositionX")
+                        fresh.wait_for_function(
+                            """start => getComputedStyle(document.querySelector("#status .status-progress"))
+                                .backgroundPositionX !== start""",
+                            arg=start,
+                        )
+                        fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")
+                        expect(header_sweep).to_have_css("animation-name", "none")
+                        expect(header_rail).to_be_visible()
+                        fresh.set_viewport_size({"width": 1280, "height": 800})
+                        brand_box = fresh.locator(".app-header .brand").bounding_box()
+                        bar_box = header_rail.bounding_box()
+                        actions_box = fresh.locator(".app-header .header-actions").bounding_box()
+                        self.assertLess(brand_box["x"] + brand_box["width"], bar_box["x"])
+                        self.assertLess(bar_box["x"] + bar_box["width"], actions_box["x"])
+                        self.assertLess(brand_box["y"], bar_box["y"])
+                        self.assertLess(bar_box["y"], brand_box["y"] + brand_box["height"])
+                        fresh.set_viewport_size({"width": 480, "height": 800})
+                        brand_box = fresh.locator(".app-header .brand").bounding_box()
+                        bar_box = header_rail.bounding_box()
+                        self.assertLess(brand_box["x"] + brand_box["width"], bar_box["x"])
+                        self.assertLess(bar_box["y"], brand_box["y"] + brand_box["height"])
+                    finally:
+                        fresh_context.close()
+                    status_options.nth(0).select_option("Mild")
+                    with page.expect_response(
+                        lambda reply: reply.url.endswith("/api/settings/status-bar") and reply.request.method == "POST"
+                    ) as status_save:
+                        save_runtime.click()
+                    self.assertTrue(status_save.value.ok, status_save.value.text())
+                    page.wait_for_function("() => state.statusBar.intensity === 'Mild'")
+                    expect(page.locator("#status")).to_have_attribute("data-intensity", "mild")
+                    self.assertEqual(page.evaluate("async () => (await api('/api/settings')).config.webgui_ui.status_bar"), {
+                        "intensity": "Mild", "position": "Bottom", "size": "Large",
+                    })
+                    status_options.nth(0).select_option("Off")
                     nav.get_by_role("button", name="Settings Files (.SPL)").click()
+                    expect(page.locator("#status")).to_have_attribute("data-intensity", "mild")
                     export_link = page.get_by_role("link", name="EXPORT SETTINGS (.SPL)")
                     expect(export_link).to_have_css("text-align", "center")
                     backup_panel = page.locator(".backup-column").filter(has_text="Full Settings Backup")

@@ -3,7 +3,7 @@
 from __future__ import annotations
 from webgui import source_root
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -22,13 +22,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import splined as core
+from interaction.status import use_adapter
 from splined_artist_separator import parse as parse_artist_separator, warning as separator_warning
 from webgui.catalog import ASSETS, ArtistProjectionPending
 from webgui.database import Database, deployment_database_url
 from webgui.runtime import Runtime
 from webgui.settings_archive import export_archive, reset_archive, restore_archive
 from webgui.services import Services, _web_image_signing_key
-from webgui.jobs import JobQueue
+from webgui.jobs import AlbumSearchActivity, JobQueue
 from webgui.lifecycle_policy import lifecycle_policy
 from webgui.credentials import Credentials
 from webgui.auth import AdminAuth
@@ -515,6 +516,27 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     sessions = {}
     sessions_lock = threading.Lock()
     login_attempts = {}
+    album_searches = {}
+    album_searches_lock = threading.Lock()
+
+    @contextmanager
+    def observe_album_search(request, payload):
+        search_id = str(payload.get("search_id") or "")[:100]
+        if not search_id:
+            yield
+            return
+        activity = AlbumSearchActivity()
+        key = (request.state.session["csrf"], search_id)
+        with album_searches_lock:
+            if key in album_searches:
+                raise ValueError("This Album search is already running")
+            album_searches[key] = activity
+        try:
+            with use_adapter(activity):
+                yield
+        finally:
+            with album_searches_lock:
+                album_searches.pop(key)
 
     def durable_sessions() -> BrowserSessionStore | None:
         runtime = context.runtime
@@ -590,6 +612,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                 "/api/status",
                 "/api/jobs",
                 "/api/jobs/control-state",
+                "/api/search/album/progress",
                 "/api/login",
                 "/api/admin/setup",
                 "/api/admin/recover",
@@ -979,6 +1002,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             save_classification=payload.get("save_media_classification", True) is True,
             shared_revision=payload.get("media_classification_revision"),
         )
+
+    @app.post("/api/settings/status-bar")
+    def save_status_bar(payload: dict):
+        with context.lifecycle_lock:
+            return context.require().runtime.save_status_bar(payload)
 
     @app.post("/api/settings/enhancement-preview")
     def enhancement_preview(output: dict):
@@ -1577,13 +1605,11 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         return result
 
     @app.post("/api/search/album")
-    def search_album(payload: dict):
-        value = payload
+    def search_album(request: Request, payload: dict):
         services = context.require()
-        album_id = str(value.get("id", ""))
-        result = services.search_album(
-            album_id, value.get("release_id")
-        )
+        album_id = str(payload.get("id", ""))
+        with observe_album_search(request, payload):
+            result = services.search_album(album_id, payload.get("release_id"))
         services.audit(
             "artwork-provider-outcome",
             "Album search",
@@ -1594,14 +1620,20 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         )
         return result
 
+    @app.get("/api/search/album/progress")
+    def album_search_progress(request: Request, search_id: str = Query(max_length=100)):
+        key = (request.state.session["csrf"], search_id)
+        with album_searches_lock:
+            activity = album_searches.get(key)
+            return {"message": activity.message if activity else None}
+
     @app.post("/api/musicbrainz")
-    def musicbrainz(payload: dict):
+    def musicbrainz(request: Request, payload: dict):
         value = payload
         services = context.require()
         album_id = str(value.get("album_id", ""))
-        result = services.musicbrainz(
-            album_id, value.get("artist"), value.get("title")
-        )
+        with observe_album_search(request, payload):
+            result = services.musicbrainz(album_id, value.get("artist"), value.get("title"))
         services.audit(
             "musicbrainz-outcome",
             album_id,

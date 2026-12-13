@@ -134,6 +134,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             },
             existing_rows=[],
             can_back=False,
+            local_first=False,
         )
         remote.assert_not_called()
 
@@ -381,12 +382,12 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             mock.patch.object(scan.core, "compilation_mbids", side_effect=lambda value: {value} if value else set(), create=True),
             mock.patch.object(scan.core, "compilation_completed_track_paths", return_value=set(), create=True),
             mock.patch.object(scan.core, "ui_cancelled", return_value=False),
-            mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True),
+            mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True) as discover,
             mock.patch.object(scan.core, "compilation_local_artwork_rows", return_value=[existing], create=True),
             mock.patch.object(scan.core, "compilation_release_from_local", return_value=release, create=True),
             mock.patch.object(scan.core, "read_input", return_value=json.dumps({
                 "action": "webgui-embed-existing", "number": 1, "artwork": request,
-            })),
+            })) as read,
             mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
             mock.patch.object(scan, "_manual_emit_existing_artwork", return_value=[existing]),
             mock.patch.object(scan, "_manual_local_candidates", return_value=[candidate]) as local,
@@ -409,12 +410,14 @@ class ManualCompilationDecisionTests(unittest.TestCase):
 
         self.assertTrue(continued)
         local.assert_called_once_with([existing])
+        discover.assert_not_called()
         remote.assert_not_called()
+        self.assertTrue(read.call_args.kwargs["local_first"])
         self.assertEqual(policy.call_args.args[0], [candidate])
         prepare.assert_called_once_with(request)
         write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
         verify.assert_called_once_with(track, b"artwork", info)
-        self.assertTrue(record.call_args.kwargs["authority_validated"])
+        self.assertFalse(record.call_args.kwargs["authority_validated"])
         self.assertEqual(summary.installed, 1)
 
     def test_webgui_release_choice_can_embed_exact_release_artwork(self) -> None:

@@ -19,6 +19,30 @@ from webgui.comp_report_policy import active_policy_revision, comp_report_policy
 TERMINAL_STATES = {"done", "failed", "cancelled"}
 
 
+def album_search_retry_notice(event, payload):
+    if event == "activity" and payload.get("category") == "authority" and payload.get("source") == "musicbrainz":
+        if payload.get("state") == "retry":
+            return payload["message"]
+        if payload.get("state") == "done":
+            return ""
+    return None
+
+
+class AlbumSearchActivity:
+    """Transient retry notice for one direct Album search request."""
+
+    def __init__(self):
+        self.message = None
+
+    def emit(self, event, payload):
+        notice = album_search_retry_notice(event, payload)
+        if notice is not None:
+            self.message = notice
+
+    def cancelled(self):
+        return False
+
+
 class JobAdapter:
     def __init__(self, queue, job_id, kind=""):
         self.queue = queue
@@ -39,7 +63,12 @@ class JobAdapter:
         self.current[event] = payload
         self.events.append({"event": event, "data": payload})
         self.events = self.events[-30:]
-        self.progress({"events": self.events, "current": self.current})
+        progress = {"events": self.events, "current": self.current}
+        if self.kind == "scan":
+            notice = album_search_retry_notice(event, payload)
+            if notice is not None:
+                progress["message"] = f"{notice or 'Searching artwork sources'} · {self.context['album']}"
+        self.progress(progress)
 
     def progress(self, value):
         with closing(self.queue.db.connect()) as db, db:
@@ -136,7 +165,9 @@ class JobQueue:
         self.db = services.runtime.database
         self.stopped = threading.Event()
         self.wake = threading.Event()
+        self.probe_wake = threading.Event()
         self.control_lock = threading.Lock()
+        self.active_index_kind = ""
         self.pause_after_album = False
         self.pause_all_albums = False
         self.lease = self.db.connect()
@@ -193,16 +224,8 @@ class JobQueue:
     def close(self):
         self.stopped.set()
         self.wake.set()
+        self.probe_wake.set()
         self.thread.join(timeout=15)
-        if not self.thread.is_alive():
-            try:
-                self.lease.execute(
-                    "SELECT pg_advisory_unlock("
-                    "hashtextextended(current_schema() || ':splined-web-worker',0))"
-                )
-                self.lease.commit()
-            finally:
-                self.lease.close()
 
     def audit_job(
         self,
@@ -498,7 +521,7 @@ class JobQueue:
                 raw=db.raw,
                 job={"kind": kind, "payload": payload},
             )
-        self.wake.set()
+        (self.probe_wake if kind == "index-probe" else self.wake).set()
         return {"id": job_id, "state": "staged" if staged else "queued"}
 
     def enqueue_comp_batch(self, payloads):
@@ -710,7 +733,9 @@ class JobQueue:
                     )
             elif action == "decision":
                 result = db.raw.execute(
-                    "UPDATE web_jobs SET decision=%s,updated_at=now() WHERE id=%s AND state='waiting' AND progress->'prompt'->>'nonce'=%s",
+                    "UPDATE web_jobs SET decision=%s,updated_at=now() "
+                    "WHERE id=%s AND state='waiting' AND decision IS NULL "
+                    "AND progress->'prompt'->>'nonce'=%s",
                     (Jsonb({"nonce": nonce, "value": str(value)}), job_id, nonce),
                 )
                 if not result.rowcount:
@@ -795,6 +820,7 @@ class JobQueue:
         for payload in cleanup_payloads:
             self.services.remove_staged_artwork(payload)
         self.wake.set()
+        self.probe_wake.set()
         if job_id:
             self.audit_job(
                 job_id,
@@ -805,14 +831,27 @@ class JobQueue:
             )
         return {"ok": True, **self.control_state()}
 
-    def claim(self):
+    def claim(self, *, probe=False):
+        # A manifest check may overlap artwork work. An index refresh and a
+        # probe must still take turns comparing or publishing the manifest.
         with self.control_lock:
+            if probe and self.active_index_kind == "index":
+                return None
             block_albums = self.pause_after_album or self.pause_all_albums
-        with closing(self.db.connect()) as db, db:
-            return db.raw.execute(
-                "UPDATE web_jobs SET state='running',updated_at=now() WHERE id=(SELECT id FROM web_jobs WHERE state='queued' AND (%s=FALSE OR kind<>'embed-album') ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *",
-                (block_albums,),
-            ).fetchone()
+            with closing(self.db.connect()) as db, db:
+                job = db.raw.execute(
+                    "UPDATE web_jobs SET state='running',updated_at=now() WHERE id=("
+                    "SELECT id FROM web_jobs WHERE state='queued' AND (kind='index-probe')=%s "
+                    "AND (%s=FALSE OR kind<>'embed-album') "
+                    "AND (kind<>'index-probe' OR NOT EXISTS (SELECT 1 FROM web_jobs "
+                    "WHERE kind='index' AND state='queued')) "
+                    "AND (%s=FALSE OR kind<>'index') "
+                    "ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *",
+                    (probe, block_albums, self.active_index_kind == "index-probe"),
+                ).fetchone()
+            if job and job["kind"] in {"index", "index-probe"}:
+                self.active_index_kind = job["kind"]
+            return job
 
     def _finish_job(self, job_id, state, *, result=None, error=None):
         completed = state == "done"
@@ -844,17 +883,24 @@ class JobQueue:
             fallback()
         return True
 
-    def run(self):
+    def run(self, *, probe=False):
+        wake = self.probe_wake if probe else self.wake
+        other_wake = self.wake if probe else self.probe_wake
+        if not probe:
+            probe_thread = threading.Thread(
+                target=self.run, kwargs={"probe": True}, name="splined-web-index-probe", daemon=True
+            )
+            probe_thread.start()
         try:
             while not self.stopped.is_set():
                 try:
-                    job = self.claim()
+                    job = self.claim(probe=probe)
                 except Exception:
                     self.stopped.wait(2)
                     continue
                 if not job:
-                    self.wake.wait(1)
-                    self.wake.clear()
+                    wake.wait(15 if probe else 1)
+                    wake.clear()
                     continue
                 self.audit_job(
                     job["id"],
@@ -870,7 +916,9 @@ class JobQueue:
                     # but let an interactive scan release the media-write lock
                     # while it waits for a browser decision.  Each mutating
                     # service operation still serializes on runtime.processing.
-                    with self.services.runtime.job_scope, use_adapter(adapter):
+                    runtime = self.services.runtime
+                    scope = runtime.index_probe_scope if probe else runtime.job_scope
+                    with scope, use_adapter(adapter):
                         payload = job["payload"]
                         kind = job["kind"]
                         if payload.get("library_root") and payload[
@@ -954,5 +1002,21 @@ class JobQueue:
                             request_status="superseded", severity="error", error=message,
                             job=job,
                         )
+                finally:
+                    if job["kind"] in {"index", "index-probe"}:
+                        with self.control_lock:
+                            self.active_index_kind = ""
+                        other_wake.set()
         finally:
-            self.lease.close()
+            if not probe:
+                self.stopped.set()
+                self.probe_wake.set()
+                probe_thread.join()
+                try:
+                    self.lease.execute(
+                        "SELECT pg_advisory_unlock("
+                        "hashtextextended(current_schema() || ':splined-web-worker',0))"
+                    )
+                    self.lease.commit()
+                finally:
+                    self.lease.close()

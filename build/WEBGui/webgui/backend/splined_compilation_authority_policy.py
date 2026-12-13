@@ -31,7 +31,7 @@ from mutagen.mp4 import MP4, MP4Cover
 import requests
 from splined_db_audit import connect_sqlite
 
-from splined_media_tags import inspect_album_tracks
+from splined_media_tags import cover_statistics, inspect_album_tracks
 from splined_audio_integrity import assert_artwork_only
 from webgui.comp_report_policy import (
     artist_names_compatible as shared_artist_names_compatible,
@@ -249,6 +249,7 @@ def local_artwork_rows(
         connection.row_factory = sqlite3.Row
         evidence = getattr(connection, "comp_album_artist_evidence", None)
         album_artist_id = evidence() if evidence else "ar.musicbrainz_artistid"
+        cover_name = str(cfg.get("output", {}).get("file_name") or "cover")
         release_clause = (
             "AND lower(al.musicbrainz_albumid)=? "
             if exact_release_mbid
@@ -270,7 +271,6 @@ def local_artwork_rows(
             f"AND lower({album_artist_id}) IN ({artist_placeholders}) "
             "AND trim(al.musicbrainz_albumid)<>'' "
             f"{release_clause}"
-            "AND al.cover_found=1 AND trim(al.cover_path)<>'' "
             "AND lower(al.path)<>lower(?) "
             "ORDER BY al.compilation ASC, al.release_year ASC, "
             "al.album_name COLLATE NOCASE, al.path COLLATE NOCASE"
@@ -296,6 +296,18 @@ def local_artwork_rows(
             *common_params,
         )
 
+        def current_cover(row):
+            folder = Path(str(row["album_path"] or ""))
+            indexed = Path(str(row["cover_path"] or ""))
+            if indexed.parent == folder and indexed.is_file() and not indexed.is_symlink():
+                return {}
+            if not folder.is_dir():
+                return None
+            stats = cover_statistics(core.AlbumDir(folder, []), cover_name)
+            if not stats["cover_width"] or not stats["cover_height"]:
+                return None
+            return {key: stats[key] for key in ("cover_path", "cover_width", "cover_height", "cover_format")}
+
         def usable(
             rows: Iterable[sqlite3.Row], *, recording_match: bool
         ) -> list[dict[str, Any]]:
@@ -303,7 +315,6 @@ def local_artwork_rows(
             seen_albums: set[str] = set()
             for row in rows:
                 track_path = Path(str(row["track_path"] or ""))
-                cover_path = Path(str(row["cover_path"] or ""))
                 try:
                     stat = track_path.stat()
                 except OSError:
@@ -311,14 +322,16 @@ def local_artwork_rows(
                 if (
                     int(row["file_size"] or 0) != int(stat.st_size)
                     or int(row["file_mtime_ns"] or 0) != int(stat.st_mtime_ns)
-                    or not cover_path.is_file()
                 ):
                     continue
                 album_identity = str(row["album_path"] or "").casefold()
                 if not album_identity or album_identity in seen_albums:
                     continue
+                cover = current_cover(row)
+                if cover is None:
+                    continue
                 seen_albums.add(album_identity)
-                found.append(dict(row, recording_match=recording_match))
+                found.append(dict(row, recording_match=recording_match) | cover)
             return found
 
         found_rows: list[dict[str, Any]] = []
@@ -347,9 +360,7 @@ def local_artwork_rows(
                 "FROM albums al JOIN artists ar "
                 "ON ar.artist_key=al.artist_key "
                 f"WHERE lower({album_artist_id}) IN ({artist_placeholders}) "
-                "AND trim(al.musicbrainz_albumid)<>'' "
                 f"{release_clause}"
-                "AND al.cover_found=1 AND trim(al.cover_path)<>'' "
                 "AND lower(al.path)<>lower(?) "
                 "ORDER BY al.compilation ASC, al.release_year ASC, "
                 "al.album_name COLLATE NOCASE, al.path COLLATE NOCASE",
@@ -367,8 +378,8 @@ def local_artwork_rows(
         version = str(core.display_version())
         for album_row in candidate_albums:
             album_path = Path(str(album_row["album_path"] or ""))
-            cover_path = Path(str(album_row["cover_path"] or ""))
-            if not album_path.is_dir() or not cover_path.is_file():
+            cover = current_cover(album_row)
+            if cover is None:
                 continue
             try:
                 audio_files = sorted(
@@ -401,7 +412,9 @@ def local_artwork_rows(
                 str(album_row["album_key"]),
                 existing,
             )
-            with connection:
+            # PostgreSQL owns its indexed track relationships. Local lookup
+            # can read newer tags without replacing those catalog rows.
+            if evidence is None:
                 connection.execute(
                     "DELETE FROM tracks WHERE album_key=?",
                     (str(album_row["album_key"]),),
@@ -420,6 +433,7 @@ def local_artwork_rows(
                         for row in track_rows
                     ],
                 )
+                connection.commit()
             exact_matches = [
                 row
                 for row in track_rows
@@ -439,7 +453,12 @@ def local_artwork_rows(
             ]
             matches = exact_matches or title_matches
             if matches:
-                result = dict(album_row)
+                result = dict(album_row) | cover
+                if not result.get("musicbrainz_albumid"):
+                    release_id = core.valid_mbid(core.read_track(Path(matches[0]["path"])).album_mbid or "")
+                    if not release_id:
+                        continue
+                    result["musicbrainz_albumid"] = release_id
                 result.update(
                     track_path=matches[0]["path"],
                     track_title=matches[0]["title"],

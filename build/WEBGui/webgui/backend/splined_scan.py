@@ -1150,6 +1150,7 @@ def _manual_choose_release(
     current_album: dict[str, str] | None = None,
     existing_rows: list[dict[str, Any]] | None = None,
     can_back: bool = False,
+    local_first: bool = False,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1170,7 +1171,7 @@ def _manual_choose_release(
         )
     while True:
         raw_answer = core.read_input(
-            "    MusicBrainz release #: ",
+            "Review existing library artwork" if local_first else "    MusicBrainz release #: ",
             kind="musicbrainz-results",
             options=options,
             authority={
@@ -1204,6 +1205,7 @@ def _manual_choose_release(
             },
             current_album=dict(current_album or {}),
             can_back=bool(can_back),
+            local_first=local_first,
         ).strip()
         answer = raw_answer.lower()
         if answer in {"__cancel__", "__manual_album_exit__"}:
@@ -1212,6 +1214,8 @@ def _manual_choose_release(
             return "back-candidates", None, {}
         if answer == "b":
             return "unchanged", None, {}
+        if local_first and answer == "m":
+            return "search-musicbrainz", None, {}
         try:
             payload = core.json.loads(raw_answer)
         except (TypeError, ValueError):
@@ -1619,6 +1623,7 @@ def run_manual_compilation_album(
         discovery_results: list[Any] = []
         discovery_identity: Any | None = None
         discovery_existing_rows: list[dict[str, Any]] = []
+        remote_search_requested = False
         selected_release_item: Any | None = None
         selected_local_row: dict[str, Any] | None = None
         selected: core.Candidate | None = None
@@ -1674,7 +1679,12 @@ def run_manual_compilation_album(
                     discovery_existing_rows,
                     cache,
                 )
-                if not discovery_results and options is not None:
+                local_first = (
+                    musicbrainz_results_first and not remote_search_requested
+                    and not discovery_results and bool(discovery_existing_rows)
+                    and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
+                )
+                if not local_first and not discovery_results and options is not None:
                     if musicbrainz_results_first:
                         discovery_track = _manual_track_authority(
                             authority_track,
@@ -1707,7 +1717,7 @@ def run_manual_compilation_album(
                         discovery_cache[cache_key] = list(discovery_results)
                     if discovery_identity is not None:
                         identity_cache[cache_key] = discovery_identity
-                elif options is None:
+                elif not local_first and options is None:
                     search_error = str(
                         state.get("mb_options_error")
                         or "Invalid MusicBrainz options"
@@ -1735,6 +1745,7 @@ def run_manual_compilation_album(
                 core.debug_log(
                     "compilation.manual.discovery "
                     f"file={str(track.path)!r} results={len(discovery_results)} "
+                    f"local_artwork={len(discovery_existing_rows)} local_first={local_first} "
                     f"cached={used_discovery_cache} "
                     f"elapsed_ms={int((core.time.perf_counter() - discovery_started) * 1000)}"
                 )
@@ -1813,7 +1824,11 @@ def run_manual_compilation_album(
                             or selected_local_row is not None
                             or authority["release_id"]
                         ),
+                        local_first=local_first,
                     )
+                    if decision == "search-musicbrainz":
+                        remote_search_requested = True
+                        continue
                     if decision == "exit-album":
                         if mode == "write":
                             _manual_progress(
@@ -1851,6 +1866,7 @@ def run_manual_compilation_album(
                         leave_track_unchanged = True
                         break
                     if decision == "requery":
+                        remote_search_requested = True
                         new_values = {
                             key: changes.get(key, authority[key])
                             for key in ("artist_id", "release_id", "recording_id")
@@ -2337,6 +2353,7 @@ def run_manual_compilation_album(
                 return False
             if decision in {"discover", "mb-results"}:
                 show_discovery = True
+                remote_search_requested = True
                 if decision == "discover":
                     discovery_results = []
                     state.setdefault("mb_discovery_results", {}).pop(cache_key, None)
