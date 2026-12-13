@@ -1034,11 +1034,6 @@ const lowerLaunchFunction = between(
   "async function launchCandidateWork",
   "async function stageAlbum",
 );
-const artistLaunchModeFunction = between(
-  appSource,
-  "function artistLaunchMode",
-  "function renderCandidateLaunchControl",
-);
 const queuedMusicBrainzFunction = between(
   operationsSource,
   "async function presentQueuedMusicBrainz",
@@ -1871,7 +1866,6 @@ test("both Artist COMP launch controls route through the scoped COMP action", as
   const calls = [];
   const context = load(lowerLaunchFunction, {
     state: {editorMode: "artist", compReportVisible: true, queuedDecision: null, workspace: "find"},
-    artistLaunchMode: () => "batch",
     launchArtistComp: async () => { calls.push("artist-comp"); },
     launchFallback: async () => { calls.push("full-comp"); },
     launchArtist: async () => { calls.push("artist"); },
@@ -1899,39 +1893,33 @@ test("both Artist COMP launch controls route through the scoped COMP action", as
   assert.match(appSource, /if \(processing\)[\s\S]*?"STOP PROCESS"[\s\S]*?stopCandidateWork/);
 });
 
-test("Artist LAUNCH uses Artwork when no Album batch is available", async () => {
+test("Artist LAUNCH reviews selected Albums in Find and searches Artist art in Enhancements", async () => {
   const calls = [];
   const button = {};
   const state = {artist: {id: "nsync"}, editorMode: "artist", workspace: "find", jobs: []};
-  let albums = [], artistVisible = true;
-  const context = load(artistLaunchModeFunction + lowerLaunchFunction + between(
+  let albums = [];
+  const context = load(lowerLaunchFunction + between(
     appSource, "function renderCandidateLaunchControl", "function renderCandidates",
   ), {
     state, $: () => button, activeArtworkDecision: () => null, activeLaunchJobs: () => [],
-    selectedArtistBatchAlbumIds: () => albums, mediaMatches: () => artistVisible,
+    selectedArtistBatchAlbumIds: () => albums,
     launchArtist: () => calls.push("batch"), searchArtist: () => calls.push("artwork"),
   });
   context.renderCandidateLaunchControl();
   assert.equal(button.textContent, "LAUNCH");
-  assert.equal(button.disabled, false);
-  await context.launchCandidateWork();
-  assert.deepEqual(calls, ["artwork"]);
+  assert.equal(button.disabled, true);
 
   albums = ["mismatch"];
-  await context.launchCandidateWork();
-  assert.deepEqual(calls, ["artwork", "batch"]);
-
-  albums = []; artistVisible = false;
-  context.renderCandidateLaunchControl();
-  assert.equal(button.disabled, true);
-  await context.launchCandidateWork();
-  assert.deepEqual(calls, ["artwork", "batch"]);
-
-  state.workspace = "enhance"; albums = ["mismatch"];
   context.renderCandidateLaunchControl();
   assert.equal(button.disabled, false);
   await context.launchCandidateWork();
-  assert.deepEqual(calls, ["artwork", "batch", "artwork"]);
+  assert.deepEqual(calls, ["batch"]);
+
+  state.workspace = "enhance";
+  context.renderCandidateLaunchControl();
+  assert.equal(button.disabled, false);
+  await context.launchCandidateWork();
+  assert.deepEqual(calls, ["batch", "artwork"]);
 });
 
 test("Artist COMP durably submits the complete Album batch before review", async () => {

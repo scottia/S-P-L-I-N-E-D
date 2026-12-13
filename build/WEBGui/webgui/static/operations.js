@@ -965,12 +965,7 @@ async function launchCandidateWork(signal = null) {
   if (state.albumSearchActive && state.albumSearchAlbumId === state.album?.id) return skipAlbumSearch();
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);
   if (state.editorMode === "fallback") return launchFallback(signal);
-  if (state.editorMode === "artist") {
-    const mode = artistLaunchMode();
-    if (mode === "batch") return launchArtist();
-    if (mode === "artwork") return searchArtist(signal);
-    return;
-  }
+  if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist();
   if (state.album && !validMusicBrainzId(state.album.album_mbid))
     return chooseMusicBrainz(signal);
   return searchAlbum(null, signal);

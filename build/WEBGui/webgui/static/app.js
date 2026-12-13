@@ -3360,13 +3360,6 @@ function activeLaunchJobs() {
   return (state.jobs || []).filter(job => ["scan", "comp"].includes(job.kind)
     && ["queued", "running", "waiting"].includes(job.state));
 }
-function artistLaunchMode() {
-  if (!state.artist || state.pendingArtistSelection?.request === state.selectionRequest && state.pendingArtistSelection)
-    return "";
-  if (state.workspace === "enhance") return "artwork";
-  if (selectedArtistBatchAlbumIds().length) return "batch";
-  return mediaMatches(state.artist, "artist") ? "artwork" : "";
-}
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const advancingAlbum = state.queuedDecisionPending && state.jobs.some(job =>
     job.id === state.reviewJobId && job.kind === "scan");
@@ -3375,19 +3368,21 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   const fallbackCompLaunch = !decision && state.editorMode === "fallback";
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
-  const artistLaunch = !skipping && !processing && !decision && !artistCompLaunch && state.editorMode === "artist";
-  const artistMode = artistLaunch ? artistLaunchMode() : "";
+  const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
+    && state.editorMode === "artist" && state.workspace !== "enhance";
+  const awaitingArtist = state.pendingArtistSelection?.request === state.selectionRequest
+    && !!state.pendingArtistSelection;
+  const emptyArtistBatch = artistBatchLaunch && !awaitingArtist && !selectedArtistBatchAlbumIds().length;
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
   $("searchButton").title = processing ? "Click to stop the active processing run"
-    : artistMode === "artwork" ? "Search for Artist portraits and banners"
-    : artistMode === "batch" ? "Review selected Albums" : "";
+    : emptyArtistBatch && state.artist ? "Select at least one identified Album that needs review" : "";
   $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
     : processing ? state.launchStopping
     : decision ? true
     : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
     : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length
-    : artistLaunch ? !artistMode : !state.artist && !state.album;
+    : artistBatchLaunch ? awaitingArtist || emptyArtistBatch : !state.artist && !state.album;
 }
 function renderCandidates() {
   const decision = activeArtworkDecision();

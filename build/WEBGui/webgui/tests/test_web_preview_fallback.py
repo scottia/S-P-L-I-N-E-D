@@ -202,9 +202,10 @@ class BrowserFallbackTests(unittest.TestCase):
         launch = operations.split("async function launchCandidateWork(", 1)[1].split(
             "async function stopCandidateWork(", 1
         )[0]
-        self.assertIn("artistLaunchMode()", launch)
-        self.assertIn('if (mode === "batch") return launchArtist()', launch)
-        self.assertIn('if (mode === "artwork") return searchArtist(signal)', launch)
+        self.assertIn(
+            'return state.workspace === "enhance" ? searchArtist(signal) : launchArtist()',
+            launch,
+        )
         self.assertIn('status: "check-error"', application)
         document = (static / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="fullscreenButton"', document)

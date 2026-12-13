@@ -9249,16 +9249,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
                     launch = page.locator("#searchButton")
                     expect(launch).to_have_text("LAUNCH")
-                    expect(launch).to_be_enabled()
+                    expect(launch).to_be_disabled()
                     artist_search = "**/api/search/artist"
-                    page.route(artist_search, lambda route: route.fulfill(json={
-                        "candidates": [{
-                            "name": "Fixture Artist Portrait", "source": "Fanart.tv", "kind": "artist",
-                            "image": app.state.context.services.catalog.image(self.cover),
-                            "width": 180, "height": 180, "acceptable": True,
-                        }],
-                        "warnings": [],
-                    }))
+                    searches = []
+
+                    def fixture_artist_search(route):
+                        searches.append(route.request.post_data_json)
+                        route.fulfill(json={
+                            "candidates": [{
+                                "name": "Fixture Artist Portrait", "source": "Fanart.tv", "kind": "artist",
+                                "image": app.state.context.services.catalog.image(self.cover),
+                                "width": 180, "height": 180, "acceptable": True,
+                            }],
+                            "warnings": [],
+                        })
+
+                    page.route(artist_search, fixture_artist_search)
+                    artist_art = page.locator("#writeButton")
+                    expect(artist_art).to_have_text("Artist Art")
+                    artist_art.click()
+                    expect(page.locator("#statusText")).to_contain_text("Artist Art ready")
+                    expect(page.locator("#enhanceTab")).to_have_class(re.compile(r"\bactive\b"))
+                    expect(launch).to_be_enabled()
+                    self.assertEqual(searches, [])
                     with page.expect_request(artist_search) as artwork_request:
                         launch.click()
                     self.assertEqual(
