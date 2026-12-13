@@ -9840,14 +9840,31 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         tomllib.loads(self.config.read_text(encoding="utf-8"))["webgui_ui"]["status_bar"], preferences,
                     )
                     self.assertEqual(runtime.cfg["mode"], "write")
-                    fresh_context = browser.new_context(storage_state=page.context.storage_state())
+                    fresh_context = browser.new_context(
+                        storage_state=page.context.storage_state(), reduced_motion="no-preference",
+                    )
                     try:
                         fresh = fresh_context.new_page()
                         fresh.goto(page.url, wait_until="domcontentloaded")
                         expect(fresh.locator("#status")).to_have_attribute("data-intensity", "off")
                         expect(fresh.locator("#status")).to_have_attribute("data-size", "large")
                         expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
-                        expect(fresh.locator("#status .status-rail")).to_be_visible()
+                        header_rail = fresh.locator("#status .status-rail")
+                        expect(header_rail).to_be_visible()
+                        fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
+                        header_sweep = header_rail.locator(".status-progress")
+                        expect(header_sweep).to_be_visible()
+                        expect(header_sweep).to_have_css("height", "5px")
+                        expect(header_sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                        start = header_sweep.evaluate("(element) => getComputedStyle(element).backgroundPositionX")
+                        fresh.wait_for_function(
+                            """start => getComputedStyle(document.querySelector("#status .status-progress"))
+                                .backgroundPositionX !== start""",
+                            arg=start,
+                        )
+                        fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")
+                        expect(header_sweep).to_have_css("animation-name", "none")
+                        expect(header_rail).to_be_visible()
                     finally:
                         fresh_context.close()
                     status_options.nth(0).select_option("Mild")
