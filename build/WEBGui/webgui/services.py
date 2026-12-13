@@ -1405,6 +1405,8 @@ class Services:
         }
         summary["membership"] = indexer.membership_summary(summary)
         summary["outstanding"] = sum(summary["membership"].values())
+        if cancelled and cancelled():
+            raise core.InteractionCancelled()
         indexer.update_change_summary(r.database, summary)
         return summary
 

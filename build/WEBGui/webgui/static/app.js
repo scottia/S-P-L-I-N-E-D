@@ -2235,7 +2235,7 @@ function renderHeroContents() {
   $("artistInfoRoles").textContent = artist?.roles?.join(", ") || "Primary Artist";
   renderArtistInfoVisibility(artist);
   $("refreshArtistInfo").disabled = !artist;
-  $("musicbrainzArtistButton").disabled = !artist?.mbid;
+  $("musicbrainzArtistButton").disabled = !artist?.name?.trim();
   renderArtistBiography(artist, metadata);
   $("similarSource").textContent = metadata?.similar?.length ? "· " + (metadata.source || "Provider")
     : metadata ? "· unavailable" : "· loading";
@@ -3033,19 +3033,19 @@ function musicBrainzScore(option) {
   const score = Number(option.score);
   return Number.isFinite(score) ? score : 0;
 }
-function musicBrainzSameArtist(option) {
-  const recording = String(option.recording_artist || option.artist || "").trim().toLowerCase();
-  const release = String(option.release_artist || recording).trim().toLowerCase();
-  return !!recording && release === recording;
+function musicBrainzSameArtist(option, selectedArtist) {
+  const key = value => String(value || "").normalize("NFKC").toLowerCase()
+    .replace(/^the[\s-]+/u, "").replaceAll("&", "and").replace(/[^\p{L}\p{N}]/gu, "");
+  const artist = key(selectedArtist || option.query_artist || option.recording_artist || option.artist);
+  return !!artist && key(option.release_artist || option.artist) === artist;
 }
-function musicBrainzFamilySection(options) {
+function musicBrainzFamilySection(options, selectedArtist) {
+  if (options.some(option => musicBrainzSameArtist(option, selectedArtist)
+    && ["album", "compilation"].includes(String(option.release_class || "").toLowerCase()))) return 0;
   const score = Math.max(0, ...options.map(musicBrainzScore));
-  if (score >= 90) return 0;
-  if (options.some(option => musicBrainzSameArtist(option)
-    && ["album", "compilation"].includes(String(option.release_class || "").toLowerCase()))) return 1;
-  return 2;
+  return score >= 90 ? 1 : 2;
 }
-function musicBrainzFamilies(options) {
+function musicBrainzFamilies(options, selectedArtist) {
   const families = new Map();
   options.forEach((option, index) => {
     const key = musicBrainzFamilyKey(option) || `release-${index}`;
@@ -3055,7 +3055,7 @@ function musicBrainzFamilies(options) {
   return [...families.values()].map(family => ({
     ...family,
     score: Math.max(0, ...family.options.map(({option}) => musicBrainzScore(option))),
-    section: musicBrainzFamilySection(family.options.map(({option}) => option)),
+    section: musicBrainzFamilySection(family.options.map(({option}) => option), selectedArtist),
   })).sort((left, right) => left.section - right.section || right.score - left.score
     || left.title.localeCompare(right.title) || left.key.localeCompare(right.key));
 }
@@ -3107,7 +3107,8 @@ function renderMusicBrainzWorkspace() {
     node("span", "musicbrainz-identity-states", directAlbum
       ? `Album Artist · ${identity.artist_status || "ready"} · Release search · ${identity.recording_status || "ready"}`
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
-    node("span", "", identity.message || "MusicBrainz identity lookup completed.")); host.append(identityBand);
+    node("span", "", identity.message || (decision.context?.local_first
+      ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
   const current = decision.context?.current_album || {}, authorityCard = node("section", "musicbrainz-current-album");
   authorityCard.append(node("strong", "", "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"));
   const currentBody = node("div", "musicbrainz-current-body");
@@ -3123,8 +3124,10 @@ function renderMusicBrainzWorkspace() {
   currentBody.append(currentCopy); authorityCard.append(currentBody); host.append(authorityCard);
   appendMusicBrainzAuthorityEditor(host, decision);
   const controls = node("div", "musicbrainz-results-controls");
-  controls.append(node("strong", "", "MusicBrainz Results · Best Match, Artist, then Other · % by family"));
-  appendMusicBrainzFilters(controls, decision); host.append(controls);
+  if (!decision.context?.local_first) {
+    controls.append(node("strong", "", "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"));
+    appendMusicBrainzFilters(controls, decision); host.append(controls);
+  }
   const existing = decision.existingArtwork || [];
   if (existing.length) {
     const section = node("section", "musicbrainz-result-section existing");
@@ -3161,8 +3164,8 @@ function renderMusicBrainzWorkspace() {
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
     (!decision.artistFilter || String(option.recording_artist || option.artist || "").toLowerCase() === decision.artistFilter.toLowerCase())
     && (!decision.releaseTypeFilter || String(option.release_class || "").toLowerCase() === decision.releaseTypeFilter.toLowerCase()));
-  const labels = ["BEST MATCH · 90–100%", "ARTIST RELEASES", "OTHER MATCHING RELEASES · SOUNDTRACKS, COMPILATIONS & APPEARANCES"];
-  const families = musicBrainzFamilies(visible);
+  const labels = ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%", "OTHER MATCHING RELEASES · SOUNDTRACKS, COMPILATIONS & APPEARANCES"];
+  const families = musicBrainzFamilies(visible, trackArtist);
   labels.forEach((label, sectionIndex) => {
     const rows = families.filter(family => family.section === sectionIndex);
     if (!rows.length) return;
@@ -3210,7 +3213,7 @@ function renderMusicBrainzWorkspace() {
       section.append(familyHost);
     }); host.append(section);
   });
-  if (!visible.length) host.append(node("p", "musicbrainz-empty", (decision.options || []).length
+  if (!visible.length && !decision.context?.local_first) host.append(node("p", "musicbrainz-empty", (decision.options || []).length
     ? "No MusicBrainz release families match the current filters."
     : `MusicBrainz returned no selectable release families for ${trackArtist} — ${trackTitle}. Correct Advanced IDs or keep the current track unchanged.`));
   if (decision.authoritySaved?.message) host.append(node("p", "operation-success", decision.authoritySaved.message));
@@ -3226,6 +3229,12 @@ function renderMusicBrainzWorkspace() {
   if (processing) {
     const stop = node("button", "stop-process", state.launchStopping ? "STOPPING" : "STOP PROCESS"); stop.type = "button";
     stop.disabled = state.launchStopping; stop.addEventListener("click", () => runAction(stopCandidateWork)); actions.append(stop);
+  }
+  if (decision.context?.local_first) {
+    const search = node("button", "", "Search MusicBrainz"); search.type = "button";
+    search.dataset.processingControl = "";
+    search.addEventListener("click", () => runAction(() => submitQueuedDecision("m")));
+    actions.append(search);
   }
   const back = node("button", "", "Back to Candidates"); back.type = "button";
   back.disabled = decision.context?.can_back === false;
@@ -4610,7 +4619,14 @@ $("refreshArtistInfo").addEventListener("click", () => state.artist && runAction
   if (state.artist?.id === id && refreshed) setStatus("Artist information refreshed · " + state.artist.name);
 }));
 $("musicbrainzArtistButton").addEventListener("click", () => {
-  if (state.artist?.mbid) window.open("https://musicbrainz.org/artist/" + encodeURIComponent(state.artist.mbid), "_blank", "noopener");
+  const artist = state.artist;
+  const name = artist?.name?.trim();
+  if (!name) return;
+  const mbid = String(artist.mbid || "").trim();
+  const url = validMusicBrainzId(mbid)
+    ? "https://musicbrainz.org/artist/" + encodeURIComponent(mbid)
+    : "https://musicbrainz.org/search?query=" + encodeURIComponent(name) + "&type=artist&method=indexed";
+  window.open(url, "_blank", "noopener");
 });
 $("writeButton").addEventListener("click", () => runAction(() => runProcessingCommand(
   compContextActive() ? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce)));

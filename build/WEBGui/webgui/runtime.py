@@ -3,7 +3,7 @@
 from __future__ import annotations
 from webgui import source_root
 
-from contextlib import closing
+from contextlib import ExitStack, closing
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -48,6 +48,7 @@ class Runtime:
         # interactive browser prompts.  Actual media writes use ``processing``
         # separately so a waiting scan cannot block unrelated explicit writes.
         self.job_scope = threading.RLock()
+        self.index_probe_scope = threading.Lock()
         self.cfg = deepcopy(cfg) if cfg is not None else self.load()
         self.storage = configured_storage(self.config_file, self.cfg)
         if self.storage is not None:
@@ -196,30 +197,22 @@ class Runtime:
         if not library.is_dir():
             raise ValueError("The music library must be an existing directory")
         self._ensure_cache_directories(cfg)
-        with self.lock:
-            if not self.job_scope.acquire(blocking=False):
-                raise ValueError(
-                    "Wait for active artwork work to finish before changing settings"
-                )
-            try:
-                if not self.processing.acquire(blocking=False):
+        with self.lock, ExitStack() as acquired:
+            for scope in (self.job_scope, self.index_probe_scope, self.processing):
+                if not scope.acquire(blocking=False):
                     raise ValueError(
                         "Wait for active artwork work to finish before changing settings"
                     )
-                try:
-                    if publish_classification is not None:
-                        cfg["media_classification"] = publish_classification()
-                    (persist or self._write_config)(cfg)
-                    self.cfg = cfg
-                    if self.temporary_cache != previous_temporary_cache:
-                        self.temporary_files.close()
-                        self.temporary_files = TemporaryWorkspaces(self.temporary_cache)
-                    if self.cache != previous_persistent_cache:
-                        recover_conversion_intermediates(self.cache)
-                finally:
-                    self.processing.release()
-            finally:
-                self.job_scope.release()
+                acquired.callback(scope.release)
+            if publish_classification is not None:
+                cfg["media_classification"] = publish_classification()
+            (persist or self._write_config)(cfg)
+            self.cfg = cfg
+            if self.temporary_cache != previous_temporary_cache:
+                self.temporary_files.close()
+                self.temporary_files = TemporaryWorkspaces(self.temporary_cache)
+            if self.cache != previous_persistent_cache:
+                recover_conversion_intermediates(self.cache)
         return self.settings()
 
     def _write_config(self, cfg):

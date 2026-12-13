@@ -3949,8 +3949,11 @@ test("MusicBrainz, enhancement and staging return to the matching durable Artist
     const submitted = [];
     const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
       state, compContextActive: () => false,
+      postAlbumSearch: async path => {
+        assert.equal(path, "/api/musicbrainz");
+        return [{id: "release", title: "Selected release"}];
+      },
       post: async path => {
-        if (path === "/api/musicbrainz") return [{id: "release", title: "Selected release"}];
         assert.equal(path, "/api/jobs");
         if (scenario === "superseded") job.progress = {prompt: {...prompt, nonce: "new-prompt"}};
         return {id: "embed", already_queued: true};

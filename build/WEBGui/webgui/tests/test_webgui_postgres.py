@@ -1952,6 +1952,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertTrue(self.services.embed_album(staged)["verified"])
         self.assertEqual(webp.read_bytes(), original)
 
+    def online_comp_prompt(self, job_id, prompt):
+        if not prompt["context"].get("local_first"):
+            return prompt
+        self.queue.action("decision", job_id, "m", prompt["nonce"])
+        return self.wait_for_job(
+            job_id, lambda item: item["state"] == "waiting"
+            and item["progress"]["prompt"]["context"]["kind"] == "musicbrainz-results"
+            and not item["progress"]["prompt"]["context"].get("local_first"),
+        )["progress"]["prompt"]
+
     def drive_comp_candidate(self, row, track):
         result = self.queue.enqueue(
             "comp",
@@ -1963,7 +1973,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             and value["progress"]["prompt"]["context"].get("kind")
             == "musicbrainz-results",
         )
-        prompt = item["progress"]["prompt"]
+        prompt = self.online_comp_prompt(result["id"], item["progress"]["prompt"])
         self.queue.action("decision", result["id"], "1", prompt["nonce"])
         item = self.wait_for_job(
             result["id"],
@@ -1979,20 +1989,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         )
 
     def test_comp_existing_title_match_uses_the_postgres_catalog(self):
+        target = SimpleNamespace(
+            recording_mbid="55555555-5555-4555-8555-555555555555",
+            artist_mbid="22222222-2222-4222-8222-222222222222",
+            title="Track 1",
+        )
+        compilation_path = self.root / "music" / "Various Artists" / "Billboard"
         rows = core.compilation_local_artwork_rows(
-            self.config,
-            self.cfg,
-            SimpleNamespace(
-                recording_mbid="55555555-5555-4555-8555-555555555555",
-                artist_mbid="22222222-2222-4222-8222-222222222222",
-                title="Track 1",
-            ),
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
+            self.config, self.cfg, target, current_album_path=compilation_path,
         )
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["album_name"], "Test Album")
         self.assertFalse(rows[0]["recording_match"])
         self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=''")
+            before = db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall()
+        rows = core.compilation_local_artwork_rows(
+            self.config, self.cfg, target, current_album_path=compilation_path,
+        )
+        self.assertEqual([row["musicbrainz_albumid"] for row in rows], [self.row["musicbrainz_albumid"]])
+        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        with closing(self.db.connect()) as db:
+            self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
 
     def test_comp_existing_title_uses_representative_evidence_without_an_owner_mbid(self):
         for path in self.files:
@@ -4576,6 +4595,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             prompt = item["progress"]["prompt"]
             self.assertEqual(prompt["context"]["album_id"], row["album_key"])
             self.assertEqual(prompt["context"]["kind"], "musicbrainz-results")
+            prompt = self.online_comp_prompt(job["id"], prompt)
             self.queue.action(
                 "decision", job["id"],
                 json.dumps({"action": "use-existing", "number": 1}),
@@ -4852,7 +4872,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 and value["progress"]["prompt"]["context"].get("kind")
                 == "musicbrainz-results",
             )
-            prompt = item["progress"]["prompt"]
+            prompt = self.online_comp_prompt(job["id"], item["progress"]["prompt"])
             self.queue.action(
                 "decision",
                 job["id"],
@@ -6194,6 +6214,190 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.runtime.cfg["library"]["ignored_subs"].remove("Test Artist")
         shutil.rmtree(self.files[0].parent)
         self.assertEqual(self.services.index_changes()["windows_removed"], 1)
+
+    def test_album_launch_runs_during_index_probe_and_displays_musicbrainz_retries(self):
+        try:
+            from playwright.sync_api import expect, sync_playwright
+        except ImportError as error:
+            self.skipTest(f"Playwright is unavailable: {error}")
+
+        self.make_comp_track("Local First COMP")
+        release = compilation.DiscoveryCandidate(
+            recording_mbid="44444444-4444-4444-8444-000000000001", recording_title="Track 1",
+            recording_artist="Test Artist", artist_mbids_key="22222222-2222-4222-8222-222222222222",
+            release_mbid="99999999-9999-4999-8999-999999999999", release_group_mbid="artist-family",
+            release_class="album", class_rank=0, release_title="First Edition", release_artist="Test Artist",
+            release_date="1998", country="US", score=80, release_group_title="Artist Album Family",
+        )
+        online_releases = compilation.DiscoveryResolution((
+            replace(release, release_mbid=str(uuid4()), release_group_mbid="various-family",
+                    release_title="Soundtrack Edition", release_group_title="Soundtrack Family",
+                    release_class="soundtrack", release_artist="Various Artists", score=100),
+            release,
+            replace(release, release_mbid=str(uuid4()), release_title="Second Edition"),
+        ))
+        probe_started, release_probe = threading.Event(), threading.Event()
+        release_authority, release_discovery = threading.Event(), threading.Event()
+        detect_changes = Services.detect_index_changes
+
+        def slow_probe(services, progress, cancelled):
+            probe_started.set()
+            if not release_probe.wait(30):
+                raise TimeoutError("Test did not release the inventory probe")
+            return detect_changes(services, progress, cancelled)
+
+        def request_musicbrainz(http, url, **kwargs):
+            release_search = url.endswith("/release/")
+            self.assertTrue(release_search or url.endswith("/release/" + self.row["musicbrainz_albumid"]))
+            if not getattr(http, "fixture_retried", False):
+                http.fixture_retried = True
+                if release_search:
+                    return SimpleNamespace(status_code=429)
+                if threading.current_thread().name == "splined-web-worker":
+                    return SimpleNamespace(status_code=503)
+                raise core.requests.ReadTimeout("Simulated MusicBrainz timeout")
+            if not release_authority.wait(15):
+                raise TimeoutError("Test did not release MusicBrainz")
+            if release_search:
+                return SimpleNamespace(status_code=200, json=lambda: {"releases": [{
+                    "id": self.row["musicbrainz_albumid"], "title": "Test Album",
+                    "artist-credit": ["Test Artist"], "release-group": {"title": "Test Album"},
+                }]})
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {"title": "Test Album", "artist-credit": ["Test Artist"]},
+            )
+
+        def discover(*args):
+            if not release_discovery.wait(15):
+                raise TimeoutError("Test did not release candidate discovery")
+            return [], []
+
+        with (
+            socket.socket() as listener,
+            patch.object(Services, "detect_index_changes", slow_probe),
+            patch.object(core.Http, "get", request_musicbrainz),
+            patch.object(core, "mb_headers", return_value=({}, None)),
+            patch.object(core, "musicbrainz_settings", return_value={
+                "enabled": True, "retry_max": 1, "mb_min_delay": 0, "mb_recording_timeout": 1,
+            }),
+            patch.object(core, "discover_all", side_effect=discover),
+            patch.object(core, "compilation_credential_options", return_value=compilation.MusicBrainzOptions(1, 0.01, 1)),
+            patch.object(core, "compilation_resolve_interactive_identity", return_value=online_releases) as online,
+        ):
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            url = f"http://127.0.0.1:{port}"
+            app = create_app(self.config, self.url, token="")
+            server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+            thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(0.05)
+                self.assertTrue(server.started)
+                with sync_playwright() as playwright:
+                    executable = os.environ.get("SPLINED_TEST_BROWSER_EXECUTABLE")
+                    options = {"executable_path": executable} if executable else {
+                        "channel": os.environ.get("SPLINED_TEST_BROWSER_CHANNEL", "chrome"),
+                    }
+                    browser = playwright.chromium.launch(**options)
+                    page = browser.new_page(viewport={"width": 1600, "height": 1000})
+                    page.goto(url)
+                    artist = page.locator("#artistList [data-artist-id]", has_text="Test Artist")
+                    expect(artist).to_be_visible(timeout=15000)
+                    artist.click()
+                    page.wait_for_function("() => selectedArtistBatchAlbumIds().length === 1")
+                    artist_url = page.evaluate("""() => {
+                        let url;
+                        const priorOpen = window.open;
+                        const mbid = state.artist.mbid;
+                        try {
+                            window.open = value => { url = value; };
+                            state.artist.mbid = "";
+                            renderHero();
+                            document.getElementById("musicbrainzArtistButton").click();
+                            return url;
+                        } finally {
+                            state.artist.mbid = mbid;
+                            window.open = priorOpen;
+                            renderHero();
+                        }
+                    }""")
+                    self.assertEqual(artist_url, "https://musicbrainz.org/search?query=Test%20Artist&type=artist&method=indexed")
+
+                    queue = app.state.context.jobs
+                    probe = queue.enqueue("index-probe", {})["id"]
+                    self.assertTrue(probe_started.wait(5))
+                    duplicate = queue.enqueue("index-probe", {})
+                    self.assertEqual((duplicate["id"], duplicate["already_queued"]), (probe, True))
+
+                    launch = page.locator("#searchButton")
+                    detail = page.locator("#processingDetail")
+                    launch.click()
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album", timeout=7000)
+                    self.assertEqual(queue.index_probe_state(), {"id": probe, "state": "running"})
+                    release_authority.set()
+                    expect(detail).to_have_text("Searching artwork sources · Test Album")
+                    release_discovery.set()
+                    expect(page.locator("#processingOutcomeLabel")).to_have_text("Review finished")
+
+                    release_authority.clear()
+                    release_discovery.clear()
+                    page.locator(".album-card", has_text="Test Album").click()
+                    page.wait_for_function("() => state.editorMode === 'album' && state.album?.name === 'Test Album'")
+                    with page.expect_request("**/api/search/album") as direct:
+                        launch.click()
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
+                    search_id = direct.value.post_data_json["search_id"]
+                    progress_url = url + "/api/search/album/progress?" + urlencode({"search_id": search_id})
+                    other_session = playwright.request.new_context()
+                    try:
+                        self.assertIsNone(other_session.get(progress_url).json()["message"])
+                    finally:
+                        other_session.dispose()
+                    release_authority.set()
+                    expect(detail).to_have_text("Searching configured artwork sources…")
+                    release_discovery.set()
+                    expect(page.locator("#statusText")).to_have_text("0 online candidates")
+                    self.assertIsNone(page.request.get(progress_url).json()["message"])
+                    self.assertEqual(queue.index_probe_state(), {"id": probe, "state": "running"})
+                    release_probe.set()
+                    expect(page.locator("#processingPhase")).to_have_text("Ready")
+                    release_authority.clear()
+                    page.locator("#musicbrainzButton").click()
+                    expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
+                    release_authority.set()
+                    expect(page.locator("#musicbrainzReview .musicbrainz-release-row")).to_be_visible()
+                    page.locator("#musicbrainzReview").get_by_role("button", name="Keep Current", exact=True).click()
+                    artist.click()
+                    page.locator("#compReportButton").click()
+                    page.locator("#fallbackReport .fallback-launch").click()
+                    review = page.locator("#musicbrainzReview")
+                    expect(review.get_by_role("button", name="SELECT EXISTING")).to_be_visible()
+                    expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Test Album")
+                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
+                    online.assert_not_called()
+                    review.get_by_role("button", name="Search MusicBrainz", exact=True).click()
+                    families = review.locator(".musicbrainz-family")
+                    expect(families).to_have_count(2)
+                    expect(families.first).to_contain_text("Artist Album Family")
+                    expect(families.first.locator(".musicbrainz-release-row")).to_have_count(2)
+                    expect(families.last).to_contain_text("Soundtrack Family")
+                    online.assert_called_once()
+                    review.get_by_role("button", name="Keep Current", exact=True).click()
+                    browser.close()
+                self.queue = queue
+                self.wait_for_job(probe, lambda job: job["state"] == "done")
+            finally:
+                release_authority.set()
+                release_discovery.set()
+                release_probe.set()
+                server.should_exit = True
+                thread.join(timeout=15)
+                self.queue = None
 
     def test_browser_reports_windows_library_changes_after_startup(self):
         try:
@@ -9575,6 +9779,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#sourceHeading")).to_have_text(
                         "Find Releases Containing This Recording"
                     )
+                    local_search = page.locator("#musicbrainzReview").get_by_role("button", name="Search MusicBrainz", exact=True)
+                    expect(local_search).to_be_visible()
+                    local_search.click()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )
@@ -9755,6 +9962,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "Other Performer — Other Song", timeout=15000
                     )
+                    local_search.click()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )

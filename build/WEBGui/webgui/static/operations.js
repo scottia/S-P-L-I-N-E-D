@@ -46,6 +46,7 @@ const processingControls = "#searchButton, #writeButton, #upscaleButton, #embedB
   + ":is(#musicbrainzReview,#compDecisionTools) button, .fallback-library-track, [data-processing-control]";
 let processingCommand = "";
 let processingOutcome = null;
+let albumSearchActivity = null;
 const workspaceActions = new Set();
 
 function processingQueueJob() {
@@ -114,8 +115,10 @@ function renderProcessingStatus() {
   const ready = processingPromptReady(job);
   const unopened = canOpenProcessingReview(job);
   const staged = (state.jobs || []).filter(item => item.kind === "embed-album" && item.state === "staged").length;
+  const directAlbumSearch = albumSearchActivity && albumSearchActivity.request === state.searchRequest
+    && albumSearchActivity.albumId === state.album?.id;
   const activity = state.launchStopping ? "Stopping processing…"
-    : processingCommand || (state.queuedDecisionPending ? "Applying the current decision…" : "");
+    : processingCommand || (state.queuedDecisionPending && !directAlbumSearch ? "Applying the current decision…" : "");
   const indexJob = activeIndexJob();
   const albumQueuePaused = state.queueControls?.pause_after_album || state.queueControls?.pause_all_albums;
   const pausedEmbeds = (state.jobs || []).filter(item => item.kind === "embed-album"
@@ -125,12 +128,14 @@ function renderProcessingStatus() {
   const total = Number(progress.total || (job?.kind === "embed-album" ? job?.payload?.tracks : 0) || 0);
   const count = total ? `${Number(progress.completed || 0)}/${total} ${job.kind === "scan" ? "Albums" : "tracks"}` : "";
   const subject = job?.kind === "scan" ? "Artist Album review" : job?.kind === "comp" ? "COMP track" : "Album embedding";
+  const albumRetry = directAlbumSearch && albumSearchActivity.message;
   const next = activity ? ["In process", activity, "busy"]
     : ready ? ["Your turn", [prompt.context?.track_title || prompt.context?.album, prompt.label].filter(Boolean).join(" · "), "choice"]
     : unopened ? ["Review waiting", [subject, prompt.context?.track_title || prompt.context?.album].filter(Boolean).join(" · "), "choice"]
     : job?.state === "waiting" ? ["In process", job.decision ? "Applying the current decision…" : "Loading the current review…", "busy"]
     : job?.state === "running" ? ["In process", [job.kind === "embed-album" ? job.payload?.name : "", progress.message || subject].filter(Boolean).join(" · "), "busy"]
     : job ? ["Queued", [subject, job.payload?.name].filter(Boolean).join(" · "), "busy"]
+    : albumRetry ? ["In process", [albumRetry, state.album.name].filter(Boolean).join(" · "), "busy"]
     : processingBlocked(job) || indexJob || state.statusType === "busy" ? ["In process", $("statusText").textContent, "busy"]
     : workspaceAction ? ["In process", workspaceAction.label, "busy"]
     : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
@@ -827,13 +832,42 @@ renderReview = function () {
   if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
   $("writeNotice").hidden = true;
 };
+async function postAlbumSearch(path, payload, id, request, signal) {
+  const searchId = newActionId();
+  const activity = {request, albumId: id, message: ""};
+  albumSearchActivity = activity;
+  const poll = new AbortController();
+  const pollProgress = async () => {
+    if (poll.signal.aborted || request !== state.searchRequest || state.album?.id !== id) return;
+    try {
+      const {message} = await api("/api/search/album/progress?search_id=" + encodeURIComponent(searchId), {signal: poll.signal});
+      if (poll.signal.aborted || albumSearchActivity !== activity) return;
+      activity.message = message || "";
+      renderProcessingStatus();
+      if (message !== "") timer = setTimeout(pollProgress, 1000);
+    } catch (error) {
+      if (!poll.signal.aborted) auditEvent("album-search-progress", "unavailable", {severity: "warning", error: error.message});
+    }
+  };
+  let timer = setTimeout(pollProgress, 1000);
+  try {
+    return await post(path, {...payload, search_id: searchId}, {signal});
+  } finally {
+    clearTimeout(timer);
+    poll.abort();
+    if (albumSearchActivity === activity) {
+      albumSearchActivity = null;
+      renderProcessingStatus();
+    }
+  }
+}
 async function searchAlbum(releaseId = null, signal = null) {
   if (!state.album) return;
   const id = state.album.id, request = ++state.searchRequest;
   clearAlbumSearchSession(false);
   state.sourceDiagnostics = []; state.quickCandidateSource = null;
   setStatus("Searching configured artwork sources…", "busy");
-  const result = await post("/api/search/album", {id, release_id: releaseId}, {signal});
+  const result = await postAlbumSearch("/api/search/album", {id, release_id: releaseId}, id, request, signal);
   if (request !== state.searchRequest || state.album?.id !== id) return;
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
@@ -1356,7 +1390,10 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     } else if (embeddingComp) {
       setStatus("Preparing and verifying COMP artwork" + (track ? " · " + track : ""), "busy");
     } else if (musicBrainz) {
-      setStatus("MusicBrainz release selected" + (track ? " · " + track : "") + " · loading artwork candidates", "busy");
+      const subject = track ? " · " + track : "";
+      setStatus(decision.context?.local_first && value === "m"
+        ? "Searching MusicBrainz releases" + subject
+        : "MusicBrainz release selected" + subject + " · loading artwork candidates", "busy");
     } else {
       setStatus("Queued choice " + label + " submitted · waiting for the next decision", "busy");
     }
@@ -1486,14 +1523,16 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   const artworkMiss = state.queuedDecision.diagnostics.map(item =>
     String(Array.isArray(item) ? item[1] : item?.message || item || ""))
     .find(message => message.includes("has no artwork candidates"));
-  const message = artworkMiss
+  const message = context.local_first
+    ? "Matching library artwork · " + (track || "review existing or search MusicBrainz")
+    : artworkMiss
     ? `${artworkMiss} · ${options.length} MusicBrainz ${options.length === 1 ? "result remains" : "results remain"}${track ? ` for ${track}` : ""}`
     : identity.status === "valid"
     ? "MusicBrainz Recording ID verified" + (identity.used_fuzzy_search ? " · same-artist title suggestions available" : "")
       + ` · ${familyCount} release ${familyCount === 1 ? "family" : "families"}`
     : "MusicBrainz identity review" + (track ? " · " + track : "")
       + (familyCount ? ` · ${familyCount} release ${familyCount === 1 ? "family" : "families"}` : " · no selectable release families");
-  setStatus(message, familyCount ? "busy" : "error");
+  setStatus(message, context.local_first ? "ready" : familyCount ? "busy" : "error");
 }
 function renderQueue() {
   const host = $("embedQueue"); clear(host);
@@ -4105,9 +4144,10 @@ async function chooseMusicBrainz(signal = null) {
   const request = ++state.searchRequest;
   const previousCandidates = state.candidates;
   const previousSourceDiagnostics = state.sourceDiagnostics;
-  const matches = await post("/api/musicbrainz", {
+  setStatus("Searching MusicBrainz Album releases…", "busy");
+  const matches = await postAlbumSearch("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
-  }, {signal});
+  }, album.id, request, signal);
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   state.queuedDecision = {
     jobId: "", jobKind: "direct-musicbrainz", nonce: "", kind: "musicbrainz-results",
@@ -4130,8 +4170,8 @@ async function chooseMusicBrainz(signal = null) {
     options: matches.map(match => ({
       ...match,
       family_id: match.release_group_id || match.id,
-      family_title: match.title,
-      recording_artist: match.artist || album.artist_name,
+      family_title: match.release_group_title || match.title,
+      recording_artist: album.artist_name,
       release_artist: match.artist || album.artist_name,
     })),
     selectedResult: null, selectedExisting: null, artistFilter: "", releaseTypeFilter: "",
