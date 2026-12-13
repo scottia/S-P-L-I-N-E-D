@@ -135,30 +135,36 @@ function renderProcessingStatus() {
     : workspaceAction ? ["In process", workspaceAction.label, "busy"]
     : pausedEmbeds ? ["Paused", `${pausedEmbeds} Album job(s) · Resume in Album Track Embedding`, "staged"]
     : staged ? ["Ready to embed", "Start Staged in Album Track Embedding", "staged"]
-    : ["Ready", "No active Album or COMP work", "idle"];
+    : ["Ready", "No active work", "idle"];
   const [lastLabel, lastDetail, tone] = processingOutcome || ["Last result", "No processing results yet", "idle"];
-  const parts = [[phase, next[0]], [$("processingDetail"), next[1]],
-    [$("processingCount"), [count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ")],
+  const counts = [count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ");
+  const parts = [[phase, next[0]], [$("processingDetail"), next[1]], [$("processingCount"), counts],
     [$("processingOutcomeLabel"), lastLabel], [$("processingOutcome"), lastDetail]];
   for (const [element, value] of parts) {
     if (element.textContent !== value) { element.textContent = value; element.title = value; }
   }
-  phase.dataset.tone = next[2];
   const resume = $("processingResume");
   if (resume) resume.hidden = !unopened || !!activity;
-  $("processingOutcomeLabel").dataset.tone = tone;
-  $("status").dataset.working = String(next[2] === "busy");
-  const mirror = $("dialogActivity");
-  if (mirror) {
-    const activityText = [next[0], next[1], count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ");
-    const workspaceText = $("statusText").textContent;
-    const dialogResult = $("dialogBody").querySelector(".operation-result-title")?.textContent;
-    const outcomeText = [lastLabel, lastDetail].join(" · ");
-    const details = dialogResult === workspaceText ? "" : workspaceText;
-    for (const [line, value] of [[mirror.children[0], activityText], [mirror.children[1], details], [mirror.children[2], outcomeText]]) {
-      if (line.textContent !== value) { line.textContent = value; line.title = value; }
+  const working = next[2] === "busy";
+  const workspaceText = $("statusText").textContent;
+  const dialogResult = $("dialogBody")?.querySelector(".operation-result-title")?.textContent;
+  const showOutcome = processingOutcome && (job || processingCommand) && state.statusType !== "error";
+  for (const id of ["status", "dialogActivity", "settingsStatusPreview"]) {
+    const bar = $(id);
+    if (!bar) continue;
+    const notice = id === "dialogActivity" && dialogResult === workspaceText ? "" : workspaceText;
+    bar.dataset.tone = next[2];
+    bar.dataset.notice = state.statusType || "ready";
+    bar.dataset.outcome = tone;
+    bar.dataset.working = String(working);
+    bar.dataset.summary = showOutcome || !notice ? "outcome" : "workspace";
+    if (id !== "status") {
+      const text = [[next[0], next[1], counts].filter(Boolean).join(" · "), notice, [lastLabel, lastDetail].join(" · ")];
+      for (const [index, value] of text.entries()) {
+        const line = bar.children[index];
+        if (line.textContent !== value) { line.textContent = value; line.title = value; }
+      }
     }
-    mirror.dataset.tone = next[2];
   }
   const blocked = processingBlocked(job);
   document.querySelectorAll(processingControls).forEach(control => {
@@ -1977,17 +1983,30 @@ function indexControlIntent() {
     ? {action: "retry", pending: "resume"}
     : {action: "cancel", pending: "stop"};
 }
+function setIndexStatusProgress(percentage) {
+  state.indexStatusPercent = percentage;
+  for (const id of ["status", "dialogActivity", "settingsStatusPreview"]) {
+    const bar = $(id);
+    if (!bar) continue;
+    if (percentage === null) {
+      bar.classList?.remove?.("index-progress");
+      bar.style?.removeProperty?.("--index-progress");
+    } else {
+      bar.classList?.add?.("index-progress");
+      bar.style?.setProperty?.("--index-progress", `${percentage}%`);
+    }
+  }
+}
 function renderIndexProgress() {
   const job = activeIndexJob();
   renderApplyLibraryChanges();
   const pausedJob = (state.jobs || []).find(item => item.kind === "index" && item.state === "paused" && !item.payload?.deferred_library_review) || null;
   const generation = state.indexStatus?.generation || null;
   const active = Boolean(job);
-  const button = $("indexStopProcess"), status = $("status");
+  const button = $("indexStopProcess");
   if (!active) {
     state.indexJobId = pausedJob?.id || null;
-    status.classList?.remove?.("index-progress");
-    status.style?.removeProperty?.("--index-progress");
+    setIndexStatusProgress(null);
     if (pausedJob) {
       const completed = Number(pausedJob.progress?.completed || 0);
       const resuming = state.indexActionPending === "resume";
@@ -2020,8 +2039,7 @@ function renderIndexProgress() {
   const errors = Number(progress.errors ?? generation?.error_count ?? 0);
   if (progress.phase === "published" && job.payload?.mode !== "incremental") {
     button.hidden = true;
-    status.classList?.remove?.("index-progress");
-    status.style?.removeProperty?.("--index-progress");
+    setIndexStatusProgress(null);
     if (state.publishedIndexJobId !== job.id) {
       state.publishedIndexJobId = job.id;
       state.indexStatusRevision = setStatus(`PostgreSQL catalog published · ${completed} Albums · ${errors} errors`, "ready");
@@ -2032,19 +2050,16 @@ function renderIndexProgress() {
   button.disabled = Boolean(state.indexActionPending) || !state.indexJobId;
   if (phase === "windows-reconciliation") {
     state.indexStatusRevision = setStatus(message, "busy");
-    status.classList?.remove?.("index-progress");
-    status.style?.removeProperty?.("--index-progress");
+    setIndexStatusProgress(null);
     return;
   }
   if (!totalKnown) {
     state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${completed} Albums indexed · discovering more… · ${errors} errors · ${message}`, "busy");
-    status.classList?.remove?.("index-progress");
-    status.style?.removeProperty?.("--index-progress");
+    setIndexStatusProgress(null);
     return;
   }
   state.indexStatusRevision = setStatus(`PostgreSQL ${phase} · ${percentage}% · ${completed}/~${total} Albums · ${errors} errors · ${message}`, "busy");
-  status.classList?.add?.("index-progress");
-  status.style?.setProperty?.("--index-progress", `${percentage}%`);
+  setIndexStatusProgress(percentage);
 }
 async function runIndexControl() {
   if (!state.indexJobId || state.indexActionPending) return;
@@ -3697,20 +3712,23 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   }
   const scope = node("div", "runtime-summary"); scope.append(node("span", "runtime-scope", "Scope  SELECTED / QUEUED"), node("span", "", `Mode  ${(settingValue(draft, "mode", "read") || "read").toUpperCase()}`)); processing.append(scope);
   processing.append(node("h4", "status-bar-heading", "Status Bar"));
-  settingsHelp(processing, "How does the status bar show activity?", "Active work uses the theme activity treatment. Ready, success, and error states retain their semantic colors. Position and size change only the status presentation, never artwork or processing.");
+  settingsHelp(processing, "How does the status bar show activity?", "Mild shows two lines. Off hides the text and keeps the colored activity bar. Position moves the color bar within the status display. Size changes the text and bar together.");
   const statusBar = normalizeStatusBar(settingValue(draft, "webgui_ui.status_bar", state.statusBar));
   const statusControls = node("div", "status-bar-controls");
   for (const [label, key, choices] of [["Intensity", "intensity", ["Aggressive", "Full", "Mild", "Off"]], ["Position", "position", ["Top", "Middle", "Bottom"]], ["Size", "size", ["Small", "Medium", "Large"]]]) {
     const row = node("label", "status-bar-control"); row.append(node("span", "", label)); const select = node("select");
     for (const choice of choices) { const option = node("option", "", choice); option.value = choice; select.append(option); }
     select.value = statusBar[key];
-    select.addEventListener("change", () => { statusBar[key] = select.value; setSettingValue(draft, "webgui_ui.status_bar", {...statusBar}); applyStatusBarPreferences(statusBar); });
+    select.addEventListener("change", () => { statusBar[key] = select.value; setSettingValue(draft, "webgui_ui.status_bar", {...statusBar}); applyStatusBarPreferences(statusBar, true); });
     row.append(select); statusControls.append(row);
   }
-  const preview = node("div", "status settings-status-preview");
+  const preview = node("div", "activity-status settings-status-preview");
   preview.id = "settingsStatusPreview";
   preview.setAttribute("aria-label", "Status Bar Preview");
-  preview.append(node("span"), node("span", "status-progress"));
+  const rail = node("span", "status-rail");
+  rail.setAttribute("aria-hidden", "true");
+  rail.append(node("span", "status-progress"));
+  preview.append(node("span", "status-current"), node("span", "status-workspace"), node("span", "status-outcome"), rail);
   processing.append(statusControls, preview);
   const logHeading = node("div", "diagnostic-heading"); logHeading.append(node("strong", "", "WebGUI Events · Audit")); const refresh = node("button", "operation-button", "Refresh"); refresh.type = "button"; logHeading.append(refresh); logging.append(logHeading);
   const auditFilters = node("div", "audit-filters");
@@ -3738,7 +3756,8 @@ function renderRuntimeSettings(host, section, draft, bindings, saved, advanced) 
   for (const input of [severity, action, correlation, since, until]) input.addEventListener("change", updateDownload);
   action.addEventListener("input", () => { updateDownload(); window.clearTimeout(action._auditTimer); action._auditTimer = window.setTimeout(load, 180); });
   refresh.addEventListener("click", load); updateDownload(); void load(); layout.append(processing, logging); host.append(layout);
-  applyStatusBarPreferences(statusBar);
+  applyStatusBarPreferences(statusBar, true);
+  setIndexStatusProgress(state.indexStatusPercent ?? null);
 }
 async function openSettings(resetDefault = false) {
   state.reviewJobId = null;
@@ -3863,6 +3882,7 @@ async function openSettings(resetDefault = false) {
   function renderSection(id, preserveDraft = false, selectedSwatch = "") {
     active = id; bindings = [];
     if (!preserveDraft) draft = structuredClone(saved.config);
+    if (id !== "runtime") applyStatusBarPreferences();
     draft.library ||= {};
     for (const key of ["various_artist_path", "soundtracks_path", "curated_compilations_path"])
       draft.library[key] ||= draft.library.music_library || "";
@@ -4190,6 +4210,7 @@ $("workspaceDialog").addEventListener("cancel", event => {
 $("workspaceDialog").addEventListener("close", () => {
   if (!$("workspaceDialog").open) {
     stagedAlbumReview = null;
+    if ($("workspaceDialog").classList.contains("settings-dialog")) applyStatusBarPreferences();
     setSettingsFullscreen(false);
   }
 });

@@ -5718,8 +5718,8 @@ test("Artist Art pages expand each role independently and a grouped source can b
 
 test("the workspace status remains visible through completion, activity and error", () => {
   const source = between(appSource, "function setStatus", "function setErrorStatus");
-  const preview = {dataset: {}, firstElementChild: {}};
-  const elements = {status: {hidden: false, classList: {toggle() {}}}, statusText: {textContent: ""}, settingsStatusPreview: preview};
+  const elements = {status: {hidden: false, dataset: {}, classList: {toggle() {}}}, statusText: {textContent: ""},
+    settingsStatusPreview: {dataset: {}}, dialogActivity: {dataset: {}}};
   const state = {statusRevision: 0, statusType: "ready", statusBar: {intensity: "Full", position: "Top", size: "Small"}};
   const context = load(source, {
     state,
@@ -5728,12 +5728,19 @@ test("the workspace status remains visible through completion, activity and erro
   });
   context.setStatus("Cover written");
   assert.equal(elements.status.hidden, false);
-  assert.equal(preview.firstElementChild.textContent, "Cover written");
+  assert.equal(elements.statusText.textContent, "Cover written");
   context.setStatus("Writing cover", "busy");
   assert.equal(elements.status.hidden, false);
   context.setStatus("Write failed", "error");
   assert.equal(elements.status.hidden, false);
-  assert.equal(preview.firstElementChild.textContent, "Write failed");
+  assert.equal(elements.statusText.textContent, "Write failed");
+  const draft = {intensity: "Off", position: "Middle", size: "Large"};
+  context.applyStatusBarPreferences(draft, true);
+  for (const id of ["status", "settingsStatusPreview", "dialogActivity"])
+    assert.deepEqual(elements[id].dataset, {intensity: "off", position: "middle", size: "large"});
+  assert.equal(state.statusBar.intensity, "Full");
+  context.applyStatusBarPreferences();
+  assert.equal(elements.status.dataset.intensity, "full");
 });
 
 test("workspace activity preserves the staged result while advancing the next Album and COMP track", async () => {
@@ -5801,9 +5808,9 @@ test("workspace activity preserves the staged result while advancing the next Al
 });
 
 test("WebGUI status sizing keeps its progress indicator settings and artwork footer is blue", () => {
-  assert.match(cssSource, /\.status\[data-size=small\]\{height:28px/);
-  assert.match(cssSource, /\.status\[data-size\]\{align-self:center\}/);
-  assert.match(cssSource, /\.status\[data-position=top\] \.status-progress\{top:2px;bottom:auto\}/);
+  assert.match(cssSource, /#status\[data-size=large\]\)\{--status-font-size:17px/);
+  assert.match(cssSource, /\.activity-status\[data-position=middle\] \.status-rail\{order:2\}/);
+  assert.doesNotMatch(cssSource, /\[data-intensity=off\][^{]*(?:\.status-progress|\.status-rail)\{display:none/);
   assert.match(cssSource, /\.embedded-ribbon\{[^}]*background:#071d3ee8;color:#72d8ff;border:1px solid #286fa0/);
   assert.match(cssSource, /html\[data-theme=light\] \.brand\{background:transparent/);
   assert.match(cssSource, /html\[data-theme=light\]\{[^}]*--text:#18252d;--muted:#52616a/);

@@ -102,6 +102,7 @@ const state = {
   compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
+  candidateFindingsExpanded: true,
   indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
   mediaStatePolicy: null,
 };
@@ -177,7 +178,6 @@ function setStatus(message, type = "ready") {
   statusText.title = message;
   status.classList.toggle("busy", type === "busy");
   status.classList.toggle("error", type === "error");
-  updateStatusBarPreview();
   if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   return revision;
 }
@@ -187,23 +187,15 @@ function normalizeStatusBar(value = {}) {
   const size = ["Small", "Medium", "Large"].includes(value.size) ? value.size : "Small";
   return {intensity, position, size};
 }
-function applyStatusBarPreferences(value = state.statusBar) {
-  state.statusBar = normalizeStatusBar(value);
-  setStatusBarAppearance($("status"));
-  updateStatusBarPreview();
-}
-function setStatusBarAppearance(bar) {
-  const {intensity, position, size} = state.statusBar;
-  bar.dataset.intensity = intensity.toLowerCase();
-  bar.dataset.position = position.toLowerCase();
-  bar.dataset.size = size.toLowerCase();
-}
-function updateStatusBarPreview() {
-  const preview = $("settingsStatusPreview");
-  if (!preview) return;
-  preview.className = "status settings-status-preview" + (state.statusType === "ready" || !state.statusType ? "" : " " + state.statusType);
-  preview.firstElementChild.textContent = $("statusText").textContent;
-  setStatusBarAppearance(preview);
+function applyStatusBarPreferences(value = state.statusBar, preview = false) {
+  const settings = normalizeStatusBar(value);
+  if (!preview) state.statusBar = settings;
+  for (const id of ["status", "dialogActivity", "settingsStatusPreview"]) {
+    const bar = $(id);
+    if (!bar) continue;
+    for (const [key, selected] of Object.entries(settings)) bar.dataset[key] = selected.toLowerCase();
+  }
+  if (typeof renderProcessingStatus === "function") renderProcessingStatus();
 }
 function setErrorStatus(error) {
   const requestRevision = Number(error?.statusRevision);
@@ -2629,7 +2621,7 @@ function appendCompReportGroups(report, groups, options) {
   columns.append(node("span", "", "ALBUM"), node("span", "", "TRACK FILE"));
   report.append(columns);
   for (const group of groups) {
-    const collapsed = !state.compPendingOnly && options.isCollapsed(group.id);
+    const collapsed = options.isCollapsed(group.id);
     const total = group.tracks.length;
     const {missing: pending, unrecorded, recorded, checkErrors: errors, checking} = compTrackStatusCounts(group.tracks);
     if (state.compPendingOnly && !pending) continue;
@@ -2638,13 +2630,23 @@ function appendCompReportGroups(report, groups, options) {
     albumRow.dataset.compAlbumId = group.id;
     if (pending) albumRow.dataset.compPending = "";
     albumRow.setAttribute("aria-expanded", String(!collapsed));
-    albumRow.append(node("span", "fallback-report-toggle", collapsed ? "▸" : "▾"),
+    const disclosure = node("span", "fallback-report-toggle", collapsed ? "+" : "−");
+    disclosure.setAttribute("aria-hidden", "true");
+    albumRow.title = (collapsed ? "Expand " : "Collapse ") + group.name;
+    albumRow.append(disclosure,
       node("strong", "", group.name),
       node("span", "fallback-report-album-counts", count + " · " + recorded + " recorded, " + pending + " need artwork"
         + (unrecorded ? ", " + unrecorded + " unrecorded" : "")
         + (checking ? ", " + checking + " checking" : "") + (errors ? ", " + errors + " errors" : "")));
-    albumRow.disabled = state.compPendingOnly;
-    albumRow.addEventListener("click", () => options.toggle(group.id));
+    albumRow.addEventListener("click", () => {
+      const focused = document.activeElement === albumRow;
+      options.toggle(group.id);
+      if (focused) {
+        const replacement = [...report.querySelectorAll(".fallback-report-album")]
+          .find(row => row.dataset.compAlbumId === group.id);
+        replacement?.focus({preventScroll: true});
+      }
+    });
     report.append(albumRow);
     if (!total) report.append(node("p", "empty-copy", "No indexed audio tracks in this album."));
     if (collapsed) continue;
@@ -3826,6 +3828,16 @@ function renderEnhancementMenus() {
   for (const component of targets) sliderRow(fitment, component === "artist" ? "Artist" : "Banner", component, "fit", -100, 100, 0);
   const reset = node("button", "minor-button", "Reset fitment"); reset.type = "button"; reset.addEventListener("click", () => { for (const component of targets) state.fit[component] = {zoom: 1, x: 0, y: 0}; renderEnhancementMenus(); applyPreviewEffects(); }); fitment.append(reset);
 }
+function renderCandidateFindings(musicBrainz) {
+  const button = $("toggleCandidateFindings");
+  const expanded = musicBrainz || state.candidateFindingsExpanded;
+  $("candidateFindings").hidden = !expanded;
+  button.disabled = state.workspace !== "find" || musicBrainz;
+  button.textContent = expanded ? "−" : "+";
+  button.title = (expanded ? "Collapse" : "Expand") + " Candidate Findings";
+  button.setAttribute("aria-label", button.title);
+  button.setAttribute("aria-expanded", String(expanded));
+}
 function renderWorkspace() {
   SCROLL_SURFACES.forEach(rememberScroll);
   $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist;
@@ -3841,6 +3853,7 @@ function renderWorkspace() {
   document.querySelector(".workspace").classList.toggle("musicbrainz-active", musicBrainz);
   $("overviewSection").hidden = musicBrainz;
   $("musicbrainzReview").hidden = !musicBrainz;
+  renderCandidateFindings(musicBrainz);
   $("sourceHeading").textContent = musicBrainz ? "Find Releases Containing This Recording" : "Candidate Findings";
   $("sourceSubcopy").textContent = musicBrainz
     ? [decision?.context?.current_album?.artist || "Various Artists", decision?.context?.current_album?.title || state.album?.name || "COMP Album"].join(" › ")
@@ -4551,6 +4564,12 @@ for (const [buttonId, name] of [["findTab", "find"], ["enhanceTab", "enhance"], 
   });
 }
 $("searchButton").addEventListener("click", () => runAction(activateCandidateWork));
+$("toggleCandidateFindings").addEventListener("click", () => {
+  const button = $("toggleCandidateFindings");
+  if (button.disabled) return;
+  state.candidateFindingsExpanded = !state.candidateFindingsExpanded;
+  renderCandidateFindings(false);
+});
 $("artistArtEntry").addEventListener("click", () => {
   if (state.editorMode === "fallback") {
     const key = state.fallbackTrack?.key || state.fallbackTracks[0]?.key;

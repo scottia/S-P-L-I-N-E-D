@@ -6469,7 +6469,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
                     expect(page.locator("#sourceStrip .source-card.active")).to_contain_text("Local Files")
 
+                    findings_toggle = page.locator("#toggleCandidateFindings")
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    expect(findings_toggle).to_have_attribute("aria-expanded", "false")
                     page.locator("#fallbackTab").click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
                     expect(page.locator("#artistList .album-row", has_text="Fixture Curated Mix")).to_be_visible()
                     expect(page.locator("#albumGrid")).to_contain_text("Select an Album in the Fallback list")
                     expect(chips.first).to_be_disabled()
@@ -8952,6 +8959,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.unroute(overview_pattern, hold_artist_overview)
                     expect(page.locator("#artistName")).to_have_text("Test Artist")
                     expect(page.locator("#searchButton")).to_be_enabled()
+                    findings_toggle = page.locator("#toggleCandidateFindings")
+                    expect(page.locator("#embedTab + #toggleCandidateFindings")).to_be_visible()
+                    expanded_height = page.locator("#hero").bounding_box()["height"]
+                    findings_toggle.click()
+                    expect(findings_toggle).to_have_text("+")
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    self.assertGreater(page.locator("#hero").bounding_box()["height"], expanded_height)
+                    findings_toggle.press("Enter")
+                    expect(findings_toggle).to_have_text("−")
+                    expect(page.locator("#candidateFindings")).to_be_visible()
                     batch_albums = page.evaluate(
                         "() => state.artist.albums.map(album => ({id: album.id, name: album.name}))"
                     )
@@ -9266,6 +9283,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).not_to_contain_text(
                         "Other Song"
                     )
+                    comp_album = page.locator("#fallbackReport .fallback-report-album")
+                    expect(comp_album.locator("strong")).to_have_css("color", "rgb(170, 170, 255)")
+                    comp_album.focus()
+                    comp_album.press("Space")
+                    expect(comp_album).to_be_focused()
+                    expect(comp_album).to_have_attribute("aria-expanded", "false")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(0)
+                    comp_album.press("Enter")
+                    expect(comp_album).to_have_attribute("aria-expanded", "true")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(1)
 
                     # Explicit preview mode remains a direct saved-art path.
                     # Outside preview mode, selecting a track immediately
@@ -9542,6 +9569,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#fallbackReport")).to_contain_text(
                         "Other Song", timeout=15000
                     )
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
+                    fallback_album = page.locator("#fallbackReport .fallback-report-album")
+                    fallback_album.click()
+                    expect(fallback_album).to_have_attribute("aria-expanded", "false")
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(0)
+                    fallback_album.click()
+                    expect(page.locator("#fallbackReport .fallback-track")).to_have_count(2)
                     full_launch_call_start = len(http_calls)
                     page.locator("#searchButton").click()
                     expect(page.locator("#musicbrainzReview")).to_be_visible(
@@ -9731,14 +9768,42 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(sorted(entry["y"] for entry in positions), [entry["y"] for entry in positions])
                     page.evaluate("setStatus('Fixture artwork search', 'busy')")
                     status_preview = page.locator("#settingsStatusPreview")
-                    expect(status_preview).to_have_text("Fixture artwork search")
-                    expect(status_preview).to_have_css("border-color", palette["activity"])
+                    expect(status_preview.locator(".status-workspace")).to_have_text("Fixture artwork search")
+                    expect(status_preview.locator(".status-workspace")).to_have_css("color", palette["activity"])
+                    expect(status_preview.locator(".status-rail")).to_have_css("order", "0")
+                    status_options.nth(1).select_option("Middle")
+                    expect(status_preview.locator(".status-rail")).to_have_css("order", "2")
                     status_options.nth(1).select_option("Bottom")
                     status_options.nth(2).select_option("Large")
-                    expect(status_preview).to_have_attribute("data-position", "bottom")
-                    expect(status_preview).to_have_attribute("data-size", "large")
-                    expect(status_preview).to_have_css("height", "68px")
+                    status_bars = page.locator("#status, #dialogActivity, #settingsStatusPreview")
+                    text_rows = ".status-current:visible, .status-workspace:visible, .status-outcome:visible"
+                    for bar in status_bars.all():
+                        expect(bar).to_have_attribute("data-position", "bottom")
+                        expect(bar.locator(".status-current")).to_have_css("font-size", "17px")
+                        expect(bar.locator(".status-rail")).to_have_css("order", "5")
+                        expect(bar.locator(text_rows)).to_have_count(3)
+                    status_options.nth(0).select_option("Mild")
+                    for bar in status_bars.all():
+                        expect(bar.locator(text_rows)).to_have_count(2)
+                    status_options.nth(0).select_option("Off")
+                    for bar in status_bars.all():
+                        expect(bar.locator(text_rows)).to_have_count(0)
+                        expect(bar.locator(".status-rail")).to_be_visible()
+                        expect(bar.locator(".status-rail")).to_have_css("height", "5px")
+                    status_options.nth(0).select_option("Mild")
+                    with page.expect_response(
+                        lambda reply: reply.url.endswith("/api/settings") and reply.request.method == "POST"
+                    ) as status_save:
+                        page.get_by_role("button", name="Save Processing & Logs").click()
+                    self.assertTrue(status_save.value.ok, status_save.value.text())
+                    page.wait_for_function("() => state.statusBar.intensity === 'Mild'")
+                    expect(page.locator("#status")).to_have_attribute("data-intensity", "mild")
+                    self.assertEqual(page.evaluate("async () => (await api('/api/settings')).config.webgui_ui.status_bar"), {
+                        "intensity": "Mild", "position": "Bottom", "size": "Large",
+                    })
+                    status_options.nth(0).select_option("Off")
                     nav.get_by_role("button", name="Settings Files (.SPL)").click()
+                    expect(page.locator("#status")).to_have_attribute("data-intensity", "mild")
                     export_link = page.get_by_role("link", name="EXPORT SETTINGS (.SPL)")
                     expect(export_link).to_have_css("text-align", "center")
                     backup_panel = page.locator(".backup-column").filter(has_text="Full Settings Backup")
