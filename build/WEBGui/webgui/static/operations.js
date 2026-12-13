@@ -152,8 +152,10 @@ function renderProcessingStatus() {
   if (mirror) {
     const activityText = [next[0], next[1], count, staged ? `${staged} staged` : ""].filter(Boolean).join(" · ");
     const workspaceText = $("statusText").textContent;
+    const dialogResult = $("dialogBody").querySelector(".operation-result-title")?.textContent;
     const outcomeText = [lastLabel, lastDetail].join(" · ");
-    for (const [line, value] of [[mirror.children[0], activityText], [mirror.children[1], workspaceText], [mirror.children[2], outcomeText]]) {
+    const details = dialogResult === workspaceText ? "" : workspaceText;
+    for (const [line, value] of [[mirror.children[0], activityText], [mirror.children[1], details], [mirror.children[2], outcomeText]]) {
       if (line.textContent !== value) { line.textContent = value; line.title = value; }
     }
     mirror.dataset.tone = next[2];
@@ -2293,7 +2295,8 @@ async function renderJob(job) {
   if (job.state !== "waiting" || !prompt) {
     if (index && ["done", "failed", "cancelled"].includes(job.state)) {
       const [message] = indexReconciliationStatus(job);
-      body.append(node("h3", "", message));
+      body.append(node("h3", "operation-result-title", message));
+      if (typeof renderProcessingStatus === "function") renderProcessingStatus();
       if (job.result?.library_sync || job.progress.local_index_result) {
         body.append(node("p", "", "Local indexing completed."));
       }

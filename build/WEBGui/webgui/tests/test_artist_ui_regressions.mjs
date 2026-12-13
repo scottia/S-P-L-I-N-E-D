@@ -5788,6 +5788,16 @@ test("workspace activity preserves the staged result while advancing the next Al
   assert.match(elements.processingDetail.textContent, /^Verifying COMP artwork/);
   assert.equal(elements.processingCount.textContent, "0/1 tracks");
   assert.equal(elements.processingOutcome.textContent, "Down the Road I Go");
+  const dialogResult = {textContent: "WebGUI library changes applied"};
+  elements.dialogBody = {querySelector: () => dialogResult};
+  elements.dialogActivity = {dataset: {}, children: [{}, {}, {}]};
+  elements.statusText.textContent = dialogResult.textContent;
+  context.renderProcessingStatus();
+  assert.equal(elements.dialogActivity.children[1].textContent, "");
+  assert.match(elements.dialogActivity.children[0].textContent, /Verifying COMP artwork/);
+  elements.statusText.textContent = "Settings saved";
+  context.renderProcessingStatus();
+  assert.equal(elements.dialogActivity.children[1].textContent, "Settings saved");
 });
 
 test("WebGUI status sizing keeps its progress indicator settings and artwork footer is blue", () => {
