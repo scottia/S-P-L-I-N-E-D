@@ -3482,6 +3482,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         names = ["Green Artist One", "Green Artist Two", "Green Soundtrack", "Curated COMP"]
         names.extend(f"Mismatched Album {number}" for number in range(1, 6))
         folders = []
+        releases = []
         for name in names:
             category = {"Green Soundtrack": "Soundtracks", "Curated COMP": "Compilations"}.get(name, "Test Artist")
             folder = self.root / "music" / category / name
@@ -3490,10 +3491,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             shutil.copyfile(self.files[0], track)
             tags = FLAC(track)
             tags["album"] = name
-            tags["musicbrainz_albumid"] = str(uuid4())
+            release_id = str(uuid4())
+            tags["musicbrainz_albumid"] = release_id
             tags.save()
             shutil.copyfile(self.cover, folder / "cover.jpg")
             folders.append(folder)
+            releases.append(release_id)
         self.services.refresh_index(mode="full")
         album_ids = []
         with closing(self.db.connect()) as db, db:
@@ -3504,8 +3507,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 album_ids.append(album_id)
                 db.execute(
                     "UPDATE albums SET status=?, embedded_validation_status='verified', "
-                    "embedded_tracks=? WHERE album_key=?",
-                    ("unprocessed" if index == 2 else "processed", int(index < 3), album_id),
+                    "embedded_tracks=?, musicbrainz_albumid=? WHERE album_key=?",
+                    ("unprocessed" if index == 2 else "processed", int(index < 3),
+                     releases[index] if index < 4 else "", album_id),
                 )
         self.assertTrue(self.services.catalog.is_fallback_album(self.services.album_row(album_ids[3])))
         self.queue = JobQueue(self.services)
@@ -3530,8 +3534,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             done = self.wait_for_job(queued["id"], lambda job: job["state"] in {"done", "failed"})
             self.assertEqual(done["state"], "done", done["error"])
             self.assertEqual(done["result"]["total"], 5)
+            self.assertEqual(done["result"]["missing_releases"], 0)
             self.assertEqual(done["progress"]["completed"], 5)
             self.assertEqual([call.args[0] for call in search.call_args_list], album_ids[4:])
+            self.assertEqual([call.kwargs["release_id"] for call in search.call_args_list], releases[4:])
 
     def test_artist_listing_retains_indexed_embedding_issue_alongside_missing_cover(self):
         with closing(self.db.connect()) as db, db:
@@ -8732,7 +8738,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.fail(f"embedded artwork was not readable from {path.name}")
 
         self.services.refresh_index(mode="full")
-        with closing(self.db.connect()) as db:
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "UPDATE albums SET musicbrainz_albumid='' WHERE path=?", (str(second_batch_album),)
+            )
             comp_row = db.execute(
                 "SELECT * FROM albums WHERE path=?", (str(comp),)
             ).fetchone()
@@ -9026,7 +9035,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "() => state.artists.length === 1 && state.artists[0].name === 'Test Artist'"
                     )
                     self.assertEqual(page.evaluate("state.selectionRequest"), generation)
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    page.locator("#searchButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Loading the selected Artist's Albums")
                     held_overview[0].continue_()
                     page.unroute(list_pattern, hold_artist_list)
                     page.unroute(overview_pattern, hold_artist_overview)
@@ -9045,16 +9056,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(findings_toggle).to_have_text("−")
                     expect(page.locator("#candidateFindings")).to_be_visible()
                     batch_albums = page.evaluate(
-                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name}))"
+                        "() => state.artist.albums.map(album => ({id: album.id, name: album.name, mbid: album.album_mbid}))"
                     )
                     self.assertEqual({album["name"] for album in batch_albums}, {"Test Album", "Test Album Two"})
+                    self.assertEqual(next(album["mbid"] for album in batch_albums if album["name"] == "Test Album Two"), "")
                     batch_ids = {album["id"] for album in batch_albums}
                     self.assertEqual(
                         set(page.evaluate("() => [...state.mediaSelected].filter(id => id !== state.artist.id)")),
                         batch_ids,
                     )
                     page.locator("#selectNoMedia").click()
-                    expect(page.locator("#searchButton")).to_be_disabled()
+                    expect(page.locator("#searchButton")).to_be_enabled()
+                    page.locator("#searchButton").click()
+                    expect(page.locator("#statusText")).to_have_text("No selected Albums need review")
                     self.assertEqual(page.evaluate("() => [...state.mediaSelected]"), [])
                     page.locator("#enhanceTab").click()
                     self.assertTrue(page.locator("#searchButton").is_enabled())
@@ -9073,7 +9087,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#currentRadio").click()
                     filters_toggle.click()
                     page.locator("#findTab").click()
-                    self.assertTrue(page.locator("#searchButton").is_disabled())
+                    expect(page.locator("#searchButton")).to_be_enabled()
                     expect(artist_row).to_have_count(0)
                     page.locator("#selectAllMedia").click()
                     artist_row.click()
@@ -9141,6 +9155,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     launch.click()
                     expect(page.locator("#status")).to_contain_text("Album batch complete · 2 albums")
                     artist_row.click()
+                    page.wait_for_function(
+                        """() => state.pendingArtistSelection === null && state.artist?.name === 'Test Artist'
+                            && state.editorMode === "artist" && selectedArtistBatchAlbumIds().length === 2"""
+                    )
                     with page.expect_request(
                         lambda request: urlsplit(request.url).path == "/api/jobs" and request.method == "POST"
                     ) as queued_batch:
@@ -9249,7 +9267,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(page.evaluate("selectedArtistBatchAlbumIds()"), [])
                     launch = page.locator("#searchButton")
                     expect(launch).to_have_text("LAUNCH")
-                    expect(launch).to_be_disabled()
+                    expect(launch).to_be_enabled()
+                    launch.click()
+                    expect(page.locator("#statusText")).to_have_text("No selected Albums need review")
                     artist_search = "**/api/search/artist"
                     searches = []
 

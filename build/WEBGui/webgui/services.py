@@ -4554,7 +4554,6 @@ class Services:
                     row["album_key"]
                     for row in db.execute(
                         "SELECT album_key FROM albums WHERE artist_key=? "
-                        "AND trim(coalesce(musicbrainz_albumid,''))<>'' "
                         "AND bypassed=0 AND lower(coalesce(status,''))<>'timeout'",
                         (payload["artist_id"],),
                     )
@@ -4566,6 +4565,7 @@ class Services:
         )
         total = len(rows)
         reviewed = 0
+        missing_releases = 0
         adapter.progress({"completed": 0, "total": total, "message": "Loading Artist Albums"})
         for position, row in enumerate(rows, 1):
             if adapter.cancelled():
@@ -4575,12 +4575,22 @@ class Services:
                 "album": row["album_name"],
                 "artist": row["artist_name"],
             }
+            release_id = str(row["musicbrainz_albumid"] or "").strip()
+            if not release_id:
+                release_id = self.catalog.album_release_id(row, self.album_files(row))
+            if not core.valid_mbid(release_id):
+                missing_releases += 1
+                adapter.progress({
+                    "completed": position, "total": total,
+                    "message": "MusicBrainz release needed · " + row["album_name"],
+                })
+                continue
             adapter.progress({
                 "completed": position - 1,
                 "total": total,
                 "message": "Searching artwork sources · " + row["album_name"],
             })
-            result = self.search_album(row["album_key"])
+            result = self.search_album(row["album_key"], release_id=release_id)
             candidates = result["candidates"]
             if not candidates:
                 adapter.progress({"completed": position, "total": total, "message": row["album_name"]})
@@ -4631,6 +4641,7 @@ class Services:
         return {
             "reviewed": reviewed,
             "total": total,
+            "missing_releases": missing_releases,
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 

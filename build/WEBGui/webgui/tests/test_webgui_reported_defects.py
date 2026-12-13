@@ -515,13 +515,20 @@ class ReportedDefectTests(unittest.TestCase):
     def test_scan_skip_advances_batch_and_reports_progress_without_writing_in_read_mode(self):
         services = Services.__new__(Services)
         services.runtime = SimpleNamespace(cfg={"mode": "read"})
-        services.catalog = SimpleNamespace(artist_album_review_rows=lambda rows: rows)
+        services.catalog = SimpleNamespace(
+            artist_album_review_rows=lambda rows: rows, album_release_id=lambda row, files: "",
+        )
+        services.album_files = lambda row: []
         rows = {
-            "one": {"album_key": "one", "album_name": "One", "artist_name": "Artist"},
-            "two": {"album_key": "two", "album_name": "Two", "artist_name": "Artist"},
+            "one": {"album_key": "one", "album_name": "One", "artist_name": "Artist",
+                    "musicbrainz_albumid": "55555555-5555-4555-8555-555555555555"},
+            "unknown": {"album_key": "unknown", "album_name": "Unknown Release", "artist_name": "Artist",
+                        "musicbrainz_albumid": ""},
+            "two": {"album_key": "two", "album_name": "Two", "artist_name": "Artist",
+                    "musicbrainz_albumid": "66666666-6666-4666-8666-666666666666"},
         }
         services.album_row = rows.__getitem__
-        services.search_album = lambda album_id: {
+        services.search_album = lambda album_id, release_id: {
             "candidates": [{"image": album_id, "acceptable": True}], "warnings": []
         }
         writes = []
@@ -546,13 +553,15 @@ class ReportedDefectTests(unittest.TestCase):
                 self.progress_values.append(value)
 
         adapter = Adapter()
-        result = services.run_scan({"album_ids": ["one", "two"]}, adapter)
+        result = services.run_scan({"album_ids": ["one", "unknown", "two"]}, adapter)
 
-        self.assertEqual(result, {"reviewed": 1, "total": 2, "mode": "read"})
+        self.assertEqual(result, {"reviewed": 1, "total": 3, "missing_releases": 1, "mode": "read"})
         self.assertEqual(writes, [])
         self.assertEqual(adapter.progress_values[0]["completed"], 0)
-        self.assertEqual(adapter.progress_values[0]["total"], 2)
-        self.assertEqual(adapter.progress_values[-1]["completed"], 2)
+        self.assertEqual(adapter.progress_values[0]["total"], 3)
+        self.assertIn({"completed": 2, "total": 3, "message": "MusicBrainz release needed · Unknown Release"},
+                      adapter.progress_values)
+        self.assertEqual(adapter.progress_values[-1]["completed"], 3)
 
     def test_static_workspace_has_structured_artist_information_and_library_change_notice(self):
         static = Path(__file__).parents[1] / "static"

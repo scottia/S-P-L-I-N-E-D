@@ -1893,33 +1893,39 @@ test("both Artist COMP launch controls route through the scoped COMP action", as
   assert.match(appSource, /if \(processing\)[\s\S]*?"STOP PROCESS"[\s\S]*?stopCandidateWork/);
 });
 
-test("Artist LAUNCH reviews selected Albums in Find and searches Artist art in Enhancements", async () => {
+test("Artist LAUNCH stays available and follows the active workspace", async () => {
   const calls = [];
+  const notices = [];
   const button = {};
   const state = {artist: {id: "nsync"}, editorMode: "artist", workspace: "find", jobs: []};
   let albums = [];
-  const context = load(lowerLaunchFunction + between(
+  const context = load(lowerLaunchFunction + launchArtistFunction + between(
     appSource, "function renderCandidateLaunchControl", "function renderCandidates",
   ), {
     state, $: () => button, activeArtworkDecision: () => null, activeLaunchJobs: () => [],
     selectedArtistBatchAlbumIds: () => albums,
-    launchArtist: () => calls.push("batch"), searchArtist: () => calls.push("artwork"),
+    post: async (url, value) => { calls.push(value.kind); return {id: "job"}; },
+    setStatus: message => notices.push(message), reviewJob: async () => {},
+    searchArtist: () => calls.push("artwork"),
   });
   context.renderCandidateLaunchControl();
   assert.equal(button.textContent, "LAUNCH");
-  assert.equal(button.disabled, true);
+  assert.equal(button.disabled, false);
+  await context.launchCandidateWork();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(notices, ["No selected Albums need review"]);
 
   albums = ["mismatch"];
   context.renderCandidateLaunchControl();
   assert.equal(button.disabled, false);
   await context.launchCandidateWork();
-  assert.deepEqual(calls, ["batch"]);
+  assert.deepEqual(calls, ["scan"]);
 
   state.workspace = "enhance";
   context.renderCandidateLaunchControl();
   assert.equal(button.disabled, false);
   await context.launchCandidateWork();
-  assert.deepEqual(calls, ["batch", "artwork"]);
+  assert.deepEqual(calls, ["scan", "artwork"]);
 });
 
 test("Artist COMP durably submits the complete Album batch before review", async () => {
@@ -3616,6 +3622,7 @@ test("Album embedding eligibility requires a UUID but permits identified compila
   assert.equal(context.artistAlbumReprocessable({...valid, status: "timeout"}), true);
   assert.equal(context.albumEmbeddingEligible({...valid, album_mbid: "release-not-a-uuid"}), false);
   assert.equal(context.artistAlbumEligible({...valid, album_mbid: "release-not-a-uuid"}), false);
+  assert.equal(context.artistAlbumEligible({...valid, album_mbid: ""}), true);
   assert.equal(context.artistAlbumReprocessable({...valid, album_mbid: "release-not-a-uuid"}), false);
   assert.equal(context.albumEmbeddingEligible({...valid, album_mbid: ""}), false);
 });
@@ -3658,7 +3665,7 @@ test("Artist LAUNCH excludes completed Albums and keeps all five thumbnail misma
   const ready = {album_mbid: "33333333-3333-4333-8333-333333333333", static_cover_found: true,
     status: "processed", tracks: 2, embedded: 2, embedded_validation: "verified"};
   const mismatches = [
-    {...ready, id: "mismatch-a", embedded: 1},
+    {...ready, id: "mismatch-a", album_mbid: "", embedded: 1},
     {...ready, id: "mismatch-b", embedded: 0, featured: true},
     {...ready, id: "mismatch-c", status: "partial"},
     {...ready, id: "mismatch-d", embedded_validation: "unknown"},
@@ -3696,7 +3703,7 @@ test("Artist LAUNCH excludes completed Albums and keeps all five thumbnail misma
   assert.equal(context.refreshDefaultArtistBatchSelection(), false);
   assert.deepEqual([...state.mediaSelected], ["mismatch-a"]);
   state.mediaSelected.clear();
-  await assert.rejects(context.launchArtist(), /Select at least one identified Album/);
+  await context.launchArtist();
   assert.equal(calls.length, 1);
 });
 

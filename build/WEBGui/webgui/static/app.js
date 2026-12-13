@@ -630,8 +630,9 @@ function albumArtworkIsComplete(
     && !status.includes("bypass") && !["partial", "timeout", "error"].includes(status);
 }
 function artistAlbumBatchEligible(album) {
-  return artistAlbumReprocessable(album)
-    && !album.fallback && !["fallback", "misc-curated"].includes(album.library_group)
+  const indexedRelease = String(album.album_mbid || "").trim();
+  return !album.fallback && !["fallback", "misc-curated"].includes(album.library_group)
+    && (!indexedRelease || artistAlbumReprocessable(album))
     && !albumArtworkIsComplete(album);
 }
 function artistAlbumEligible(album) {
@@ -701,7 +702,8 @@ function selectLibraryMedia(mode) {
   if (filtered && artist && (!mediaMatches(artist, "artist")
       || $("artistSearch").value.trim() && !state.artists.some(row => row.id === artist.id))) return 0;
   for (const album of albums) {
-    if (artistAlbumReprocessable(album) && (!filtered || mediaMatches(album, "album", artist)
+    const selectable = artistAlbumReprocessable(album) || artist && artistAlbumBatchEligible(album);
+    if (selectable && (!filtered || mediaMatches(album, "album", artist)
         && (!searchMatches || searchMatches.has(album.id)))) state.mediaSelected.add(album.id);
   }
   const count = state.mediaSelected.size;
@@ -3370,19 +3372,12 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
   const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
     && state.editorMode === "artist" && state.workspace !== "enhance";
-  const awaitingArtist = state.pendingArtistSelection?.request === state.selectionRequest
-    && !!state.pendingArtistSelection;
-  const emptyArtistBatch = artistBatchLaunch && !awaitingArtist && !selectedArtistBatchAlbumIds().length;
   $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
     ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
   $("searchButton").title = processing ? "Click to stop the active processing run"
-    : emptyArtistBatch && state.artist ? "Select at least one identified Album that needs review" : "";
+    : artistBatchLaunch ? "Review the selected Artist's Albums" : "";
   $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
-    : processing ? state.launchStopping
-    : decision ? true
-    : artistCompLaunch ? state.server?.mode !== "write" || state.compBusy || !artistCompLaunchGroups().length
-    : state.editorMode === "fallback" ? state.server?.mode !== "write" || !fallbackCompLaunchTargets().length
-    : artistBatchLaunch ? awaitingArtist || emptyArtistBatch : !state.artist && !state.album;
+    : processing && state.launchStopping;
 }
 function renderCandidates() {
   const decision = activeArtworkDecision();
@@ -4389,11 +4384,10 @@ async function loadArtistMetadata(id, refresh = false) {
   } catch { /* The labeled sample layout remains available when Navidrome is offline. */ }
 }
 async function searchArtist(signal = null) {
-  if (!state.artist) return;
+  if (!state.artist) { setStatus("Select an Artist to search for artwork"); return; }
   const id = state.artist.id;
   const request = ++state.searchRequest;
   state.sourceDiagnostics = []; state.quickCandidateSource = null;
-  $("searchButton").disabled = true;
   setStatus("Searching configured artist-image sources for " + state.artist.name + "…", "busy");
   try {
     const result = await api("/api/search/artist", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id}), signal});
@@ -4415,7 +4409,6 @@ async function searchArtist(signal = null) {
     renderSources(); renderCandidates();
     setStatus("Online artist search failed · local art remains available", "error");
   }
-  finally { if (request === state.searchRequest) $("searchButton").disabled = !state.artist; }
 }
 function enterArtistArt() {
   if (!state.artist) return;

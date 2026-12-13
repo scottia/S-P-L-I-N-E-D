@@ -860,9 +860,19 @@ function skipAlbumSearch() {
   setStatus("Album search skipped · " + name);
 }
 async function launchArtist() {
-  if (!state.artist || (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest)) return;
+  if (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest) {
+    setStatus("Loading the selected Artist's Albums…", "busy");
+    return;
+  }
+  if (!state.artist) {
+    setStatus("Select an Artist to launch Album review");
+    return;
+  }
   const ids = selectedArtistBatchAlbumIds();
-  if (!ids.length) throw new Error("Select at least one identified Album that needs review");
+  if (!ids.length) {
+    setStatus("No selected Albums need review");
+    return;
+  }
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
   const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
   if (result.already_queued) setStatus("Resuming the active Album review before starting another batch", "busy");
@@ -927,7 +937,8 @@ function artistCompLaunchGroups(target = null) {
   })).filter(group => group.keys.length);
 }
 async function launchFallback(signal = null, trackKey = "") {
-  if (!state.album) return;
+  if (!state.album) { setStatus("Select a COMP Album to review"); return; }
+  if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const targets = fallbackCompLaunchTargets(trackKey);
   if (!targets.length) { setStatus("Select a blue, purple, or green COMP track to review"); return; }
   state.fallbackPreviewMode = false;
@@ -935,6 +946,7 @@ async function launchFallback(signal = null, trackKey = "") {
 };
 async function launchArtistComp(signal = null, target = null) {
   if (!state.artist || !state.compReportVisible) throw new Error("Open this Artist's COMP Report before launching work");
+  if (state.server?.mode === "read") { setStatus("COMP review requires Write mode"); return; }
   const artistId = state.artist.id;
   const groups = artistCompLaunchGroups(target);
   if (!groups.length) { setStatus("Select a blue, purple, or green COMP track to review"); return; }
@@ -966,6 +978,7 @@ async function launchCandidateWork(signal = null) {
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);
   if (state.editorMode === "fallback") return launchFallback(signal);
   if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist();
+  if (!state.album) { setStatus("Select an Album to search for artwork"); return; }
   if (state.album && !validMusicBrainzId(state.album.album_mbid))
     return chooseMusicBrainz(signal);
   return searchAlbum(null, signal);
@@ -1026,6 +1039,10 @@ async function activateCandidateWork() {
     return;
   }
   if (state.launchActive || activeLaunchJobs().length) return stopCandidateWork();
+  if (decision) {
+    setStatus("Finish the current artwork review before launching again");
+    return;
+  }
   const controller = new AbortController();
   state.launchActive = true; state.launchStopping = false; state.launchAbort = controller;
   renderCandidateLaunchControl(decision);
@@ -2247,8 +2264,11 @@ async function performJobsPoll() {
           if (job.kind === "embed-album") {
             if (!completedEmbedJobs.some(item => item.id === job.id))
               setStatus(completedEmbedStatusMessage(job), "ready");
-          } else if (job.kind === "scan") setStatus(`Album batch complete · ${job.result?.total ?? 0} albums`);
-          else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
+          } else if (job.kind === "scan") {
+            const missing = job.result?.missing_releases || 0;
+            const skipped = missing ? ` · ${missing} skipped pending MusicBrainz release selection` : "";
+            setStatus(`Album batch complete · ${job.result?.total ?? 0} albums${skipped}`);
+          } else if (Number(job.result?.unresolved || 0) > 0) setStatus("COMP artwork written and verified · authoritative completion remains pending for " + job.result.unresolved + " track(s)", "error");
           else setStatus("COMP track artwork work complete · " + (job.payload?.name || "Album") + (nextComp ? " · continuing this Artist's next COMP album" : ""));
           if (nextComp?.state === "waiting") await renderJob(nextComp);
         } else if (job.state === "failed") {
