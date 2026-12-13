@@ -694,7 +694,7 @@ class Catalog:
             raise ValueError("Invalid Artist classification observation")
         return self._remember_classifications(WEB_ARTIST_PRESENTATION, [(artist_id, {
             "scope": scope, "order": f"{seen}:{revision:08x}",
-            "saved_at": time.time_ns(),
+            "saved_at": time.time_ns(),  # Compatibility with earlier WebGUI readers.
             "classification": {key: values[key] for key in ARTIST_PRESENTATION_FIELDS},
         }, None)], ordered=True)
 
@@ -707,9 +707,12 @@ class Catalog:
         ):
             try:
                 evidence = json.loads(entry["payload_json"])
-                if evidence["scope"] == scope:
+                if evidence["scope"] != scope:
+                    continue
+                observed_ns = str(evidence["order"]).partition(":")[0]
+                if re.fullmatch(r"[0-9]{19}", observed_ns):
                     artist_id = entry["cache_key"].removeprefix(WEB_ARTIST_PRESENTATION + ":")
-                    saved[artist_id] = evidence
+                    saved[artist_id] = {**evidence, "observed_ns": int(observed_ns)}
             except (TypeError, ValueError, KeyError):
                 continue
         return saved
@@ -3307,10 +3310,12 @@ class Catalog:
             saved = saved_presentations.get(selection_id)
             if saved:
                 presentation = saved["classification"]
+                # A browser can submit an older signed observation after newer
+                # Album or COMP verification has already committed.
                 fresh_verdicts = [
                     item for item in status_group
                     if isinstance(item.get("verified_at"), datetime)
-                    and item["verified_at"].timestamp() * 1_000_000_000 > saved.get("saved_at", 0)
+                    and item["verified_at"].timestamp() * 1_000_000_000 > saved["observed_ns"]
                 ]
                 if any("embedding_issues" in item["conditions"] for item in fresh_verdicts):
                     presentation = {**presentation, "has_embedding_issues": True,

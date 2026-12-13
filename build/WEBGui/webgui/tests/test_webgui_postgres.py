@@ -1352,10 +1352,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 )
                 page.unroute("**/api/artists?**")
                 page.unroute("**/api/fallback/track-status?**")
+                # Capture a signed observation while the Artist is complete, then
+                # deliver it only after a newer Album verification has committed.
+                observation = page.evaluate(
+                    "async id => (await api('/api/artist?id=' + encodeURIComponent(id))).classification_observation",
+                    artist_id,
+                )
+                classification = page.evaluate(
+                    "id => state.artists.find(row => row.id === id).last_known_classification",
+                    artist_id,
+                )
+                self.assertTrue(classification["all_albums_complete_or_overridden"])
                 self.set_flac_embedded_cover(self.files[0], None)
                 with closing(self.db.connect()) as db, db:
                     db.execute("UPDATE albums SET embedded_validation_status='unknown' WHERE album_key=?", (album_id,))
-                self.assertEqual(self.services.validate_album_embedding(album_id)["status"], "verified")
+                verified = self.services.validate_album_embedding(album_id)
+                self.assertEqual(verified["status"], "verified")
+                self.assertLess(verified["embedded_tracks"], verified["track_count"])
+                delayed = page.evaluate(
+                    "payload => post('/api/artist/classification', payload)",
+                    {"id": artist_id, "observation": observation, "revision": 1, "classification": classification},
+                )
+                self.assertTrue(delayed["saved"])
                 reload_sidebar()
                 expect(name).not_to_have_attribute("data-media-status", "albumsComplete")
                 self.assertNotEqual(page.evaluate("state.artist?.id"), artist_id)
