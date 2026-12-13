@@ -85,7 +85,7 @@ const state = {
   fx: {artist: {}, banner: {}, album: {}, comp: {}, current: {}, package: {}}, fit: {artist: {zoom: 1, x: 0, y: 0}, banner: {zoom: 1, x: 0, y: 0}},
   theme: "default", compare: new Set(), graphicalEnhancement: normalizeGraphicalEnhancement(),
   artworkRange: {min: 1200, ideal: 1800, max: 2400, ladder: 3600},
-  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, pendingArtistSelection: null, searchRequest: 0,
+  embedQueue: [], queueControls: {pause_after_album: false, pause_all_albums: false}, queuedDecision: null, queuedDecisionPending: false, reviewJobState: "", listRequest: 0, selectionRequest: 0, pendingArtistSelection: null, pendingAlbumSelection: null, searchRequest: 0,
   jobs: [], launchActive: false, launchStopping: false, launchAbort: null,
   activeCompLaunch: "", writePending: false,
   pendingMusicBrainzExisting: null,
@@ -4259,8 +4259,20 @@ async function chooseAlbum(id, toggleFallback = false) {
     renderCandidateLaunchControl();
     return;
   }
-  await cancelActiveCompWork();
   const request = ++state.selectionRequest;
+  const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request)};
+  state.pendingAlbumSelection = pending;
+  try {
+    await pending.ready;
+  } catch (error) {
+    if (request === state.selectionRequest) setStatus(error.message, "error");
+  } finally {
+    if (state.pendingAlbumSelection === pending) state.pendingAlbumSelection = null;
+  }
+}
+async function loadSelectedAlbum(id, toggleFallback, request) {
+  await cancelActiveCompWork();
+  if (request !== state.selectionRequest) return;
   ++state.searchRequest;
   const collapse = toggleFallback && state.editorMode === "fallback" && state.album?.id === id;
   clearFocusCandidates(); resetFocusAdjustments();

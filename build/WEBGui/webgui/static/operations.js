@@ -1007,6 +1007,13 @@ async function launchArtistComp(signal = null, target = null) {
   await reviewJob(result.id, true);
 };
 async function launchCandidateWork(signal = null) {
+  const albumSelection = state.pendingAlbumSelection;
+  if (albumSelection && albumSelection.request === state.selectionRequest) {
+    setStatus("Loading the selected Album…", "busy");
+    await albumSelection.ready;
+    if (signal?.aborted || albumSelection.request !== state.selectionRequest
+      || state.album?.id !== albumSelection.id) return;
+  }
   if (state.queuedDecision?.jobKind === "scan") return skipQueuedAlbum();
   if (state.albumSearchActive && state.albumSearchAlbumId === state.album?.id) return skipAlbumSearch();
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);

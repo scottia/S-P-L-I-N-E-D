@@ -6346,10 +6346,18 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
                     release_authority.clear()
                     release_discovery.clear()
-                    page.locator(".album-card", has_text="Test Album").click()
-                    page.wait_for_function("() => state.editorMode === 'album' && state.album?.name === 'Test Album'")
+                    album_detail = "**/api/album?id=*"
+                    held_details = []
+                    page.route(album_detail, lambda route: held_details.append(route))
+                    with page.expect_request(album_detail):
+                        page.locator(".album-card", has_text="Test Album").click()
+                    page.wait_for_function("() => state.pendingAlbumSelection && !state.album")
+                    launch.click()
+                    expect(launch).to_have_text("STOP PROCESS")
+                    self.assertEqual(len(held_details), 1)
                     with page.expect_request("**/api/search/album") as direct:
-                        launch.click()
+                        held_details.pop().continue_()
+                    page.unroute(album_detail)
                     expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
                     search_id = direct.value.post_data_json["search_id"]
                     progress_url = url + "/api/search/album/progress?" + urlencode({"search_id": search_id})
