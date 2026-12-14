@@ -1485,7 +1485,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         indexed = self.services.indexed_tracks(keys[0], [keys[1]])[0]
         self.assertEqual((indexed["musicbrainz_recordingid"], indexed["musicbrainz_artistid"]), catalog_ids)
 
-    def test_save_comp_uses_local_library_and_operator_override_skips_identity_entirely(self):
+    def test_save_comp_uses_local_library_and_rejects_missing_identity(self):
         album, track, target = self.make_comp_track("Local Recording Proof")
         manual_album, manual_track, manual_file = self.make_comp_track("Operator COMP Artwork", recording_id=False)
         side = self.services.catalog.comp_thumbnail_side
@@ -1505,27 +1505,37 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 self.assertTrue(result.json()[0]["saved"], result.text)
 
         original = manual_file.read_bytes()
-        self.cfg["output"]["skip_save_comp_identity_verification"] = True
-        self.config.write_text(tomlkit.dumps(self.cfg), encoding="utf-8")
         with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
             app_status = client.get("/api/status").json()
-            self.assertTrue(app_status["skip_save_comp_identity_verification"])
+            self.assertNotIn("skip_save_comp_identity_verification", app_status)
             client.headers["X-SPLINED-CSRF"] = app_status["csrf"]
             status = client.get("/api/fallback/track-status", params={"id": manual_keys[0], "key": manual_keys[1]}).json()
-            with patch.object(core, "read_track", side_effect=AssertionError("identity read with override enabled")):
+            with patch.object(compilation, "lookup_recording_artist_ids", side_effect=AssertionError("missing local Recording ID")):
                 result = client.post(url, json={"tracks": [
                     {"album_id": manual_keys[0], "track_key": manual_keys[1], "sha256": status["save_existing_sha256"]},
                 ]})
             self.assertEqual(result.status_code, 200, result.text)
-            self.assertTrue(result.json()[0]["saved"], result.text)
+            self.assertFalse(result.json()[0]["saved"], result.text)
+            self.assertIn("IDs could not be verified", result.json()[0]["reason"])
+        with closing(self.db.connect()) as db, db:
+            self.assertIsNone(db.execute(
+                "SELECT 1 FROM compilation_track_artwork WHERE track_path=?", (str(manual_file),)
+            ).fetchone())
+            db.execute(
+                "INSERT INTO compilation_track_artwork "
+                "(track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) "
+                "VALUES(?, '', '', 'operator-accepted-existing-artwork', 'legacy', ?, 'embedded-existing', now(), 'legacy')",
+                (str(manual_file), status["save_existing_sha256"]),
+            )
+            SQLiteReconciler._recalculate_comp_progress(db)
+        legacy_status = self.services.catalog.comp_track_status(*manual_keys)
+        self.assertEqual(legacy_status["status"], "blue")
         with closing(self.db.connect()) as db:
-            saved = db.execute(
-                "SELECT outcome, source_kind, recording_mbid, artist_mbid FROM compilation_track_artwork WHERE track_path=?",
-                (str(manual_file),),
+            progress = db.execute(
+                "SELECT completed_tracks,status FROM compilation_album_progress WHERE album_path=?",
+                (str(manual_file.parent),),
             ).fetchone()
-        self.assertEqual(saved["outcome"], "embedded-existing")
-        self.assertEqual(saved["source_kind"], "operator-accepted-existing-artwork")
-        self.assertEqual((saved["recording_mbid"], saved["artist_mbid"]), ("", ""))
+        self.assertEqual((progress["completed_tracks"], progress["status"]), (0, "incomplete"))
         self.assertEqual(manual_file.read_bytes(), original)
 
     def test_multivalue_id3_artist_is_safe_in_postgresql_job_progress(self):

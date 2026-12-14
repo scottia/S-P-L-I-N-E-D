@@ -483,6 +483,7 @@ def local_artwork_rows(
                     "SELECT track_path, artist_mbid FROM compilation_track_artwork "
                     "WHERE lower(recording_mbid)=lower(?) "
                     "AND outcome IN ('embedded-replaced','embedded-existing') "
+                    "AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork' "
                     "ORDER BY applied_at DESC, track_path COLLATE NOCASE",
                     (recording_mbid,),
                 ))

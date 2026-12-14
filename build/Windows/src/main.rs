@@ -5459,6 +5459,7 @@ async fn refresh_comp_report_authority_with_pool(
              FROM albums JOIN tracks ON tracks.album_key=albums.album_key \
              LEFT JOIN compilation_track_artwork art ON tracks.path=art.track_path \
                  AND art.outcome IN ('embedded-existing','embedded-replaced') \
+                 AND lower(coalesce(art.source_kind,'')) <> 'operator-accepted-existing-artwork' \
              WHERE albums.album_key=ANY($1)",
         ).bind(&remote_keys).fetch_all(&mut *snapshot).await.map_err(|error| error.to_string())?;
         let events = sqlx::query_as::<_, (String, String, String, String, String, i64, bool)>(
@@ -21982,7 +21983,6 @@ fn set_settings_ui(ui: &AppWindow, config: &Config) {
     ui.set_settings_file_formats(config.output.file_formats.join(", ").into());
     ui.set_settings_file_name(config.output.file_name.clone().into());
     ui.set_settings_preserve_file(config.output.preserve_file);
-    ui.set_settings_skip_save_comp_identity_verification(config.output.skip_save_comp_identity_verification);
     ui.set_settings_square(config.output.square);
     ui.set_settings_square_mode(
         if config.output.square_mode.eq_ignore_ascii_case("crop") {
@@ -22170,7 +22170,6 @@ fn apply_settings_ui(
     config.output.file_formats = split_values(ui.get_settings_file_formats().as_str());
     config.output.file_name = ui.get_settings_file_name().trim().to_string();
     config.output.preserve_file = ui.get_settings_preserve_file();
-    config.output.skip_save_comp_identity_verification = ui.get_settings_skip_save_comp_identity_verification();
     config.output.square = ui.get_settings_square();
     config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
     config.output.square_round_to =
@@ -22276,7 +22275,6 @@ fn apply_settings_section_ui(
             config.scan.shared_artist_art_dir = artist_art.trim().to_owned();
             config.samples.sample_dir = samples.trim().to_owned();
             config.output.preserve_file = ui.get_settings_preserve_file();
-            config.output.skip_save_comp_identity_verification = ui.get_settings_skip_save_comp_identity_verification();
             config.output.square = ui.get_settings_square();
             config.output.square_mode = ui.get_settings_square_mode().trim().to_ascii_lowercase();
             config.output.square_round_to =
@@ -25335,7 +25333,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
     ui.set_compilation_report_existing_can_save(report_tracks.iter().any(|row| {
-        matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave") && existing_comp_thumbnail_fingerprint(
+        row.status.as_str() == "Unrecorded" && existing_comp_thumbnail_fingerprint(
             Path::new(row.path.as_str()), state.config.output.embedded_thumbnail_size,
         ).is_some()
     }));
@@ -25354,7 +25352,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
         !compilation_report_track_is_excluded(row, &state)
-            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue" | "Unrecorded" | "ReadyToSave"))
+            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue" | "Unrecorded"))
     }));
     for row in ui.get_status_filter_rows().iter() {
         legend_counts.insert(row.key.to_string(), row.count);
@@ -29937,7 +29935,7 @@ fn comp_track_presentation_key(
     overridden: bool,
 ) -> String {
     let default_rule = match status {
-        "Green" | "green" | "ReadyToSave" => "comp_complete",
+        "Green" | "green" => "comp_complete",
         "Purple" | "purple" => "comp_mismatched",
         "Error" | "error" => "comp_error",
         "Checking" | "checking" | "Unrecorded" => "",
@@ -30376,7 +30374,6 @@ fn save_existing_comp_report_artwork(
             let mut recording_credits = HashMap::new();
             let library = fs::canonicalize(&config.library.music_library).map_err(|error| error.to_string())?;
             let side = config.output.embedded_thumbnail_size;
-            let operator_override = config.output.skip_save_comp_identity_verification;
             let fingerprint = |path: &Path| -> Result<(u64, u128), String> {
                 let info = fs::metadata(path).map_err(|error| error.to_string())?;
                 let modified = info.modified().ok()
@@ -30396,34 +30393,30 @@ fn save_existing_comp_report_artwork(
                     if fingerprint(&path)? != expected {
                         return Err("Artwork changed. Reopen the report to check it again".into());
                     }
-                    let artwork = front_artwork_at_size(&path, side, !operator_override)?;
-                    let identity = if operator_override {
-                        None
-                    } else {
-                        let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
-                        let (recording, artists) = splined_core::compilation::track_authority(&track);
-                        let recording = recording.filter(|_| !artists.is_empty())
-                            .ok_or("Recording and Artist IDs could not be verified")?;
-                        let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
-                            verified_comp_recording_artists(&config, &recording).unwrap_or_default()
+                    let artwork = front_artwork_at_size(&path, side, true)?;
+                    let track = splined_core::scan_tags::read_local_track_evidence(&path)?;
+                    let (recording, artists) = splined_core::compilation::track_authority(&track);
+                    let recording = recording.filter(|_| !artists.is_empty())
+                        .ok_or("Recording and Artist IDs could not be verified")?;
+                    let saved = saved_identities.entry(recording.clone()).or_insert_with(|| {
+                        verified_comp_recording_artists(&config, &recording).unwrap_or_default()
+                    });
+                    if !saved.contains(&artists) {
+                        let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
+                            client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
+                                .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
+                                .unwrap_or_default()
                         });
-                        if !saved.contains(&artists) {
-                            let credits = recording_credits.entry(recording.clone()).or_insert_with(|| {
-                                client.get_or_insert_with(|| MusicBrainzClient::new(&options)).as_ref().ok()
-                                    .and_then(|client| runtime.block_on(client.lookup_recording_artist_ids(&recording)).ok())
-                                    .unwrap_or_default()
-                            });
-                            if !artists.iter().all(|artist| credits.contains(artist)) {
-                                return Err("Recording and Artist IDs could not be verified".into());
-                            }
+                        if !artists.iter().all(|artist| credits.contains(artist)) {
+                            return Err("Recording and Artist IDs could not be verified".into());
                         }
-                        Some((recording, artists.join(",")))
-                    };
+                    }
+                    let artists = artists.join(",");
                     if fingerprint(&path)? != expected || fs::canonicalize(&target.path).ok().as_ref() != Some(&path) {
                         return Err("Track changed. Reopen the report to check it again".into());
                     }
                     record_existing_compilation_artwork(&config, &target.album_key, &target.album_path,
-                        &target.path, identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())), &artwork)
+                        &target.path, &recording, &artists, &artwork)
                 })();
                 match verify {
                     Ok(digest) => saved.push((target, digest)),
@@ -30565,13 +30558,7 @@ fn comp_report_visual_status(
     } else {
         status
     };
-    let status = comp_track_visual_status(path, status);
-    if status == "Unrecorded" && app.config.output.skip_save_comp_identity_verification
-        && existing_comp_thumbnail_fingerprint(path, app.config.output.embedded_thumbnail_size).is_some()
-    {
-        return "ReadyToSave";
-    }
-    status
+    comp_track_visual_status(path, status)
 }
 
 fn presented_comp_track_status(
@@ -30694,7 +30681,7 @@ fn group_compilation_report_rows(
             .iter()
             .filter(|row| row.status.as_str() == "Checking")
             .count();
-        let unrecorded = group.iter().filter(|row| matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave")).count();
+        let unrecorded = group.iter().filter(|row| row.status.as_str() == "Unrecorded").count();
         let errors = group
             .iter()
             .filter(|row| row.status.as_str() == "Error")
@@ -30774,7 +30761,6 @@ fn group_compilation_report_rows(
                         "Purple" => "COMP status · thumbnail repair",
                         "Checking" => "COMP status · checking thumbnail",
                         "Unrecorded" => "COMP status · artwork present · completion unrecorded",
-                        "ReadyToSave" => "COMP status · ready to save existing artwork",
                         "Error" => "COMP status · validation error",
                         _ => "COMP status · needs artwork",
                     }
@@ -33450,12 +33436,10 @@ mod tests {
         assert_eq!(original.tint_color, "#FFB36B");
         assert_eq!(app.adjustment_presets[0].values[0], 16);
         ui.set_settings_preserve_file(!enhancement.output.preserve_file);
-        ui.set_settings_skip_save_comp_identity_verification(true);
         ui.set_settings_range_ideal("1700".into());
         super::apply_settings_section_ui(&ui, &mut enhancement, "Embedding").unwrap();
         assert_eq!(enhancement.range.ideal, 1700);
         assert_ne!(enhancement.output.preserve_file, app.config.output.preserve_file);
-        assert!(enhancement.output.skip_save_comp_identity_verification);
         assert_eq!(enhancement.output.upscale_tint_percent, 35);
 
         enhancement.scan.sqlite_shared = true;
@@ -36025,11 +36009,9 @@ mod tests {
         let savable = super::existing_comp_report_targets(&app);
         assert_eq!(savable.len(), 1);
         assert_eq!(savable[0].0.path, PathBuf::from(&track_set.last().unwrap().path));
-        app.config.output.skip_save_comp_identity_verification = true;
-        let ready = super::fallback_album_report_track_ui_rows(&app);
-        assert_eq!(ready.last().unwrap().status.as_str(), "ReadyToSave");
-        assert!(!ready.last().unwrap().recorded);
-        app.config.output.skip_save_comp_identity_verification = false;
+        let still_unrecorded = super::fallback_album_report_track_ui_rows(&app);
+        assert_eq!(still_unrecorded.last().unwrap().status.as_str(), "Unrecorded");
+        assert!(!still_unrecorded.last().unwrap().recorded);
         assert!(super::pending_compilation_report_rows(&unrecorded).is_empty());
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert(track_set.last().unwrap().path.clone(), (1, 1, None));

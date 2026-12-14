@@ -1034,6 +1034,7 @@ pub async fn recorded_comp_repair_album(
          FROM tracks JOIN albums ON albums.album_key=tracks.album_key \
          LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
              AND art.outcome IN ('embedded-replaced','embedded-existing') AND art.artwork_sha256 <> '' \
+             AND lower(coalesce(art.source_kind,'')) <> 'operator-accepted-existing-artwork' \
          WHERE right('/' || lower(replace(albums.path,chr(92),'/')),length($1)+1)='/' || $1 \
            AND right('/' || lower(replace(tracks.path,chr(92),'/')),length($2)+1)='/' || $2",
     )
@@ -1074,6 +1075,7 @@ pub async fn save_comp_report_swaps(
          LEFT JOIN tracks ON coord.writer='webgui' AND lower(tracks.album_key)=coord.album_key \
          LEFT JOIN compilation_track_artwork art ON art.track_path=tracks.path \
              AND art.outcome IN ('embedded-replaced','embedded-existing') \
+             AND lower(coalesce(art.source_kind,'')) <> 'operator-accepted-existing-artwork' \
          WHERE coord.event_id=ANY($1)",
     )
     .bind(&event_ids)

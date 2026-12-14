@@ -2268,7 +2268,8 @@ class SQLiteReconciler:
                 for track in tracks
                 if db.execute(
                     "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
-                    "AND outcome IN ('embedded-replaced','embedded-existing')",
+                    "AND outcome IN ('embedded-replaced','embedded-existing') "
+                    "AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'",
                     (track["path"],),
                 ).fetchone()
             )
