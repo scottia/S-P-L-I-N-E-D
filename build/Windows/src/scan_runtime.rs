@@ -2179,6 +2179,7 @@ struct MusicBrainzBrowserDisplay<'a> {
     searched: bool,
     resolutions: &'a std::collections::HashMap<String, String>,
     notice: Option<&'a str>,
+    advanced_artist: Option<&'a str>,
 }
 
 impl MusicBrainzSessionAuthority {
@@ -2426,6 +2427,7 @@ async fn run_normal_musicbrainz_browser(
     let mut source_results = std::collections::HashMap::<String, CachedPipelineResult>::new();
     let mut resolutions = std::collections::HashMap::<String, String>::new();
     let mut browser_notice = None::<String>;
+    let mut advanced_artist = None::<String>;
 
     loop {
         emit_normal_musicbrainz_matches(
@@ -2439,6 +2441,7 @@ async fn run_normal_musicbrainz_browser(
                 searched: use_search,
                 resolutions: &resolutions,
                 notice: browser_notice.take().as_deref(),
+                advanced_artist: advanced_artist.as_deref(),
             },
         );
         let (selected, selected_from_authority, preview_write) =
@@ -2452,6 +2455,7 @@ async fn run_normal_musicbrainz_browser(
                         Ok(result) => {
                             matches = result.matches;
                             browser_notice = Some(result.identity_message);
+                            advanced_artist = Some(result.friendly_artist);
                             visited.clear();
                             current_release = None;
                         }
@@ -2819,6 +2823,7 @@ fn emit_normal_musicbrainz_matches(
         "artist_status": if authority.artist_mbids.len() == 1 { "valid" } else { "invalid" },
         "focused_artist_mbid": if authority.artist_mbids.len() == 1 { authority.artist_mbids[0].as_str() } else { "" },
         "friendly_artist": friendly_artist,
+        "advanced_artist": display.advanced_artist.unwrap_or(""),
         "friendly_title": friendly_title,
         "existing_artwork_path": existing_source.map(|(_, path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
         "existing_artwork_kind": existing_source.map(|(_, _, kind)| *kind).unwrap_or(""),
@@ -3070,6 +3075,8 @@ async fn run_compilation_album(
         let mut friendly_title = track.title.clone();
         let mut used_fuzzy_search = false;
         let mut focused_artist_mbid = None::<String>;
+        let mut verified_artist_name = None::<String>;
+        let mut advanced_search = false;
         // The same Recording and Artist IDs may offer verified embedded art
         // immediately. MusicBrainz remains available if the operator wants a
         // different release; folder-level cover.* is never borrowed here.
@@ -3077,6 +3084,7 @@ async fn run_compilation_album(
 
         'match_selection: loop {
             if lookup_pending {
+                advanced_search = false;
                 used_search = true;
                 lookup_pending = false;
                 let resolution = match_cache
@@ -3158,6 +3166,7 @@ async fn run_compilation_album(
                 friendly_title = resolution.friendly_title;
                 used_fuzzy_search = resolution.used_fuzzy_search;
                 focused_artist_mbid = resolution.focused_artist_mbid;
+                verified_artist_name = focused_artist_mbid.as_ref().map(|_| friendly_artist.clone());
                 for warning in resolution.warnings {
                     gui_events::emit(json!({
                         "event": "compilation_lookup_warning", "track_path": track.path,
@@ -3187,6 +3196,7 @@ async fn run_compilation_album(
                         artist_status: &artist_status,
                         friendly_artist: &friendly_artist,
                         friendly_title: &friendly_title,
+                        advanced_search,
                         used_fuzzy_search,
                         focused_artist_mbid: focused_artist_mbid.as_deref(),
                         focused_artist: &search_artist,
@@ -3202,12 +3212,13 @@ async fn run_compilation_album(
                     gui_events::MusicBrainzMatchDecision::Advanced(query) => {
                         match match_cache
                             .advanced_matches(
-                                musicbrainz, &query, &search_artist, &track.title,
+                                musicbrainz, &query, verified_artist_name.as_deref().unwrap_or(&search_artist), &track.title,
                                 focused_artist_mbid.as_deref(),
                             )
                             .await
                         {
                             Ok(result) => {
+                                advanced_search = true;
                                 identity_message = result.identity_message;
                                 matches = result.matches;
                                 friendly_artist = result.friendly_artist;
@@ -3312,6 +3323,7 @@ async fn run_compilation_album(
                         friendly_title = edited.friendly_title;
                         used_fuzzy_search = edited.used_fuzzy_search;
                         focused_artist_mbid = edited.focused_artist_mbid;
+                        verified_artist_name = focused_artist_mbid.as_ref().map(|_| friendly_artist.clone());
                         matches = edited.matches;
                         authority.apply(&recording_mbid, &artist_mbids, "", "", "");
                         existing_source = None;
@@ -3865,6 +3877,7 @@ struct MusicBrainzIdentityDisplay<'a> {
     artist_status: &'a str,
     friendly_artist: &'a str,
     friendly_title: &'a str,
+    advanced_search: bool,
     used_fuzzy_search: bool,
     focused_artist_mbid: Option<&'a str>,
     focused_artist: &'a str,
@@ -3911,6 +3924,7 @@ fn emit_musicbrainz_matches(
         "artist_status": identity.artist_status,
         "focused_artist_mbid": identity.focused_artist_mbid.unwrap_or(""),
         "friendly_artist": identity.friendly_artist,
+        "advanced_artist": if identity.advanced_search { identity.friendly_artist } else { "" },
         "friendly_title": identity.friendly_title,
         "used_fuzzy_search": identity.used_fuzzy_search,
         "compilation_track": true,

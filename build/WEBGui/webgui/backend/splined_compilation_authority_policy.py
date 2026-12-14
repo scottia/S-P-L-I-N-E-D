@@ -51,7 +51,7 @@ _EXCLUDED_SECONDARY = {"dj-mix", "live", "mixtape/street", "remix"}
 _MAX_WORK_RECORDING_LOOKUPS = 8
 _MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT = 25
 _ADVANCED_EDITIONS_PER_FAMILY = 20
-_ADVANCED_EDITION_LIMIT = 50
+_ADVANCED_EDITION_LIMIT = 100
 _INSTALLED = False
 
 
@@ -1424,17 +1424,19 @@ def _discovery_family_count(
 
 def limit_advanced_results(items, *, score, family):
     """Give each release family a place before including additional editions."""
+    ranked = sorted(items, key=score, reverse=True)
+    limit = min(_ADVANCED_EDITION_LIMIT, (len(ranked) * 4 + 4) // 5)
     counts = Counter()
     representatives = []
     additional_editions = []
-    for item in sorted(items, key=score, reverse=True):
+    for item in ranked:
         key = family(item)
         if not counts[key]:
             representatives.append(item)
         elif counts[key] < _ADVANCED_EDITIONS_PER_FAMILY:
             additional_editions.append(item)
         counts[key] += 1
-    return (representatives + additional_editions)[:_ADVANCED_EDITION_LIMIT]
+    return (representatives + additional_editions)[:limit]
 
 
 def _advanced_discovery_candidates(candidates):
@@ -1601,6 +1603,7 @@ def resolve_advanced_interactive_matches(
     payload: dict[str, Any],
     *,
     focused_artist_id: str = "",
+    verified_artist_name: str = "",
 ) -> DiscoveryResolution:
     """Search for artwork release families without assigning track authority."""
     name = focused_artist_name(str(getattr(track, "artist", "") or ""))
@@ -1617,6 +1620,8 @@ def resolve_advanced_interactive_matches(
     artist_id = fields["artist_id"] or (
         focused_artist_id if fields["track"] and not fields["artist"] else ""
     )
+    if artist_id and artist_id == focused_artist_id and verified_artist_name and not fields["artist"]:
+        name = verified_artist_name
     recording_id = fields["recording_id"]
     release_id, group_id = fields.get("release_id", ""), fields.get("group_id", "")
     if not artist_id and name and (fields["artist"] or not (recording_id or release_id)):

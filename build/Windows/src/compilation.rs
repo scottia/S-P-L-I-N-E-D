@@ -22,7 +22,7 @@ const MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT: usize = 25;
 const MAX_INTERACTIVE_RECORDING_RELEASES: usize = 500;
 const MAX_INTERACTIVE_RESOLUTION_CACHE: usize = 128;
 const ADVANCED_EDITIONS_PER_FAMILY: usize = 20;
-const ADVANCED_EDITION_LIMIT: usize = 50;
+const ADVANCED_EDITION_LIMIT: usize = 100;
 
 static INTERACTIVE_RESOLUTION_CACHE: OnceLock<Mutex<HashMap<String, MusicBrainzResolution>>> =
     OnceLock::new();
@@ -1550,6 +1550,7 @@ fn finalize_interactive_matches(matches: &mut Vec<MusicBrainzMatch>) {
 
 fn limit_advanced_matches(matches: &mut Vec<MusicBrainzMatch>) {
     finalize_interactive_matches(matches);
+    let limit = ADVANCED_EDITION_LIMIT.min((matches.len() * 4).div_ceil(5));
     matches.sort_by_key(|item| std::cmp::Reverse(item.score));
     let mut editions = HashMap::new();
     let mut additional_editions = Vec::new();
@@ -1563,7 +1564,7 @@ fn limit_advanced_matches(matches: &mut Vec<MusicBrainzMatch>) {
         *count += 1;
     }
     matches.extend(additional_editions);
-    matches.truncate(ADVANCED_EDITION_LIMIT);
+    matches.truncate(limit);
     finalize_interactive_matches(matches);
 }
 
@@ -1668,10 +1669,10 @@ mod tests {
             score,
             url: String::new(),
         };
-        let mut results = (0..3)
-            .flat_map(|family| (0..50).map(move |index| edition(family, index, 94 - 2 * family as u16)))
+        let mut results = (0..6)
+            .flat_map(|family| (0..25).map(move |index| edition(family, index, 94 - 2 * family as u16)))
             .collect::<Vec<_>>();
-        let mut orchestra = edition(3, 0, 67);
+        let mut orchestra = edition(6, 0, 67);
         orchestra.recording_artist = "Fixture Orchestra · Fixture Conductor · Michael Jackson".into();
         orchestra.artist_mbids = vec!["orchestra".into(), "conductor".into(), "michael".into()];
         assert!(ids_subset(&["michael".into()], &orchestra.artist_mbids));
@@ -1679,10 +1680,15 @@ mod tests {
         finalize_interactive_matches(&mut results);
         assert_eq!(results.len(), 151);
         limit_advanced_matches(&mut results);
-        assert_eq!(results.len(), 50);
-        assert_eq!([0, 1, 2, 3].map(|family| results.iter().filter(|item| release_family_id(item) == family.to_string()).count()),
-                   [20, 20, 9, 1]);
-        assert_eq!(results.iter().find(|item| item.release_mbid == "3-0").unwrap().score, 67);
+        assert_eq!(results.len(), 100);
+        assert_eq!([0, 1, 2, 3, 4, 5, 6].map(|family| results.iter().filter(|item| release_family_id(item) == family.to_string()).count()),
+                   [20, 20, 20, 20, 18, 1, 1]);
+        assert_eq!(results.iter().find(|item| item.release_mbid == "6-0").unwrap().score, 67);
+
+        let mut ten_editions = (0..10).map(|index| edition(0, index, 94 - index as u16)).collect::<Vec<_>>();
+        limit_advanced_matches(&mut ten_editions);
+        assert_eq!(ten_editions.len(), 8);
+        assert!(ten_editions.iter().all(|item| item.score >= 87));
     }
 
     #[test]

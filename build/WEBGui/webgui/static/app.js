@@ -3085,7 +3085,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   details.open = search.open;
   details.addEventListener("toggle", () => { search.open = details.open; });
   details.append(node("summary", "", "Advanced IDs"));
-  details.append(node("p", "musicbrainz-advanced-limit", "Up to 20 editions per family · 50 total"));
+  details.append(node("p", "musicbrainz-advanced-limit", "Best 80% of matches · up to 20 editions per family · 100 total"));
   const fields = node("form", "musicbrainz-authority-fields");
   const apply = node("button", "", "Apply IDs"); apply.type = "submit";
   const update = () => { apply.disabled = !Object.values(search.values).some(value => value.trim()); };
@@ -3208,7 +3208,10 @@ function renderMusicBrainzWorkspace() {
     if (!rows.length) return;
     const section = node("section", "musicbrainz-result-section"); section.append(node("h3", "", label));
     rows.forEach(family => {
-      const familyHost = node("div", "musicbrainz-family"); familyHost.append(node("h4", "", `${family.score}% match · Release Family · ${family.title}`));
+      const familyHost = node("div", "musicbrainz-family");
+      const familyLabel = [decision.context?.advanced_search ? trackArtist : "",
+        family.score + "% match", "Release Family", family.title].filter(Boolean).join(" · ");
+      familyHost.append(node("h4", "", familyLabel));
       family.options.forEach(({option, index}) => {
         const resultIndex = Number.isInteger(option.originalIndex) ? option.originalIndex : index;
         const selected = decision.selectedResult === resultIndex;

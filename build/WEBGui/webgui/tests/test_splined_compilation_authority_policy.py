@@ -40,22 +40,21 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         policy._INSTALLED = False
 
     def test_advanced_caps_a_large_search_and_keeps_the_third_credited_artist(self) -> None:
-        names = ("Thriller", "Bad", "Off the Wall")
+        names = ("Thriller", "Bad", "Off the Wall", "Dangerous", "History", "Invincible")
         credit = [{"artist": {"id": ARTIST_ID, "name": "Michael Jackson"}}]
         recordings = []
         for family, name in enumerate(names):
-            for part in range(2):
-                recordings.append({
-                    "id": f"{family * 2 + part:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                    "title": "Fixture Track", "score": 94 - family * 2 - part,
-                    "artist-credit": credit,
-                    "releases": [{
-                        "id": f"{family * 50 + part * 25 + index:08x}-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-                        "title": name, "status": "Official", "artist-credit": credit,
-                        "release-group": {"id": f"{family:08x}-cccc-4ccc-8ccc-cccccccccccc",
-                                          "title": name, "primary-type": "Album"},
-                    } for index in range(25)],
-                })
+            recordings.append({
+                "id": f"{family:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "title": "Fixture Track", "score": 94 - family * 2,
+                "artist-credit": credit,
+                "releases": [{
+                    "id": f"{family * 25 + index:08x}-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                    "title": name, "status": "Official", "artist-credit": credit,
+                    "release-group": {"id": f"{family:08x}-cccc-4ccc-8ccc-cccccccccccc",
+                                      "title": name, "primary-type": "Album"},
+                } for index in range(25)],
+            })
         orchestra = {
             "id": OTHER_RECORDING_ID, "title": "Fixture Track", "score": 67,
             "artist-credit": [
@@ -83,12 +82,15 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             {"track": track.title}, focused_artist_id=ARTIST_ID,
         )
         self.assertEqual(len(ordinary.candidates), 151)
-        self.assertEqual(len(advanced.candidates), 50)
+        self.assertEqual(len(advanced.candidates), 100)
         self.assertEqual([sum(item.release_title == name for item in advanced.candidates) for name in names],
-                         [20, 20, 9])
+                         [20, 20, 20, 20, 18, 1])
         alternate = next(item for item in advanced.candidates if item.release_mbid == RELEASE_ID)
         self.assertEqual(alternate.score, 67)
         self.assertEqual(alternate.recording_artist, "Fixture Orchestra · Fixture Conductor · Michael Jackson")
+        self.assertEqual(policy.limit_advanced_results(range(10), score=int, family=lambda _: "album"),
+                         [9, 8, 7, 6, 5, 4, 3, 2])
+        self.assertEqual(policy.limit_advanced_results([1], score=int, family=lambda _: "album"), [1])
 
     def test_comp_alias_and_lazy_search_find_the_original_and_incubus_release(self) -> None:
         artist = "609e7afd-3552-4102-9501-7611858ea320"

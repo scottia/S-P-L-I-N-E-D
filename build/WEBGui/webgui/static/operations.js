@@ -4192,10 +4192,11 @@ async function chooseMusicBrainz(signal = null, advanced = null) {
       album_id: album.id,
       track_artist: album.artist_name,
       track_title: album.name,
+      advanced_search: !!advanced,
       identity: {
         status: "valid", message: "MusicBrainz Album release search completed.",
         artist_status: "Album Artist", recording_status: "Album release",
-        friendly_artist: album.artist_name, friendly_title: album.name,
+        friendly_artist: advanced?.artist?.trim() || album.artist_name, friendly_title: album.name,
       },
       current_album: {
         title: album.name, artist: album.artist_name, release_id: album.album_mbid || "",

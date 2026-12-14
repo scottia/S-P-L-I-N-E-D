@@ -4615,6 +4615,7 @@ pub struct ApplicationState {
     pub musicbrainz_artist_status: String,
     pub musicbrainz_focused_artist_mbid: String,
     pub musicbrainz_friendly_artist: String,
+    pub musicbrainz_advanced_artist: String,
     pub musicbrainz_friendly_title: String,
     pub musicbrainz_used_fuzzy_search: bool,
     pub adjustments: AdjustmentState,
@@ -4900,6 +4901,7 @@ impl ApplicationState {
             musicbrainz_artist_status: "pending".to_string(),
             musicbrainz_focused_artist_mbid: String::new(),
             musicbrainz_friendly_artist: String::new(),
+            musicbrainz_advanced_artist: String::new(),
             musicbrainz_friendly_title: String::new(),
             musicbrainz_used_fuzzy_search: false,
             adjustments,
@@ -6822,6 +6824,7 @@ impl ApplicationState {
         self.musicbrainz_artist_status = string_field(event, "artist_status");
         self.musicbrainz_focused_artist_mbid = string_field(event, "focused_artist_mbid");
         self.musicbrainz_friendly_artist = string_field(event, "friendly_artist");
+        self.musicbrainz_advanced_artist = string_field(event, "advanced_artist");
         self.musicbrainz_friendly_title = string_field(event, "friendly_title");
         self.musicbrainz_used_fuzzy_search = bool_field(event, "used_fuzzy_search");
         if bool_field(event, "compilation_track") {

@@ -151,6 +151,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             existing_rows=[],
             can_back=False,
             local_first=False,
+            advanced_search=False,
         )
         remote.assert_not_called()
 

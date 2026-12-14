@@ -1173,6 +1173,7 @@ def _manual_choose_release(
     existing_rows: list[dict[str, Any]] | None = None,
     can_back: bool = False,
     local_first: bool = False,
+    advanced_search: bool = False,
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1195,6 +1196,7 @@ def _manual_choose_release(
         raw_answer = core.read_input(
             "Review existing library artwork" if local_first else "    MusicBrainz release #: ",
             kind="musicbrainz-results",
+            advanced_search=advanced_search,
             options=options,
             authority={
                 "artist": str((friendly or {}).get("artist", "")),
@@ -1653,6 +1655,7 @@ def run_manual_compilation_album(
         discovery_identity: Any | None = None
         advanced_search: dict[str, Any] | None = None
         advanced_artist_id = ""
+        advanced_artist_name = ""
         discovery_existing_rows: list[dict[str, Any]] = []
         remote_search_requested = False
         selected_release_item: Any | None = None
@@ -1720,6 +1723,7 @@ def run_manual_compilation_album(
                         discovery_identity = core.compilation_resolve_advanced_interactive(
                             http, config_file, cfg, authority_track, options, advanced_search,
                             focused_artist_id=advanced_artist_id,
+                            verified_artist_name=advanced_artist_name,
                         )
                         discovery_results = list(discovery_identity.candidates)
                     search_error = discovery_identity.error
@@ -1864,6 +1868,7 @@ def run_manual_compilation_album(
                             or authority["release_id"]
                         ),
                         local_first=local_first,
+                        advanced_search=advanced_search is not None,
                     )
                     if decision == "search-musicbrainz":
                         remote_search_requested = True
@@ -1871,6 +1876,7 @@ def run_manual_compilation_album(
                     if decision == "advanced-search":
                         if getattr(discovery_identity, "artist_status", "") == "valid":
                             advanced_artist_id = discovery_identity.focused_artist_mbid or ""
+                            advanced_artist_name = discovery_identity.friendly_artist or ""
                         advanced_search = changes
                         discovery_identity = None
                         discovery_results = []

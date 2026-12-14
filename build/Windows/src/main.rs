@@ -25988,6 +25988,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         .map(|item| {
             let group_key = musicbrainz_group_key(item);
             let group = musicbrainz_group_label(item);
+            let group = if state.musicbrainz_advanced_artist.is_empty() {
+                group
+            } else {
+                format!("{} · {group}", state.musicbrainz_advanced_artist)
+            };
             let group_start = group_key != previous_musicbrainz_group;
             let artist_priority = preferred_families.contains(&group_key);
             let section_kind = musicbrainz_match_section(
