@@ -372,7 +372,7 @@ component OperationStatusBanner inherits Rectangle {
         height: parent.height - 6px * AppTheme.ui-scale - rail.height;
         Text { text: root.status; color: root.status-color; font-size: root.line-font-size; font-weight: 800; vertical-alignment: center; overflow: elide; }
         if root.rail-position == "Middle": Rectangle { height: root.rail-height + 5px * AppTheme.ui-scale; }
-        Text { text: root.mild && root.processing-result != "" ? root.processing-result : root.workspace-message; color: AppTheme.foreground; font-size: root.line-font-size; vertical-alignment: center; overflow: elide; }
+        Text { text: root.mild && root.processing-result != "" && (root.active || root.workspace-message == "") ? root.processing-result : root.workspace-message; color: AppTheme.foreground; font-size: root.line-font-size; vertical-alignment: center; overflow: elide; }
         if !root.mild: Text { text: root.processing-result; color: AppTheme.violet; font-size: root.line-font-size; vertical-alignment: center; overflow: elide; }
     }
 }
@@ -2650,9 +2650,11 @@ export component AppWindow inherits Window {
     in-out property <bool> candidate-findings-expanded: true;
     property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.embed-panel-running || (root.running && !root.awaiting-candidate && !root.awaiting-musicbrainz);
     property <float> status-index-progress: root.media-refresh-running && root.media-refresh-total > 0 ? root.media-refresh-percent / 100.0 : (root.embed-panel-running ? root.embed-panel-progress : -1);
-    property <string> status-activity: root.awaiting-candidate || root.awaiting-musicbrainz ? "Your turn · " + root.operation-status : (root.operation-status == "" ? "Ready" : root.operation-status);
+    property <bool> review-waiting: !root.operation-busy && (root.awaiting-candidate || root.awaiting-musicbrainz);
+    property <bool> review-outside-workspace: root.review-waiting && root.page-index != 0;
+    property <string> status-activity: root.review-outside-workspace ? "Review waiting" : (root.review-waiting ? "Your turn · " + root.operation-status : (root.operation-status == "" ? "Ready" : root.operation-status));
     property <string> status-workspace-message: root.service-status == root.operation-status || root.service-status == root.operation-result ? "" : root.service-status;
-    property <string> status-processing-result: root.completion-dialog-visible && root.completion-message != "" ? "" : root.operation-result;
+    property <string> status-processing-result: (root.completion-dialog-visible && root.completion-message != "") || root.operation-result == root.operation-status ? "" : root.operation-result;
     property <bool> operation-visible: root.operation-status != "";
     if AppTheme.chalk: Image {
         source: @image-url("../gui/chalk-texture.svg");
@@ -2687,6 +2689,10 @@ export component AppWindow inherits Window {
                     bar-size: root.status-display-editing ? root.settings-status-bar-size : root.status-bar-size;
                     rail-position: root.status-display-editing ? root.settings-status-bar-position : root.status-bar-position;
                     active: root.operation-active; progress: root.status-index-progress;
+                }
+                if root.review-outside-workspace: HeaderAction {
+                    label: "Open Review"; width: 110px * AppTheme.ui-scale; emphasized: true;
+                    clicked => { root.page-index = 0; root.workspace-mode = 0; }
                 }
                 if root.page-index == 1 || root.page-index == 2 || root.page-index == 4: HeaderAction { label: "⌂  Home"; width: (88px * AppTheme.ui-scale); enabled: !root.setup-required; clicked => { root.help-menu-visible = false; root.theme-menu-visible = false; root.page-index = 0; } }
                 if root.media-refresh-running: NeonAction { label: root.media-refresh-cancel-requested ? "STOPPING…" : "STOP INDEX"; width: (116px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "red"; enabled: !root.media-refresh-cancel-requested; clicked => root.cancel-media-refresh(); }
