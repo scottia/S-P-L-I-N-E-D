@@ -1130,6 +1130,7 @@ fn choose_musicbrainz_artist_match(
     Ok(ArtistLookup {
         id: selected.id.clone(),
         name: selected.name.clone(),
+        aliases: selected.aliases.clone(),
         disambiguation: selected.disambiguation.clone(),
     })
 }
@@ -7361,7 +7362,9 @@ fn open_workspace(
         };
         let mut layout = geometry_layout.borrow_mut();
         let previous = *layout;
-        layout.record_normal_window(window_width, window_height, maximized);
+        if !ui.window().is_fullscreen() {
+            layout.record_normal_window(window_width, window_height, maximized);
+        }
         layout.clamp_for_window(
             window_width,
             window_height,
@@ -7924,11 +7927,13 @@ fn open_workspace(
             stop.store(true, Ordering::Relaxed);
         }
         let (window_width, window_height) = app_logical_window_size(&ui);
-        workspace_layout.borrow_mut().record_normal_window(
-            window_width,
-            window_height,
-            ui.window().is_maximized(),
-        );
+        if !ui.window().is_fullscreen() {
+            workspace_layout.borrow_mut().record_normal_window(
+                window_width,
+                window_height,
+                ui.window().is_maximized(),
+            );
+        }
         if !ui.get_setup_required()
             && !interface_restore_pending_restart.load(Ordering::SeqCst)
             && let Some(preferences) = capture_ui_preferences(
@@ -9467,6 +9472,43 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
     if !app.artist_artwork_mode {
         return Err("Open Artists Art Enhancements before uploading artwork.".to_string());
     }
+    let index = add_uploaded_candidate(app, path, "ArtistImage")?;
+    let source_path = path.to_string_lossy().into_owned();
+    app.artist_current_radio_active = false;
+    app.artist_theme_art_enabled = false;
+    app.artist_theme_portrait_preview_path.clear();
+    app.artist_theme_banner_preview_path.clear();
+    app.artist_portrait_preview_candidate_index = Some(index);
+    app.artist_artwork_draft_path = source_path.clone();
+    app.artist_portrait_preview_path = source_path;
+    app.artist_portrait_zoom = 1.0;
+    app.artist_portrait_horizontal = 0.0;
+    app.artist_portrait_vertical = 0.0;
+    app.artist_portrait_radio_active = true;
+    update_artist_preview_activation(app, "portrait");
+    if let Some(source) = app
+        .sources
+        .iter_mut()
+        .find(|source| source.name.eq_ignore_ascii_case("local"))
+    {
+        source.candidate_count = app
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.source.eq_ignore_ascii_case("local"))
+            .count();
+        source.artist_candidate_count = source.candidate_count;
+        source.status = "success".to_string();
+    }
+    app.operation_status = "Uploaded Artist Art selected".to_string();
+    app.operation_tone = "cyan".to_string();
+    Ok(index)
+}
+
+fn add_uploaded_candidate(
+    app: &mut ApplicationState,
+    path: &Path,
+    image_type: &str,
+) -> Result<usize, String> {
     let info = inspect_image(path)?;
     let range = Range {
         min: app.config.range.min,
@@ -9495,7 +9537,7 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
         range_class,
         policy_status: "accept".to_string(),
         policy_reason: "Uploaded Art".to_string(),
-        image_type: "ArtistImage".to_string(),
+        image_type: image_type.to_string(),
         cache_path: source_path.clone(),
         url: String::new(),
         local_origin: source_path.clone(),
@@ -9507,36 +9549,36 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
         selected: false,
     });
     app.select_candidate(index);
-    app.artist_current_radio_active = false;
-    app.artist_theme_art_enabled = false;
-    app.artist_theme_portrait_preview_path.clear();
-    app.artist_theme_banner_preview_path.clear();
-    app.artist_portrait_preview_candidate_index = Some(index);
-    app.artist_artwork_draft_path = source_path.clone();
-    app.artist_portrait_preview_path = source_path;
-    app.artist_portrait_zoom = 1.0;
-    app.artist_portrait_horizontal = 0.0;
-    app.artist_portrait_vertical = 0.0;
-    app.artist_portrait_radio_active = true;
-    update_artist_preview_activation(app, "portrait");
-    if let Some(source) = app
-        .sources
-        .iter_mut()
-        .find(|source| source.name.eq_ignore_ascii_case("local"))
-    {
-        source.candidate_count = app
-            .candidates
-            .iter()
-            .filter(|candidate| candidate.source.eq_ignore_ascii_case("local"))
-            .count();
-        source.artist_candidate_count = source.candidate_count;
-        source.status = "success".to_string();
-    }
-    app.operation_status =
-        "Uploaded Artist Art selected as blue portrait · choose pink to also use it as the banner"
-            .to_string();
-    app.operation_tone = "cyan".to_string();
     Ok(index)
+}
+
+fn select_uploaded_cover(app: &mut ApplicationState, path: &Path) -> Result<(), String> {
+    app.artist_artwork_mode = false;
+    if app.phase == RunPhase::AwaitingMusicBrainz {
+        inspect_image(path)?;
+        let path = path.to_string_lossy().into_owned();
+        app.musicbrainz_uploaded_cover_path = path.clone();
+        app.musicbrainz_cover_preview_path = path;
+        app.selected_musicbrainz_existing = None;
+        app.hovered_musicbrainz_result = None;
+        app.edit_preview_path.clear();
+    } else {
+        add_uploaded_candidate(app, path, "UploadedCover")?;
+        app.edit_preview_path.clear();
+    }
+    app.operation_status = "Uploaded cover selected · ready for artwork review".into();
+    app.operation_tone = "cyan".into();
+    Ok(())
+}
+
+fn artwork_upload_scope(app: &ApplicationState) -> (u64, RunPhase, String, String, Option<usize>) {
+    (
+        app.library.selection_epoch,
+        app.phase,
+        app.current_album_path.clone(),
+        app.current_compilation_track_path.clone(),
+        app.selected_musicbrainz_result,
+    )
 }
 
 const UNKNOWN_ARTIST_PORTRAIT: &str = "Unknown Artist Portrait.png";
@@ -13964,6 +14006,53 @@ fn bind_callbacks(
     context: WindowCallbackContext,
 ) {
     artist_banner_display::bind(ui);
+    let fullscreen_window = ui.as_weak();
+    ui.on_toggle_fullscreen(move || {
+        if let Some(ui) = fullscreen_window.upgrade() {
+            let fullscreen = !ui.window().is_fullscreen();
+            ui.window().set_fullscreen(fullscreen);
+            ui.set_native_fullscreen(fullscreen);
+        }
+    });
+    let download_state = Arc::clone(&state);
+    let download_window = ui.as_weak();
+    ui.on_download_musicbrainz_artwork(move || {
+        let source = download_state.lock().ok().and_then(|app| {
+            (app.phase == RunPhase::AwaitingMusicBrainz
+                && app.selected_musicbrainz_result.is_some()
+                && !app.has_uploaded_musicbrainz_cover())
+            .then(|| PathBuf::from(&app.musicbrainz_cover_preview_path))
+            .filter(|path| path.is_file())
+        });
+        let Some(source) = source else { return; };
+        let state = Arc::clone(&download_state);
+        let weak = download_window.clone();
+        std::thread::spawn(move || {
+            let result = save_musicbrainz_artwork_copy(&source);
+            let _ = slint::invoke_from_event_loop(move || {
+                if matches!(result, Ok(true)) && let Ok(mut app) = state.lock() {
+                    app.operation_status = "Downloaded MusicBrainz artwork".into();
+                    app.operation_tone = "green".into();
+                }
+                record_action_result(&state, result.map(|_| ()));
+                refresh_weak(&weak, &state);
+            });
+        });
+    });
+    {
+        let controller = Arc::clone(&controller);
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_musicbrainz_advanced_search(move |link, artist, album, recording_id, artist_id| {
+            let result = controller.submit_decision(serde_json::json!({
+                "action": "search_musicbrainz_advanced", "link": link.as_str(),
+                "artist": artist.as_str(), "album": album.as_str(),
+                "recording_id": recording_id.as_str(), "artist_id": artist_id.as_str(),
+            }));
+            record_action_result(&state, result);
+            refresh_weak(&weak, &state);
+        });
+    }
     let WindowCallbackContext {
         workspace_layout,
         appearance,
@@ -14118,18 +14207,24 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_upload_artist_artwork(move || {
-            let allowed = state.lock().is_ok_and(|app| {
-                app.artist_artwork_mode && !app.operation_busy
+        ui.on_upload_artwork(move |replace_comp_track| {
+            let scope = state.lock().ok().and_then(|app| {
+                let artist = app.artist_artwork_mode && app.phase == RunPhase::Idle
+                    && weak.upgrade().is_some_and(|ui| ui.get_workspace_mode() == 2);
+                (!app.operation_busy && (artist || !app.current_album_path.is_empty())
+                    && (!replace_comp_track || (app.phase == RunPhase::AwaitingMusicBrainz
+                        && compilation_artwork_context(&app)
+                        && require_active_compilation_write_target(&app).is_ok())))
+                    .then(|| (artist, artwork_upload_scope(&app)))
             });
-            if !allowed {
+            let Some((artist, target)) = scope else {
                 record_action_result(
                     &state,
-                    Err("Open Artists Art Enhancements and wait for the current operation before uploading artwork.".to_string()),
+                    Err("Select an Artist, Album or COMP review before uploading artwork.".to_string()),
                 );
                 refresh_weak(&weak, &state);
                 return;
-            }
+            };
             let state = Arc::clone(&state);
             let weak = weak.clone();
             std::thread::spawn(move || {
@@ -14141,9 +14236,28 @@ fn bind_callbacks(
                     let result = state
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())
-                        .and_then(|mut app| add_uploaded_artist_artwork(&mut app, Path::new(&path)).map(|_| ()));
+                        .and_then(|mut app| {
+                            if app.operation_busy || artwork_upload_scope(&app) != target
+                                || (artist && (!app.artist_artwork_mode || weak.upgrade().is_none_or(|ui| ui.get_workspace_mode() != 2)))
+                            {
+                                return Err("Artwork upload discarded because the review selection changed.".into());
+                            }
+                            if artist {
+                                add_uploaded_artist_artwork(&mut app, Path::new(&path)).map(|_| ())
+                            } else {
+                                select_uploaded_cover(&mut app, Path::new(&path))?;
+                                if replace_comp_track {
+                                    app.selected_musicbrainz_result = None;
+                                }
+                                Ok(())
+                            }
+                        });
+                    let replace = result.is_ok() && replace_comp_track;
                     record_action_result(&state, result);
                     refresh_weak(&weak, &state);
+                    if replace && let Some(ui) = weak.upgrade() {
+                        ui.invoke_candidate_action("write_musicbrainz".into());
+                    }
                 });
             });
         });
@@ -18494,6 +18608,7 @@ fn bind_callbacks(
             if let Ok(mut app) = state.lock()
                 && app.select_musicbrainz_result(selected_index)
             {
+                app.musicbrainz_uploaded_cover_path.clear();
                 selected = true;
                 let cached_hover_path = app
                     .musicbrainz_preview_cache
@@ -23238,7 +23353,7 @@ fn edit_existing_cover(
     apply: bool,
     guard: Option<(&AtomicU64, u64)>,
 ) -> Result<(), String> {
-    let (path, config, context, artist, album, album_path) = {
+    let (path, uploaded, config, context, artist, album, album_path) = {
         let app = state
             .lock()
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
@@ -23248,14 +23363,21 @@ fn edit_existing_cover(
                     .to_string(),
             );
         }
-        if app.current_cover_path.trim().is_empty() {
+        let upload = app
+            .selected_candidate()
+            .filter(|candidate| candidate.image_type == "UploadedCover");
+        let source_path = upload.map_or(app.current_cover_path.as_str(), |candidate| {
+            candidate.cache_path.as_str()
+        });
+        if source_path.trim().is_empty() {
             return Err("The current album has no local cover to edit.".to_string());
         }
         let mut config = app.config.clone();
         config.mode = if apply { Mode::Write } else { Mode::Read };
         project_adjustments(&app, &mut config);
         (
-            app.current_cover_path.clone(),
+            source_path.to_owned(),
+            upload.is_some(),
             config,
             preview_context(&app),
             app.current_artist.clone(),
@@ -23275,7 +23397,7 @@ fn edit_existing_cover(
     } else {
         candidate.format
     };
-    let destination = if !config.output.preserve_file {
+    let destination = if uploaded || !config.output.preserve_file {
         let extension = match target_format {
             StaticFormat::Jpeg => "jpg",
             StaticFormat::Png => "png",
@@ -23302,7 +23424,7 @@ fn edit_existing_cover(
         true,
     )?;
     let preview_key = if apply {
-        if config.output.preserve_file {
+        if config.output.preserve_file && !uploaded {
             if fs::read(&destination).ok().as_deref() != Some(prepared.bytes.as_slice()) {
                 install_prepared_artwork(&destination, &prepared)?;
             }
@@ -24468,7 +24590,8 @@ fn refresh_musicbrainz_cover_preview(
         let _ = slint::invoke_from_event_loop(move || {
             if let Ok(mut app) = state.lock() {
                 app.musicbrainz_preview_inflight.remove(&selected_index);
-                let selected_same_result = app.selected_musicbrainz_result == Some(selected_index);
+                let selected_same_result = app.selected_musicbrainz_result == Some(selected_index)
+                    && !app.has_uploaded_musicbrainz_cover();
                 let still_requested = if hover_preview {
                     app.hovered_musicbrainz_result == Some(selected_index) || selected_same_result
                 } else {
@@ -25936,6 +26059,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .selected_musicbrainz_result
             .is_some_and(|index| state.musicbrainz_missing_cover.contains(&index)),
     );
+    ui.set_musicbrainz_download_ready(
+        state.selected_musicbrainz_result.is_some()
+            && !state.has_uploaded_musicbrainz_cover()
+            && Path::new(&state.musicbrainz_cover_preview_path).is_file(),
+    );
     ui.set_musicbrainz_existing_available(
         state.phase == RunPhase::AwaitingMusicBrainz
             && !state.musicbrainz_existing_artwork_path.is_empty(),
@@ -26380,7 +26508,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         if let Some(path) = existing_preview_source {
             std::path::Path::new(path).is_file()
         } else {
-            state.selected_musicbrainz_result.is_some()
+            (state.selected_musicbrainz_result.is_some() || state.has_uploaded_musicbrainz_cover())
                 && !state.musicbrainz_cover_preview_path.trim().is_empty()
                 && std::path::Path::new(&state.musicbrainz_cover_preview_path).is_file()
         }
@@ -26388,16 +26516,20 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         state.selected_candidate().is_some()
     } else {
         !current_cover_path.trim().is_empty()
-            || state
-                .selected_candidate()
-                .is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples"))
+            || state.selected_candidate().is_some_and(|candidate| {
+                candidate.source.eq_ignore_ascii_case("samples")
+                    || candidate.image_type == "UploadedCover"
+            })
     };
-    let selected_artwork_write_ready = !current_album_queue_locked && if report_preview_active {
-        report_previewing && has_compilation_track_preview && state.launch_mode == LaunchMode::LiveWrite
-    } else {
-        selected_artwork_write_ready
-            && (!compilation_context || !state.current_compilation_track_path.trim().is_empty())
-    };
+    let selected_artwork_write_ready = !current_album_queue_locked
+        && if report_preview_active {
+            report_previewing
+                && has_compilation_track_preview
+                && state.launch_mode == LaunchMode::LiveWrite
+        } else {
+            selected_artwork_write_ready
+                && (!compilation_context || !state.current_compilation_track_path.trim().is_empty())
+        };
     ui.set_selected_artwork_write_ready(selected_artwork_write_ready);
     ui.set_selected_artwork_thumbnail_ready(thumbnail_ready && selected_artwork_write_ready);
     ui.set_selected_artwork_comp(compilation_context);
@@ -31901,8 +32033,8 @@ fn browse_for_artist_artwork_file() -> Option<String> {
     let script = r#"
 Add-Type -AssemblyName PresentationFramework
 $dialog = New-Object Microsoft.Win32.OpenFileDialog
-$dialog.Title = 'Upload Artist Art'
-$dialog.Filter = 'Artist artwork (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp'
+$dialog.Title = 'Upload Art'
+$dialog.Filter = 'Artwork (*.jpg;*.jpeg;*.png;*.webp)|*.jpg;*.jpeg;*.png;*.webp'
 $dialog.CheckFileExists = $true
 $dialog.Multiselect = $false
 if ($dialog.ShowDialog()) {
@@ -31919,6 +32051,27 @@ if ($dialog.ShowDialog()) {
     }
     let selected = String::from_utf8(output.stdout).ok()?.trim().to_string();
     (!selected.is_empty()).then_some(selected)
+}
+#[cfg(windows)]
+fn save_musicbrainz_artwork_copy(source: &Path) -> Result<bool, String> {
+    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or("cover");
+    let Some(destination) = rfd::FileDialog::new()
+        .set_title("Download MusicBrainz artwork")
+        .set_file_name(name)
+        .save_file()
+    else {
+        return Ok(false);
+    };
+    if fs::canonicalize(source).ok() != fs::canonicalize(&destination).ok() {
+        fs::copy(source, destination)
+            .map_err(|error| format!("Unable to save the MusicBrainz cover: {error}"))?;
+    }
+    Ok(true)
+}
+
+#[cfg(not(windows))]
+fn save_musicbrainz_artwork_copy(_source: &Path) -> Result<bool, String> {
+    Err("Downloading a cover from the Windows workspace requires Windows.".into())
 }
 
 #[cfg(not(windows))]
@@ -33086,6 +33239,36 @@ mod tests {
         assert!(row.portrait_available);
         assert!(row.banner_available);
         assert!(app.operation_status.contains("choose pink"));
+    }
+
+    #[test]
+    fn uploaded_comp_cover_can_write_from_empty_musicbrainz_results() {
+        let snapshot = MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        };
+        let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
+        app.phase = RunPhase::AwaitingMusicBrainz;
+        app.artist_artwork_mode = true;
+        app.current_compilation_track_path = "Billboard Hot 100/Still Not a Player.mp3".into();
+        let directory = tempfile::tempdir().unwrap();
+        let upload = directory.path().join("comp-upload.png");
+        image::RgbImage::from_pixel(120, 60, image::Rgb([20, 80, 160]))
+            .save_with_format(&upload, image::ImageFormat::Png)
+            .unwrap();
+
+        super::select_uploaded_cover(&mut app, &upload).unwrap();
+        let decision = app.write_musicbrainz_preview_decision().unwrap();
+        assert!(!app.artist_artwork_mode);
+        assert!(app.artist_portrait_preview_candidate_index.is_none());
+        assert_eq!(app.current_compilation_track_path, "Billboard Hot 100/Still Not a Player.mp3");
+        assert_eq!(decision["index"], 0);
+        assert_eq!(decision["uploaded"], true);
+        assert_eq!(decision["cover_path"].as_str(), upload.to_str());
     }
 
     #[test]
@@ -36111,6 +36294,7 @@ mod tests {
             id: "0330a83d-f61e-4989-adb3-afce3943c3ba".into(),
             score: 100,
             name: ".38 Special".into(),
+            aliases: vec![],
             disambiguation: Some("US southern rock band".into()),
         }];
         let matched = choose_musicbrainz_artist_match("38 Special", &hits).unwrap();
@@ -36858,7 +37042,7 @@ mod tests {
         assert!(source.contains("Label { text: \"UI Scale\""));
         assert!(source.contains("height: (38px * AppTheme.ui-scale)"));
         assert!(
-            source.contains("height: (root.item.kind == \"artist\" ? 67px : 61px) * AppTheme.ui-scale;")
+            source.contains("height: (root.item.kind == \"artist\" ? 63px : 61px) * AppTheme.ui-scale;")
         );
         assert!(source.contains("width: (165px * AppTheme.ui-scale)"));
         assert!(source.contains("preferred-width: 1680px; preferred-height: 945px;"));
@@ -38927,7 +39111,7 @@ mod tests {
                     first.then_some(y)
                 }).collect();
                 let gaps: Vec<_> = row_starts.windows(2).take(4).map(|pair| pair[1] - pair[0]).collect();
-                assert_eq!(gaps, [67; 4], "rendered Artist row pitch at 100% UI scale");
+                assert_eq!(gaps, [63; 4], "rendered Artist row pitch at 100% UI scale");
                 assert!(row_starts.len() >= 10, "Only {} Artist rows fit", row_starts.len());
             }
             ui.window().dispatch_event(WindowEvent::PointerMoved { position });

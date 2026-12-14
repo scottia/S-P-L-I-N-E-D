@@ -10,6 +10,22 @@ import splined_scan as scan
 
 
 class ManualCompilationDecisionTests(unittest.TestCase):
+    def test_comp_upload_from_empty_results_carries_only_the_uploaded_cover(self) -> None:
+        payload = {
+            "action": "webgui-embed-upload",
+            "artwork": {"image": "/api/image/disposable-cover"},
+        }
+        with mock.patch.object(scan.core, "read_input", return_value=json.dumps(payload)):
+            action, candidate, changes = scan._manual_choose_release(
+                [], current_release_id="", inspected_resolutions={},
+                authority={}, friendly={},
+            )
+        self.assertEqual(action, "uploaded")
+        self.assertEqual(candidate.source, "local-files")
+        self.assertEqual(changes["webgui_artwork"]["image"], payload["artwork"]["image"])
+        self.assertNotIn("recording_id", changes)
+        self.assertNotIn("artist_id", changes)
+
     def test_coverless_selected_release_keeps_alternate_results_available(self) -> None:
         selected = SimpleNamespace(release_mbid="selected")
         alternate = SimpleNamespace(release_mbid="alternate")

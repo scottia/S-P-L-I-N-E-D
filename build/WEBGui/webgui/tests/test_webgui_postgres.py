@@ -9829,10 +9829,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         )
                     ).to_have_count(0)
                     page.locator(
-                        '.musicbrainz-authority-fields input[placeholder="Recording MBID"]'
+                        '.musicbrainz-authority-fields input[name="recording_id"]'
                     ).fill("11111111-1111-4111-8111-111111111111")
                     page.locator(
-                        '.musicbrainz-authority-fields input[placeholder="Artist MBID"]'
+                        '.musicbrainz-authority-fields input[name="artist_id"]'
                     ).fill("6c8b9855-ba8b-48f9-ac1d-42167f7f7b18")
                     authority_nonce = page.evaluate(
                         "() => state.queuedDecision?.nonce || ''"
@@ -9840,7 +9840,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
                         and response.request.method == "POST"
-                        and "manual-authority-query"
+                        and "manual-advanced-search"
                         in (response.request.post_data or ""),
                         timeout=15000,
                     ) as authority_response:
@@ -9859,7 +9859,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         timeout=15000,
                     )
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
-                        "Artist ID · valid · Recording ID · valid",
+                        "Advanced MusicBrainz search",
                         timeout=15000,
                     )
                     self.assertTrue(

@@ -210,6 +210,11 @@ pub enum CandidateDecision {
         upscale: Option<UpscaleOverrides>,
         explicit_write: bool,
     },
+    UseUpload {
+        path: String,
+        upscale: Option<UpscaleOverrides>,
+        explicit_write: bool,
+    },
     Skip,
     Bypass,
     ClearBypass,
@@ -224,6 +229,7 @@ pub enum CandidateDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicBrainzMatchDecision {
     Search,
+    Advanced(crate::compilation::AdvancedMusicBrainzSearch),
     Use(usize),
     UseExisting {
         index: usize,
@@ -233,6 +239,7 @@ pub enum MusicBrainzMatchDecision {
         index: usize,
         cover_path: String,
         upscale: Option<UpscaleOverrides>,
+        uploaded: bool,
     },
     UseAuthority {
         recording_mbid: String,
@@ -250,6 +257,9 @@ fn parse_musicbrainz_match_decision(
 ) -> Result<Option<MusicBrainzMatchDecision>, String> {
     match value.get("action").and_then(Value::as_str).unwrap_or("") {
         "search_musicbrainz" => Ok(Some(MusicBrainzMatchDecision::Search)),
+        "search_musicbrainz_advanced" => serde_json::from_value(value.clone())
+            .map(|query| Some(MusicBrainzMatchDecision::Advanced(query)))
+            .map_err(|error| format!("Invalid Advanced IDs search: {error}")),
         "use_existing_compilation_artwork" => Ok(Some(MusicBrainzMatchDecision::UseExisting {
             index: value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
             upscale: value
@@ -262,15 +272,20 @@ fn parse_musicbrainz_match_decision(
                 "MusicBrainz preview write did not include a release index.".to_string()
             })?;
             let cover_path = decision_text(value, "cover_path");
-            if index == 0 || cover_path.is_empty() {
+            let uploaded = value
+                .get("uploaded")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if (!uploaded && index == 0) || cover_path.is_empty() {
                 return Err(
                     "Select a MusicBrainz release and wait for its cover preview before writing."
                         .to_string(),
                 );
             }
             Ok(Some(MusicBrainzMatchDecision::WritePreview {
-                index: index as usize - 1,
+                index: (index as usize).checked_sub(1).unwrap_or(usize::MAX),
                 cover_path,
+                uploaded,
                 upscale: value
                     .get("upscale_adaptive_defaults")
                     .or_else(|| value.get("use_upscaled_preview"))
@@ -368,13 +383,22 @@ fn parse_candidate_decision(value: &Value) -> Result<Option<CandidateDecision>, 
                 .get("upscale_adaptive_defaults")
                 .or_else(|| value.get("use_upscaled_preview"))
                 .map(|_| parse_upscale_overrides(value));
+            let explicit_write = value
+                .get("explicit_write")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let uploaded_path = decision_text(value, "uploaded_cover_path");
+            if !uploaded_path.is_empty() {
+                return Ok(Some(CandidateDecision::UseUpload {
+                    path: uploaded_path,
+                    upscale,
+                    explicit_write,
+                }));
+            }
             Ok(Some(CandidateDecision::Use {
                 index: index as usize - 1,
                 upscale,
-                explicit_write: value
-                    .get("explicit_write")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                explicit_write,
             }))
         }
         "skip_album" => Ok(Some(CandidateDecision::Skip)),
@@ -542,6 +566,7 @@ mod tests {
                 index,
                 cover_path,
                 upscale,
+                ..
             } => {
                 assert_eq!(index, 2);
                 assert_eq!(cover_path, "C:/cache/selected.png");

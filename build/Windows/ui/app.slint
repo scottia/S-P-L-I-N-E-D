@@ -406,10 +406,11 @@ component OperationStatusBanner inherits Rectangle {
 component ArtworkDisclosure inherits Rectangle {
     in property <bool> expanded;
     in property <string> subject;
+    in property <bool> framed-focus: true;
     callback toggled();
     width: 25px * AppTheme.ui-scale;
     height: 25px * AppTheme.ui-scale;
-    border-width: keys.has-focus ? AppTheme.hairline : 0px;
+    border-width: root.framed-focus && keys.has-focus ? AppTheme.hairline : 0px;
     border-color: AppTheme.cyan;
     accessible-role: button;
     accessible-label: (root.expanded ? "Collapse " : "Expand ") + root.subject;
@@ -419,6 +420,11 @@ component ArtworkDisclosure inherits Rectangle {
         color: root.expanded ? AppTheme.cyan : #fa91e5;
         font-size: 20px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800;
         horizontal-alignment: center; vertical-alignment: center;
+    }
+    if !root.framed-focus && keys.has-focus: Rectangle {
+        width: 10px * AppTheme.ui-scale; height: 1px;
+        x: (parent.width - self.width) / 2; y: parent.height - 3px;
+        background: AppTheme.cyan;
     }
     keys := FocusScope {
         key-pressed(event) => {
@@ -485,7 +491,7 @@ component LibraryItem inherits Rectangle {
     callback thumbnail-needed(string, string);
     init => { root.thumbnail-needed(root.item.key, root.item.kind); }
     changed item => { root.thumbnail-needed(root.item.key, root.item.kind); }
-    height: (root.item.kind == "artist" ? 67px : 61px) * AppTheme.ui-scale;
+    height: (root.item.kind == "artist" ? 63px : 61px) * AppTheme.ui-scale;
     border-radius: (6px * AppTheme.ui-scale);
     border-width: !root.status-only-album-selection && root.item.kind != "artist" && (root.item.expanded || root.item.selected) ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
     border-color: root.status-only-album-selection ? transparent : (root.item.expanded ? AppTheme.border : (root.item.selected ? AppTheme.magenta : transparent));
@@ -2130,6 +2136,8 @@ export component AppWindow inherits Window {
     in property <image> sampled-enhancement-banner;
     in property <image> sampled-selected-banner;
     callback sample-artist-banner(int, string, float, float, bool, bool);
+    in property <bool> native-fullscreen;
+    callback toggle-fullscreen();
     in property <string> artist-banner-dimensions;
     in property <string> artist-portrait-dimensions;
     in property <image> artist-portrait-preview;
@@ -2232,6 +2240,16 @@ export component AppWindow inherits Window {
     in property <string> authority-artist;
     in property <string> authority-album;
     in-out property <string> authority-recording-id;
+    in-out property <string> advanced-mb-link;
+    in-out property <string> advanced-mb-artist;
+    in-out property <string> advanced-mb-album;
+    in-out property <string> advanced-mb-recording-id;
+    in-out property <string> advanced-mb-artist-id;
+    callback musicbrainz-advanced-search(string, string, string, string, string);
+    changed current-path => {
+        root.advanced-mb-link = ""; root.advanced-mb-artist = ""; root.advanced-mb-album = "";
+        root.advanced-mb-recording-id = ""; root.advanced-mb-artist-id = "";
+    }
     in-out property <string> authority-artist-ids;
     in-out property <string> authority-release-id;
     in property <string> musicbrainz-identity-status: "pending";
@@ -2289,6 +2307,8 @@ export component AppWindow inherits Window {
     in property <bool> musicbrainz-back-available: false;
     in property <bool> musicbrainz-selected-different: false;
     in property <bool> musicbrainz-selected-cover-missing: false;
+    in property <bool> musicbrainz-download-ready: false;
+    callback download-musicbrainz-artwork();
     in-out property <bool> musicbrainz-id-editor-expanded: false;
     in-out property <string> selected-musicbrainz-artist: "All";
     in-out property <string> selected-musicbrainz-release-type: "All";
@@ -2558,7 +2578,7 @@ export component AppWindow inherits Window {
     pure callback layout-artist-biography(string, float, float, bool) -> [UiBiographyLine];
     callback refresh-artist-info(); callback open-artist-musicbrainz();
     callback unknown-artist(); callback replace-unknown-biography();
-    callback enter-artist-artwork(); callback browse-artist-artwork(); callback upload-artist-artwork(); callback write-artist-artwork(); callback approve-banner();
+    callback enter-artist-artwork(); callback browse-artist-artwork(); callback upload-artwork(bool); callback write-artist-artwork(); callback approve-banner();
     callback prepare-artist-embed(); callback confirm-artist-embed-action(bool);
     callback queue-artist-albums();
     callback prepare-compilation-repair(string); callback confirm-compilation-repair-action(bool);
@@ -2695,7 +2715,7 @@ export component AppWindow inherits Window {
         width: root.width; height: root.height;
         min-height: root.viewport-height * 1px;
         max-height: root.viewport-height * 1px;
-        padding-left: (8px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); padding-top: (17px * AppTheme.ui-scale); padding-bottom: (8px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
+        padding-left: (8px * AppTheme.ui-scale); padding-right: (8px * AppTheme.ui-scale); padding-top: (4px * AppTheme.ui-scale); padding-bottom: (5px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
         Rectangle {
             // The top workspace never changes height when status appears.
             // Brand, frame, and status share one fixed (54px * AppTheme.ui-scale) geometry.
@@ -2727,6 +2747,7 @@ export component AppWindow inherits Window {
                 }
                 if root.page-index == 1 || root.page-index == 2 || root.page-index == 4: HeaderAction { label: "⌂  Home"; width: (88px * AppTheme.ui-scale); enabled: !root.setup-required; clicked => { root.help-menu-visible = false; root.theme-menu-visible = false; root.page-index = 0; } }
                 if root.media-refresh-running: NeonAction { label: root.media-refresh-cancel-requested ? "STOPPING…" : "STOP INDEX"; width: (116px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "red"; enabled: !root.media-refresh-cancel-requested; clicked => root.cancel-media-refresh(); }
+                HeaderAction { label: root.native-fullscreen ? "Exit Full Screen" : "Full Screen"; width: (120px * AppTheme.ui-scale); clicked => root.toggle-fullscreen(); }
                 HeaderAction { label: "🎬 Theme ▾"; width: (112px * AppTheme.ui-scale); emphasized: root.theme-menu-visible; clicked => { root.help-menu-visible = false; root.theme-menu-visible = !root.theme-menu-visible; } }
                 HeaderAction { label: "⚙  Settings"; width: (104px * AppTheme.ui-scale); emphasized: root.page-index == 1 || root.page-index == 2; enabled: !root.setup-required; clicked => {
                     root.help-menu-visible = false;
@@ -2916,7 +2937,7 @@ export component AppWindow inherits Window {
             visible: !root.setup-required && root.page-index == 0;
             horizontal-stretch: 1;
             max-width: (10000px * AppTheme.ui-scale);
-            height: self.visible ? root.viewport-height * 1px - (85px * AppTheme.ui-scale) - (root.new-media-warning-visible ? (54px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) : (0px * AppTheme.ui-scale);
+            height: self.visible ? root.viewport-height * 1px - (65px * AppTheme.ui-scale) - (root.new-media-warning-visible ? (54px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) : (0px * AppTheme.ui-scale);
             background: transparent;
             clip: true;
             HorizontalLayout {
@@ -3002,6 +3023,7 @@ export component AppWindow inherits Window {
                                     WorkspaceButton { label: "Album Track Embedding"; selected: root.workspace-mode == 3; queued: root.embed-panel-has-work || root.embed-panel-staging-count > 0; enabled: !root.intro-active; activated => { root.workspace-mode = 3; root.show-embed-queue(); } }
                                     ArtworkDisclosure {
                                         subject: "Candidate Findings";
+                                        framed-focus: false;
                                         expanded: root.candidate-findings-expanded;
                                         toggled => { root.candidate-findings-expanded = !root.candidate-findings-expanded; }
                                     }
@@ -3070,24 +3092,36 @@ export component AppWindow inherits Window {
                                                     Text { text: root.authority-artist; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                     Text { text: root.authority-release-id == "" ? "No MusicBrainz Release ID" : "Release ID  " + root.authority-release-id; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                                 }
+                                                if root.selected-artwork-comp: VerticalLayout {
+                                                    width: (118px * AppTheme.ui-scale);
+                                                    NeonAction { label: "Upload Art"; height: (34px * AppTheme.ui-scale); tone: "purple";
+                                                        enabled: !root.operation-busy;
+                                                        clicked => root.upload-artwork(true); }
+                                                    Rectangle { vertical-stretch: 1; }
+                                                }
                                             }
                                         }
                                         Rectangle {
-                                            height: root.musicbrainz-id-editor-expanded ? (120px * AppTheme.ui-scale) : (42px * AppTheme.ui-scale);
+                                            height: root.musicbrainz-id-editor-expanded ? (146px * AppTheme.ui-scale) : (42px * AppTheme.ui-scale);
                                             border-radius: (7px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.yellow; border-width: (1px * AppTheme.ui-scale);
                                             VerticalLayout { padding: (6px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
                                                 HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                     Text { text: "Advanced IDs"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
                                                     ExpansionGlyph { expanded: root.musicbrainz-id-editor-expanded; clicked => { root.musicbrainz-id-editor-expanded = !root.musicbrainz-id-editor-expanded; root.transient-region-toggled(); } }
-                                                    if root.musicbrainz-id-editor-expanded: NeonAction { label: "Apply IDs"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); emphasized: true; clicked => root.musicbrainz-apply-authority(root.authority-recording-id, root.authority-artist-ids); }
+                                                    if root.musicbrainz-id-editor-expanded: NeonAction {
+                                                        label: "Apply IDs"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); emphasized: true;
+                                                        enabled: !root.operation-busy && (root.advanced-mb-link != "" || root.advanced-mb-artist != "" || root.advanced-mb-album != "" || root.advanced-mb-recording-id != "" || root.advanced-mb-artist-id != "");
+                                                        clicked => root.musicbrainz-advanced-search(root.advanced-mb-link, root.advanced-mb-artist, root.advanced-mb-album, root.advanced-mb-recording-id, root.advanced-mb-artist-id);
+                                                    }
                                                 }
-                                                if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                                    Text { text: "Recording MBID"; color: root.musicbrainz-recording-status == "valid" ? AppTheme.green : AppTheme.danger; width: (132px * AppTheme.ui-scale); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
-                                                    LineEdit { text <=> root.authority-recording-id; placeholder-text: "Recording MusicBrainz ID"; }
+                                                if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (46px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                                                    VerticalLayout { Label { text: "MusicBrainz link"; } LineEdit { text <=> root.advanced-mb-link; accessible-label: "MusicBrainz link"; placeholder-text: "https://musicbrainz.org/…"; } }
+                                                    VerticalLayout { Label { text: "Artist"; } LineEdit { text <=> root.advanced-mb-artist; accessible-label: "Artist"; placeholder-text: "Artist name or alias"; } }
+                                                    VerticalLayout { Label { text: "Album"; } LineEdit { text <=> root.advanced-mb-album; accessible-label: "Album"; placeholder-text: "Album or release title"; } }
                                                 }
-                                                if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                                    Text { text: "Artist MBID"; color: root.musicbrainz-artist-status == "valid" ? AppTheme.green : AppTheme.danger; width: (132px * AppTheme.ui-scale); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
-                                                    LineEdit { text <=> root.authority-artist-ids; placeholder-text: "Artist MusicBrainz ID"; }
+                                                if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (46px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                                                    VerticalLayout { Label { text: "Recording ID"; } LineEdit { text <=> root.advanced-mb-recording-id; accessible-label: "Recording ID"; placeholder-text: root.authority-recording-id; } }
+                                                    VerticalLayout { Label { text: "Artist ID"; } LineEdit { text <=> root.advanced-mb-artist-id; accessible-label: "Artist ID"; placeholder-text: root.authority-artist-ids; } }
                                                 }
                                             }
                                         }
@@ -3145,6 +3179,8 @@ export component AppWindow inherits Window {
                                                         height: (74px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
                                                         NeonAction { row: 0; col: 0; label: "Generate Candidate Artwork"; height: (34px * AppTheme.ui-scale); emphasized: true; clicked => root.musicbrainz-use-selected(); }
                                                         NeonAction { row: 0; col: 1; label: "Open MB Page"; height: (34px * AppTheme.ui-scale); clicked => root.open-musicbrainz-page(-1); }
+                                                        if !root.selected-artwork-comp: NeonAction { row: 0; col: 2; label: "Upload Art"; height: (34px * AppTheme.ui-scale); enabled: !root.operation-busy; clicked => root.upload-artwork(false); }
+                                                        if root.musicbrainz-download-ready: NeonAction { row: 1; col: 2; label: "Download Art"; height: (34px * AppTheme.ui-scale); clicked => root.download-musicbrainz-artwork(); }
                                                         NeonAction { row: 1; col: 0; label: "Back to Candidates"; height: (34px * AppTheme.ui-scale); clicked => root.musicbrainz-leave-unchanged(); }
                                                         NeonAction { row: 1; col: 1; label: "Keep Current"; height: (34px * AppTheme.ui-scale); tone: "yellow"; clicked => root.musicbrainz-leave-unchanged(); }
                                                     }
@@ -3158,6 +3194,7 @@ export component AppWindow inherits Window {
                                         if !root.musicbrainz-selected-different: HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                             NeonAction { label: "Back to Candidate Artwork"; width: (184px * AppTheme.ui-scale); clicked => root.musicbrainz-leave-unchanged(); }
                                             Rectangle { horizontal-stretch: 1; background: transparent; }
+                                            if !root.selected-artwork-comp: NeonAction { label: "Upload Art"; width: (100px * AppTheme.ui-scale); enabled: !root.operation-busy; clicked => root.upload-artwork(false); }
                                             NeonAction { label: "Generate Candidate Artwork"; width: (196px * AppTheme.ui-scale); emphasized: true; enabled: root.musicbrainz-selected-different; clicked => root.musicbrainz-use-selected(); }
                                             NeonAction { label: "Open MB Page"; width: (132px * AppTheme.ui-scale); enabled: root.musicbrainz-selected-different; clicked => root.open-musicbrainz-page(-1); }
                                             NeonAction { label: "Keep Current Authority"; width: (176px * AppTheme.ui-scale); tone: "yellow"; clicked => root.musicbrainz-leave-unchanged(); }
@@ -3216,12 +3253,12 @@ export component AppWindow inherits Window {
                                                 // Slint's single-line preferred height is taller than the
                                                 // rendered wrapped-line advance on Windows. Use the observed
                                                 // text advance so collapsed mode contains exactly five rows.
-                                                property <length> biography-font-size: clamp(15px, 10px + root.width * 0.004, 18px) * AppTheme.ui-scale;
+                                                property <length> biography-font-size: clamp(10px + root.width * 0.004, 15px, 18px) * AppTheme.ui-scale;
                                                 property <length> biography-line-height: self.biography-font-size * 1.42;
                                                 property <string> biography-source: root.artist-overview-biography == "" ? (root.artist-overview-navidrome-linked ? "Navidrome has not returned an artist biography for this artist." : "No matching Navidrome artist was found; check the Artist lookup name or ID.") : root.artist-overview-biography;
                                                 // Match the browser's responsive portrait size and let the
                                                 // biography use the remaining lane beside it.
-                                                property <length> biography-portrait-size: clamp(104px * AppTheme.ui-scale, (artist-scroll.visible-width - 24px * AppTheme.ui-scale) * 0.17, 170px * AppTheme.ui-scale);
+                                                property <length> biography-portrait-size: clamp((artist-scroll.visible-width - 24px * AppTheme.ui-scale) * 0.17, 104px * AppTheme.ui-scale, 170px * AppTheme.ui-scale);
                                                 vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); clip: true; border-radius: (5px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale);
                                                 // Center-cover the approved artwork at the Overview's actual size.
                                                 if root.overview-mode != "Fallback": ArtistBannerImage {
@@ -4025,10 +4062,10 @@ export component AppWindow inherits Window {
                                     enabled: !root.operation-busy && !root.compilation-report-preview-mode;
                                     clicked => { root.confirm-clear-bypass = true; }
                                 }
-                                if root.artist-artwork-mode && root.workspace-mode == 2: NeonAction {
+                                if (root.artist-artwork-mode && root.workspace-mode == 2) || root.current-path != "": NeonAction {
                                     label: "Upload Art"; width: (86px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;
                                     enabled: !root.operation-busy && !root.intro-active;
-                                    clicked => root.upload-artist-artwork();
+                                    clicked => root.upload-artwork(false);
                                 }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
                             }

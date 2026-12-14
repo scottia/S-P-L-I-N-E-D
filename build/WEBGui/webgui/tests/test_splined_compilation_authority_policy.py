@@ -39,6 +39,63 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
     def setUp(self) -> None:
         policy._INSTALLED = False
 
+    def test_comp_alias_and_lazy_search_find_the_original_and_incubus_release(self) -> None:
+        artist = "609e7afd-3552-4102-9501-7611858ea320"
+        release = "104b7812-5e6d-4b9d-a26d-33c110482537"
+        loud_rocks = "2b106b64-2447-49cf-bd0c-8c94cf9de314"
+        credit = [{"name": "Big Punisher", "artist": {"id": artist, "name": "Big Pun"}}]
+        album = {
+            "id": release, "title": "Capital Punishment", "status": "Official",
+            "artist-credit": credit,
+            "release-group": {"id": RELEASE_ID, "title": "Capital Punishment", "primary-type": "Album"},
+        }
+        recording = {
+            "id": RECORDING_ID, "title": "Still Not a Player", "score": 100,
+            "artist-credit": credit, "releases": [album],
+        }
+        remix = recording | {
+            "id": "090a74ac-ed48-41a2-973d-5a19c0f6eddc", "title": "Still Not a Player",
+            "artist-credit": [
+                {"artist": {"id": OTHER_ARTIST_ID, "name": "Incubus"}, "joinphrase": " feat. "},
+                credit[0] | {"name": "Big Pun"},
+            ],
+            "releases": [album | {
+                "id": loud_rocks, "title": "Loud Rocks",
+                "release-group": {"id": WORK_ID, "title": "Loud Rocks", "primary-type": "Album",
+                                  "secondary-types": ["Compilation"]},
+            }],
+        }
+        core = SimpleNamespace(mb_headers=lambda *_: ({}, "oauth"), MB_BASE="https://musicbrainz.test/ws/2")
+        http = SimpleNamespace(last_mb_request=None, get=Mock(side_effect=[
+            FakeResponse(200, {"id": artist, "name": "Big Pun", "aliases": [{"name": "Big Punisher"}]}),
+            FakeResponse(200, {"recordings": []}),
+            FakeResponse(200, {"recordings": [recording, remix]}),
+        ]))
+        track = SimpleNamespace(artist="Big Punisher & Joe", title="Still Not a Player",
+                                artist_mbid=artist, recording_mbid="")
+        result = policy.resolve_interactive_identity_matches(
+            core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+        )
+        self.assertEqual(result.focused_artist_mbid, artist)
+        self.assertEqual({item.release_mbid for item in result.candidates}, {release, loud_rocks})
+        self.assertEqual(result.recording_status, "missing")
+        self.assertEqual(http.get.call_args_list[0].kwargs["params"]["inc"], "aliases")
+        self.assertIn('recording:("Still" AND "Not" AND "a" AND "Player")', http.get.call_args.kwargs["params"]["query"])
+        http.get.reset_mock(side_effect=True)
+        http.get.side_effect = [
+            FakeResponse(200, remix["releases"][0] | {"media": [{"tracks": [{"recording": remix}]}]}),
+        ]
+        advanced = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+            {"link": f"https://musicbrainz.org/release/{loud_rocks}", "artist_id": artist},
+        )
+        self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
+        self.assertEqual(advanced.identity_status, "pending")
+        self.assertEqual(track.recording_mbid, "")
+        self.assertTrue(http.get.call_args.args[0].endswith(f"/release/{loud_rocks}"))
+        with self.assertRaisesRegex(ValueError, "MusicBrainz"):
+            policy.advanced_musicbrainz_fields({"link": f"https://musicbrainz.org.example/release/{release}"})
+
     def test_track_write_survives_network_filesystem_metadata_denial(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             track = Path(directory) / "selected.mp3"

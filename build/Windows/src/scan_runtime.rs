@@ -1039,7 +1039,7 @@ pub async fn run_scan_library_read_report(
                 let _ = io::stdout().flush();
             }
             'candidate_review: loop {
-                match gui_events::wait_for_candidate_decision() {
+                match wait_for_artwork_candidate(&mut result) {
                     Ok(gui_events::CandidateDecision::Use {
                         index,
                         upscale,
@@ -1239,6 +1239,9 @@ pub async fn run_scan_library_read_report(
                             "  ERROR: MusicBrainz match navigation is available only for curated compilation tracks."
                         );
                         continue 'album_loop;
+                    }
+                    Ok(gui_events::CandidateDecision::UseUpload { .. }) => {
+                        unreachable!("uploaded candidates are converted to indexed candidates")
                     }
                     Err(error) => {
                         summary.failed += 1;
@@ -2441,6 +2444,21 @@ async fn run_normal_musicbrainz_browser(
         let (selected, selected_from_authority, preview_write) =
             match gui_events::wait_for_musicbrainz_match_decision()? {
                 gui_events::MusicBrainzMatchDecision::Search => continue,
+                gui_events::MusicBrainzMatchDecision::Advanced(query) => {
+                    match match_cache
+                        .advanced_matches(musicbrainz, &query, &search_artist, &track.title)
+                        .await
+                    {
+                        Ok(result) => {
+                            matches = result.matches;
+                            browser_notice = Some(result.identity_message);
+                            visited.clear();
+                            current_release = None;
+                        }
+                        Err(error) => browser_notice = Some(error),
+                    }
+                    continue;
+                }
                 gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                     (matches[index].clone(), false, None)
                 }
@@ -2473,8 +2491,34 @@ async fn run_normal_musicbrainz_browser(
                     index,
                     cover_path,
                     upscale,
-                } if index < matches.len() => {
-                    (matches[index].clone(), false, Some((cover_path, upscale)))
+                    uploaded,
+                } if index < matches.len() => (
+                    matches[index].clone(),
+                    false,
+                    Some((cover_path, upscale, uploaded)),
+                ),
+                gui_events::MusicBrainzMatchDecision::WritePreview {
+                    cover_path,
+                    upscale,
+                    uploaded: true,
+                    index: usize::MAX,
+                } => {
+                    return Ok(NormalBrowserOutcome::Use {
+                        pipeline: Box::new(uploaded_cover_pipeline(Path::new(&cover_path))?),
+                        selected: 0,
+                        provider_context: Box::new(ProviderContext {
+                            artist_credit: track
+                                .album_artist
+                                .clone()
+                                .unwrap_or_else(|| track.artist.clone()),
+                            release_title: track.album.clone().unwrap_or_default(),
+                            release_group_mbid: None,
+                            release_group_title: track.album.clone(),
+                            apple_collection_ids: Vec::new(),
+                        }),
+                        explicit_write: true,
+                        upscale,
+                    });
                 }
                 gui_events::MusicBrainzMatchDecision::WritePreview { .. } => {
                     return Err("Selected MusicBrainz preview release does not exist.".to_string());
@@ -2552,8 +2596,12 @@ async fn run_normal_musicbrainz_browser(
             release_group_title: Some(selected.release_title.clone()),
             apple_collection_ids: Vec::new(),
         };
-        if let Some((cover_path, upscale)) = preview_write {
-            let pipeline = musicbrainz_preview_pipeline(Path::new(&cover_path), &selected)?;
+        if let Some((cover_path, upscale, uploaded)) = preview_write {
+            let pipeline = if uploaded {
+                uploaded_cover_pipeline(Path::new(&cover_path))?
+            } else {
+                musicbrainz_preview_pipeline(Path::new(&cover_path), &selected)?
+            };
             return Ok(NormalBrowserOutcome::Use {
                 pipeline: Box::new(pipeline),
                 selected: 0,
@@ -2671,7 +2719,7 @@ async fn run_normal_musicbrainz_browser(
         );
 
         loop {
-            match gui_events::wait_for_candidate_decision()? {
+            match wait_for_artwork_candidate(&mut pipeline)? {
                 gui_events::CandidateDecision::Use {
                     index,
                     explicit_write,
@@ -3007,7 +3055,7 @@ async fn run_compilation_album(
             None
         };
         let mut selected_match: Option<MusicBrainzMatch> = None;
-        let mut direct_preview: Option<(String, Option<gui_events::UpscaleOverrides>)> = None;
+        let mut direct_preview = None;
         let mut existing_upscale: Option<gui_events::UpscaleOverrides> = None;
         let mut selected_from_authority = false;
         let mut visited_releases = std::collections::HashSet::<String>::new();
@@ -3151,6 +3199,24 @@ async fn run_compilation_album(
                         lookup_pending = true;
                         continue 'match_selection;
                     }
+                    gui_events::MusicBrainzMatchDecision::Advanced(query) => {
+                        match match_cache
+                            .advanced_matches(musicbrainz, &query, &search_artist, &track.title)
+                            .await
+                        {
+                            Ok(result) => {
+                                identity_message = result.identity_message;
+                                matches = result.matches;
+                                friendly_artist = result.friendly_artist;
+                                friendly_title = result.friendly_title;
+                                used_fuzzy_search = true;
+                                visited_releases.clear();
+                                current_release = None;
+                            }
+                            Err(error) => identity_message = error,
+                        }
+                        continue 'match_selection;
+                    }
                     gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                         selected_match = Some(matches[index].clone());
                         selected_from_authority = false;
@@ -3173,10 +3239,20 @@ async fn run_compilation_album(
                         index,
                         cover_path,
                         upscale,
+                        uploaded,
                     } if index < matches.len() => {
                         selected_match = Some(matches[index].clone());
                         selected_from_authority = false;
-                        direct_preview = Some((cover_path, upscale));
+                        direct_preview = Some((cover_path, upscale, uploaded));
+                    }
+                    gui_events::MusicBrainzMatchDecision::WritePreview {
+                        cover_path,
+                        upscale,
+                        uploaded: true,
+                        index: usize::MAX,
+                    } => {
+                        selected_match = None;
+                        direct_preview = Some((cover_path, upscale, true));
                     }
                     gui_events::MusicBrainzMatchDecision::WritePreview { .. } => {
                         return Err(
@@ -3271,13 +3347,17 @@ async fn run_compilation_album(
                 }
             }
 
-            let mut pipeline = if let Some((cover_path, _)) = direct_preview.as_ref() {
-                musicbrainz_preview_pipeline(
-                    Path::new(cover_path),
-                    selected_match.as_ref().ok_or_else(|| {
-                        "The selected MusicBrainz release is no longer available.".to_string()
-                    })?,
-                )?
+            let mut pipeline = if let Some((cover_path, _, uploaded)) = direct_preview.as_ref() {
+                if *uploaded {
+                    uploaded_cover_pipeline(Path::new(cover_path))?
+                } else {
+                    musicbrainz_preview_pipeline(
+                        Path::new(cover_path),
+                        selected_match.as_ref().ok_or_else(|| {
+                            "The selected MusicBrainz release is no longer available.".to_string()
+                        })?,
+                    )?
+                }
             } else if use_existing {
                 let (source_track, image_path, kind) =
                     existing_source.as_ref().ok_or_else(|| {
@@ -3473,11 +3553,11 @@ async fn run_compilation_album(
 
             let (chosen_index, upscale_overrides, explicit_write) = if use_existing {
                 (0, existing_upscale.take(), true)
-            } else if let Some((_, upscale)) = direct_preview.take() {
+            } else if let Some((_, upscale, _)) = direct_preview.take() {
                 (0, upscale, true)
             } else {
                 loop {
-                    match gui_events::wait_for_candidate_decision()? {
+                    match wait_for_artwork_candidate(&mut pipeline)? {
                         gui_events::CandidateDecision::Use {
                             index,
                             upscale,
@@ -4199,6 +4279,38 @@ fn existing_compilation_pipeline(
         diagnostics: Vec::new(),
         provider_timings: Vec::new(),
     })
+}
+
+fn wait_for_artwork_candidate(
+    pipeline: &mut PipelineResult,
+) -> Result<gui_events::CandidateDecision, String> {
+    match gui_events::wait_for_candidate_decision()? {
+        gui_events::CandidateDecision::UseUpload {
+            path,
+            upscale,
+            explicit_write,
+        } => {
+            let index = pipeline.candidates.len();
+            pipeline
+                .candidates
+                .extend(uploaded_cover_pipeline(Path::new(&path))?.candidates);
+            Ok(gui_events::CandidateDecision::Use {
+                index,
+                upscale,
+                explicit_write,
+            })
+        }
+        decision => Ok(decision),
+    }
+}
+
+fn uploaded_cover_pipeline(path: &Path) -> Result<PipelineResult, String> {
+    let mut pipeline = existing_compilation_pipeline(path, path, "uploaded")?;
+    let item = &mut pipeline.candidates[0];
+    item.reference.source = "local".into();
+    item.reference.types = vec!["Front".into()];
+    item.downloaded.candidate.source = "local".into();
+    Ok(pipeline)
 }
 
 fn musicbrainz_preview_pipeline(

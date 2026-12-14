@@ -11,6 +11,7 @@ from functools import wraps
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 import hashlib
 import json
@@ -4647,16 +4648,41 @@ class Services:
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 
-    def musicbrainz(self, album_id, artist=None, title=None):
+    def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None):
         row = self.album_row(album_id)
         r = self.runtime
+        http = core.Http()
+        advanced_query = {}
+        if advanced is not None:
+            fields = compilation.advanced_musicbrainz_fields(advanced)
+            if fields["recording_id"]:
+                resolved = compilation.resolve_advanced_interactive_matches(
+                    core, http, r.config_file, r.cfg, SimpleNamespace(),
+                    compilation.credential_options(core, r.config_file, r.cfg), advanced,
+                )
+                if resolved.error and not resolved.candidates:
+                    raise ValueError(resolved.error)
+                return [
+                    {
+                        "id": item.release_mbid, "title": item.release_title,
+                        "artist": item.release_artist, "date": item.release_date,
+                        "country": item.country, "release_class": item.release_class,
+                        "release_group_id": item.release_group_mbid,
+                        "release_group_title": item.release_group_title, "score": item.score,
+                        "musicbrainz_url": f"https://musicbrainz.org/release/{item.release_mbid}",
+                    }
+                    for item in resolved.candidates
+                ]
+            advanced_query["query"] = compilation.advanced_album_query(fields)
+            artist, title = fields["artist"], fields["album"]
         return core.decorate_musicbrainz_results(
             core.musicbrainz_search_releases(
-                core.Http(),
+                http,
                 r.config_file,
                 r.cfg,
                 artist or row["artist_name"],
                 title or row["album_name"],
+                **advanced_query,
             ),
             query_artist=artist or row["artist_name"],
             query_album=title or row["album_name"],

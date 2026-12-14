@@ -4464,6 +4464,7 @@ pub struct ApplicationState {
     /// rendered adjustment preview may replace `edit_preview_path`, so this
     /// path remains separate for subsequent preview renders.
     pub musicbrainz_cover_preview_path: String,
+    pub musicbrainz_uploaded_cover_path: String,
     pub musicbrainz_hover_preview_path: String,
     /// Result index owning `musicbrainz_hover_preview_path`. Keeping this
     /// separate prevents a cached hover image from being shown for the next
@@ -4794,6 +4795,7 @@ impl ApplicationState {
             compilation_track_preview_path: String::new(),
             compilation_track_preview_owner: String::new(),
             musicbrainz_cover_preview_path: String::new(),
+            musicbrainz_uploaded_cover_path: String::new(),
             musicbrainz_hover_preview_path: String::new(),
             musicbrainz_hover_preview_index: None,
             musicbrainz_hover_preview_loading: None,
@@ -6147,6 +6149,12 @@ impl ApplicationState {
                 })?;
                 object.insert("action".to_string(), json!("use"));
                 object.insert("index".to_string(), json!(candidate.index));
+                if candidate.image_type == "UploadedCover" {
+                    object.insert(
+                        "uploaded_cover_path".to_string(),
+                        json!(candidate.cache_path),
+                    );
+                }
                 if action == "write" {
                     object.insert("explicit_write".to_string(), json!(true));
                 }
@@ -6302,13 +6310,13 @@ impl ApplicationState {
         if self.phase != RunPhase::AwaitingMusicBrainz {
             return Err("SPLINED is not waiting for a MusicBrainz release.".to_string());
         }
-        let index = self
-            .selected_musicbrainz_result
-            .ok_or_else(|| "Select a MusicBrainz release before writing its cover.".to_string())?;
-        if !self
-            .musicbrainz_results
-            .iter()
-            .any(|item| item.index == index)
+        let uploaded = self.has_uploaded_musicbrainz_cover();
+        let index = self.selected_musicbrainz_result.unwrap_or_default();
+        if !(uploaded && index == 0)
+            && !self
+                .musicbrainz_results
+                .iter()
+                .any(|item| item.index == index)
         {
             return Err("Select a MusicBrainz release with a cover preview.".to_string());
         }
@@ -6323,6 +6331,7 @@ impl ApplicationState {
         object.insert("action".to_string(), json!("write_musicbrainz_preview"));
         object.insert("index".to_string(), json!(index));
         object.insert("cover_path".to_string(), json!(cover_path));
+        object.insert("uploaded".to_string(), json!(uploaded));
         // A plain WRITE uses the downloaded pixels; an Upscale Preview carries
         // the same profile into final preparation rather than reusing a scaled
         // screen image.
@@ -6726,7 +6735,13 @@ impl ApplicationState {
         ));
     }
 
+    pub fn has_uploaded_musicbrainz_cover(&self) -> bool {
+        !self.musicbrainz_uploaded_cover_path.is_empty()
+            && self.musicbrainz_cover_preview_path == self.musicbrainz_uploaded_cover_path
+    }
+
     fn apply_musicbrainz_matches(&mut self, event: &Value) {
+        self.musicbrainz_uploaded_cover_path.clear();
         self.musicbrainz_local_first = bool_field(event, "local_first");
         self.musicbrainz_existing_artwork_path = string_field(event, "existing_artwork_path");
         self.musicbrainz_existing_artwork_kind = string_field(event, "existing_artwork_kind");

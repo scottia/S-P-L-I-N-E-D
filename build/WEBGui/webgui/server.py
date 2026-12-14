@@ -1632,8 +1632,14 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         value = payload
         services = context.require()
         album_id = str(value.get("album_id", ""))
+        advanced = value.get("advanced")
+        if advanced is not None and not isinstance(advanced, dict):
+            raise ValueError("Enter MusicBrainz search fields as an object.")
         with observe_album_search(request, payload):
-            result = services.musicbrainz(album_id, value.get("artist"), value.get("title"))
+            result = services.musicbrainz(
+                album_id, value.get("artist"), value.get("title"),
+                **({"advanced": advanced} if advanced is not None else {}),
+            )
         services.audit(
             "musicbrainz-outcome",
             album_id,

@@ -857,6 +857,9 @@ function currentCandidate() {
 }
 function editableArtworkSource() {
   const decision = activeArtworkDecision();
+  if (decision?.selected?.uploaded) return decision.selected.image;
+  if (!decision && typeof uploadedCompArtwork === "function" && uploadedCompArtwork())
+    return uploadedCompArtwork().image;
   if (decision?.kind === "musicbrainz-results") {
     // Hover is preview-only. Editing and writing stay bound to the release or
     // existing artwork the operator explicitly selected. An unavailable MB
@@ -3074,16 +3077,39 @@ function appendMusicBrainzFilters(host, decision) {
   select("Artist", artists, "artistFilter"); select("Release Type", types, "releaseTypeFilter"); host.append(controls);
 }
 function appendMusicBrainzAuthorityEditor(host, decision) {
-  if (decision.jobKind === "direct-musicbrainz") return;
   const authority = decision.authority || {}, details = node("details", "musicbrainz-authority-editor");
+  const key = JSON.stringify([state.selectionRequest, decision.jobId, decision.payload?.album_id,
+    decision.context?.track_title, currentCompSelectionScope()]);
+  if (state.advancedMusicBrainz?.key !== key) state.advancedMusicBrainz = {key, values: {}, open: false};
+  const search = state.advancedMusicBrainz;
+  details.open = search.open;
+  details.addEventListener("toggle", () => { search.open = details.open; });
   details.append(node("summary", "", "Advanced IDs"));
-  const fields = node("div", "musicbrainz-authority-fields");
-  const recording = node("input"); recording.type = "text"; recording.placeholder = "Recording MBID"; recording.value = authority.recording_mbid || "";
-  const artist = node("input"); artist.type = "text"; artist.placeholder = "Artist MBID"; artist.value = authority.artist_mbids || "";
-  const apply = node("button", "", "Apply IDs"); apply.type = "button";
-  apply.addEventListener("click", () => runAction(() => submitQueuedDecision(JSON.stringify({action: "manual-authority-query",
-    artist_id: artist.value, recording_id: recording.value, edited: "all"}))));
-  fields.append(recording, artist, apply); details.append(fields); host.append(details);
+  const fields = node("form", "musicbrainz-authority-fields");
+  const apply = node("button", "", "Apply IDs"); apply.type = "submit";
+  const update = () => { apply.disabled = !Object.values(search.values).some(value => value.trim()); };
+  for (const [field, label, placeholder] of [
+    ["link", "MusicBrainz link", "https://musicbrainz.org/…"],
+    ["artist", "Artist", "Artist name or alias"],
+    ["album", "Album", "Album or release title"],
+    ["recording_id", "Recording ID", authority.recording_mbid || "Recording MBID"],
+    ["artist_id", "Artist ID", authority.artist_mbids || "Artist MBID"],
+  ]) {
+    const wrapper = node("label", "", label), input = node("input");
+    input.name = field; input.placeholder = placeholder; input.value = search.values[field] || ""; input.maxLength = 512;
+    input.addEventListener("input", () => { search.values[field] = input.value; update(); });
+    wrapper.append(input); fields.append(wrapper);
+  }
+  update();
+  fields.addEventListener("submit", event => {
+    event.preventDefault();
+    if (apply.disabled || activeArtworkDecision() !== decision) return;
+    const advanced = {...search.values};
+    runAction(() => decision.jobKind === "direct-musicbrainz"
+      ? chooseMusicBrainz(null, advanced)
+      : submitQueuedDecision(JSON.stringify({action: "manual-advanced-search", ...advanced})));
+  });
+  fields.append(apply); details.append(fields); host.append(details);
 }
 function renderMusicBrainzWorkspace() {
   const host = $("musicbrainzReview"), decision = activeArtworkDecision();
@@ -3110,7 +3136,16 @@ function renderMusicBrainzWorkspace() {
     node("span", "", identity.message || (decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
   const current = decision.context?.current_album || {}, authorityCard = node("section", "musicbrainz-current-album");
-  authorityCard.append(node("strong", "", "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"));
+  const currentHeading = node("div", "musicbrainz-current-heading");
+  currentHeading.append(node("strong", "", "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"));
+  if (decision.jobKind === "comp") {
+    const upload = node("button", "musicbrainz-info-link", "Upload Art");
+    upload.type = "button";
+    upload.title = "Replace this COMP track's embedded artwork";
+    upload.addEventListener("click", () => chooseArtworkUpload({replaceCompTrack: true}));
+    currentHeading.append(upload);
+  }
+  authorityCard.append(currentHeading);
   const currentBody = node("div", "musicbrainz-current-body");
   const currentAlbumId = decision.context?.album_id || decision.payload?.album_id || "";
   const scopedCompCover = state.compGroups.find(group => group.id === currentAlbumId)?.cover || "";
@@ -3219,6 +3254,11 @@ function renderMusicBrainzWorkspace() {
   if (decision.authoritySaved?.message) host.append(node("p", "operation-success", decision.authoritySaved.message));
   distinctDiagnostics(decision.diagnostics).forEach(message => host.append(node("p", "operation-error", message)));
   const actions = node("div", "musicbrainz-review-actions");
+  if (decision.jobKind !== "comp") {
+    const upload = node("button", "", "Upload Art"); upload.type = "button";
+    upload.addEventListener("click", chooseArtworkUpload);
+    actions.append(upload);
+  }
   // A waiting MusicBrainz prompt is still active processing even if the
   // launch promise has unwound or the next jobs poll has not yet published
   // the waiting server job. Keep the scrollable STOP action available for
@@ -3242,6 +3282,13 @@ function renderMusicBrainzWorkspace() {
   back.addEventListener("click", () => runAction(() => submitQueuedDecision("__manual_candidates__")));
   const keep = node("button", "", "Keep Current"); keep.type = "button"; keep.addEventListener("click", () => runAction(() => submitQueuedDecision("b")));
   const selectedOption = Number.isInteger(decision.selectedResult) ? decision.options[decision.selectedResult] : null;
+  const downloadableCover = musicBrainzArtworkSource(selectedOption);
+  if (downloadableCover) {
+    const download = node("a", "", "Download Art");
+    download.href = downloadableCover;
+    download.download = "";
+    actions.append(download);
+  }
   if (selectedOption?.musicbrainz_url) {
     const open = node("a", "", "Open MB Page"); open.href = selectedOption.musicbrainz_url; open.target = "_blank"; open.rel = "noopener"; actions.append(open);
   }
@@ -3289,6 +3336,7 @@ async function loadMusicBrainzArtworkPreview(decision, index) {
 function previewMusicBrainzResult(decision, index, selected = false) {
   clearCompDerivedPreview();
   if (selected) {
+    if (decision.selected?.uploaded && decision.selectedResult !== index) decision.selected = null;
     decision.selectedResult = index;
     decision.selectedExisting = null;
     decision.hoveredResult = null;
@@ -3420,7 +3468,7 @@ function renderCandidates() {
   $("candidateHint").textContent = decision ? "Select a candidate to preview; save from Selected Artwork"
     : artistCompLaunch ? "Select one report track for immediate review; LAUNCH COMP reviews this Artist's full pending queue"
     : state.editorMode === "fallback" ? "Select one report track for immediate review; LAUNCH COMP reviews the full pending album"
-    : state.editorMode === "album" ? "Select a cover candidate to preview" : "Blue: artist · pink: banner · wheel to browse";
+    : state.editorMode === "album" ? "Select a cover candidate to preview" : "";
   renderCandidateTypeChips();
   if (!visible.length) { grid.append(node("p", "empty-copy", artistCompLaunch ? "Use LAUNCH COMP to review this Artist's pending and Windows-overridden compilation tracks."
     : state.editorMode === "fallback" ? "Select a COMP track above to inspect its embedded artwork. Use LAUNCH COMP to review track artwork in queued work."
@@ -3476,10 +3524,11 @@ function selectCandidate(candidate, target) {
   if (decision) {
     decision.selected = candidate;
     renderCandidates(); renderPanes(); renderReview();
-    setStatus("Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
+    setStatus(candidate.uploaded ? "Uploaded cover selected · ready to embed"
+      : "Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }
-  if (state.editorMode === "album") state.selectedCover = candidate;
+  if (target === "album" || state.editorMode === "album") state.selectedCover = candidate;
   else if (target === "banner") {
     state.selectedBanner = candidate; state.radioCurrent = false; state.radioBanner = true;
     delete state.artistUpscaleSources.banner;
@@ -3492,7 +3541,7 @@ function selectCandidate(candidate, target) {
     artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
-  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
+  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + target + " preview");
 }
 
 function packageFrame(frame, banner, portrait) {
@@ -3597,7 +3646,7 @@ function selectedImage() {
     source = state.pendingCompWrite ? "Verified COMP write pending refresh" : "Prepared COMP thumbnail";
     quality = state.pendingCompWrite ? "Embedding…" : "Thumb Ready";
     if (url) frame.append(criticalImage(url, "selected-image", "Prepared COMP thumbnail"));
-  } else if (musicBrainzPreviewOption(decision)) {
+  } else if (musicBrainzPreviewOption(decision) && !decision.selected?.uploaded) {
     const option = musicBrainzPreviewOption(decision);
     candidate = {image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
       width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0), bytes: Number(option.artwork_preview_bytes || 0)};
@@ -3626,9 +3675,9 @@ function selectedImage() {
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
     source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
-  } else if (decision?.selected) {
-    candidate = decision.selected;
-    const compCandidate = decision.jobKind === "comp";
+  } else if (decision?.selected || (typeof uploadedCompArtwork === "function" && uploadedCompArtwork())) {
+    candidate = decision?.selected || uploadedCompArtwork();
+    const compCandidate = !decision || decision.jobKind === "comp";
     url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));

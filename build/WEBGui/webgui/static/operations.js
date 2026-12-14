@@ -148,8 +148,6 @@ function renderProcessingStatus() {
   for (const [element, value] of parts) {
     if (element.textContent !== value) { element.textContent = value; element.title = value; }
   }
-  const resume = $("processingResume");
-  if (resume) resume.hidden = !unopened || !!activity;
   const working = next[2] === "busy";
   const workspaceText = $("statusText").textContent;
   const dialogResult = $("dialogBody")?.querySelector(".operation-result-title")?.textContent;
@@ -576,6 +574,8 @@ function compTargetScope() {
 }
 function compCandidateSource() {
   const decision = activeArtworkDecision();
+  const uploaded = decision?.selected?.uploaded ? decision.selected : uploadedCompArtwork();
+  if (uploaded?.image) return uploaded.image;
   const musicBrainz = musicBrainzPreviewOption(decision);
   const existing = musicBrainzExistingPreview(decision);
   return decision?.jobKind === "comp" && musicBrainzArtworkSource(musicBrainz)
@@ -634,6 +634,27 @@ async function writeArtwork() {
   if (state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
+    if (decision.selected?.uploaded) {
+      if (decision.jobKind !== "comp") {
+        if (decision.jobKind === "scan") return stageAlbumOnce();
+        state.selectedCover = decision.selected;
+        clearQueuedDecision();
+        return writeArtwork();
+      }
+      const prepared = activeCompPrepared();
+      const release = !decision.selected.replaceCompTrack
+        && decision.kind === "musicbrainz-results" && Number.isInteger(decision.selectedResult);
+      const value = JSON.stringify({
+        action: release ? "webgui-embed-release" : "webgui-embed-upload",
+        ...(release ? {number: decision.selectedResult + 1} : {}),
+        artwork: {image: decision.selected.image, uploaded: true,
+          adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+          ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
+      });
+      state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
+      await submitQueuedDecision(value, {embeddingComp: true});
+      return;
+    }
     // Hover changes only the preview.  A write must stay bound to the row the
     // user explicitly selected, even if the pointer has since crossed another
     // SELECT EXISTING row.
@@ -687,7 +708,8 @@ async function writeArtwork() {
   const fullComp = state.editorMode === "fallback";
   if (artistComp || fullComp) {
     const track = artistComp ? state.compTrack : state.fallbackTrack;
-    if (!track?.image) throw new Error("Select a COMP track with artwork before embedding it");
+    const image = uploadedCompArtwork()?.image || track?.image;
+    if (!track || !image) throw new Error("Select a COMP track with artwork before embedding it");
     const scope = {
       album_id: artistComp ? track.albumId : state.album?.id || "",
       track_key: track.key,
@@ -699,7 +721,8 @@ async function writeArtwork() {
     if (prepared) Object.assign(scope, {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256});
     if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner};
     setStatus("Embedding selected COMP artwork…", "busy");
-    const result = await post(endpoint, componentPayload("comp", track.image, scope));
+    const result = await post(endpoint, componentPayload("comp", image, scope));
+    state.compUpload = null;
     assignVisibleCompTrackStatus(scope.album_id, scope.track_key, result);
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
     if (result.image) Object.assign(track, {image: result.image, width: result.width, height: result.height, bytes: result.bytes});
@@ -785,7 +808,7 @@ renderReview = function () {
   const currentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent
     && !!(state.selectedPortrait?.image || state.selectedBanner?.image || state.artist?.portrait || state.artist?.banner);
   const writeUnavailable = entry ? !state.artist : !writable || (state.editorMode === "album" ? !editableArtworkSource()
-    : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !state.compTrack?.image : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
+    : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !editableArtworkSource() : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
   const compWritePending = !!state.pendingCompWrite?.jobId;
   $("writeButton").disabled = state.writePending || compWritePending || writeUnavailable;
   const compContext = compContextActive();
@@ -824,10 +847,10 @@ renderReview = function () {
       || decision.jobKind === "comp" && !compCandidate;
     $("writeButton").textContent = decision.jobKind === "comp"
       ? (compWritePending || state.writePending ? "EMBEDDING…" : "EMBED Comp") : "WRITE Cover";
-    $("writeButton").disabled = state.writePending || compWritePending || !writable || (musicBrainzResults
+    $("writeButton").disabled = state.writePending || compWritePending || !writable || (!decision.selected?.uploaded && (musicBrainzResults
       ? !(existing?.image && Number.isInteger(decision.selectedExisting))
         && !(musicBrainzArtworkSource(musicBrainz) && Number.isInteger(decision.selectedResult))
-      : !decision.selected);
+      : !decision.selected));
     if (decision.jobKind === "comp") $("embedBatchButton").disabled = true;
   }
   if (compContext && (state.writePending || compWritePending)) $("upscaleButton").disabled = true;
@@ -1448,7 +1471,8 @@ async function presentQueuedCandidates(job, prompt, options) {
   const context = {...(prompt.context || {})};
   context.track_title ||= authority.track || "";
   context.track_artist ||= authority.artist || "";
-  const candidates = options.map(queuedCandidate);
+  const uploaded = samePrompt ? currentDecision.uploadedCandidates || [] : [];
+  const candidates = [...uploaded, ...options.map(queuedCandidate)];
   const pendingExisting = state.pendingMusicBrainzExisting?.jobId === job.id
     ? state.pendingMusicBrainzExisting : null;
   const existingCandidate = pendingExisting && !samePrompt
@@ -1464,7 +1488,7 @@ async function presentQueuedCandidates(job, prompt, options) {
   state.queuedDecision = {
     jobId: job.id, jobKind: job.kind, nonce: prompt.nonce, kind: context.kind || "", context,
     payload: job.payload || {}, previousCandidates, previousSourceDiagnostics,
-    selected,
+    selected, uploadedCandidates: uploaded,
     authority: {...authority, ...(context.authority || {})},
     diagnostics, authoritySaved: job.progress?.current?.authority_saved || null,
   };
@@ -1498,6 +1522,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   // submitQueuedDecision clears queuedDecision before a genuinely new prompt.
   const samePrompt = currentDecision?.jobId === job.id && currentDecision?.nonce === prompt.nonce;
   const preserveSelection = samePrompt && currentDecision?.kind === "musicbrainz-results";
+  if (preserveSelection && typeof document !== "undefined"
+      && document.activeElement?.closest(".musicbrainz-authority-fields")) return;
   const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
   const authority = job.progress?.current?.fallback_authority || {};
@@ -1506,7 +1532,9 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   context.track_artist ||= authority.artist || "";
   state.queuedDecision = {
     jobId: job.id, jobKind: job.kind, nonce: prompt.nonce, kind: "musicbrainz-results", context,
-    payload: job.payload || {}, previousCandidates, previousSourceDiagnostics, selected: null, options: [...options],
+    payload: job.payload || {}, previousCandidates, previousSourceDiagnostics,
+    selected: preserveSelection && currentDecision.selected?.uploaded ? currentDecision.selected : null,
+    options: preserveSelection ? currentDecision.options : [...options],
     selectedResult: preserveSelection ? currentDecision.selectedResult : null,
     hoveredResult: null,
     selectedExisting: preserveSelection ? currentDecision.selectedExisting : null,
@@ -4132,7 +4160,7 @@ async function editCredentials(provider) {
   });
   actionButton("Back", credentialsMenu);
 }
-async function chooseMusicBrainz(signal = null) {
+async function chooseMusicBrainz(signal = null, advanced = null) {
   if (compContextActive()) {
     if (state.writePending || state.pendingCompWrite?.jobId) return;
     const decision = activeArtworkDecision();
@@ -4150,11 +4178,12 @@ async function chooseMusicBrainz(signal = null) {
   if ($("workspaceDialog").open) $("workspaceDialog").close();
   const album = state.album;
   const request = ++state.searchRequest;
-  const previousCandidates = state.candidates;
-  const previousSourceDiagnostics = state.sourceDiagnostics;
+  const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
+  const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
   setStatus("Searching MusicBrainz Album releases…", "busy");
   const matches = await postAlbumSearch("/api/musicbrainz", {
     album_id: album.id, artist: album.artist_name, title: album.name,
+    ...(advanced ? {advanced} : {}),
   }, album.id, request, signal);
   if (request !== state.searchRequest || state.album?.id !== album.id) return;
   state.queuedDecision = {
@@ -4230,10 +4259,6 @@ async function upscaleArtist() {
 }
 $("startStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
   "Starting staged Album embedding…", () => queueAction("start", null, null, null, "embed-album"))));
-$("processingResume").addEventListener("click", () => runAction(async () => {
-  const job = processingQueueJob();
-  if (canOpenProcessingReview(job)) await reviewJob(job.id);
-}));
 $("resumeArtistReview").addEventListener("click", () => runAction(async () => {
   await pollJobs();
   const job = state.jobs.find(item => item.kind === "scan" && item.state === "waiting" && item.progress?.prompt?.nonce);
@@ -4342,24 +4367,64 @@ async function stageAllArtistAlbums() {
 }
 $("embedAllAlbums").addEventListener("click", () => runAction(() => runProcessingCommand(
   "Staging Artist Albums…", stageAllArtistAlbums)));
+function uploadedCompArtwork() {
+  return state.compUpload && compContextActive() && state.compUpload.scope === JSON.stringify(compTargetScope())
+    ? state.compUpload.candidate : null;
+}
 function useUploadedArtwork(candidate) {
-  // An upload is neutral Artist Art. Start it in the blue portrait role and
-  // let the card's pink radio explicitly opt the same image into banner use.
-  candidate.kind = state.editorMode === "artist" ? "artist" : "cover";
+  const decision = activeArtworkDecision();
+  const comp = compContextActive();
+  candidate.kind = !decision && !comp && state.editorMode === "artist" ? "artist" : "cover";
+  candidate.uploaded = true;
+  if (decision) {
+    if (decision.kind !== "musicbrainz-results")
+      (decision.uploadedCandidates ||= []).unshift(candidate);
+    decision.hoveredResult = null;
+    decision.selectedExisting = null;
+    decision.hoveredExisting = null;
+  } else if (comp) {
+    const scope = compTargetScope();
+    if (!scope.album_id || !scope.track_key) throw new Error("Select a COMP track before uploading cover art");
+    state.compUpload = {scope: JSON.stringify(scope), candidate};
+    clearCompDerivedPreview();
+    renderPanes();
+    renderReview();
+    setStatus("Uploaded cover selected · review it before embedding", "ready");
+    return;
+  }
   state.candidates.unshift(candidate);
   renderCandidates();
   selectCandidate(candidate, candidate.kind === "cover" ? "album" : "artist");
 }
-$("uploadArtwork").addEventListener("click", () => {
+function chooseArtworkUpload({replaceCompTrack = false} = {}) {
+  const scope = () => {
+    const decision = activeArtworkDecision();
+    return JSON.stringify([state.selectionRequest, state.editorMode, state.album?.id,
+      state.artist?.id, currentCompSelectionScope(), decision?.jobId, decision?.nonce, decision?.selectedResult]);
+  };
+  const target = scope();
   const input = node("input"); input.type = "file"; input.accept = "image/jpeg,image/png,image/webp";
   input.addEventListener("change", () => runAction(async () => {
     const file = input.files[0]; if (!file) return;
     if (file.size > 25 * 1024 * 1024) throw new Error("Choose an image smaller than 25 MB");
     const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = reject; reader.readAsDataURL(file); });
     const candidate = await post("/api/artwork/upload", {name: file.name, data});
+    if (scope() !== target) {
+      setStatus("Artwork upload discarded because the review selection changed", "error");
+      return;
+    }
+    if (replaceCompTrack) {
+      const decision = activeArtworkDecision();
+      if (decision?.jobKind !== "comp" || decision.kind !== "musicbrainz-results" || !compTargetScope().track_key)
+        throw new Error("Open MusicBrainz for a COMP track before replacing its artwork");
+      candidate.replaceCompTrack = true;
+      clearCompDerivedPreview();
+    }
     useUploadedArtwork(candidate);
+    if (replaceCompTrack) await writeArtwork();
   })); input.click();
-});
+}
+$("uploadArtwork").addEventListener("click", chooseArtworkUpload);
 $("adminSetupForm").addEventListener("submit", event => {
   event.preventDefault();
   submitAuthentication("/api/admin/setup", {

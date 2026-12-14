@@ -965,6 +965,10 @@ const compDecisionFunctions = between(
   appSource,
   "function currentCompSelectionScope",
   "function currentCandidate",
+) + "\n" + between(
+  operationsSource,
+  "function uploadedCompArtwork",
+  "function useUploadedArtwork",
 );
 const editableArtworkFunctions = compDecisionFunctions + "\n" + between(
   appSource,
@@ -1138,6 +1142,8 @@ test("uploaded Artist Art starts blue while retaining explicit pink role choice"
   let renders = 0;
   const context = load(uploadedArtworkFunction, {
     state,
+    activeArtworkDecision: () => null,
+    compContextActive: () => false,
     renderCandidates: () => { renders += 1; },
     selectCandidate: (candidate, role) => selections.push([candidate, role]),
   });
@@ -2993,6 +2999,31 @@ test("selected MusicBrainz release embeds directly from the exact release previe
   }]);
 });
 
+test("Current Album COMP upload replaces the selected track from empty or populated MusicBrainz results", async () => {
+  for (const options of [[], [{id: "another-release"}]]) {
+    const decisions = [];
+    const selected = {uploaded: true, replaceCompTrack: true, image: "/api/image/disposable-cover"};
+    const decision = {
+      kind: "musicbrainz-results", jobKind: "comp", jobId: "job",
+      context: {album_id: "comp-1", track_key: "track-1"},
+      payload: {album_id: "comp-1", track_keys: ["track-1"]},
+      selectedResult: options.length ? 0 : null, selected, options,
+    };
+    const context = load(writeArtworkFunction, {
+      state: {queuedDecision: decision, editorMode: "fallback", album: {id: "comp-1"},
+        fallbackTrack: {key: "track-1"}, fx: {}},
+      activeCompPrepared: () => null,
+      submitQueuedDecision: async value => decisions.push(JSON.parse(value)),
+    });
+    await context.writeArtwork();
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions[0].action, "webgui-embed-upload");
+    assert.equal(decisions[0].artwork.image, selected.image);
+    assert.equal(decisions[0].number, undefined);
+  }
+  assert.match(appSource, /musicbrainz-current-heading[\s\S]*?musicbrainz-info-link", "Upload Art"[\s\S]*?replaceCompTrack: true/);
+});
+
 test("Fallback embedded art is hidden until explicit report preview mode", () => {
   const state = {
     editorMode: "fallback", fallbackPreviewMode: false,
@@ -3115,7 +3146,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(decision\.jobKind\)/);
   assert.match(operationsSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
   assert.doesNotMatch(appSource, /"Use Selected Album"/);
-  assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\)\)[\s\S]*?MusicBrainz Release Cover/);
+  assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\) && !decision.selected\?\.uploaded\)[\s\S]*?MusicBrainz Release Cover/);
 });
 
 test("saved panel sizes restore only after the authenticated workspace is visible", () => {
