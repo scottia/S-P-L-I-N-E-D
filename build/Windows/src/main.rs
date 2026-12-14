@@ -39717,6 +39717,58 @@ mod tests {
     }
 
     #[test]
+    fn themed_artist_preview_renders_both_fitted_components() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, PlatformError, WindowAdapter};
+        use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel};
+        use std::rc::Rc;
+
+        struct TestPlatform(Rc<MinimalSoftwareWindow>);
+        impl Platform for TestPlatform {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let portrait = dir.path().join("portrait.png");
+        let banner = dir.path().join("banner.png");
+        image::RgbImage::from_pixel(900, 900, image::Rgb([29, 184, 77])).save(&portrait).unwrap();
+        image::RgbImage::from_pixel(1920, 900, image::Rgb([205, 47, 112])).save(&banner).unwrap();
+        let config = Config::default();
+        let mut fixture = ApplicationState::new(config.clone(), super::empty_snapshot(&config)).unwrap();
+        fixture.artist_artwork_mode = true;
+        fixture.artist_package_overview_enabled = true;
+        fixture.artist_theme_art_enabled = true;
+        fixture.artist_preview_focus = "theme".into();
+        fixture.artist_portrait_radio_active = true;
+        fixture.artist_banner_radio_active = true;
+        fixture.artist_artwork_draft_path = portrait.to_string_lossy().into_owned();
+        fixture.artist_portrait_upscale_source = fixture.artist_artwork_draft_path.clone();
+        fixture.artist_banner_source_path = banner.to_string_lossy().into_owned();
+        fixture.artist_banner_upscale_source = fixture.artist_banner_source_path.clone();
+        let state = Arc::new(Mutex::new(fixture));
+        super::preview_artist_theme_package(&state, None).unwrap();
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
+        let ui = super::AppWindow::new().unwrap();
+        let (width, height) = (1680, 1080);
+        ui.set_workspace_mode(2);
+        ui.set_setup_required(false);
+        ui.show().unwrap();
+        window.set_size(PhysicalSize::new(width, height));
+        super::sync_ui(&ui, &state);
+        assert_eq!(ui.get_artist_portrait_dimensions(), "1800 × 1800");
+        assert_eq!(ui.get_artist_banner_dimensions(), "3840 × 1646");
+        let mut buffer = vec![Rgb8Pixel::default(); width as usize * height as usize];
+        assert!(window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, width as usize);
+        }));
+        assert!(buffer.iter().any(|pixel| pixel.r == 205 && pixel.g == 47 && pixel.b == 112));
+        assert!(buffer.iter().any(|pixel| pixel.r == 29 && pixel.g == 184 && pixel.b == 77));
+    }
+
+    #[test]
     fn artist_fitment_moves_the_written_round_portrait_without_changing_saved_source() {
         let mut source = image::RgbaImage::new(128, 128);
         for (x, _, pixel) in source.enumerate_pixels_mut() {
