@@ -1527,6 +1527,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "VALUES(?, '', '', 'operator-accepted-existing-artwork', 'legacy', ?, 'embedded-existing', now(), 'legacy')",
                 (str(manual_file), status["save_existing_sha256"]),
             )
+            # Exercise the reconciliation progress consumer explicitly. The
+            # test helper's fallback path makes the Album report-eligible but
+            # does not set the imported SQLite compilation flag itself.
+            db.execute(
+                "UPDATE albums SET compilation=1 WHERE album_key=?",
+                (manual_keys[0],),
+            )
             SQLiteReconciler._recalculate_comp_progress(db)
         legacy_status = self.services.catalog.comp_track_status(*manual_keys)
         self.assertEqual(legacy_status["status"], "blue")
