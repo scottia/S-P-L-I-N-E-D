@@ -4689,6 +4689,7 @@ pub struct ApplicationState {
     pub media_refresh_cancel_requested: bool,
     pub run_total: usize,
     pub run_completed: usize,
+    pub run_skipped: usize,
     pub run_failed: usize,
 }
 
@@ -4970,6 +4971,7 @@ impl ApplicationState {
             media_refresh_cancel_requested: false,
             run_total: 0,
             run_completed: 0,
+            run_skipped: 0,
             run_failed: 0,
         })
     }
@@ -6580,11 +6582,12 @@ impl ApplicationState {
                 "Postponed {} until its timeout expires.",
                 string_field(event, "album_path")
             )),
-            "album_skipped" => self.push_log(format!(
-                "Skipped {} ({})",
-                string_field(event, "album_path"),
-                string_field(event, "reason")
-            )),
+            "album_skipped" => {
+                self.run_skipped = self.run_skipped.saturating_add(1);
+                let reason = string_field(event, "reason");
+                self.operation_result = format!("Album skipped · {reason}");
+                self.push_log(format!("Skipped {} ({reason})", string_field(event, "album_path")));
+            }
             "album_error" | "scan_error" => {
                 let message = string_field(event, "message");
                 self.run_failed = self.run_failed.saturating_add(1);

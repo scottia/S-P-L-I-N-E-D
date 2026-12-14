@@ -387,7 +387,11 @@ fn musicbrainz_review_target(state: &ApplicationState) -> Result<ScanTarget, Str
         .iter()
         .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
         .ok_or_else(|| "The selected album is no longer available.".to_string())?;
-    let compilation_track_path = if album.snapshot.album_mbid.trim().is_empty() {
+    let compilation_track_path = if state.library.is_curated_fallback(album)
+        || album.snapshot.compilation_tracks.iter().any(|track| {
+            state.library.selected_compilation_track_paths.contains(&track.path.to_ascii_lowercase())
+        })
+    {
         // An explicitly selected fallback track is the user's authority. Do not
         // silently replace it with the first incomplete track in the compilation;
         // that can search and preview artwork for an entirely different artist.
@@ -554,6 +558,7 @@ impl ScanController {
             state.last_error = None;
             state.run_total = queue.len();
             state.run_completed = 0;
+            state.run_skipped = 0;
             state.run_failed = 0;
             state.operation_busy = true;
             state.operation_status = if open_musicbrainz {
@@ -749,6 +754,8 @@ impl ScanController {
                         app.run_completed,
                         app.run_failed.max(1)
                     )
+                } else if app.run_skipped > 0 {
+                    format!("Review finished · {} completed · {} skipped", app.run_completed, app.run_skipped)
                 } else {
                     format!("Run complete · {} completed", app.run_completed)
                 };
@@ -763,7 +770,7 @@ impl ScanController {
                 };
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
-                } else if selection_changed || !app.operation_status.is_empty() {
+                } else if selection_changed || app.run_skipped > 0 || !app.operation_status.is_empty() {
                     "orange".to_string()
                 } else {
                     "cyan".to_string()
@@ -1027,7 +1034,10 @@ fn run_target(
         .map(|app| {
             let evidence = app.library.albums.iter()
                 .find(|album| album.snapshot.album_key == request.target.album_key)
-                .and_then(|album| app.library.indexed_album_release_evidence(album));
+                .and_then(|album| {
+                    request.target.compilation_track_path.is_none()
+                        .then(|| app.library.indexed_album_release_evidence(album)).flatten()
+                });
             (app.library.focused_artist.clone(), evidence)
         })
         .unwrap_or_default();
@@ -1418,6 +1428,7 @@ mod tests {
     #[test]
     fn direct_musicbrainz_reaches_the_pinned_comp_track_from_album_focus() {
         let mut app = state_without_selection();
+        app.library.apply_album_category_override("album", "fallback").unwrap();
         let track = "C:/missing/album/one.mp3";
         app.library.albums[0].snapshot.album_mbid.clear();
         app.library.albums[0].snapshot.compilation_tracks = vec![MediaTrackSnapshot {
