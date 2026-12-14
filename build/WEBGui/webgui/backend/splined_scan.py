@@ -1652,6 +1652,7 @@ def run_manual_compilation_album(
         discovery_results: list[Any] = []
         discovery_identity: Any | None = None
         advanced_search: dict[str, Any] | None = None
+        advanced_artist_id = ""
         discovery_existing_rows: list[dict[str, Any]] = []
         remote_search_requested = False
         selected_release_item: Any | None = None
@@ -1718,6 +1719,7 @@ def run_manual_compilation_album(
                     if discovery_identity is None:
                         discovery_identity = core.compilation_resolve_advanced_interactive(
                             http, config_file, cfg, authority_track, options, advanced_search,
+                            focused_artist_id=advanced_artist_id,
                         )
                         discovery_results = list(discovery_identity.candidates)
                     search_error = discovery_identity.error
@@ -1867,6 +1869,8 @@ def run_manual_compilation_album(
                         remote_search_requested = True
                         continue
                     if decision == "advanced-search":
+                        if getattr(discovery_identity, "artist_status", "") == "valid":
+                            advanced_artist_id = discovery_identity.focused_artist_mbid or ""
                         advanced_search = changes
                         discovery_identity = None
                         discovery_results = []

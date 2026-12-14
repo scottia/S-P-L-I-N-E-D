@@ -2243,12 +2243,13 @@ export component AppWindow inherits Window {
     in-out property <string> advanced-mb-link;
     in-out property <string> advanced-mb-artist;
     in-out property <string> advanced-mb-album;
+    in-out property <string> advanced-mb-track;
     in-out property <string> advanced-mb-recording-id;
     in-out property <string> advanced-mb-artist-id;
-    callback musicbrainz-advanced-search(string, string, string, string, string);
+    callback musicbrainz-advanced-search(string, string, string, string, string, string);
     changed current-path => {
         root.advanced-mb-link = ""; root.advanced-mb-artist = ""; root.advanced-mb-album = "";
-        root.advanced-mb-recording-id = ""; root.advanced-mb-artist-id = "";
+        root.advanced-mb-track = ""; root.advanced-mb-recording-id = ""; root.advanced-mb-artist-id = "";
     }
     in-out property <string> authority-artist-ids;
     in-out property <string> authority-release-id;
@@ -3110,8 +3111,8 @@ export component AppWindow inherits Window {
                                                     ExpansionGlyph { expanded: root.musicbrainz-id-editor-expanded; clicked => { root.musicbrainz-id-editor-expanded = !root.musicbrainz-id-editor-expanded; root.transient-region-toggled(); } }
                                                     if root.musicbrainz-id-editor-expanded: NeonAction {
                                                         label: "Apply IDs"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); emphasized: true;
-                                                        enabled: !root.operation-busy && (root.advanced-mb-link != "" || root.advanced-mb-artist != "" || root.advanced-mb-album != "" || root.advanced-mb-recording-id != "" || root.advanced-mb-artist-id != "");
-                                                        clicked => root.musicbrainz-advanced-search(root.advanced-mb-link, root.advanced-mb-artist, root.advanced-mb-album, root.advanced-mb-recording-id, root.advanced-mb-artist-id);
+                                                        enabled: !root.operation-busy && (root.advanced-mb-link != "" || root.advanced-mb-artist != "" || root.advanced-mb-album != "" || root.advanced-mb-track != "" || root.advanced-mb-recording-id != "" || root.advanced-mb-artist-id != "");
+                                                        clicked => root.musicbrainz-advanced-search(root.advanced-mb-link, root.advanced-mb-artist, root.advanced-mb-album, root.advanced-mb-track, root.advanced-mb-recording-id, root.advanced-mb-artist-id);
                                                     }
                                                 }
                                                 if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (46px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -3120,6 +3121,7 @@ export component AppWindow inherits Window {
                                                     VerticalLayout { Label { text: "Album"; } LineEdit { text <=> root.advanced-mb-album; accessible-label: "Album"; placeholder-text: "Album or release title"; } }
                                                 }
                                                 if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (46px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
+                                                    VerticalLayout { Label { text: "Track Title"; } LineEdit { text <=> root.advanced-mb-track; accessible-label: "Track Title"; placeholder-text: root.musicbrainz-friendly-title; } }
                                                     VerticalLayout { Label { text: "Recording ID"; } LineEdit { text <=> root.advanced-mb-recording-id; accessible-label: "Recording ID"; placeholder-text: root.authority-recording-id; } }
                                                     VerticalLayout { Label { text: "Artist ID"; } LineEdit { text <=> root.advanced-mb-artist-id; accessible-label: "Artist ID"; placeholder-text: root.authority-artist-ids; } }
                                                 }

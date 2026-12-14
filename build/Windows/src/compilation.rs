@@ -88,6 +88,8 @@ pub struct AdvancedMusicBrainzSearch {
     pub link: String,
     pub artist: String,
     pub album: String,
+    #[serde(default)]
+    pub track: String,
     pub recording_id: String,
     pub artist_id: String,
 }
@@ -115,9 +117,6 @@ impl AdvancedMusicBrainzSearch {
             .filter(|kind| matches!(*kind, "artist" | "recording" | "release" | "release-group"))
             .ok_or_else(error)?;
         let id = parts.next().and_then(one_mbid).ok_or_else(error)?;
-        if parts.any(|part| !part.is_empty()) {
-            return Err(error());
-        }
         Ok(Some((kind.to_owned(), id)))
     }
 }
@@ -821,8 +820,9 @@ impl CompilationMatchCache {
         input: &AdvancedMusicBrainzSearch,
         current_artist: &str,
         title: &str,
+        focused_artist_id: Option<&str>,
     ) -> Result<MusicBrainzResolution, String> {
-        let fields = [&input.link, &input.artist, &input.album, &input.recording_id, &input.artist_id];
+        let fields = [&input.link, &input.artist, &input.album, &input.track, &input.recording_id, &input.artist_id];
         if fields.iter().all(|field| field.trim().is_empty()) {
             return Err("Enter at least one MusicBrainz search field.".into());
         }
@@ -852,8 +852,30 @@ impl CompilationMatchCache {
         {
             return Err("The MusicBrainz link and ID identify different entries.".into());
         }
+        if let Some(artist_id) = focused_artist_id
+            && !input.track.trim().is_empty()
+            && [&input.link, &input.artist, &input.album, &input.recording_id, &input.artist_id]
+                .iter().all(|field| field.trim().is_empty())
+        {
+            let track = input.track.trim();
+            return Ok(MusicBrainzResolution {
+                matches: self.artist_title_suggestions(client, artist_id, current_artist, track, true).await?,
+                warnings: Vec::new(),
+                identity_status: "pending".into(),
+                identity_message: "Advanced MusicBrainz search · review the matching release families".into(),
+                recording_status: "pending".into(),
+                artist_status: "valid".into(),
+                friendly_artist: current_artist.into(),
+                friendly_title: track.into(),
+                used_fuzzy_search: true,
+                focused_artist_mbid: Some(artist_id.into()),
+            });
+        }
         let recording = linked_id("recording").or(requested_recording.as_deref());
-        let artist_id = linked_id("artist").or(requested_artist.as_deref());
+        let title = if input.track.trim().is_empty() { title } else { input.track.trim() };
+        let artist_id = linked_id("artist").or(requested_artist.as_deref()).or(
+            if !input.track.trim().is_empty() && input.artist.trim().is_empty() { focused_artist_id } else { None }
+        );
         let linked_release = linked_id("release");
         let linked_group = linked_id("release-group");
         let artist_ids: Vec<_> = artist_id.into_iter().map(str::to_owned).collect();
@@ -1196,6 +1218,9 @@ fn lazy_recording_clause(title: &str) -> Option<String> {
         .take(12)
         .map(|word| format!("\"{word}\""))
         .collect::<Vec<_>>();
+    if words.len() == 1 {
+        return Some(format!("alias:\"{}\"", escape_lucene_phrase(title)));
+    }
     (words.len() > 1).then(|| {
         let terms = words.join(" AND ");
         format!("(recording:({terms}) OR alias:({terms}))")
@@ -1607,6 +1632,7 @@ mod tests {
             link: "https://musicbrainz.org/release/104b7812-5e6d-4b9d-a26d-33c110482537".into(),
             artist: "Big Punisher".into(),
             album: String::new(),
+            track: String::new(),
             recording_id: String::new(),
             artist_id: String::new(),
         };
@@ -1614,6 +1640,8 @@ mod tests {
             fields.linked_entity().unwrap(),
             Some(("release".into(), "104b7812-5e6d-4b9d-a26d-33c110482537".into()))
         );
+        fields.link.push_str("/aliases");
+        assert!(fields.linked_entity().unwrap().is_some());
         fields.link = fields.link.replace("musicbrainz.org", "musicbrainz.org.example");
         assert!(fields.linked_entity().is_err());
         assert_eq!(primary_comp_credit("Big Punisher & Joe"), Some("Big Punisher"));

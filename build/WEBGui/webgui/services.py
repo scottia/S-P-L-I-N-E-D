@@ -4655,9 +4655,10 @@ class Services:
         advanced_query = {}
         if advanced is not None:
             fields = compilation.advanced_musicbrainz_fields(advanced)
-            if fields["recording_id"]:
+            if fields["recording_id"] or fields["track"]:
                 resolved = compilation.resolve_advanced_interactive_matches(
-                    core, http, r.config_file, r.cfg, SimpleNamespace(),
+                    core, http, r.config_file, r.cfg,
+                    SimpleNamespace(artist=row["artist_name"] if fields["track"] else ""),
                     compilation.credential_options(core, r.config_file, r.cfg), advanced,
                 )
                 if resolved.error and not resolved.candidates:

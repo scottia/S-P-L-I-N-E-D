@@ -2446,7 +2446,7 @@ async fn run_normal_musicbrainz_browser(
                 gui_events::MusicBrainzMatchDecision::Search => continue,
                 gui_events::MusicBrainzMatchDecision::Advanced(query) => {
                     match match_cache
-                        .advanced_matches(musicbrainz, &query, &search_artist, &track.title)
+                        .advanced_matches(musicbrainz, &query, &search_artist, &track.title, None)
                         .await
                     {
                         Ok(result) => {
@@ -3201,7 +3201,10 @@ async fn run_compilation_album(
                     }
                     gui_events::MusicBrainzMatchDecision::Advanced(query) => {
                         match match_cache
-                            .advanced_matches(musicbrainz, &query, &search_artist, &track.title)
+                            .advanced_matches(
+                                musicbrainz, &query, &search_artist, &track.title,
+                                focused_artist_mbid.as_deref(),
+                            )
                             .await
                         {
                             Ok(result) => {

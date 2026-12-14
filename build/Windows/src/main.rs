@@ -14045,10 +14045,10 @@ fn bind_callbacks(
         let controller = Arc::clone(&controller);
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_musicbrainz_advanced_search(move |link, artist, album, recording_id, artist_id| {
+        ui.on_musicbrainz_advanced_search(move |link, artist, album, track, recording_id, artist_id| {
             let result = controller.submit_decision(serde_json::json!({
                 "action": "search_musicbrainz_advanced", "link": link.as_str(),
-                "artist": artist.as_str(), "album": album.as_str(),
+                "artist": artist.as_str(), "album": album.as_str(), "track": track.as_str(),
                 "recording_id": recording_id.as_str(), "artist_id": artist_id.as_str(),
             }));
             record_action_result(&state, result);

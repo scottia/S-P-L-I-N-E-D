@@ -109,6 +109,25 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             self.assertEqual(advanced.focused_artist_mbid, artist)
             self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
             self.assertEqual(f'"{name}"', http.get.call_args_list[0].kwargs["params"]["query"])
+        http.get.reset_mock(side_effect=True)
+        http.get.side_effect = [
+            FakeResponse(200, {"recordings": []}),
+            FakeResponse(200, {"recordings": [remix]}),
+        ]
+        title_only = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+            {"track": "Alternate Track Title"}, focused_artist_id=artist,
+        )
+        self.assertEqual(title_only.candidates[0].recording_mbid, remix["id"])
+        self.assertEqual(title_only.friendly_title, "Alternate Track Title")
+        self.assertEqual(track.title, "Still Not a Player")
+        for call in http.get.call_args_list:
+            self.assertTrue(call.args[0].endswith("/recording/"))
+            self.assertIn(f"arid:{artist}", call.kwargs["params"]["query"])
+        self.assertIn('alias:("Alternate" AND "Track" AND "Title")', http.get.call_args.kwargs["params"]["query"])
+        self.assertEqual(policy.advanced_musicbrainz_fields({
+            "link": f'https://musicbrainz.org/recording/{remix["id"]}/aliases',
+        })["recording_id"], remix["id"])
         with self.assertRaisesRegex(ValueError, "MusicBrainz"):
             policy.advanced_musicbrainz_fields({"link": f"https://musicbrainz.org.example/release/{release}"})
 

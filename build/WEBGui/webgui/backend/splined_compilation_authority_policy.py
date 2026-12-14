@@ -1500,7 +1500,7 @@ def _search_recording_candidates(
 def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
     values = {
         key: str(payload.get(key) or "").strip()
-        for key in ("link", "artist", "album", "recording_id", "artist_id")
+        for key in ("link", "artist", "album", "track", "recording_id", "artist_id")
     }
     if not any(values.values()):
         raise ValueError("Enter at least one MusicBrainz search field.")
@@ -1516,7 +1516,7 @@ def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
         if (
             url.scheme not in {"https", "http"}
             or url.netloc.casefold() not in {"musicbrainz.org", "www.musicbrainz.org"}
-            or len(parts) != 2 or parts[0] not in fields
+            or len(parts) < 2 or parts[0] not in fields
             or not _MBID_PATTERN.fullmatch(parts[1])
         ):
             raise ValueError("Use a MusicBrainz Artist, Recording, Release, or Release Group link.")
@@ -1533,6 +1533,8 @@ def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
 
 def _lazy_recording_clause(title: str) -> str:
     words = re.findall(r"[^\W_]+", title, re.UNICODE)[:12]
+    if len(words) == 1:
+        return f'alias:"{_lucene_phrase(title)}"'
     if len(words) < 2:
         return ""
     terms = " AND ".join(f'"{_lucene_phrase(word)}"' for word in words)
@@ -1572,6 +1574,8 @@ def resolve_advanced_interactive_matches(
     track: Any,
     options: MusicBrainzOptions,
     payload: dict[str, Any],
+    *,
+    focused_artist_id: str = "",
 ) -> DiscoveryResolution:
     """Search for artwork release families without assigning track authority."""
     name = focused_artist_name(str(getattr(track, "artist", "") or ""))
@@ -1584,7 +1588,10 @@ def resolve_advanced_interactive_matches(
         return DiscoveryResolution((), str(exc), identity_message=str(exc),
                                    friendly_artist=name, friendly_title=title)
     name = fields["artist"] or name
-    artist_id = fields["artist_id"]
+    title = fields["track"] or title
+    artist_id = fields["artist_id"] or (
+        focused_artist_id if fields["track"] and not fields["artist"] else ""
+    )
     recording_id = fields["recording_id"]
     release_id, group_id = fields.get("release_id", ""), fields.get("group_id", "")
     if not artist_id and name and (fields["artist"] or not (recording_id or release_id)):

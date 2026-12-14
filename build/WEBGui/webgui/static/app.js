@@ -3092,6 +3092,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
     ["link", "MusicBrainz link", "https://musicbrainz.org/…"],
     ["artist", "Artist", "Artist name or alias"],
     ["album", "Album", "Album or release title"],
+    ["track", "Track Title", authority.track || decision.context?.track_title || "Track title or alias"],
     ["recording_id", "Recording ID", authority.recording_mbid || "Recording MBID"],
     ["artist_id", "Artist ID", authority.artist_mbids || "Artist MBID"],
   ]) {
