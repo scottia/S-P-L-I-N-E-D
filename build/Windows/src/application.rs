@@ -10008,7 +10008,8 @@ mod tests {
         needs_repair.album_mbid = "release-repair".to_string();
         let mut featured = album("featured", "Various Artists", "Guest Track", "unprocessed");
         featured.album_mbid = "release-featured".to_string();
-        let compiled = album("compiled", "Alpha", "Compilation", "unprocessed");
+        let mut compiled = album("compiled", "Alpha", "Compilation", "unprocessed");
+        compiled.album_mbid = "release-compiled".to_string();
         let mut state = ApplicationState::new(
             Config::default(),
             MediaSnapshot {

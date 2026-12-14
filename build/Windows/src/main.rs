@@ -25451,10 +25451,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         &state.artist_banner_preview_path
     };
     ui.set_artist_banner_preview(load_scaled_image(
-        &state.artist_banner_preview_path,
-        PREVIEW_CACHE_DIMENSION,
-    ));
-    ui.set_artist_selected_banner_preview(load_scaled_image(
         banner_preview_path,
         PREVIEW_CACHE_DIMENSION,
     ));
@@ -25463,7 +25459,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_banner_radio_active(state.artist_banner_radio_active);
     ui.set_artist_current_radio_active(state.artist_current_radio_active);
     ui.set_artist_portrait_preview(load_scaled_image(
-        &state.artist_portrait_preview_path,
+        portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
     ));
     ui.set_artist_selected_portrait_preview(load_round_artist_preview(
@@ -25478,17 +25474,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_package_preview_active(package_active);
     ui.set_artist_theme_art_enabled(state.artist_theme_art_enabled);
     ui.set_artist_preview_focus(state.artist_preview_focus.clone().into());
-    ui.set_artist_banner_preview_rendered(
-        state
-            .artist_banner_preview_path
-            .starts_with("memory-preview://"),
-    );
-    ui.set_artist_portrait_preview_rendered(
-        state
-            .artist_portrait_preview_path
-            .starts_with("memory-preview://"),
-    );
-    ui.set_artist_selected_banner_rendered(banner_preview_path.starts_with("memory-preview://"));
+    ui.set_artist_banner_preview_rendered(banner_preview_path.starts_with("memory-preview://"));
+    ui.set_artist_portrait_preview_rendered(portrait_preview_path.starts_with("memory-preview://"));
     let component_dimensions = |path: &str| {
         cached_preview_metadata(path)
             .map(|(width, height, _)| format!("{width} × {height}"))
@@ -34156,13 +34143,12 @@ mod tests {
     #[test]
     fn artist_bulk_launch_waits_for_validation_and_skips_only_green_albums() {
         let directory = tempfile::TempDir::new().unwrap();
-        let path = directory.path().to_string_lossy().into_owned();
-        let album = MediaAlbumSnapshot {
-            album_key: "album-one".into(),
+        let template = MediaAlbumSnapshot {
+            album_key: String::new(),
             artist: "Alpha".into(),
             tagged_artist: "Alpha".into(),
-            title: "Album One".into(),
-            path: path.clone(),
+            title: String::new(),
+            path: String::new(),
             representative_file: String::new(),
             status: "processed".into(),
             compilation: false,
@@ -34172,12 +34158,12 @@ mod tests {
             compilation_completed_tracks: 0,
             release_year: String::new(),
             artist_mbid: String::new(),
-            album_mbid: "release-one".into(),
+            album_mbid: "11111111-1111-4111-8111-111111111111".into(),
             release_group_mbid: String::new(),
             has_local_artwork: true,
             local_artwork_files: Vec::new(),
             cover_path: String::new(),
-            cover_name: String::new(),
+            cover_name: "cover.jpg".into(),
             cover_format: String::new(),
             cover_width: 0,
             cover_height: 0,
@@ -34187,29 +34173,70 @@ mod tests {
             timeout_until: None,
             selected_source: None,
         };
+        let mismatches = ["mismatch-a", "mismatch-b", "mismatch-c", "mismatch-d", "mismatch-e"];
+        let albums: Vec<_> = ["green-artist", "green-va", "green-soundtrack", "curated"]
+            .into_iter()
+            .chain(mismatches)
+            .map(|name| {
+                let mut album = template.clone();
+                let folder = directory.path().join(name);
+                fs::create_dir(&folder).unwrap();
+                let cover = folder.join("cover.jpg");
+                image::RgbImage::new(32, 32).save(&cover).unwrap();
+                album.album_key = name.into();
+                album.title = name.into();
+                album.path = folder.to_string_lossy().into_owned();
+                album.cover_path = cover.to_string_lossy().into_owned();
+                album
+            })
+            .collect();
+        let config = Config::default();
+        let side = config.output.embedded_thumbnail_size;
+        let checks: Vec<_> = albums.iter()
+            .map(|album| album_embedded_check_key(&album.path, side))
+            .collect();
+        let green = AlbumEmbeddedCheck { tracks: 1, missing: 0, wrong_size: 0 };
+        let purple = AlbumEmbeddedCheck { tracks: 1, missing: 0, wrong_size: 1 };
+        {
+            let mut cache = album_embedded_check_cache().lock().unwrap();
+            cache.insert(checks[0].clone(), None);
+            for key in &checks[1..4] {
+                cache.insert(key.clone(), Some(green));
+            }
+            for key in &checks[4..] {
+                cache.insert(key.clone(), Some(purple));
+            }
+        }
+
         let mut app = ApplicationState::new(
-            Config::default(),
+            config,
             MediaSnapshot {
                 artist_catalog: None,
                 schema_version: splined_core::media_database::SCHEMA_VERSION,
                 database_path: String::new(),
                 canonical_root: String::new(),
                 local_root: String::new(),
-                albums: vec![album],
+                albums,
             },
         )
         .unwrap();
+        for (key, category) in [
+            ("green-va", "various-artists"),
+            ("green-soundtrack", "soundtracks"),
+            ("curated", "fallback"),
+        ] {
+            app.library.apply_album_category_override(key, category).unwrap();
+        }
+        app.artist_overview_album_keys = app.library.albums.iter()
+            .map(|album| album.snapshot.album_key.clone())
+            .collect();
         app.library.set_view(LibraryView::Artists);
         app.library.select_artist_exclusive("Alpha", false);
-        let key = album_embedded_check_key(&path, app.config.output.embedded_thumbnail_size);
+        app.select_artist_appearances_for_run();
         let shared = Arc::new(Mutex::new(app));
-        album_embedded_check_cache()
-            .lock()
-            .unwrap()
-            .insert(key.clone(), None);
         update_artist_bulk_completion(&shared);
         assert!(!shared.lock().unwrap().artist_bulk_validation_pending);
-        assert_eq!(shared.lock().unwrap().launch_targets().len(), 1);
+        assert_eq!(shared.lock().unwrap().launch_targets().len(), 6);
 
         shared.lock().unwrap().artist_bulk_reprocess_requested = true;
         update_artist_bulk_completion(&shared);
@@ -34217,50 +34244,39 @@ mod tests {
         assert!(shared.lock().unwrap().launch_targets().is_empty());
         shared.lock().unwrap().artist_bulk_reprocess_requested = false;
 
-        album_embedded_check_cache().lock().unwrap().insert(
-            key.clone(),
-            Some(AlbumEmbeddedCheck {
-                tracks: 1,
-                missing: 0,
-                wrong_size: 0,
-            }),
-        );
+        album_embedded_check_cache().lock().unwrap()
+            .insert(checks[0].clone(), Some(green));
         update_artist_bulk_completion(&shared);
-        assert!(!shared.lock().unwrap().artist_bulk_validation_pending);
-        assert!(
-            shared
-                .lock()
-                .unwrap()
-                .artist_bulk_complete_keys
-                .contains("album-one")
-        );
-        assert!(shared.lock().unwrap().launch_targets().is_empty());
-
         {
             let mut app = shared.lock().unwrap();
+            assert!(!app.artist_bulk_validation_pending);
+            let green_keys = ["green-artist", "green-va", "green-soundtrack"]
+                .into_iter().map(str::to_string).collect();
+            assert_eq!(app.artist_bulk_complete_keys, green_keys);
+            let targets = app.launch_targets();
+            let mut keys: Vec<_> = targets.iter().map(|target| target.album_key.as_str()).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, mismatches);
             app.artist_bulk_reprocess_requested = true;
-            assert_eq!(app.launch_targets().len(), 1);
+            assert_eq!(app.launch_targets().len(), 8);
             app.artist_bulk_reprocess_requested = false;
         }
 
-        album_embedded_check_cache().lock().unwrap().insert(
-            key.clone(),
-            Some(AlbumEmbeddedCheck {
-                tracks: 1,
-                missing: 1,
-                wrong_size: 0,
-            }),
-        );
+        album_embedded_check_cache().lock().unwrap()
+            .insert(checks[0].clone(), Some(purple));
         update_artist_bulk_completion(&shared);
         assert!(
             !shared
                 .lock()
                 .unwrap()
                 .artist_bulk_complete_keys
-                .contains("album-one")
+                .contains("green-artist")
         );
-        assert_eq!(shared.lock().unwrap().launch_targets().len(), 1);
-        album_embedded_check_cache().lock().unwrap().remove(&key);
+        assert_eq!(shared.lock().unwrap().launch_targets().len(), 6);
+        let mut cache = album_embedded_check_cache().lock().unwrap();
+        for key in checks {
+            cache.remove(&key);
+        }
     }
 
     #[test]
@@ -39749,6 +39765,18 @@ mod tests {
         fixture.artist_banner_upscale_source = fixture.artist_banner_source_path.clone();
         let state = Arc::new(Mutex::new(fixture));
         super::preview_artist_theme_package(&state, None).unwrap();
+        let rendered_colors = {
+            let fixture = state.lock().unwrap();
+            [
+                &fixture.artist_theme_banner_preview_path,
+                &fixture.artist_theme_portrait_preview_path,
+            ]
+                .map(|path| {
+                    let bytes = super::full_edit_preview_bytes(path).unwrap();
+                    let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+                    image.get_pixel(image.width() / 2, image.height() / 2).0
+                })
+        };
         let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
         slint::platform::set_platform(Box::new(TestPlatform(window.clone()))).unwrap();
         let ui = super::AppWindow::new().unwrap();
@@ -39764,8 +39792,25 @@ mod tests {
         assert!(window.draw_if_needed(|renderer| {
             renderer.render(&mut buffer, width as usize);
         }));
-        assert!(buffer.iter().any(|pixel| pixel.r == 205 && pixel.g == 47 && pixel.b == 112));
-        assert!(buffer.iter().any(|pixel| pixel.r == 29 && pixel.g == 184 && pixel.b == 77));
+        for [red, green, blue] in rendered_colors {
+            let matching_pixels = buffer.iter()
+                .filter(|pixel| {
+                    pixel.r.abs_diff(red) <= 2
+                        && pixel.g.abs_diff(green) <= 2
+                        && pixel.b.abs_diff(blue) <= 2
+                })
+                .count();
+            assert!(
+                matching_pixels > 2_000,
+                "Expected the prepared RGB ({red}, {green}, {blue}) in the window, found {matching_pixels} pixels"
+            );
+        }
+        if let Some(directory) = std::env::var_os("SPLINED_TEST_SCREENSHOT_DIR") {
+            let screenshot = image::RgbImage::from_raw(
+                width, height, buffer.iter().flat_map(|pixel| [pixel.r, pixel.g, pixel.b]).collect(),
+            ).unwrap();
+            screenshot.save(PathBuf::from(directory).join("windows-themed-artist-preview.png")).unwrap();
+        }
     }
 
     #[test]

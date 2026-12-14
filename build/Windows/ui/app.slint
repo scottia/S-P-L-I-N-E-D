@@ -2100,9 +2100,7 @@ export component AppWindow inherits Window {
     in property <string> artist-banner-dimensions;
     in property <string> artist-portrait-dimensions;
     in property <image> artist-portrait-preview;
-    in property <image> artist-selected-banner-preview;
     in property <image> artist-selected-portrait-preview;
-    in property <bool> artist-selected-banner-rendered: false;
     in property <bool> artist-portrait-preview-active: false;
     in property <bool> artist-portrait-radio-active: false;
     in property <bool> artist-banner-radio-active: false;
@@ -3808,7 +3806,7 @@ export component AppWindow inherits Window {
                                         height: self.width * 600 / 1400;
                                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                         background: #01050a; clip: true;
-                                        Image { source: root.artist-selected-banner-preview; width: parent.width * (root.artist-selected-banner-rendered ? 1.0 : root.artist-banner-zoom); height: parent.height * (root.artist-selected-banner-rendered ? 1.0 : root.artist-banner-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-selected-banner-rendered ? 0.0 : root.artist-banner-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-selected-banner-rendered ? 0.0 : root.artist-banner-vertical); image-fit: contain; }
+                                        Image { source: root.artist-banner-preview; width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical); image-fit: contain; }
                                         TouchArea { enabled: root.artist-banner-radio-active; mouse-cursor: pointer;
                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-banner-horizontal; self.origin-y = root.artist-banner-vertical; } }
