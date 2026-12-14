@@ -177,12 +177,43 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         for call in http.get.call_args_list:
             self.assertTrue(call.args[0].endswith("/recording/"))
             self.assertIn(f"arid:{artist}", call.kwargs["params"]["query"])
-        self.assertIn('alias:("Alternate" AND "Track" AND "Title")', http.get.call_args.kwargs["params"]["query"])
+        self.assertIn("alias:(Alternate~1 AND Track~1 AND Title~1)", http.get.call_args.kwargs["params"]["query"])
         self.assertEqual(policy.advanced_musicbrainz_fields({
             "link": f'https://musicbrainz.org/recording/{remix["id"]}/aliases',
         })["recording_id"], remix["id"])
         with self.assertRaisesRegex(ValueError, "MusicBrainz"):
             policy.advanced_musicbrainz_fields({"link": f"https://musicbrainz.org.example/release/{release}"})
+
+    def test_bill_cosby_typed_title_retries_when_strict_results_have_no_official_edition(self) -> None:
+        artist = "0646d80c-7ee1-46e9-a169-2979dee41bc6"
+        recording = "2b29b072-af4a-4678-ada7-0fa9d7f92440"
+        release = "cb180d70-4074-4b70-bc28-71c1997fa6fc"
+        title = "Little Ole Man (Uptight, Everything's Alright)"
+        credit = [{"artist": {"id": artist, "name": "Bill Cosby"}}]
+        group = {"primary-type": "Album", "secondary-types": ["Compilation"]}
+        unofficial = {
+            "id": OTHER_RECORDING_ID, "title": "Little Old Man", "score": 100,
+            "artist-credit": credit,
+            "releases": [{"id": RELEASE_ID, "title": "Wow (At Last), Volume 2", "release-group": group}],
+        }
+        official = {
+            "id": recording, "title": title, "score": 80, "artist-credit": credit,
+            "releases": [{"id": release, "title": "One Hit Wonders: A Novelty Experience",
+                          "status": "Official", "release-group": group}],
+        }
+        core = SimpleNamespace(mb_headers=lambda *_: ({}, "oauth"), MB_BASE="https://musicbrainz.test/ws/2")
+        http = SimpleNamespace(last_mb_request=None, get=Mock(side_effect=[
+            FakeResponse(200, {"recordings": [unofficial]}),
+            FakeResponse(200, {"recordings": [unofficial, official]}),
+        ]))
+        result = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, SimpleNamespace(artist="Bill Cosby", title=title),
+            policy.MusicBrainzOptions(1, 0, 7), {"track": "little old man"},
+            focused_artist_id=artist, verified_artist_name="Bill Cosby",
+        )
+        self.assertEqual([(item.release_mbid, item.score) for item in result.candidates], [(release, 80)])
+        self.assertEqual(http.get.call_args_list[0].kwargs["params"]["query"], f'recording:"little old man" AND arid:{artist}')
+        self.assertIn("recording:(little~1 AND old~1 AND man~1)", http.get.call_args.kwargs["params"]["query"])
 
     def test_track_write_survives_network_filesystem_metadata_denial(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

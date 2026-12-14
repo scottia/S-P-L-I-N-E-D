@@ -386,6 +386,7 @@ impl CompilationMatchCache {
                             &friendly_artist,
                             title,
                             false,
+                            false,
                         )
                         .await
                         {
@@ -502,6 +503,7 @@ impl CompilationMatchCache {
             &friendly_artist,
             title,
             true,
+            false,
         )
         .await
         {
@@ -860,7 +862,7 @@ impl CompilationMatchCache {
                 .iter().all(|field| field.trim().is_empty())
         {
             let track = input.track.trim();
-            let mut matches = self.artist_title_suggestions(client, artist_id, current_artist, track, true).await?;
+            let mut matches = self.artist_title_suggestions(client, artist_id, current_artist, track, true, true).await?;
             limit_advanced_matches(&mut matches);
             return Ok(MusicBrainzResolution {
                 matches,
@@ -891,7 +893,9 @@ impl CompilationMatchCache {
         } else {
             input.artist.trim().to_owned()
         };
-        if input.album.trim().is_empty() && linked_release.is_none() && linked_group.is_none() {
+        if input.track.trim().is_empty() && input.album.trim().is_empty()
+            && linked_release.is_none() && linked_group.is_none()
+        {
             let mut result = self
                 .resolve_identity_matches(client, None, recording, &artist_ids, &name, title)
                 .await;
@@ -958,7 +962,7 @@ impl CompilationMatchCache {
             client.search_recordings(&clauses.join(" AND "), policy.recording_search.limit).await?
         };
         if hits.is_empty() && linked_release.is_none() && recording.is_none()
-            && let Some(clause) = lazy_recording_clause(title)
+            && let Some(clause) = lazy_recording_clause(title, !input.track.trim().is_empty())
         {
             clauses[0] = clause;
             hits = client.search_recordings(&clauses.join(" AND "), policy.recording_search.limit).await?;
@@ -1037,13 +1041,15 @@ impl CompilationMatchCache {
         artist_name: &str,
         title: &str,
         allow_lazy_retry: bool,
+        allow_typos: bool,
     ) -> Result<Vec<MusicBrainzMatch>, String> {
-        let key = format!("title|{artist_mbid}|{}|{allow_lazy_retry}", title.trim().to_lowercase());
+        let key = format!("title|{artist_mbid}|{}|{allow_lazy_retry}|{allow_typos}", title.trim().to_lowercase());
         if let Some(cached) = self.browser.get(&key) {
             return Ok(cached.clone());
         }
         let matches = fuzzy_artist_title_matches(
-            client, artist_mbid, artist_name, title, &self.policy_snapshot.policy, allow_lazy_retry,
+            client, artist_mbid, artist_name, title, &self.policy_snapshot.policy,
+            allow_lazy_retry, allow_typos,
         ).await?;
         if !matches.is_empty() && self.browser.len() < MAX_INTERACTIVE_RESOLUTION_CACHE {
             self.browser.insert(key, matches.clone());
@@ -1141,93 +1147,68 @@ async fn fuzzy_artist_title_matches(
     title: &str,
     policy: &CompReportPolicy,
     allow_lazy_retry: bool,
+    allow_typos: bool,
 ) -> Result<Vec<MusicBrainzMatch>, String> {
     let title = title.trim();
     if title.is_empty() {
         return Ok(Vec::new());
     }
     let query = format!("{} AND arid:{artist_mbid}", recording_title_clause(title));
-    let mut hits = client
-        .search_recordings(&query, policy.recording_search.limit)
-        .await?;
-    if hits.is_empty() && allow_lazy_retry && let Some(clause) = lazy_recording_clause(title) {
-        hits = client
-            .search_recordings(
-                &format!("{clause} AND arid:{artist_mbid}"),
-                policy.recording_search.limit,
-            )
-            .await?;
-    }
+    let retry = allow_lazy_retry.then(|| lazy_recording_clause(title, allow_typos))
+        .flatten().map(|clause| format!("{clause} AND arid:{artist_mbid}"));
     let mut matches = Vec::new();
     let mut detailed_lookups = 0usize;
-    for hit in hits
-        .into_iter()
-        .filter(|hit| hit.score >= policy.recording_search.minimum_score)
-        .filter(|hit| {
-            ids_subset(
-                std::slice::from_ref(&artist_mbid.to_string()),
-                &hit.artist_mbids,
-            )
-        })
-    {
-        let score = hit.score.min(policy.recording_search.maximum_non_exact_score);
-        if hit.releases.is_empty() {
-            if detailed_lookups >= policy.recording_search.detail_lookup_limit {
-                continue;
-            }
-            detailed_lookups += 1;
-            let lookup = client.lookup_recording_releases(&hit.id).await?;
-            if !ids_subset(
-                std::slice::from_ref(&artist_mbid.to_string()),
-                &lookup.artist_mbids,
-            ) {
-                continue;
-            }
+    let artist_ids = [artist_mbid.to_string()];
+    for query in std::iter::once(query).chain(retry) {
+        let hits = client.search_recordings(&query, policy.recording_search.limit).await?;
+        let had_hits = !hits.is_empty();
+        for hit in hits.into_iter()
+            .filter(|hit| hit.score >= policy.recording_search.minimum_score)
+            .filter(|hit| ids_subset(&artist_ids, &hit.artist_mbids))
+        {
+            let score = hit.score.min(policy.recording_search.maximum_non_exact_score);
+            let (id, title, credit, credits, releases) = if hit.releases.is_empty() {
+                if detailed_lookups >= policy.recording_search.detail_lookup_limit {
+                    continue;
+                }
+                detailed_lookups += 1;
+                let lookup = client.lookup_recording_releases(&hit.id).await?;
+                if !ids_subset(&artist_ids, &lookup.artist_mbids) {
+                    continue;
+                }
+                (lookup.id, lookup.title, lookup.artist_credit, lookup.artist_mbids, lookup.releases)
+            } else {
+                (hit.id, hit.title, hit.artist_credit, hit.artist_mbids, hit.releases)
+            };
             matches.extend(project_releases(
-                &lookup.id,
-                &lookup.title,
-                if lookup.artist_credit.trim().is_empty() {
-                    artist_name
-                } else {
-                    &lookup.artist_credit
-                },
-                &lookup.artist_mbids,
-                lookup.releases,
-                score,
-                false,
+                &id, &title, if credit.trim().is_empty() { artist_name } else { &credit },
+                &credits, releases, score, false,
             ));
-        } else {
-            matches.extend(project_releases(
-                &hit.id,
-                &hit.title,
-                if hit.artist_credit.trim().is_empty() {
-                    artist_name
-                } else {
-                    &hit.artist_credit
-                },
-                &hit.artist_mbids,
-                hit.releases,
-                score,
-                false,
-            ));
+        }
+        if !matches.is_empty() || (had_hits && !allow_typos) {
+            break;
         }
     }
     finalize_interactive_matches(&mut matches);
     Ok(matches)
 }
 
-fn lazy_recording_clause(title: &str) -> Option<String> {
-    let words = title
+fn lazy_recording_clause(title: &str, allow_typos: bool) -> Option<String> {
+    let terms = title
         .split(|character: char| !character.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .take(12)
-        .map(|word| format!("\"{word}\""))
+        .map(|word| if allow_typos && word.chars().count() >= 3 {
+            format!("{word}~1")
+        } else {
+            format!("\"{word}\"")
+        })
         .collect::<Vec<_>>();
-    if words.len() == 1 {
+    if terms.len() == 1 && !allow_typos {
         return Some(format!("alias:\"{}\"", escape_lucene_phrase(title)));
     }
-    (words.len() > 1).then(|| {
-        let terms = words.join(" AND ");
+    (!terms.is_empty()).then(|| {
+        let terms = terms.join(" AND ");
         format!("(recording:({terms}) OR alias:({terms}))")
     })
 }
@@ -1711,9 +1692,11 @@ mod tests {
         assert!(fields.linked_entity().is_err());
         assert_eq!(primary_comp_credit("Big Punisher & Joe"), Some("Big Punisher"));
         assert_eq!(
-            lazy_recording_clause("Still Not a Player (explicit)").as_deref(),
+            lazy_recording_clause("Still Not a Player (explicit)", false).as_deref(),
             Some("(recording:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\") OR alias:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\"))")
         );
+        assert_eq!(lazy_recording_clause("little old man", true).as_deref(),
+                   Some("(recording:(little~1 AND old~1 AND man~1) OR alias:(little~1 AND old~1 AND man~1))"));
         assert_eq!(recording_title_clause("Still Not a Player"), "recording:\"Still Not a Player\"");
     }
 

@@ -1558,13 +1558,16 @@ def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
     return values
 
 
-def _lazy_recording_clause(title: str) -> str:
+def _lazy_recording_clause(title: str, *, allow_typos: bool = False) -> str:
     words = re.findall(r"[^\W_]+", title, re.UNICODE)[:12]
-    if len(words) == 1:
+    if len(words) == 1 and not allow_typos:
         return f'alias:"{_lucene_phrase(title)}"'
-    if len(words) < 2:
+    if not words:
         return ""
-    terms = " AND ".join(f'"{_lucene_phrase(word)}"' for word in words)
+    terms = " AND ".join(
+        f"{word}~1" if allow_typos and len(word) >= 3 else f'"{_lucene_phrase(word)}"'
+        for word in words
+    )
     return f"(recording:({terms}) OR alias:({terms}))"
 
 
@@ -1713,7 +1716,7 @@ def resolve_advanced_interactive_matches(
         ], error
 
     found, error = search(recording_clause)
-    if not found and not error and not recording_id and (lazy := _lazy_recording_clause(title)):
+    if not found and not error and not recording_id and (lazy := _lazy_recording_clause(title, allow_typos=bool(fields["track"]))):
         found, error = search(lazy)
     return DiscoveryResolution(
         _advanced_discovery_candidates(found), error,
