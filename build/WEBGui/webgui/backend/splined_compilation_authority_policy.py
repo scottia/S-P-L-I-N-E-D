@@ -1540,8 +1540,7 @@ def _lazy_recording_clause(title: str) -> str:
 
 
 def _recording_title_clause(title: str) -> str:
-    phrase = _lucene_phrase(title)
-    return f'(recording:"{phrase}" OR alias:"{phrase}")'
+    return f'recording:"{_lucene_phrase(title)}"'
 
 
 def _release_recording_title_matches(current: str, found: str) -> bool:
@@ -1588,7 +1587,7 @@ def resolve_advanced_interactive_matches(
     artist_id = fields["artist_id"]
     recording_id = fields["recording_id"]
     release_id, group_id = fields.get("release_id", ""), fields.get("group_id", "")
-    if not artist_id and name and (fields["artist"] or not recording_id):
+    if not artist_id and name and (fields["artist"] or not (recording_id or release_id)):
         artists, _ = _search_artist_candidates(core, http, headers, options, name)
         if artists:
             artist_id, name, _ = artists[0]
@@ -1615,7 +1614,8 @@ def resolve_advanced_interactive_matches(
                         ):
                             continue
                         if (artist_id and artist_id not in _credit_mbids(credit)) or (
-                            not artist_id and name and not _artist_names_compatible(_credit_text(credit), name)
+                            not artist_id and fields["artist"]
+                            and not _artist_names_compatible(_credit_text(credit), fields["artist"])
                         ):
                             continue
                         score = int(comp_report_policy()["recording_search"][

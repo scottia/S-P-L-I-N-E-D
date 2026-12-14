@@ -3215,9 +3215,13 @@ function renderMusicBrainzWorkspace() {
         row.setAttribute("aria-label", `Select MusicBrainz release ${resultIndex + 1}: ${option.title || family.title}`);
         row.append(node("span", "musicbrainz-release-radio", selected ? "●" : "○"));
         const rowCopy = node("span", "musicbrainz-release-copy");
+        const recordingCredit = !directAlbum && option.recording_artist
+          && (option.recording_artist.toLowerCase() !== trackArtist.toLowerCase()
+            || (option.track || "").toLowerCase() !== trackTitle.toLowerCase())
+          ? [option.recording_artist, option.track].filter(Boolean).join(" — ") : "";
         rowCopy.append(node("strong", "", option.title || family.title),
           node("small", "", [option.release_artist || trackArtist, option.country, option.date, option.release_class, option.id].filter(Boolean).join(" · ")),
-          node("small", "musicbrainz-release-state", [option.match_label || String(option.match_basis || "").replaceAll("-", " "), option.resolution,
+          node("small", "musicbrainz-release-state", [recordingCredit, option.match_label || String(option.match_basis || "").replaceAll("-", " "), option.resolution,
             option.selection_state === "current" ? "current release" : option.selection_state === "visited" ? "reviewed" : ""].filter(Boolean).join(" · ")));
         row.append(rowCopy);
         const previewResult = () => {

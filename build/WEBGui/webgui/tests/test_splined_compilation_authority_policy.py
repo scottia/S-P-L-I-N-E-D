@@ -80,7 +80,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         self.assertEqual({item.release_mbid for item in result.candidates}, {release, loud_rocks})
         self.assertEqual(result.recording_status, "missing")
         self.assertEqual(http.get.call_args_list[0].kwargs["params"]["inc"], "aliases")
-        self.assertIn('alias:"Still Not a Player"', http.get.call_args_list[1].kwargs["params"]["query"])
+        self.assertIn('recording:"Still Not a Player"', http.get.call_args_list[1].kwargs["params"]["query"])
         self.assertIn('recording:("Still" AND "Not" AND "a" AND "Player")', http.get.call_args.kwargs["params"]["query"])
         self.assertIn('alias:("Still" AND "Not" AND "a" AND "Player")', http.get.call_args.kwargs["params"]["query"])
         http.get.reset_mock(side_effect=True)
@@ -89,7 +89,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         ]
         advanced = policy.resolve_advanced_interactive_matches(
             core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
-            {"link": f"https://musicbrainz.org/release/{loud_rocks}", "artist_id": artist},
+            {"link": f"https://musicbrainz.org/release/{loud_rocks}"},
         )
         self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
         self.assertEqual(advanced.identity_status, "pending")

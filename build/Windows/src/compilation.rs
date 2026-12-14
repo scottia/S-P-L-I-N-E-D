@@ -892,7 +892,9 @@ impl CompilationMatchCache {
         if let Some(id) = linked_group {
             clauses.push(format!("rgid:{id}"));
         }
-        let recovered = if artist_id.is_none() && !name.trim().is_empty() {
+        let recovered = if artist_id.is_none() && !name.trim().is_empty()
+            && (linked_release.is_none() || !input.artist.trim().is_empty())
+        {
             let phrase = escape_lucene_phrase(&name);
             client
                 .search_artists(
@@ -943,7 +945,7 @@ impl CompilationMatchCache {
             .filter(|hit| hit.score >= policy.recording_search.minimum_score)
         {
             if linked_release.is_some() && ((recording.is_none() && !release_recording_title_matches(title, &hit.title))
-                || (focused.is_none() && !name.trim().is_empty()
+                || (focused.is_none() && !input.artist.trim().is_empty()
                     && !policy_artist_names_compatible(&hit.artist_credit, &name, &policy)))
             {
                 continue;
@@ -1182,8 +1184,7 @@ fn lazy_recording_clause(title: &str) -> Option<String> {
 }
 
 fn recording_title_clause(title: &str) -> String {
-    let phrase = escape_lucene_phrase(title);
-    format!("(recording:\"{phrase}\" OR alias:\"{phrase}\")")
+    format!("recording:\"{}\"", escape_lucene_phrase(title))
 }
 
 async fn same_title_artist_album_matches(
@@ -1601,8 +1602,7 @@ mod tests {
             lazy_recording_clause("Still Not a Player (explicit)").as_deref(),
             Some("(recording:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\") OR alias:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\"))")
         );
-        assert_eq!(recording_title_clause("Still Not a Player"),
-                   "(recording:\"Still Not a Player\" OR alias:\"Still Not a Player\")");
+        assert_eq!(recording_title_clause("Still Not a Player"), "recording:\"Still Not a Player\"");
     }
 
     #[test]

@@ -26007,12 +26007,20 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             };
             previous_match_section = Some(section_kind);
             previous_musicbrainz_group = group_key;
+            let recording_detail = if !item.recording_artist.is_empty()
+                && (!item.recording_artist.eq_ignore_ascii_case(&state.musicbrainz_friendly_artist)
+                    || !item.recording_title.eq_ignore_ascii_case(&state.musicbrainz_friendly_title))
+            {
+                format!("{} — {} · ", item.recording_artist, item.recording_title)
+            } else {
+                String::new()
+            };
             UiMusicBrainzRow {
                 index: item.index as i32,
                 title: SharedString::from(item.release_title.clone()),
                 artist: SharedString::from(item.release_artist.clone()),
                 detail: SharedString::from(format!(
-                    "{} · {} · {} · {} · {}",
+                    "{recording_detail}{} · {} · {} · {} · {}",
                     item.country,
                     item.release_date,
                     item.release_class,
