@@ -10103,7 +10103,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_artist_all_and_filtered_reprocess_every_identified_album() {
+    fn explicit_artist_all_and_filtered_keep_ordinary_albums_with_blank_release_ids() {
         let mut fresh = album("fresh", "Alpha", "Fresh", "unprocessed");
         fresh.album_mbid = "release-fresh".to_string();
         let mut done = album("done", "Alpha", "Done", "processed");
@@ -10135,9 +10135,8 @@ mod tests {
             .artist_overview_album_keys
             .extend(["fresh", "done", "bypassed", "timeout", "comp"].map(str::to_string));
 
-        // Missing Album MBID alone no longer makes an Album Fallback. With no
-        // distinct Curated root this Album remains visible in Artist scope,
-        // although only the four identified releases are launchable.
+        // With no Curated root or override, the untagged Album remains in the
+        // Artist batch. The worker validates its scoped Track evidence before search.
         assert_eq!(state.library.select_all_for_review(), 5);
         assert!(state.library.artist_run_scope_active);
         state.artist_bulk_reprocess_requested = true;
@@ -10148,7 +10147,7 @@ mod tests {
             .map(|target| target.album_key)
             .collect::<Vec<_>>();
         all_keys.sort_unstable();
-        assert_eq!(all_keys, vec!["bypassed", "done", "fresh", "timeout"]);
+        assert_eq!(all_keys, vec!["bypassed", "comp", "done", "fresh", "timeout"]);
 
         state.library.set_artist_filter("Alpha");
         assert_eq!(state.library.select_filtered_for_review().unwrap(), 5);
