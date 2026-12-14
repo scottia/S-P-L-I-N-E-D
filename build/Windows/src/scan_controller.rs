@@ -18,6 +18,9 @@ pub type ProcessingDebugSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControllerNotice {
+    /// Status text/progress changed without changing the projected library or
+    /// review controls. The UI can paint this without rebuilding every Artist.
+    StatusChanged,
     StateChanged,
     AlbumEvidenceChanged(String),
     RunFinished,
@@ -468,7 +471,7 @@ impl ScanController {
                 "Stopping the active library index at its next checkpoint…".into();
             app.operation_tone = "orange".into();
         }
-        let _ = self.notices.send(ControllerNotice::StateChanged);
+        let _ = self.notices.send(ControllerNotice::StatusChanged);
         true
     }
 
@@ -500,7 +503,7 @@ impl ScanController {
                             "MusicBrainz results requested for the current album.".to_string(),
                         );
                     }
-                    let _ = self.notices.send(ControllerNotice::StateChanged);
+                    let _ = self.notices.send(ControllerNotice::StatusChanged);
                     Ok(())
                 }
                 _ => {
@@ -929,7 +932,7 @@ impl ScanController {
                         "orange".into()
                     };
                 }
-                let _ = notices.send(ControllerNotice::StateChanged);
+                let _ = notices.send(ControllerNotice::StatusChanged);
                 !cancelled.load(Ordering::SeqCst)
             })?;
             self.state
@@ -1077,9 +1080,10 @@ fn run_target(
             let path = album_completed_in_write_mode
                 .then(|| event.get("album_path").and_then(Value::as_str))
                 .flatten();
-            let notice = path.map_or(ControllerNotice::StateChanged, |path| {
-                ControllerNotice::AlbumEvidenceChanged(path.to_owned())
-            });
+            let notice = path.map_or_else(
+                || runtime_event_notice(&event),
+                |path| ControllerNotice::AlbumEvidenceChanged(path.to_owned()),
+            );
             let _ = relay_notices.send(notice);
         }
     });
@@ -1134,6 +1138,27 @@ fn run_target(
             );
             Err(error)
         }
+    }
+}
+
+fn runtime_event_notice(event: &Value) -> ControllerNotice {
+    match event.get("event").and_then(Value::as_str).unwrap_or_default() {
+        // These events update the persistent activity text or diagnostics log
+        // only. Reprojecting the complete Artist/Album model for each one can
+        // starve Slint's scroll and paint loop during provider searches.
+        "activity"
+        | "post_cover_timing"
+        | "source_results_cache_hit"
+        | "provider_diagnostics"
+        | "compilation_lookup_warning"
+        | "compilation_candidate_title_retry"
+        | "comp_report_policy_pinned"
+        | "compilation_existing_artwork"
+        | "compilation_track_skipped"
+        | "album_postponed"
+        | "album_skipped"
+        | "scan_completed" => ControllerNotice::StatusChanged,
+        _ => ControllerNotice::StateChanged,
     }
 }
 
@@ -1668,6 +1693,33 @@ mod tests {
         }));
         assert!(track.contains("width=1200 height=1200 embed_thumbnails=true"));
         assert!(track.contains("upscale_backend=\"lanczos\""));
+    }
+
+    #[test]
+    fn activity_notices_do_not_request_a_full_library_projection() {
+        for event in [
+            "activity",
+            "post_cover_timing",
+            "compilation_lookup_warning",
+            "compilation_existing_artwork",
+        ] {
+            assert_eq!(
+                runtime_event_notice(&serde_json::json!({"event": event})),
+                ControllerNotice::StatusChanged
+            );
+        }
+        for event in [
+            "album_started",
+            "candidates",
+            "decision_required",
+            "musicbrainz_matches",
+            "compilation_track_completed",
+        ] {
+            assert_eq!(
+                runtime_event_notice(&serde_json::json!({"event": event})),
+                ControllerNotice::StateChanged
+            );
+        }
     }
 
     #[test]

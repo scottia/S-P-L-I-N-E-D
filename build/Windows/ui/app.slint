@@ -2067,6 +2067,10 @@ export component AppWindow inherits Window {
     in property <string> log-text;
     in property <string> error-text;
     in property <bool> can-launch;
+    // Artist Art is a separate native workflow from the selected Album queue.
+    // Keep its launch readiness independent so switching between Find and
+    // Enhancements never redirects or disables the other workflow.
+    in property <bool> artist-artwork-launch-ready;
     in property <bool> running;
     in-out property <bool> auto-scan-enabled: false;
     in property <bool> live-write;
@@ -2529,7 +2533,9 @@ export component AppWindow inherits Window {
     }
     changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; }
     property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.running || root.awaiting-candidate || root.awaiting-musicbrainz || root.compilation-report-artist-album;
-    property <bool> operation-visible: root.operation-active || root.compilation-track-rows.length > 0 || root.compilation-report-visible;
+    // Completion and error outcomes remain visible until a newer operation
+    // replaces them. "Off" changes the treatment, not the status authority.
+    property <bool> operation-visible: root.operation-status != "";
     if AppTheme.chalk: Image {
         source: @image-url("../gui/chalk-texture.svg");
         width: root.width; height: root.height; image-fit: cover; opacity: 0.62;
@@ -3808,11 +3814,11 @@ export component AppWindow inherits Window {
                                 LaunchAction {
                                     width: (126px * AppTheme.ui-scale);
                                     label: root.awaiting-candidate || root.awaiting-musicbrainz ? "SKIP ALBUM" : (root.running ? "STOP PROCESS" : (root.compilation-report-visible ? "LAUNCH COMP" : "LAUNCH"));
-                                    enabled: !root.intro-active && !root.compilation-report-preview-mode && (root.running || (root.compilation-report-visible ? root.compilation-report-launchable && !root.operation-busy : root.can-launch));
+                                    enabled: !root.intro-active && !root.compilation-report-preview-mode && (root.running || (root.compilation-report-visible ? root.compilation-report-launchable && !root.operation-busy : (root.artist-artwork-mode && root.workspace-mode == 2 ? root.artist-artwork-launch-ready : root.can-launch)));
                                     clicked => {
                                         if (root.awaiting-candidate || root.awaiting-musicbrainz) { root.candidate-action("skip_album"); }
                                         else if (root.running) { root.stop(); }
-                                        else if (root.artist-artwork-mode) { root.browse-artist-artwork(); }
+                                        else if (root.artist-artwork-mode && root.workspace-mode == 2) { root.browse-artist-artwork(); }
                                         else if (root.compilation-report-artist-album) { root.compilation-album-launch(root.overview-album-key, root.include-bypassed); }
                                         else { root.launch(); }
                                     }

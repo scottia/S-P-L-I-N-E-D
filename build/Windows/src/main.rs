@@ -6755,8 +6755,13 @@ fn open_workspace(
         }
     }
     let mut preferences = splined_core::settings::load_ui_preferences().unwrap_or_default();
-    let preferences_migrated =
-        preferences.migrate_workspace_layout() | preferences.migrate_backup_preferences();
+    let normalized_workspace =
+        splined_core::settings::normalize_workspace_mode(preferences.workspace_mode);
+    let workspace_mode_migrated = normalized_workspace != preferences.workspace_mode;
+    preferences.workspace_mode = normalized_workspace;
+    let preferences_migrated = preferences.migrate_workspace_layout()
+        | preferences.migrate_backup_preferences()
+        | workspace_mode_migrated;
     if !setup_required && preferences_migrated
         && let Err(error) = splined_core::settings::save_ui_preferences(&preferences)
     {
@@ -6974,7 +6979,9 @@ fn open_workspace(
     ui.set_settings_display_scale(
         format!("{}%", preferences.display_scale_percent.clamp(80, 125)).into(),
     );
-    ui.set_workspace_mode(i32::from(preferences.workspace_mode.min(3)));
+    ui.set_workspace_mode(i32::from(
+        splined_core::settings::normalize_workspace_mode(preferences.workspace_mode),
+    ));
     ui.set_enhancement_original_width(preferences.enhancement_original_height as f32);
     apply_workspace_layout(&ui, &workspace_layout.borrow());
     initialize_service_ui(&ui, &state);
@@ -7163,17 +7170,22 @@ fn open_workspace(
     let notice_controller = Arc::clone(&controller);
     let notice_timer = Timer::default();
     notice_timer.start(TimerMode::Repeated, Duration::from_millis(75), move || {
-        let mut changed = false;
+        let mut status_changed = false;
+        let mut state_changed = false;
         let mut run_finished = false;
         while let Ok(notice) = notices.try_recv() {
-            changed = true;
             match notice {
                 ControllerNotice::AlbumEvidenceChanged(path) => {
                     invalidate_album_embedded_check(Path::new(&path));
                     invalidate_selected_artwork_album(Path::new(&path));
+                    state_changed = true;
                 }
-                ControllerNotice::RunFinished => run_finished = true,
-                ControllerNotice::StateChanged => {}
+                ControllerNotice::RunFinished => {
+                    run_finished = true;
+                    state_changed = true;
+                }
+                ControllerNotice::StateChanged => state_changed = true,
+                ControllerNotice::StatusChanged => status_changed = true,
             }
         }
         if run_finished {
@@ -7246,14 +7258,16 @@ fn open_workspace(
                 }
             }
         }
-        if changed && let Some(ui) = weak.upgrade() {
+        if (state_changed || status_changed) && let Some(ui) = weak.upgrade() {
             if run_finished {
                 // Clearing the embedded-art checks above must immediately
                 // schedule a fresh scan. A plain sync leaves COMP cards at
                 // their provisional blue status until another user click.
                 refresh_weak(&weak, &timer_state);
-            } else {
+            } else if state_changed {
                 sync_ui(&ui, &timer_state);
+            } else {
+                sync_operation_status_ui(&ui, &timer_state);
             }
         }
     });
@@ -12985,6 +12999,16 @@ fn clear_staged_candidate_review(app: &mut ApplicationState) {
     app.comparison_candidates.clear();
 }
 
+fn prepare_workspace_launch(app: &mut ApplicationState, workspace_mode: i32) {
+    if workspace_mode == 0 && app.artist_artwork_mode {
+        // Find & Match owns Album review. Do not let a previously opened
+        // Artist Art workspace hide or reinterpret the Album candidates that
+        // the controller is about to publish.
+        app.artist_artwork_mode = false;
+        clear_staged_candidate_review(app);
+    }
+}
+
 fn ensure_webp_album_still(album: &Path) -> Result<Option<PathBuf>, String> {
     let mut webp = None;
     let mut has_still = false;
@@ -17569,6 +17593,9 @@ fn bind_callbacks(
                 }
             }
             if let Some(ui) = weak.upgrade() {
+                if let Ok(mut app) = state.lock() {
+                    prepare_workspace_launch(&mut app, ui.get_workspace_mode());
+                }
                 let (media_expanded, artwork_visible, candidate_filter_expanded) = state
                     .lock()
                     .map(|app| {
@@ -25000,6 +25027,46 @@ fn focused_album_entry(app: &ApplicationState) -> Option<&AlbumEntry> {
         .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
 }
 
+fn artist_artwork_launch_ready(state: &ApplicationState) -> bool {
+    state.artist_artwork_mode
+        && state.phase == RunPhase::Idle
+        && !state.operation_busy
+        && overview_artist_name(state)
+            .or(state.library.focused_artist.as_deref())
+            .is_some_and(|artist| !artist.trim().is_empty())
+}
+
+/// Paint high-frequency progress without rebuilding the virtual library,
+/// Artist Overview, candidate models, or preview images. Controller activity
+/// can arrive several times inside one provider search; keeping this path
+/// bounded preserves scrolling while still making the latest phase visible.
+fn sync_operation_status_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
+    let Ok(state) = shared.lock() else {
+        return;
+    };
+    ui.set_operation_busy(state.operation_busy);
+    ui.set_artist_overview_loading(state.artist_overview_loading);
+    ui.set_operation_status(SharedString::from(state.operation_status.clone()));
+    ui.set_operation_tone(SharedString::from(state.operation_tone.clone()));
+    ui.set_service_status(SharedString::from(state.service_status.clone()));
+    ui.set_error_text(SharedString::from(
+        state.last_error.clone().unwrap_or_default(),
+    ));
+    ui.set_media_refresh_phase(SharedString::from(state.media_refresh_phase.clone()));
+    ui.set_media_refresh_current_path(SharedString::from(
+        state.media_refresh_current_path.clone(),
+    ));
+    ui.set_media_refresh_completed(state.media_refresh_completed as i32);
+    ui.set_media_refresh_total(state.media_refresh_total as i32);
+    ui.set_media_refresh_percent(state.media_refresh_percent);
+    ui.set_media_refresh_errors(state.media_refresh_errors as i32);
+    ui.set_media_refresh_cancel_requested(state.media_refresh_cancel_requested);
+    ui.set_run_total(state.run_total as i32);
+    ui.set_run_completed(state.run_completed as i32);
+    ui.set_run_failed(state.run_failed as i32);
+    ui.set_artist_artwork_launch_ready(artist_artwork_launch_ready(&state));
+}
+
 fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let Ok(mut state) = shared.lock() else {
         return;
@@ -26444,6 +26511,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let intro_active = !state.disable_intro_message && !state.intro_dismissed;
     ui.set_intro_active(intro_active);
     ui.set_confirmation_messages_disabled(state.disable_confirmation_messages);
+    ui.set_artist_artwork_launch_ready(artist_artwork_launch_ready(&state));
     ui.set_can_launch(
         !ui.get_setup_required()
             && !intro_active
@@ -32504,6 +32572,38 @@ fn trim_large_raw_image_cache(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn artist_art_launch_is_independent_from_album_targets() {
+        use splined_core::application::{ApplicationState, LibraryView, RunPhase};
+        use splined_core::config::Config;
+
+        let config = Config::default();
+        let mut app = ApplicationState::new(config.clone(), super::empty_snapshot(&config)).unwrap();
+        app.library.view = LibraryView::Artists;
+        app.library.focused_artist = Some("Owner Artist".into());
+        app.artist_artwork_mode = true;
+        app.phase = RunPhase::Idle;
+        assert!(app.launch_targets().is_empty());
+        assert!(super::artist_artwork_launch_ready(&app));
+
+        app.operation_busy = true;
+        assert!(!super::artist_artwork_launch_ready(&app));
+        app.operation_busy = false;
+        app.artist_artwork_mode = false;
+        assert!(!super::artist_artwork_launch_ready(&app));
+
+        app.artist_artwork_mode = true;
+        app.selected_candidate = Some(7);
+        app.edit_preview_path = "artist-preview".into();
+        super::prepare_workspace_launch(&mut app, 2);
+        assert!(app.artist_artwork_mode);
+        assert_eq!(app.selected_candidate, Some(7));
+        super::prepare_workspace_launch(&mut app, 0);
+        assert!(!app.artist_artwork_mode);
+        assert!(app.selected_candidate.is_none());
+        assert!(app.edit_preview_path.is_empty());
+    }
+
     #[test]
     fn portable_settings_export_cancels_without_writing_and_validates_saved_file() {
         let fixture = tempfile::tempdir().unwrap();
