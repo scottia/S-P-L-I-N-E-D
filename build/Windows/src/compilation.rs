@@ -282,7 +282,7 @@ impl CompilationMatchCache {
             let query = names
                 .map(|name| {
                     let name = escape_lucene_phrase(name);
-                    format!("artist:\"{name}\" OR alias:\"{name}\"")
+                    format!("\"{name}\"")
                 })
                 .collect::<Vec<_>>()
                 .join(" OR ");
@@ -379,12 +379,11 @@ impl CompilationMatchCache {
                     let mut supplemental_warning = None;
                     let needs_artist_album = !has_focused_artist_album(&matches, &friendly_artist);
                     if release_family_count(&matches) <= 1 || needs_artist_album {
-                        match fuzzy_artist_title_matches(
+                        match self.artist_title_suggestions(
                             client,
                             &focused_artist_mbid,
                             &friendly_artist,
                             title,
-                            &policy,
                             false,
                         )
                         .await
@@ -496,12 +495,11 @@ impl CompilationMatchCache {
             "The track has no valid MusicBrainz Recording ID.".to_string()
         };
 
-        match fuzzy_artist_title_matches(
+        match self.artist_title_suggestions(
             client,
             &focused_artist_mbid,
             &friendly_artist,
             title,
-            &policy,
             true,
         )
         .await
@@ -898,7 +896,7 @@ impl CompilationMatchCache {
             let phrase = escape_lucene_phrase(&name);
             client
                 .search_artists(
-                    &format!("artist:\"{phrase}\" OR alias:\"{phrase}\""),
+                    &format!("\"{phrase}\""),
                     policy.artist_identity.musicbrainz_artist_search.limit,
                 )
                 .await?
@@ -1003,6 +1001,27 @@ impl CompilationMatchCache {
             used_fuzzy_search: true,
             focused_artist_mbid: focused.map(str::to_owned),
         })
+    }
+
+    async fn artist_title_suggestions(
+        &mut self,
+        client: &MusicBrainzClient,
+        artist_mbid: &str,
+        artist_name: &str,
+        title: &str,
+        allow_lazy_retry: bool,
+    ) -> Result<Vec<MusicBrainzMatch>, String> {
+        let key = format!("title|{artist_mbid}|{}|{allow_lazy_retry}", title.trim().to_lowercase());
+        if let Some(cached) = self.browser.get(&key) {
+            return Ok(cached.clone());
+        }
+        let matches = fuzzy_artist_title_matches(
+            client, artist_mbid, artist_name, title, &self.policy_snapshot.policy, allow_lazy_retry,
+        ).await?;
+        if !matches.is_empty() && self.browser.len() < MAX_INTERACTIVE_RESOLUTION_CACHE {
+            self.browser.insert(key, matches.clone());
+        }
+        Ok(matches)
     }
 }
 
@@ -1124,7 +1143,7 @@ async fn fuzzy_artist_title_matches(
             )
         })
     {
-        let score = hit.score;
+        let score = hit.score.min(policy.recording_search.maximum_non_exact_score);
         if hit.releases.is_empty() {
             if detailed_lookups >= policy.recording_search.detail_lookup_limit {
                 continue;

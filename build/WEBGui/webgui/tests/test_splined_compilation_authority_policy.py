@@ -108,7 +108,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             )
             self.assertEqual(advanced.focused_artist_mbid, artist)
             self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
-            self.assertIn(f'alias:"{name}"', http.get.call_args_list[0].kwargs["params"]["query"])
+            self.assertEqual(f'"{name}"', http.get.call_args_list[0].kwargs["params"]["query"])
         with self.assertRaisesRegex(ValueError, "MusicBrainz"):
             policy.advanced_musicbrainz_fields({"link": f"https://musicbrainz.org.example/release/{release}"})
 

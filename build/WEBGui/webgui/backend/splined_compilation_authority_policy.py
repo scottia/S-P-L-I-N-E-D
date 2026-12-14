@@ -1240,7 +1240,7 @@ def _search_artist_candidates(
         f"{core.MB_BASE}/artist/",
         {
             "query": " OR ".join(
-                f'artist:"{_lucene_phrase(name)}" OR alias:"{_lucene_phrase(name)}"'
+                f'"{_lucene_phrase(name)}"'
                 for name in (artist_name, _primary_comp_credit(artist_name)) if name
             ),
             "fmt": "json",
