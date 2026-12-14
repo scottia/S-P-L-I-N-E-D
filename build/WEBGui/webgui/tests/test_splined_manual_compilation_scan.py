@@ -152,6 +152,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             can_back=False,
             local_first=False,
             advanced_search=False,
+            verified_recording_id=track.recording_mbid,
         )
         remote.assert_not_called()
 

@@ -4209,6 +4209,7 @@ pub struct MusicBrainzAuthority {
 pub struct MusicBrainzResult {
     pub index: usize,
     pub recording_mbid: String,
+    pub verified_recording_id: bool,
     pub recording_title: String,
     pub recording_artist: String,
     pub score: u16,
@@ -4224,6 +4225,12 @@ pub struct MusicBrainzResult {
     pub url: String,
     pub current: bool,
     pub visited: bool,
+}
+
+impl MusicBrainzResult {
+    pub fn is_linked_artwork(&self) -> bool {
+        self.recording_mbid.is_empty() && self.score == 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6857,6 +6864,7 @@ impl ApplicationState {
                 Some(MusicBrainzResult {
                     index: item.get("index")?.as_u64()? as usize,
                     recording_mbid: string_field(item, "recording_mbid"),
+                    verified_recording_id: bool_field(item, "verified_recording_id"),
                     recording_title: string_field(item, "recording_title"),
                     recording_artist: string_field(item, "recording_artist"),
                     score: item

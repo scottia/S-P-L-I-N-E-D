@@ -3090,7 +3090,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   const apply = node("button", "", "Apply IDs"); apply.type = "submit";
   const update = () => { apply.disabled = !Object.values(search.values).some(value => value.trim()); };
   for (const [field, label, placeholder] of [
-    ["link", "MusicBrainz link", "https://musicbrainz.org/…"],
+    ["link", "MusicBrainz link", "Paste a release link to choose its cover"],
     ["artist", "Artist", "Artist name or alias"],
     ["album", "Album", "Album or release title"],
     ["track", "Track Title", authority.track || decision.context?.track_title || "Track title or alias"],
@@ -3137,6 +3137,8 @@ function renderMusicBrainzWorkspace() {
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
     node("span", "", identity.message || (decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
+  if (decision.context?.advanced_search && identity.verified_recording_id)
+    identityBand.append(node("span", "", `Verified Recording ID ${identity.verified_recording_id}`));
   const current = decision.context?.current_album || {}, authorityCard = node("section", "musicbrainz-current-album");
   const currentHeading = node("div", "musicbrainz-current-heading");
   currentHeading.append(node("strong", "", "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"));
@@ -3209,8 +3211,10 @@ function renderMusicBrainzWorkspace() {
     const section = node("section", "musicbrainz-result-section"); section.append(node("h3", "", label));
     rows.forEach(family => {
       const familyHost = node("div", "musicbrainz-family");
-      const familyLabel = [decision.context?.advanced_search ? trackArtist : "",
-        family.score + "% match", "Release Family", family.title].filter(Boolean).join(" · ");
+      const linkedArtwork = family.options.some(({option}) => option.match_basis === "linked-artwork");
+      const scoreLabel = family.score + (decision.context?.advanced_search ? "% search relevance" : "% match");
+      const familyLabel = [!linkedArtwork && decision.context?.advanced_search ? trackArtist : "",
+        linkedArtwork ? "Linked artwork" : scoreLabel, "Release Family", family.title].filter(Boolean).join(" · ");
       familyHost.append(node("h4", "", familyLabel));
       family.options.forEach(({option, index}) => {
         const resultIndex = Number.isInteger(option.originalIndex) ? option.originalIndex : index;
@@ -3224,10 +3228,14 @@ function renderMusicBrainzWorkspace() {
           && (option.recording_artist.toLowerCase() !== trackArtist.toLowerCase()
             || (option.track || "").toLowerCase() !== trackTitle.toLowerCase())
           ? [option.recording_artist, option.track].filter(Boolean).join(" — ") : "";
+        const showVerifiedRecording = decision.context?.advanced_search
+          && option.match_basis === "exact-recording" && option.recording_id;
         rowCopy.append(node("strong", "", option.title || family.title),
           node("small", "", [option.release_artist || trackArtist, option.country, option.date, option.release_class, option.id].filter(Boolean).join(" · ")),
-          node("small", "musicbrainz-release-state", [recordingCredit, option.match_label || String(option.match_basis || "").replaceAll("-", " "), option.resolution,
+          node("small", "musicbrainz-release-state", [recordingCredit, showVerifiedRecording ? "" : (option.match_label || String(option.match_basis || "").replaceAll("-", " ")), option.resolution,
             option.selection_state === "current" ? "current release" : option.selection_state === "visited" ? "reviewed" : ""].filter(Boolean).join(" · ")));
+        if (showVerifiedRecording)
+          rowCopy.append(node("small", "musicbrainz-release-state", `Verified Recording ID ${option.recording_id}`));
         row.append(rowCopy);
         const previewResult = () => {
           if (decision.hoveredResult !== resultIndex) previewMusicBrainzResult(decision, resultIndex);

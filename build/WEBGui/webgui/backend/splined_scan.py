@@ -1113,6 +1113,7 @@ def _manual_discovery_options(
                     "exact-recording": "Tagged Recording ID",
                     "related-work": "Related Work · validated Artist",
                     "same-artist-title": "Same-Artist title suggestion",
+                    "linked-artwork": "Selected with a MusicBrainz link",
                 }.get(
                     str(getattr(item, "match_basis", "")),
                     "MusicBrainz match",
@@ -1174,6 +1175,7 @@ def _manual_choose_release(
     can_back: bool = False,
     local_first: bool = False,
     advanced_search: bool = False,
+    verified_recording_id: str = "",
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1183,10 +1185,11 @@ def _manual_choose_release(
     print()
     print(f"  {core.cyan('MusicBrainz matches')}")
     for number, option in enumerate(options, 1):
+        score_label = "Linked artwork" if option["match_basis"] == "linked-artwork" else option["score"] + "%"
         print(
             f"    {core.magenta(str(number).rjust(2))}  "
             f"{core.white(option['artist'])} · "
-            f"{core.green(option['score'] + '%')} · "
+            f"{core.green(score_label)} · "
             f"{core.orange(option['track'])} · "
             f"{core.cyan(option['release_class'])} · "
             f"{core.white(option['date'] or 'Unknown year')} · "
@@ -1211,6 +1214,7 @@ def _manual_choose_release(
                 "recording_status": str(
                     getattr(identity, "recording_status", "pending")
                 ),
+                "verified_recording_id": verified_recording_id,
                 "artist_status": str(
                     getattr(identity, "artist_status", "pending")
                 ),
@@ -1869,6 +1873,7 @@ def run_manual_compilation_album(
                         ),
                         local_first=local_first,
                         advanced_search=advanced_search is not None,
+                        verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
                     )
                     if decision == "search-musicbrainz":
                         remote_search_requested = True
@@ -2090,9 +2095,14 @@ def run_manual_compilation_album(
                 if force_musicbrainz or selected_release_item is not None
                 else ""
             )
+            linked_artwork_selected = (
+                advanced_search is not None and selected_release_item is not None
+                and not selected_release_item.recording_mbid
+            )
             local_rows = (
                 [selected_local_row]
                 if selected_local_row is not None
+                else [] if linked_artwork_selected
                 else core.compilation_local_artwork_rows(
                     config_file,
                     cfg,

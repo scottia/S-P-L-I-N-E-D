@@ -1455,7 +1455,7 @@ def _search_recording_candidates(
     *,
     artist_mbid: str,
     tagged_recording_mbid: str,
-    group_id: str = "",
+    rank_by_search_score: bool = False,
 ) -> tuple[list[DiscoveryCandidate], str]:
     payload, error = _request_musicbrainz_entity(
         http,
@@ -1488,10 +1488,10 @@ def _search_recording_candidates(
         recording_id = next(iter(_mbids(hit.get("id"))), "")
         if not recording_id:
             continue
-        if recording_id != tagged_recording_mbid:
+        if not rank_by_search_score and recording_id != tagged_recording_mbid:
             score = min(score, int(recording_policy["maximum_non_exact_score"]))
         recording = hit
-        if (not hit.get("releases") or group_id) and detailed < int(recording_policy["detail_lookup_limit"]):
+        if not hit.get("releases") and detailed < int(recording_policy["detail_lookup_limit"]):
             detailed += 1
             details, lookup_error = _request_musicbrainz_entity(
                 http,
@@ -1551,6 +1551,9 @@ def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
         if values.get(key) and values[key].casefold() != value:
             raise ValueError("The MusicBrainz link and ID identify different entries.")
         values[key] = value
+        if key in {"release_id", "group_id"}:
+            # An explicitly linked release supplies artwork, independent of track discovery.
+            return dict.fromkeys(values, "") | {key: value}
     for key, label in (("recording_id", "Recording ID"), ("artist_id", "Artist ID")):
         if values[key] and not _MBID_PATTERN.fullmatch(values[key]):
             raise ValueError(f"{label} must be a MusicBrainz UUID.")
@@ -1575,13 +1578,6 @@ def _recording_title_clause(title: str) -> str:
     return f'recording:"{_lucene_phrase(title)}"'
 
 
-def _release_recording_title_matches(current: str, found: str) -> bool:
-    left = re.findall(r"[^\W_]+", current.casefold())
-    right = re.findall(r"[^\W_]+", found.casefold())
-    count = min(len(left), len(right))
-    return count > 0 and left[:count] == right[:count]
-
-
 def advanced_album_query(fields: dict[str, str]) -> str:
     clauses = [
         f'{term}:{fields[key]}'
@@ -1594,6 +1590,37 @@ def advanced_album_query(fields: dict[str, str]) -> str:
     if fields["album"]:
         clauses.append(f'release:"{_lucene_phrase(fields["album"])}"')
     return " AND ".join(clauses)
+
+
+def _linked_artwork_candidates(core, http, headers, options, release_id, group_id):
+    if release_id:
+        release, error = _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/release/{release_id}",
+            {"inc": "artist-credits+release-groups", "fmt": "json"}, headers, options, "Release",
+        )
+        releases = [release] if release and release.get("id") == release_id else []
+    else:
+        payload, error = _request_musicbrainz_entity(
+            http, f"{core.MB_BASE}/release/",
+            {"query": f"rgid:{group_id}", "fmt": "json", "limit": "100"}, headers, options,
+            "Release group search",
+        )
+        releases = (payload or {}).get("releases") or []
+    candidates = []
+    for release in releases:
+        edition = next(iter(_mbids(release.get("id"))), "")
+        group = release.get("release-group") or {}
+        family = next(iter(_mbids(group.get("id"))), "")
+        if not edition or (group_id and family != group_id):
+            continue
+        release_class, rank = _browser_release_class(release) or ("other", 6)
+        candidates.append(DiscoveryCandidate(
+            "", "", "", "", edition, family, release_class, rank,
+            release.get("title", ""), _credit_text(release.get("artist-credit") or []),
+            release.get("date", ""), release.get("country", ""), 0,
+            group.get("title", ""), "linked-artwork",
+        ))
+    return _advanced_discovery_candidates(candidates), error
 
 
 def resolve_advanced_interactive_matches(
@@ -1627,49 +1654,16 @@ def resolve_advanced_interactive_matches(
         name = verified_artist_name
     recording_id = fields["recording_id"]
     release_id, group_id = fields.get("release_id", ""), fields.get("group_id", "")
-    if not artist_id and name and (fields["artist"] or not (recording_id or release_id)):
+    if release_id or group_id:
+        candidates, error = _linked_artwork_candidates(core, http, headers, options, release_id, group_id)
+        return DiscoveryResolution(
+            candidates, error,
+            identity_message="MusicBrainz link selected as the artwork source",
+        )
+    if not artist_id and name and (fields["artist"] or not recording_id):
         artists, _ = _search_artist_candidates(core, http, headers, options, name)
         if artists:
             artist_id, name, _ = artists[0]
-
-    if release_id:
-        release, error = _request_musicbrainz_entity(
-            http, f"{core.MB_BASE}/release/{release_id}",
-            {"inc": "recordings+artist-credits+release-groups", "fmt": "json"},
-            headers, options, "Release",
-        )
-        candidates = []
-        if release:
-            album = fields["album"].casefold()
-            group = release.get("release-group") or {}
-            if not album or any(album in str(value or "").casefold()
-                                for value in (release.get("title"), group.get("title"))):
-                for medium in release.get("media") or []:
-                    for item in medium.get("tracks") or []:
-                        recording = item.get("recording") or {}
-                        credit = recording.get("artist-credit") or item.get("artist-credit") or []
-                        exact = recording_id and recording_id in _mbids(recording.get("id"))
-                        if (recording_id and not exact) or (
-                            not recording_id and not _release_recording_title_matches(title, str(recording.get("title") or ""))
-                        ):
-                            continue
-                        if (artist_id and artist_id not in _credit_mbids(credit)) or (
-                            not artist_id and fields["artist"]
-                            and not _artist_names_compatible(_credit_text(credit), fields["artist"])
-                        ):
-                            continue
-                        score = int(comp_report_policy()["recording_search"][
-                            "exact_recording_score" if exact else "maximum_non_exact_score"
-                        ])
-                        candidates.extend(_project_discovery_candidates(
-                            recording | {"artist-credit": credit, "releases": [release]},
-                            score=score, match_basis="exact-recording" if exact else "same-artist-title",
-                        ))
-        return DiscoveryResolution(
-            _advanced_discovery_candidates(candidates), error, identity_message=message,
-            friendly_artist=name, friendly_title=title, focused_artist_mbid=artist_id,
-            used_fuzzy_search=True,
-        )
 
     clauses = []
     if artist_id:
@@ -1679,9 +1673,6 @@ def resolve_advanced_interactive_matches(
         clauses.append(f'(artistname:"{phrase}" OR creditname:"{phrase}")')
     if fields["album"]:
         clauses.append(f'release:"{_lucene_phrase(fields["album"])}"')
-    if group_id:
-        clauses.append(f"rgid:{group_id}")
-
     recording_clause = (
         f"rid:{recording_id}" if recording_id
         else _recording_title_clause(title) if title else ""
@@ -1698,11 +1689,11 @@ def resolve_advanced_interactive_matches(
             )
             if recording and (not artist_id or artist_id in _credit_mbids(recording.get("artist-credit"))):
                 candidates = _project_discovery_candidates(recording, score=100)
-        if not candidates or group_id or fields["album"]:
+        if not candidates or fields["album"]:
             indexed, lookup_error = _search_recording_candidates(
                 core, http, headers, options, " AND ".join(filter(None, (clause, *clauses))),
                 artist_mbid=artist_id, tagged_recording_mbid=recording_id,
-                group_id=group_id,
+                rank_by_search_score=True,
             )
             candidates.extend(indexed)
             error = lookup_error or error
@@ -1710,7 +1701,6 @@ def resolve_advanced_interactive_matches(
         return [
             item for item in candidates
             if (not recording_id or item.recording_mbid == recording_id)
-            and (not group_id or item.release_group_mbid == group_id)
             and (not album or album in item.release_title.casefold()
                  or album in item.release_group_title.casefold())
         ], error

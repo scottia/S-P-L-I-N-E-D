@@ -68,6 +68,8 @@ pub struct MusicBrainzMatch {
     pub release_date: Option<String>,
     pub country: Option<String>,
     pub score: u16,
+    #[serde(default)]
+    pub verified_recording_id: bool,
     pub url: String,
 }
 
@@ -839,6 +841,26 @@ impl CompilationMatchCache {
                 .filter(|(entity, _)| entity == kind)
                 .map(|(_, id)| id.as_str())
         };
+        if let Some((kind, id)) = link.as_ref().filter(|(kind, _)| matches!(kind.as_str(), "release" | "release-group")) {
+            let releases = if kind == "release" {
+                vec![client.lookup_artwork_release(id).await?]
+            } else {
+                client.search_releases(&format!("rgid:{id}"), ADVANCED_EDITION_LIMIT as u8).await?
+            };
+            let matches = linked_artwork_matches(releases, kind, id);
+            return Ok(MusicBrainzResolution {
+                matches,
+                warnings: Vec::new(),
+                identity_status: "pending".into(),
+                identity_message: "MusicBrainz link selected as the artwork source".into(),
+                recording_status: "pending".into(),
+                artist_status: "pending".into(),
+                friendly_artist: current_artist.into(),
+                friendly_title: title.into(),
+                used_fuzzy_search: false,
+                focused_artist_mbid: None,
+            });
+        }
         let one_id = |value: &str, label| {
             if value.trim().is_empty() {
                 Ok(None)
@@ -862,7 +884,9 @@ impl CompilationMatchCache {
                 .iter().all(|field| field.trim().is_empty())
         {
             let track = input.track.trim();
-            let mut matches = self.artist_title_suggestions(client, artist_id, current_artist, track, true, true).await?;
+            let mut matches = fuzzy_artist_title_matches(
+                client, artist_id, current_artist, track, &self.policy_snapshot.policy, true, true,
+            ).await?;
             limit_advanced_matches(&mut matches);
             return Ok(MusicBrainzResolution {
                 matches,
@@ -882,23 +906,25 @@ impl CompilationMatchCache {
         let artist_id = linked_id("artist").or(requested_artist.as_deref()).or(
             if !input.track.trim().is_empty() && input.artist.trim().is_empty() { focused_artist_id } else { None }
         );
-        let linked_release = linked_id("release");
-        let linked_group = linked_id("release-group");
         let artist_ids: Vec<_> = artist_id.into_iter().map(str::to_owned).collect();
         let name = if input.artist.trim().is_empty() {
             match artist_id {
-                Some(id) if linked_release.is_none() => client.lookup_artist(id).await?.name,
+                Some(id) => client.lookup_artist(id).await?.name,
                 _ => current_artist.into(),
             }
         } else {
             input.artist.trim().to_owned()
         };
-        if input.track.trim().is_empty() && input.album.trim().is_empty()
-            && linked_release.is_none() && linked_group.is_none()
+        if recording.is_some() && input.track.trim().is_empty() && input.album.trim().is_empty()
         {
             let mut result = self
                 .resolve_identity_matches(client, None, recording, &artist_ids, &name, title)
                 .await;
+            result.matches.retain(|item| result.recording_status == "valid"
+                && recording == Some(item.recording_mbid.as_str()));
+            for item in &mut result.matches {
+                item.verified_recording_id = true;
+            }
             limit_advanced_matches(&mut result.matches);
             if !result.matches.is_empty() {
                 result.identity_message = "Advanced MusicBrainz search · review the matching release families".into();
@@ -918,11 +944,7 @@ impl CompilationMatchCache {
                 escape_lucene_phrase(input.album.trim())
             ));
         }
-        if let Some(id) = linked_group {
-            clauses.push(format!("rgid:{id}"));
-        }
         let recovered = if artist_id.is_none() && !name.trim().is_empty()
-            && (linked_release.is_none() || !input.artist.trim().is_empty())
         {
             let phrase = escape_lucene_phrase(&name);
             client
@@ -956,12 +978,8 @@ impl CompilationMatchCache {
                 "(artistname:\"{phrase}\" OR creditname:\"{phrase}\")"
             ));
         }
-        let mut hits = if let Some(id) = linked_release {
-            client.lookup_release_recordings(id).await?
-        } else {
-            client.search_recordings(&clauses.join(" AND "), policy.recording_search.limit).await?
-        };
-        if hits.is_empty() && linked_release.is_none() && recording.is_none()
+        let mut hits = client.search_recordings(&clauses.join(" AND "), policy.recording_search.limit).await?;
+        if hits.is_empty() && recording.is_none()
             && let Some(clause) = lazy_recording_clause(title, !input.track.trim().is_empty())
         {
             clauses[0] = clause;
@@ -973,20 +991,13 @@ impl CompilationMatchCache {
             .into_iter()
             .filter(|hit| hit.score >= policy.recording_search.minimum_score)
         {
-            if linked_release.is_some() && ((recording.is_none() && !release_recording_title_matches(title, &hit.title))
-                || (focused.is_none() && !input.artist.trim().is_empty()
-                    && !policy_artist_names_compatible(&hit.artist_credit, &name, &policy)))
-            {
-                continue;
-            }
             if recording.is_some_and(|id| hit.id != id)
                 || focused.is_some_and(|id| !hit.artist_mbids.iter().any(|value| value == id))
             {
                 continue;
             }
             let mut releases = hit.releases;
-            if (releases.is_empty() || linked_group.is_some())
-                && detail_budget > 0
+            if releases.is_empty() && detail_budget > 0
             {
                 detail_budget -= 1;
                 if let Ok(detail) = client.lookup_recording_releases(&hit.id).await {
@@ -994,13 +1005,11 @@ impl CompilationMatchCache {
                 }
             }
             releases.retain(|release| {
-                linked_release.is_none_or(|id| release.id == id)
-                    && linked_group.is_none_or(|id| release.release_group_id.as_deref() == Some(id))
-                    && (input.album.trim().is_empty()
+                input.album.trim().is_empty()
                         || release
                             .title
                             .to_lowercase()
-                            .contains(&input.album.trim().to_lowercase()))
+                            .contains(&input.album.trim().to_lowercase())
             });
             let exact = recording == Some(hit.id.as_str());
             matches.extend(project_releases(
@@ -1012,11 +1021,13 @@ impl CompilationMatchCache {
                 if exact {
                     policy.recording_search.exact_recording_score
                 } else {
-                    hit.score
-                        .min(policy.recording_search.maximum_non_exact_score)
+                    hit.score.min(100)
                 },
-                exact,
-            ));
+                false,
+            ).into_iter().map(|mut item| {
+                item.verified_recording_id = exact;
+                item
+            }));
         }
         limit_advanced_matches(&mut matches);
         Ok(MusicBrainzResolution {
@@ -1056,16 +1067,6 @@ impl CompilationMatchCache {
         }
         Ok(matches)
     }
-}
-
-fn release_recording_title_matches(current: &str, found: &str) -> bool {
-    let words = |title: &str| {
-        title.split(|character: char| !character.is_alphanumeric())
-            .filter(|word| !word.is_empty()).map(str::to_lowercase).collect::<Vec<_>>()
-    };
-    let current = words(current);
-    let found = words(found);
-    !current.is_empty() && (found.starts_with(&current) || current.starts_with(&found))
 }
 
 async fn work_fallback_matches(
@@ -1147,14 +1148,14 @@ async fn fuzzy_artist_title_matches(
     title: &str,
     policy: &CompReportPolicy,
     allow_lazy_retry: bool,
-    allow_typos: bool,
+    advanced: bool,
 ) -> Result<Vec<MusicBrainzMatch>, String> {
     let title = title.trim();
     if title.is_empty() {
         return Ok(Vec::new());
     }
     let query = format!("{} AND arid:{artist_mbid}", recording_title_clause(title));
-    let retry = allow_lazy_retry.then(|| lazy_recording_clause(title, allow_typos))
+    let retry = allow_lazy_retry.then(|| lazy_recording_clause(title, advanced))
         .flatten().map(|clause| format!("{clause} AND arid:{artist_mbid}"));
     let mut matches = Vec::new();
     let mut detailed_lookups = 0usize;
@@ -1166,7 +1167,8 @@ async fn fuzzy_artist_title_matches(
             .filter(|hit| hit.score >= policy.recording_search.minimum_score)
             .filter(|hit| ids_subset(&artist_ids, &hit.artist_mbids))
         {
-            let score = hit.score.min(policy.recording_search.maximum_non_exact_score);
+            let score = if advanced { hit.score.min(100) }
+                else { hit.score.min(policy.recording_search.maximum_non_exact_score) };
             let (id, title, credit, credits, releases) = if hit.releases.is_empty() {
                 if detailed_lookups >= policy.recording_search.detail_lookup_limit {
                     continue;
@@ -1185,7 +1187,7 @@ async fn fuzzy_artist_title_matches(
                 &credits, releases, score, false,
             ));
         }
-        if !matches.is_empty() || (had_hits && !allow_typos) {
+        if !matches.is_empty() || (had_hits && !advanced) {
             break;
         }
     }
@@ -1465,6 +1467,7 @@ fn project_releases(
                 release_date: release.date,
                 country: release.country,
                 score,
+                verified_recording_id: false,
                 url: format!("https://musicbrainz.org/release/{}", release.id),
             })
         })
@@ -1547,6 +1550,34 @@ fn limit_advanced_matches(matches: &mut Vec<MusicBrainzMatch>) {
     matches.extend(additional_editions);
     matches.truncate(limit);
     finalize_interactive_matches(matches);
+}
+
+fn linked_artwork_matches(releases: Vec<RecordingRelease>, kind: &str, id: &str) -> Vec<MusicBrainzMatch> {
+    let mut matches = releases.into_iter().filter(|release| {
+        if kind == "release" {
+            release.id.eq_ignore_ascii_case(id)
+        } else {
+            release.release_group_id.as_deref().is_some_and(|group| group.eq_ignore_ascii_case(id))
+        }
+    }).map(|release| MusicBrainzMatch {
+        release_class: classify_release_for_browser(&release).unwrap_or(ReleaseClass::Other),
+        url: format!("https://musicbrainz.org/release/{}", release.id),
+        release_mbid: release.id,
+        release_group_mbid: release.release_group_id,
+        release_group_title: release.release_group_title,
+        release_title: release.title,
+        release_artist: release.artist_credit,
+        release_date: release.date,
+        country: release.country,
+        recording_mbid: String::new(),
+        recording_title: String::new(),
+        recording_artist: String::new(),
+        artist_mbids: Vec::new(),
+        score: 0,
+        verified_recording_id: false,
+    }).collect::<Vec<_>>();
+    limit_advanced_matches(&mut matches);
+    matches
 }
 
 fn release_family_count(matches: &[MusicBrainzMatch]) -> usize {
@@ -1648,6 +1679,7 @@ mod tests {
             release_date: None,
             country: None,
             score,
+            verified_recording_id: false,
             url: String::new(),
         };
         let mut results = (0..6)
@@ -1712,6 +1744,35 @@ mod tests {
             "2 Chainz"
         ));
         assert_eq!(extract_mbids(&credits.join(", ")).len(), 2);
+    }
+
+    #[test]
+    fn explicit_release_links_offer_artwork_without_creating_recording_evidence() {
+        let edition = RecordingRelease {
+            id: "2b106b64-2447-49cf-bd0c-8c94cf9de314".into(),
+            title: "Loud Rocks".into(),
+            artist_credit: "Various Artists".into(),
+            status: Some("Official".into()),
+            date: None,
+            country: None,
+            artist_mbids: vec!["89ad4ac3-39f7-470e-963a-56509c546377".into()],
+            release_group_id: Some("d78350a0-9ea4-4d6f-a49d-225feec92875".into()),
+            release_group_title: Some("Loud Rocks".into()),
+            release_group_primary_type: Some("Album".into()),
+            release_group_secondary_types: vec!["Compilation".into()],
+        };
+        let release_id = edition.id.clone();
+        let group_id = edition.release_group_id.as_deref().unwrap().to_string();
+        for (kind, id) in [("release", &release_id), ("release-group", &group_id)] {
+            let matches = linked_artwork_matches(vec![edition.clone()], kind, id);
+            assert_eq!(matches.len(), 1);
+            assert_eq!(matches[0].release_mbid, release_id);
+            assert_eq!(matches[0].score, 0);
+            assert!(matches[0].recording_mbid.is_empty());
+            assert!(matches[0].artist_mbids.is_empty());
+            assert!(!matches[0].verified_recording_id);
+        }
+        assert!(linked_artwork_matches(vec![edition], "release-group", &release_id).is_empty());
     }
 
     #[test]
@@ -1951,6 +2012,7 @@ mod tests {
             release_date: Some("2020".to_string()),
             country: Some(country.to_string()),
             score: 100,
+            verified_recording_id: true,
             url: String::new(),
         };
         let mut matches = vec![
@@ -1983,6 +2045,7 @@ mod tests {
             release_date: Some("2009-01-30".to_string()),
             country: Some("NL".to_string()),
             score,
+            verified_recording_id: false,
             url: String::new(),
         };
         let mut matches = vec![candidate("exact", 100), candidate("work-recording", 95)];
@@ -2010,6 +2073,7 @@ mod tests {
             release_date: Some("2009".to_string()),
             country: Some("US".to_string()),
             score,
+            verified_recording_id: false,
             url: String::new(),
         };
         let mut matches = vec![
@@ -2042,6 +2106,7 @@ mod tests {
             release_date: Some("1962".to_string()),
             country: Some("US".to_string()),
             score,
+            verified_recording_id: false,
             url: String::new(),
         };
         let mut matches = vec![

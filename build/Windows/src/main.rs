@@ -18578,6 +18578,7 @@ fn bind_callbacks(
                             "The selected MusicBrainz result is unavailable.".to_string()
                         })?;
                     if index < 0
+                        && !item.is_linked_artwork()
                         && (item.current
                             || item
                                 .release_mbid
@@ -24545,9 +24546,15 @@ fn refresh_musicbrainz_cover_preview(
             return;
         };
         begin_musicbrainz_preview_request(&mut app, selected_index, hover_preview)
-            .map(|release| (release, musicbrainz_cover_preview_cache_dir(&app.config)))
+            .map(|release| {
+                let linked_family = app.musicbrainz_results.iter()
+                    .find(|item| item.index == selected_index && item.is_linked_artwork())
+                    .map(|item| item.release_group_mbid.clone())
+                    .filter(|id| is_valid_mbid(id));
+                (release, linked_family, musicbrainz_cover_preview_cache_dir(&app.config))
+            })
     };
-    let Some((release_mbid, cache_dir)) = request else {
+    let Some((release_mbid, linked_family, cache_dir)) = request else {
         return;
     };
 
@@ -24570,13 +24577,15 @@ fn refresh_musicbrainz_cover_preview(
             let front_500 = format!("https://coverartarchive.org/release/{release_mbid}/front-500");
             let front = format!("https://coverartarchive.org/release/{release_mbid}/front");
             let mut downloaded = runtime.block_on(async {
-                match cache
-                    .download_candidate("coverartarchive", &front_500, 0)
-                    .await
-                {
-                    Ok(candidate) => Ok(candidate),
-                    Err(_) => cache.download_candidate("coverartarchive", &front, 0).await,
+                if let Ok(candidate) = cache.download_candidate("coverartarchive", &front_500, 0).await {
+                    return Ok(candidate);
                 }
+                let exact = cache.download_candidate("coverartarchive", &front, 0).await;
+                if let (Err(_), Some(family)) = (&exact, linked_family.as_deref()) {
+                    let family_front = format!("https://coverartarchive.org/release-group/{family}/front");
+                    return cache.download_candidate("coverartarchive", &family_front, 0).await;
+                }
+                exact
             })?;
             downloaded.retain_persistent_path()
         })();
@@ -24591,6 +24600,11 @@ fn refresh_musicbrainz_cover_preview(
 
         let _ = slint::invoke_from_event_loop(move || {
             if let Ok(mut app) = state.lock() {
+                if !app.musicbrainz_results.iter().any(|item| {
+                    item.index == selected_index && item.release_mbid == release_mbid
+                }) {
+                    return;
+                }
                 app.musicbrainz_preview_inflight.remove(&selected_index);
                 let selected_same_result = app.selected_musicbrainz_result == Some(selected_index)
                     && !app.has_uploaded_musicbrainz_cover();
@@ -26020,6 +26034,14 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             } else {
                 String::new()
             };
+            let linked_artwork = item.is_linked_artwork();
+            let verified_recording = if !state.musicbrainz_advanced_artist.is_empty()
+                && item.verified_recording_id && !item.recording_mbid.is_empty()
+            {
+                format!("Verified Recording ID {}", item.recording_mbid)
+            } else {
+                String::new()
+            };
             UiMusicBrainzRow {
                 index: item.index as i32,
                 title: SharedString::from(item.release_title.clone()),
@@ -26035,6 +26057,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 group: SharedString::from(group),
                 section: SharedString::from(section),
                 group_start,
+                linked_artwork,
+                verified_recording: SharedString::from(verified_recording),
                 current: item.current,
                 visited: item.visited,
                 selected: state.selected_musicbrainz_result == Some(item.index),
@@ -26063,10 +26087,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                         .find(|item| item.index == index)
                 })
                 .is_some_and(|item| {
-                    !item.current
+                    item.is_linked_artwork() || (!item.current
                         && !item
                             .release_mbid
-                            .eq_ignore_ascii_case(&state.musicbrainz_authority.release_mbid)
+                            .eq_ignore_ascii_case(&state.musicbrainz_authority.release_mbid))
                 }),
     );
     ui.set_musicbrainz_selected_cover_missing(
@@ -26863,6 +26887,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_musicbrainz_identity_message(SharedString::from(
         state.musicbrainz_identity_message.clone(),
     ));
+    ui.set_musicbrainz_advanced_results(!state.musicbrainz_advanced_artist.is_empty());
     ui.set_musicbrainz_recording_status(SharedString::from(
         state.musicbrainz_recording_status.clone(),
     ));
@@ -32183,6 +32208,8 @@ fn musicbrainz_ui_rows_equal(
                     && actual.visited == expected.visited
                     && actual.selected == expected.selected
                     && actual.score == expected.score
+                    && actual.linked_artwork == expected.linked_artwork
+                    && actual.verified_recording == expected.verified_recording
             })
         })
 }
@@ -38506,6 +38533,8 @@ mod tests {
             group: "Release Family · Album".into(),
             section: "ARTIST RELEASES · Same-artist album priority".into(),
             group_start: true,
+            linked_artwork: false,
+            verified_recording: "".into(),
             current: false,
             visited: false,
             selected: false,

@@ -20,7 +20,7 @@ export struct UiSourceRow { name: string, label: string, icon: string, count: in
 export struct UiCandidateRow { index: int, source: string, dimensions: string, range-class: string, policy: string, image-type: string, selected: bool, recommended: bool, compared: bool, portrait-available: bool, portrait-active: bool, banner-available: bool, banner-active: bool, preview: image }
 export struct UiCandidateResultSource { key: string, label: string }
 export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
-export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int }
+export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int, linked-artwork: bool, verified-recording: string }
 export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool }
 export struct UiAdjustmentRow { name: string, value: int, minimum: int, maximum: int, unit: string, primary: bool }
 export struct UiCandidateFilterRow { dimension: string, key: string, label: string, count: int, state: string }
@@ -2255,6 +2255,7 @@ export component AppWindow inherits Window {
     in-out property <string> authority-release-id;
     in property <string> musicbrainz-identity-status: "pending";
     in property <string> musicbrainz-identity-message;
+    in property <bool> musicbrainz-advanced-results;
     in property <string> musicbrainz-recording-status: "pending";
     in property <string> musicbrainz-artist-status: "pending";
     in property <string> musicbrainz-friendly-artist;
@@ -3064,7 +3065,7 @@ export component AppWindow inherits Window {
                                             if root.musicbrainz-local-first: NeonAction { label: "Search MusicBrainz"; width: (176px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); emphasized: true; clicked => root.musicbrainz-search(); }
                                             NeonAction { label: "MB INFO"; width: (118px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "purple"; clicked => root.open-musicbrainz-info(); }
                                         }
-                                        HorizontalLayout { height: (68px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
+                                        HorizontalLayout { height: ((root.musicbrainz-advanced-results && root.musicbrainz-recording-status == "valid" && root.authority-recording-id != "" ? 86px : 68px) * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                             VerticalLayout { spacing: (2px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                 Text {
                                                     text: "TRACK  " + root.fallback-artist + "  —  " + root.fallback-album;
@@ -3080,6 +3081,7 @@ export component AppWindow inherits Window {
                                                     TouchArea { mouse-cursor: pointer; clicked => { root.musicbrainz-id-editor-expanded = !root.musicbrainz-id-editor-expanded; root.transient-region-toggled(); } }
                                                 }
                                                 Text { text: root.musicbrainz-identity-message; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
+                                                if root.musicbrainz-advanced-results && root.musicbrainz-recording-status == "valid" && root.authority-recording-id != "": Text { text: "Verified Track Recording ID " + root.authority-recording-id; color: AppTheme.green; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                             }
                                         }
                                         Rectangle { height: (112px * AppTheme.ui-scale); border-radius: (8px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.yellow; border-width: (1px * AppTheme.ui-scale);
@@ -3117,7 +3119,7 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
                                                 if root.musicbrainz-id-editor-expanded: HorizontalLayout { height: (46px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                                    VerticalLayout { Label { text: "MusicBrainz link"; } LineEdit { text <=> root.advanced-mb-link; accessible-label: "MusicBrainz link"; placeholder-text: "https://musicbrainz.org/…"; } }
+                                                    VerticalLayout { Label { text: "MusicBrainz link"; } LineEdit { text <=> root.advanced-mb-link; accessible-label: "MusicBrainz link"; placeholder-text: "Paste a release link to choose its cover"; } }
                                                     VerticalLayout { Label { text: "Artist"; } LineEdit { text <=> root.advanced-mb-artist; accessible-label: "Artist"; placeholder-text: "Artist name or alias"; } }
                                                     VerticalLayout { Label { text: "Album"; } LineEdit { text <=> root.advanced-mb-album; accessible-label: "Album"; placeholder-text: "Album or release title"; } }
                                                 }
@@ -3155,13 +3157,13 @@ export component AppWindow inherits Window {
                                         }
                                         VerticalLayout { spacing: (4px * AppTheme.ui-scale);
                                             for result in root.musicbrainz-rows: Rectangle {
-                                                height: (result.group-start ? (91px * AppTheme.ui-scale) : (65px * AppTheme.ui-scale)) + (result.section != "" ? (35px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) + (result.selected && root.musicbrainz-selected-different ? (80px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) + (result.selected && root.musicbrainz-selected-cover-missing ? (22px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale));
+                                                height: (result.group-start ? (91px * AppTheme.ui-scale) : (65px * AppTheme.ui-scale)) + (result.section != "" ? (35px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) + (result.selected && root.musicbrainz-selected-different ? (80px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) + (result.selected && root.musicbrainz-selected-cover-missing ? (22px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale)) + (result.verified-recording != "" ? (20px * AppTheme.ui-scale) : 0px);
                                                 background: transparent;
                                                 VerticalLayout { spacing: (4px * AppTheme.ui-scale);
                                                     if result.section != "": Rectangle { height: (31px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.selected-surface;
                                                         Text { x: (9px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: parent.height; text: result.section; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; vertical-alignment: center; }
                                                     }
-                                                    if result.group-start: Text { text: result.score + "% match  ·  " + result.group; color: result.score >= 90 ? AppTheme.green : (result.score >= 75 ? AppTheme.yellow : (result.score >= 60 ? #ff9738 : AppTheme.danger)); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (22px * AppTheme.ui-scale); vertical-alignment: center; }
+                                                    if result.group-start: Text { text: (result.linked-artwork ? "Linked artwork  ·  " : result.score + (root.musicbrainz-advanced-results ? "% search relevance  ·  " : "% match  ·  ")) + result.group; color: result.linked-artwork ? AppTheme.violet : (result.score >= 90 ? AppTheme.green : (result.score >= 75 ? AppTheme.yellow : (result.score >= 60 ? #ff9738 : AppTheme.danger))); font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (22px * AppTheme.ui-scale); vertical-alignment: center; }
                                                     Rectangle { vertical-stretch: 1; border-radius: (6px * AppTheme.ui-scale);
                                                         background: result.selected ? AppTheme.selected-surface : (result.current ? (AppTheme.chalk ? #34392f : (AppTheme.light ? #b5c9ab : #23301e)) : (result.visited ? (AppTheme.chalk ? #37303a : (AppTheme.light ? #cbb9d2 : #28174f)) : AppTheme.card));
                                                         border-color: result.current ? AppTheme.yellow : (result.selected ? AppTheme.violet : (result.visited ? AppTheme.magenta : AppTheme.border));
@@ -3169,8 +3171,9 @@ export component AppWindow inherits Window {
                                                         HorizontalLayout { padding: (7px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                                             Text { text: result.selected ? "●" : "○"; color: result.selected ? AppTheme.green : AppTheme.danger; width: (30px * AppTheme.ui-scale); font-size: (26px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center; }
                                                             VerticalLayout { spacing: (2px * AppTheme.ui-scale);
-                                                                Text { text: result.title; color: result.score >= 90 ? AppTheme.green : (result.score >= 75 ? AppTheme.yellow : (result.score >= 60 ? #ff9738 : AppTheme.danger)); font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; overflow: elide; }
+                                                                Text { text: result.title; color: result.linked-artwork ? AppTheme.violet : (result.score >= 90 ? AppTheme.green : (result.score >= 75 ? AppTheme.yellow : (result.score >= 60 ? #ff9738 : AppTheme.danger))); font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; overflow: elide; }
                                                                 Text { text: result.artist + "  ·  " + result.detail; color: AppTheme.secondary-foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
+                                                                if result.verified-recording != "": Text { text: result.verified-recording; color: AppTheme.green; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                                             }
                                                             Text { text: result.current ? "CURRENT" : (result.visited ? "VISITED" : ""); color: result.current ? AppTheme.yellow : AppTheme.magenta; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
                                                         }

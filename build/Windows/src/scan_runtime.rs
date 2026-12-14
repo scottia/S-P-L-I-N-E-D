@@ -2801,7 +2801,7 @@ fn emit_normal_musicbrainz_matches(
                 "release_class": item.release_class,
                 "release_title": item.release_title, "release_artist": item.release_artist,
                 "release_date": item.release_date, "country": item.country, "score": item.score,
-                "url": item.url,
+                "url": item.url, "verified_recording_id": item.verified_recording_id,
                 "resolution": display.resolutions.get(&item.release_mbid),
                 "visited": display.visited_releases.contains(&item.release_mbid),
                 "current": display.current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)) })
@@ -3903,8 +3903,10 @@ fn emit_musicbrainz_matches(
         "release_class": item.release_class, "release_title": item.release_title,
         "release_artist": item.release_artist, "release_date": item.release_date,
         "country": item.country, "score": item.score, "url": item.url,
+        "verified_recording_id": item.verified_recording_id || (identity.recording_status == "valid"
+            && authority.recording_mbid.as_deref() == Some(item.recording_mbid.as_str())),
         "visited": visited_releases.contains(&item.release_mbid),
-        "current": current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)),
+        "current": item.score != 0 && current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)),
     })).collect::<Vec<_>>();
     gui_events::emit(
         json!({ "event": "musicbrainz_matches", "track_path": track.path,
@@ -5119,6 +5121,7 @@ mod tests {
             release_date: None,
             country: None,
             score: 100,
+            verified_recording_id: false,
             url: "https://musicbrainz.org/release/release-id".to_string(),
         };
         let direct = musicbrainz_preview_pipeline(&image_path, &selected).unwrap();

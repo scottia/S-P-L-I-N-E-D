@@ -795,6 +795,12 @@ impl MusicBrainzClient {
         })
     }
 
+    pub async fn lookup_artwork_release(&self, release_mbid: &str) -> Result<RecordingRelease, String> {
+        self.lookup_release_entity(release_mbid, "artist-credits+release-groups")
+            .await
+            .map(recording_release_from_api)
+    }
+
     pub async fn lookup_release_recordings(&self, release_mbid: &str) -> Result<Vec<RecordingSearchHit>, String> {
         let mut release = self
             .lookup_release_entity(release_mbid, "recordings+artist-credits+release-groups")
@@ -1216,6 +1222,14 @@ impl MusicBrainzClient {
     }
 
     pub async fn search_release_ids(&self, query: &str, limit: u8) -> Result<Vec<String>, String> {
+        let mut ids = self.search_releases(query, limit).await?
+            .into_iter().map(|release| release.id.to_ascii_lowercase()).collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    pub async fn search_releases(&self, query: &str, limit: u8) -> Result<Vec<RecordingRelease>, String> {
         self.ensure_enabled()?;
         let query = query.trim();
         if query.is_empty() {
@@ -1290,14 +1304,7 @@ impl MusicBrainzClient {
                 )
             })?;
 
-            let mut ids = search
-                .releases
-                .into_iter()
-                .map(|release| release.id.to_ascii_lowercase())
-                .collect::<Vec<_>>();
-            ids.sort();
-            ids.dedup();
-            return Ok(ids);
+            return Ok(search.releases.into_iter().map(recording_release_from_api).collect());
         }
 
         unreachable!("MusicBrainz retry loop always performs at least one attempt")

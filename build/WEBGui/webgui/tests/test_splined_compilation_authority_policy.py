@@ -46,7 +46,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         for family, name in enumerate(names):
             recordings.append({
                 "id": f"{family:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-                "title": "Fixture Track", "score": 94 - family * 2,
+                "title": "Fixture Track", "score": 100 if family == 0 else 94 - family * 2,
                 "artist-credit": credit,
                 "releases": [{
                     "id": f"{family * 25 + index:08x}-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -83,6 +83,9 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         )
         self.assertEqual(len(ordinary.candidates), 151)
         self.assertEqual(len(advanced.candidates), 100)
+        self.assertEqual(max(item.score for item in ordinary.candidates), 94)
+        self.assertEqual(max(item.score for item in advanced.candidates), 100)
+        self.assertTrue(all(item.match_basis == "same-artist-title" for item in advanced.candidates))
         self.assertEqual([sum(item.release_title == name for item in advanced.candidates) for name in names],
                          [20, 20, 20, 20, 18, 1])
         alternate = next(item for item in advanced.candidates if item.release_mbid == RELEASE_ID)
@@ -142,12 +145,23 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         ]
         advanced = policy.resolve_advanced_interactive_matches(
             core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
-            {"link": f"https://musicbrainz.org/release/{loud_rocks}"},
+            {"link": f"https://musicbrainz.org/release/{loud_rocks}", "artist": "Previous artist",
+             "album": "Previous album", "track": "Previous track", "recording_id": RECORDING_ID},
         )
         self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
+        self.assertEqual(advanced.candidates[0].match_basis, "linked-artwork")
+        self.assertEqual(advanced.candidates[0].recording_mbid, "")
         self.assertEqual(advanced.identity_status, "pending")
         self.assertEqual(track.recording_mbid, "")
         self.assertTrue(http.get.call_args.args[0].endswith(f"/release/{loud_rocks}"))
+        http.get.reset_mock(side_effect=True)
+        http.get.side_effect = [FakeResponse(200, {"releases": [album, remix["releases"][0]]})]
+        linked_family = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+            {"link": f"https://musicbrainz.org/release-group/{WORK_ID}", "track": "Previous track"},
+        )
+        self.assertEqual([(item.release_mbid, item.recording_mbid) for item in linked_family.candidates],
+                         [(loud_rocks, "")])
         for name in ("Big Punisher", "Big Pun"):
             http.get.reset_mock(side_effect=True)
             http.get.side_effect = [
@@ -161,6 +175,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             )
             self.assertEqual(advanced.focused_artist_mbid, artist)
             self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
+            self.assertEqual(advanced.candidates[0].score, 100)
             self.assertEqual(f'"{name}"', http.get.call_args_list[0].kwargs["params"]["query"])
         http.get.reset_mock(side_effect=True)
         http.get.side_effect = [
@@ -172,12 +187,22 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             {"track": "Alternate Track Title"}, focused_artist_id=artist,
         )
         self.assertEqual(title_only.candidates[0].recording_mbid, remix["id"])
+        self.assertEqual(title_only.candidates[0].match_basis, "same-artist-title")
         self.assertEqual(title_only.friendly_title, "Alternate Track Title")
         self.assertEqual(track.title, "Still Not a Player")
         for call in http.get.call_args_list:
             self.assertTrue(call.args[0].endswith("/recording/"))
             self.assertIn(f"arid:{artist}", call.kwargs["params"]["query"])
         self.assertIn("alias:(Alternate~1 AND Track~1 AND Title~1)", http.get.call_args.kwargs["params"]["query"])
+        http.get.reset_mock(side_effect=True)
+        http.get.side_effect = [FakeResponse(200, remix)]
+        exact_id = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+            {"recording_id": remix["id"]},
+        )
+        self.assertEqual(exact_id.candidates[0].match_basis, "exact-recording")
+        self.assertEqual(exact_id.candidates[0].recording_mbid, remix["id"])
+        self.assertEqual(exact_id.identity_status, "pending")
         self.assertEqual(policy.advanced_musicbrainz_fields({
             "link": f'https://musicbrainz.org/recording/{remix["id"]}/aliases',
         })["recording_id"], remix["id"])
