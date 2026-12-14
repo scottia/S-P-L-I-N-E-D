@@ -225,6 +225,72 @@ fn wait_for(events: &mpsc::Receiver<GuiEvent>, mut ready: impl FnMut() -> bool) 
     }
 }
 
+#[test]
+fn windows_artist_banner_samples_the_viewport_at_its_monitor_dpi() {
+    use slint::platform::WindowEvent;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("banner.png");
+    let lines = image::RgbaImage::from_fn(1920, 900, |x, _| {
+        let shade = if x % 2 == 0 { 10 } else { 240 };
+        image::Rgba([shade, shade, shade, 255])
+    });
+    lines.save(&path).unwrap();
+    let original = fs::read(&path).unwrap();
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, events) = mpsc::channel();
+    slint::platform::set_platform(Box::new(TestPlatform(window.clone(), sender))).unwrap();
+    let ui = AppWindow::new().unwrap();
+    artist_banner_display::bind(&ui);
+    ui.set_setup_required(false);
+    ui.set_artist_overview_active(true);
+    ui.set_overview_mode("Artist".into());
+    ui.set_artist_overview_banner_path(path.to_string_lossy().as_ref().into());
+    ui.set_artist_overview_banner(slint::Image::load_from_path(&path).unwrap());
+    ui.show().unwrap();
+
+    let paint = |width, height| {
+        window.draw_if_needed(|renderer| {
+            let mut pixels = vec![Rgb8Pixel::default(); width * height];
+            renderer.render(&mut pixels, width);
+        });
+    };
+    window.set_size(PhysicalSize::new(1680, 1080));
+    wait_for(&events, || {
+        paint(1680, 1080);
+        ui.get_sampled_overview_banner().size().width > 0
+    });
+    let overview = ui.get_sampled_overview_banner();
+    let centered = overview.to_rgba8().unwrap();
+    assert!(centered.as_slice().iter().filter(|pixel| (35..215).contains(&pixel.r)).count() > 1000);
+    assert!(centered.as_slice().iter().all(|pixel| pixel.a == 255));
+
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    window.set_size(PhysicalSize::new(2100, 1350));
+    wait_for(&events, || {
+        paint(2100, 1350);
+        ui.get_sampled_overview_banner().size().width > overview.size().width * 6 / 5
+    });
+    let high_dpi = ui.get_sampled_overview_banner().size();
+    assert!(high_dpi.width.abs_diff(overview.size().width * 5 / 4) <= 2);
+    assert!(high_dpi.height.abs_diff(overview.size().height * 5 / 4) <= 2);
+    assert_eq!(ui.get_display_scale_percent(), 100);
+
+    ui.set_artist_artwork_mode(true);
+    ui.set_artist_banner_radio_active(true);
+    ui.set_artist_banner_preview_rendered(true);
+    ui.set_artist_banner_preview_path(path.to_string_lossy().as_ref().into());
+    ui.set_artist_banner_preview(slint::Image::load_from_path(&path).unwrap());
+    ui.set_workspace_mode(2);
+    wait_for(&events, || {
+        paint(2100, 1350);
+        ui.get_sampled_enhancement_banner().size().width > 0
+            && ui.get_sampled_selected_banner().size().width > 0
+    });
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
 fn assert_artwork(ui: &AppWindow) {
     let source_rows = ui.get_source_rows();
     let local = (0..source_rows.row_count())

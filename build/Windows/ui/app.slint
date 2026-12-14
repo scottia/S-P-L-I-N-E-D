@@ -78,6 +78,26 @@ component Heading inherits Text { color: AppTheme.foreground; font-size: (19px *
 component Label inherits Text { color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; }
 component SettingsHeading inherits Heading { color: AppTheme.violet; }
 component SettingsLabel inherits Label { color: #ECC05F; }
+component ArtistBannerImage inherits Image {
+    in property <image> original;
+    in property <image> sampled;
+    in property <string> artwork-path;
+    in property <bool> fill-viewport;
+    private property <float> pixel-width: self.width / 1phx;
+    private property <float> pixel-height: self.height / 1phx;
+    callback sample(string, float, float, bool, bool);
+    function request(source-changed: bool) {
+        root.sample(root.artwork-path, root.pixel-width, root.pixel-height, root.fill-viewport, source-changed);
+    }
+    init => { root.request(true); }
+    changed original => { root.request(true); }
+    changed artwork-path => { root.request(true); }
+    changed fill-viewport => { root.request(true); }
+    changed pixel-width => { root.request(false); }
+    changed pixel-height => { root.request(false); }
+    source: root.sampled.width > 0 ? root.sampled : root.original;
+    image-fit: root.sampled.width > 0 ? fill : (root.fill-viewport ? cover : contain);
+}
 component ArtistOverviewCopy inherits Text {
     in property <bool> over-artwork;
     in property <color> foreground: AppTheme.foreground;
@@ -91,7 +111,14 @@ component ArtistOverviewCopy inherits Text {
         vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: root.overflow;
     }
     for offset in (root.over-artwork ? [-1px, 1px] : []): Text {
-        x: offset * AppTheme.ui-scale; width: root.width; height: root.height;
+        x: offset; width: root.width; height: root.height;
+        text: root.text; color: #0c1016d9; font-family: root.font-family;
+        font-size: root.font-size; font-weight: root.font-weight;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: root.overflow;
+    }
+    if root.over-artwork: Text {
+        y: -1px; width: root.width; height: root.height;
         text: root.text; color: #0c1016d9; font-family: root.font-family;
         font-size: root.font-size; font-weight: root.font-weight;
         horizontal-alignment: root.horizontal-alignment;
@@ -108,14 +135,14 @@ component ArtistOverviewCopy inherits Text {
 component NeonPanel inherits Rectangle {
     background: AppTheme.system ? AppTheme.panel-background : (AppTheme.chalk ? @linear-gradient(135deg, #302936, #17131b) : (AppTheme.light ? @linear-gradient(135deg, #f8f7f4, #ecebea) : @linear-gradient(135deg, #292c2e, #18191b)));
     border-width: (0px * AppTheme.ui-scale);
-    border-radius: (9px * AppTheme.ui-scale);
+    border-radius: (5px * AppTheme.ui-scale);
     clip: true;
     drop-shadow-color: AppTheme.chalk ? #c8b6ce20 : transparent; drop-shadow-blur: AppTheme.chalk ? (12px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale); drop-shadow-spread: AppTheme.chalk ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
     if AppTheme.chalk: Image { source: @image-url("../gui/chalk-texture.svg"); width: parent.width; height: parent.height; image-fit: cover; opacity: 0.48; }
 }
 component NeonAction inherits Rectangle {
     in property <string> label;
-    in property <length> label-font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale;
+    in property <length> label-font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale;
     in property <bool> emphasized: false;
     in property <bool> danger: false;
     in property <string> tone: "default";
@@ -123,9 +150,9 @@ component NeonAction inherits Rectangle {
     in property <bool> horizontal-wheel: false;
     callback clicked();
     callback wheel-scrolled(length);
-    height: (38px * AppTheme.ui-scale);
+    height: (34px * AppTheme.ui-scale);
     clip: true;
-    border-radius: (6px * AppTheme.ui-scale);
+    border-radius: (5px * AppTheme.ui-scale);
     border-width: AppTheme.hairline;
     border-color:
         root.tone == "active" ? AppTheme.green :
@@ -431,7 +458,7 @@ component WorkspaceButton inherits Rectangle {
     in property <bool> queued: false;
     callback activated();
     horizontal-stretch: 1;
-    border-radius: (7px * AppTheme.ui-scale);
+    border-radius: (4px * AppTheme.ui-scale);
     border-width: AppTheme.hairline;
     border-color: root.queued ? AppTheme.violet : AppTheme.border;
     background: !root.enabled ? AppTheme.quiet-surface : (root.queued ? (AppTheme.light ? #d7cbe5 : (AppTheme.chalk ? #342d3b : #211632)) : (root.selected ? AppTheme.selected-surface : (button-touch.has-hover ? AppTheme.card-hover : AppTheme.card)));
@@ -458,7 +485,7 @@ component LibraryItem inherits Rectangle {
     callback thumbnail-needed(string, string);
     init => { root.thumbnail-needed(root.item.key, root.item.kind); }
     changed item => { root.thumbnail-needed(root.item.key, root.item.kind); }
-    height: root.item.kind == "artist" ? (74px * AppTheme.ui-scale) : (68px * AppTheme.ui-scale);
+    height: (root.item.kind == "artist" ? 67px : 61px) * AppTheme.ui-scale;
     border-radius: (6px * AppTheme.ui-scale);
     border-width: !root.status-only-album-selection && root.item.kind != "artist" && (root.item.expanded || root.item.selected) ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
     border-color: root.status-only-album-selection ? transparent : (root.item.expanded ? AppTheme.border : (root.item.selected ? AppTheme.magenta : transparent));
@@ -471,9 +498,9 @@ component LibraryItem inherits Rectangle {
         mouse-cursor: pointer;
         clicked => root.activated(root.item.key);
     }
-    HorizontalLayout { padding-left: (7 + root.item.depth * 18) * 1px; padding-right: (8px * AppTheme.ui-scale); spacing: (9px * AppTheme.ui-scale);
+    HorizontalLayout { padding-left: (7 + root.item.depth * 21) * 1px * AppTheme.ui-scale; padding-right: (7px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
         Rectangle {
-            width: (34px * AppTheme.ui-scale);
+            width: (24px * AppTheme.ui-scale);
             background: transparent;
             Text {
                 // Album navigation keeps its processing state without leaving a
@@ -483,7 +510,7 @@ component LibraryItem inherits Rectangle {
                     ? (root.item.kind == "fallback-album" && root.item.status-color == transparent
                         ? AppTheme.danger : root.item.status-color)
                     : (root.item.selected ? AppTheme.green : AppTheme.danger);
-                font-size: (30px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center;
+                font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; horizontal-alignment: center;
             }
             TouchArea {
                 enabled: !root.item.queue-locked;
@@ -495,7 +522,7 @@ component LibraryItem inherits Rectangle {
                 }
             }
         }
-        Rectangle { width: root.item.kind == "artist" ? (48px * AppTheme.ui-scale) : (42px * AppTheme.ui-scale); height: root.item.kind == "artist" ? (48px * AppTheme.ui-scale) : (42px * AppTheme.ui-scale); clip: true; border-radius: self.width / 2; background: root.item.has-artwork || root.item.kind == "artist" ? transparent : (root.item.eligible ? @linear-gradient(135deg, #223e63, #6840a2) : #392f45); border-color: root.item.kind != "artist" && root.item.selected && !root.status-only-album-selection ? AppTheme.magenta : #4d6d83; border-width: AppTheme.hairline;
+        Rectangle { width: (root.item.kind == "artist" ? 43px : 38px) * AppTheme.ui-scale; height: self.width; clip: true; border-radius: self.width / 2; background: root.item.has-artwork || root.item.kind == "artist" ? transparent : (root.item.eligible ? @linear-gradient(135deg, #223e63, #6840a2) : #392f45); border-color: root.item.kind != "artist" && root.item.selected && !root.status-only-album-selection ? AppTheme.magenta : #4d6d83; border-width: AppTheme.hairline;
             Text { text: root.item.primary == "" ? "?" : (root.item.kind == "artist" ? root.item.icon : (root.item.kind == "album-category" || root.item.kind == "album-subcategory" ? "📁" : "🎵")); color: AppTheme.foreground; font-size: (19px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; visible: !root.item.has-artwork; }
             Image { source: root.item.artwork; width: parent.width; height: parent.height; image-fit: cover; visible: root.item.has-artwork; }
         }
@@ -508,7 +535,7 @@ component LibraryItem inherits Rectangle {
                 font-weight: !root.status-only-album-selection && (root.item.selected || root.item.expanded) ? 700 : 600;
                 overflow: elide;
             }
-            if root.item.secondary != "": Text { text: root.item.secondary; color: root.item.kind == "artist" ? AppTheme.magenta : AppTheme.secondary-foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; overflow: elide; }
+            if root.item.secondary != "": Text { text: root.item.secondary; color: AppTheme.secondary-foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 400; overflow: elide; }
         }
         if root.item.kind == "album" || root.item.kind == "album-child" || root.item.kind == "fallback-album": Rectangle {
             width: (38px * AppTheme.ui-scale); background: transparent;
@@ -875,26 +902,26 @@ component MediaLibraryPane inherits NeonPanel {
     width: root.expanded ? root.pane-width * 1px : (0px * AppTheme.ui-scale);
     visible: root.expanded;
     clip: true;
-    border-radius: (8px * AppTheme.ui-scale);
+    border-radius: (5px * AppTheme.ui-scale);
     VerticalLayout {
-        padding: root.expanded ? (9px * AppTheme.ui-scale) : (6px * AppTheme.ui-scale);
-        spacing: (7px * AppTheme.ui-scale);
-        HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
-            if root.expanded: Heading { text: "Media Library"; horizontal-stretch: 1; font-size: (17px * AppTheme.ui-scale) * AppTheme.font-scale; }
+        padding: (6px * AppTheme.ui-scale);
+        spacing: (5px * AppTheme.ui-scale);
+        HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
+            if root.expanded: Heading { text: "Media Library"; horizontal-stretch: 1; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; }
             ExpansionGlyph {
                 expanded: root.expanded;
                 clicked => root.set-expanded(!root.expanded);
             }
         }
         if root.expanded: VerticalLayout {
-            spacing: (7px * AppTheme.ui-scale);
+            spacing: (5px * AppTheme.ui-scale);
             vertical-stretch: 1;
-            HorizontalLayout { height: (42px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
+            HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                 Rectangle {
-                    horizontal-stretch: 1; border-radius: (7px * AppTheme.ui-scale); background: root.filter-expanded ? AppTheme.selected-surface : AppTheme.card;
+                    horizontal-stretch: 1; border-radius: (4px * AppTheme.ui-scale); background: root.filter-expanded ? AppTheme.selected-surface : AppTheme.card;
                     border-color: AppTheme.border; border-width: AppTheme.hairline;
                     HorizontalLayout { padding-left: (8px * AppTheme.ui-scale); padding-right: (36px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                        Text { text: "Media Filter"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "Media Filter"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                         Text { text: root.filter-expanded ? "−" : "+"; color: root.filter-expanded ? AppTheme.magenta : AppTheme.cyan; font-size: (24px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (25px * AppTheme.ui-scale); horizontal-alignment: center; vertical-alignment: center; }
                     }
                     TouchArea { width: parent.width - (30px * AppTheme.ui-scale); mouse-cursor: pointer; clicked => {
@@ -909,10 +936,10 @@ component MediaLibraryPane inherits NeonPanel {
                     }
                 }
                 Rectangle {
-                    horizontal-stretch: 1; border-radius: (7px * AppTheme.ui-scale); background: root.candidate-filter-expanded ? AppTheme.selected-surface : AppTheme.card;
+                    horizontal-stretch: 1; border-radius: (4px * AppTheme.ui-scale); background: root.candidate-filter-expanded ? AppTheme.selected-surface : AppTheme.card;
                     border-color: AppTheme.border; border-width: AppTheme.hairline;
                     HorizontalLayout { padding-left: (8px * AppTheme.ui-scale); padding-right: (36px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                        Text { text: "Candidate Filter"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Text { text: "Candidate Filter"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                         Text { text: root.candidate-filter-expanded ? "−" : "+"; color: root.candidate-filter-expanded ? AppTheme.magenta : AppTheme.cyan; font-size: (24px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; width: (25px * AppTheme.ui-scale); horizontal-alignment: center; vertical-alignment: center; }
                     }
                     TouchArea { width: parent.width - (30px * AppTheme.ui-scale); mouse-cursor: pointer; clicked => {
@@ -1006,7 +1033,7 @@ component MediaLibraryPane inherits NeonPanel {
                     vertical-alignment: center;
                 }
             }
-            HorizontalLayout { height: (42px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
+            HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
                 WorkspaceButton { label: "Artists"; selected: !root.show-tracks && root.library-view-label == "Artists"; activated => { root.set-show-tracks(false); root.change-library-view(0); } }
                 WorkspaceButton { label: "V/A OST"; selected: !root.show-tracks && root.library-view-label == "V/A OST"; activated => { root.set-show-tracks(false); root.change-library-view(1); } }
                 WorkspaceButton { label: "Fallback"; selected: root.show-tracks; activated => root.set-show-tracks(true); }
@@ -1041,7 +1068,7 @@ component MediaLibraryPane inherits NeonPanel {
                     vertical-stretch: 1;
                     for row in root.library-rows: VerticalLayout {
                         height: (row.kind == "album-subcategory" ? 28px
-                            : (row.kind == "compilation-track" ? 48px : 68px)) * AppTheme.ui-scale;
+                            : (row.kind == "compilation-track" ? 48px : 61px)) * AppTheme.ui-scale;
                         spacing: (0px * AppTheme.ui-scale);
                         if row.kind == "album-subcategory": Text {
                             text: row.primary + " · " + row.secondary;
@@ -2096,7 +2123,13 @@ export component AppWindow inherits Window {
     in property <string> artist-overview-external-url;
     in property <string> artist-overview-musicbrainz-id;
     in property <image> artist-overview-banner;
+    in property <string> artist-overview-banner-path;
     in property <image> artist-banner-preview;
+    in property <string> artist-banner-preview-path;
+    in property <image> sampled-overview-banner;
+    in property <image> sampled-enhancement-banner;
+    in property <image> sampled-selected-banner;
+    callback sample-artist-banner(int, string, float, float, bool, bool);
     in property <string> artist-banner-dimensions;
     in property <string> artist-portrait-dimensions;
     in property <image> artist-portrait-preview;
@@ -2953,8 +2986,8 @@ export component AppWindow inherits Window {
                 VerticalLayout { spacing: (6px * AppTheme.ui-scale); horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); height: parent.height;
                     HorizontalLayout { spacing: (6px * AppTheme.ui-scale); vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale);
                         VerticalLayout { spacing: (6px * AppTheme.ui-scale); horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale);
-                            NeonPanel { height: (51px * AppTheme.ui-scale);
-                                HorizontalLayout { padding: (4px * AppTheme.ui-scale); spacing: (1px * AppTheme.ui-scale);
+                            NeonPanel { height: (35px * AppTheme.ui-scale);
+                                HorizontalLayout { padding: (2px * AppTheme.ui-scale); spacing: (2px * AppTheme.ui-scale);
                                     if !root.media-selector-expanded: ExpansionGlyph { expanded: false; clicked => root.set-region-expanded("media", true); }
                                     WorkspaceButton { label: "Find & Match Artwork"; selected: root.workspace-mode == 0; enabled: !root.intro-active; activated => { root.workspace-mode = 0; } }
                                     WorkspaceButton {
@@ -3183,26 +3216,24 @@ export component AppWindow inherits Window {
                                                 // Slint's single-line preferred height is taller than the
                                                 // rendered wrapped-line advance on Windows. Use the observed
                                                 // text advance so collapsed mode contains exactly five rows.
-                                                property <length> biography-font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale;
+                                                property <length> biography-font-size: clamp(15px, 10px + root.width * 0.004, 18px) * AppTheme.ui-scale;
                                                 property <length> biography-line-height: self.biography-font-size * 1.42;
                                                 property <string> biography-source: root.artist-overview-biography == "" ? (root.artist-overview-navidrome-linked ? "Navidrome has not returned an artist biography for this artist." : "No matching Navidrome artist was found; check the Artist lookup name or ID.") : root.artist-overview-biography;
-                                                // Keep the biography as a left-anchored floating block beside the
-                                                // portrait. It must not stretch all the way to the overview's right
-                                                // edge, where space-between turns normal word gaps into wide bands.
-                                                // The unused tail remains flexible as the overview is resized.
-                                                property <length> biography-lane-width: max((80px * AppTheme.ui-scale), artist-scroll.visible-width - (artist-scroll.visible-width < (760px * AppTheme.ui-scale) ? (120px * AppTheme.ui-scale) : (170px * AppTheme.ui-scale)) - (52px * AppTheme.ui-scale));
-                                                property <length> biography-block-width: min(self.biography-lane-width, max((280px * AppTheme.ui-scale), self.biography-lane-width * 0.90));
-                                                vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); clip: true; border-radius: (8px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale);
-                                                // The approved banner is already framed to the WebGUI 1400:600
-                                                // contract; the Overview then uses the same cover presentation.
-                                                Image { source: root.artist-overview-banner; visible: root.overview-mode != "Fallback" && !root.artist-banner-preview-active; width: parent.width; height: parent.height; image-fit: cover; }
-                                                if root.artist-banner-preview-active: Image {
-                                                    source: root.artist-banner-preview;
-                                                    width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
-                                                    height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
-                                                    x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal);
-                                                    y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical);
-                                                    image-fit: contain;
+                                                // Match the browser's responsive portrait size and let the
+                                                // biography use the remaining lane beside it.
+                                                property <length> biography-portrait-size: clamp(104px * AppTheme.ui-scale, (artist-scroll.visible-width - 24px * AppTheme.ui-scale) * 0.17, 170px * AppTheme.ui-scale);
+                                                vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); clip: true; border-radius: (5px * AppTheme.ui-scale); background: AppTheme.quiet-surface; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale);
+                                                // Center-cover the approved artwork at the Overview's actual size.
+                                                if root.overview-mode != "Fallback": ArtistBannerImage {
+                                                    original: root.artist-banner-preview-active ? root.artist-banner-preview : root.artist-overview-banner;
+                                                    artwork-path: root.artist-banner-preview-active ? root.artist-banner-preview-path : (root.overview-mode == "Artist" ? root.artist-overview-banner-path : "");
+                                                    sampled: root.sampled-overview-banner;
+                                                    fill-viewport: !root.artist-banner-preview-active;
+                                                    width: parent.width * (root.artist-banner-preview-rendered || !root.artist-banner-preview-active ? 1.0 : root.artist-banner-zoom);
+                                                    height: parent.height * (root.artist-banner-preview-rendered || !root.artist-banner-preview-active ? 1.0 : root.artist-banner-zoom);
+                                                    x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered || !root.artist-banner-preview-active ? 0.0 : root.artist-banner-horizontal);
+                                                    y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered || !root.artist-banner-preview-active ? 0.0 : root.artist-banner-vertical);
+                                                    sample(path, w, h, fill, changed) => { root.sample-artist-banner(0, path, w, h, fill, changed); }
                                                 }
                                                 Image { source: @image-url("../gui/splined-watermark.png"); visible: root.overview-mode == "Fallback"; width: min(parent.width * 0.7, (640px * AppTheme.ui-scale)); height: min(parent.height * 0.7, (480px * AppTheme.ui-scale)); x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; image-fit: contain; opacity: 0.16; }
                                                 // The overview image is the approved artwork. No tint, shade,
@@ -3238,7 +3269,7 @@ export component AppWindow inherits Window {
                                                         Text { text: root.fallback-overview-help-expanded ? "(less…)" : "(…more)"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-alignment: right; height: (20px * AppTheme.ui-scale); TouchArea { mouse-cursor: pointer; clicked => { root.fallback-overview-help-expanded = !root.fallback-overview-help-expanded; } } }
                                                     }
                                                     if root.overview-mode == "Artist": artist-header := HorizontalLayout {
-                                                        property <length> thumbnail-size: artist-scroll.visible-width < (760px * AppTheme.ui-scale) ? (120px * AppTheme.ui-scale) : (170px * AppTheme.ui-scale);
+                                                        property <length> thumbnail-size: overview-panel.biography-portrait-size;
                                                         // WebGUI pins the portrait to the left edge; it is not
                                                         // centered inside a widened identity column.
                                                         property <length> thumbnail-x: (8px * AppTheme.ui-scale);
@@ -3278,7 +3309,7 @@ export component AppWindow inherits Window {
                                                                 // Keep a small right gutter for line-ending punctuation
                                                                 // and hyphens in the software renderer.
                                                                 property <length> biography-text-width: biography-copy.width - (4px * AppTheme.ui-scale);
-                                                                property <[UiBiographyLine]> biography-lines: self.biography-text-width > 0px ? root.layout-artist-biography(overview-panel.biography-source, self.biography-text-width / 1px, AppTheme.ui-scale * AppTheme.font-scale, root.artist-biography-generated) : [];
+                                                                property <[UiBiographyLine]> biography-lines: self.biography-text-width > 0px ? root.layout-artist-biography(overview-panel.biography-source, self.biography-text-width / 1px, overview-panel.biography-font-size / 15px, root.artist-biography-generated) : [];
                                                                 property <int> biography-visible-line-count: min(root.artist-biography-expanded ? 10 : 5, max(1, self.biography-lines.length));
                                                                 // Expansion may add at most five more lines. A transient zero-width
                                                                 // text measurement must never create a giant header that moves the
@@ -3287,7 +3318,7 @@ export component AppWindow inherits Window {
                                                                 horizontal-stretch: 1; background: transparent;
                                                                 biography-copy := Rectangle {
                                                                     visible: !root.artist-summary-visible;
-                                                                    width: min(parent.width, overview-panel.biography-block-width); height: parent.height;
+                                                                    width: parent.width; height: parent.height;
                                                                     clip: true;
                                                                     for line[index] in biography-area.biography-lines: Rectangle {
                                                                         visible: index < (root.artist-biography-expanded ? 10 : 5);
@@ -3631,7 +3662,14 @@ export component AppWindow inherits Window {
                                                     }
                                                 Rectangle { x: (0px * AppTheme.ui-scale); y: (parent.height + (6px * AppTheme.ui-scale)) / 2; width: parent.width; height: (parent.height - (6px * AppTheme.ui-scale)) / 2; background: AppTheme.image-surface; border-width: (1px * AppTheme.ui-scale); border-color: root.artist-banner-radio-active ? AppTheme.green : AppTheme.border; border-radius: (7px * AppTheme.ui-scale); clip: true;
                                                     Rectangle { width: min(parent.width, parent.height * 1400 / 600); height: self.width * 600 / 1400; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; background: AppTheme.image-surface; clip: true;
-                                                        Image { source: root.artist-banner-preview; width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical); image-fit: contain; }
+                                                        ArtistBannerImage {
+                                                            original: root.artist-banner-preview; artwork-path: root.artist-banner-preview-path; sampled: root.sampled-enhancement-banner;
+                                                            width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
+                                                            height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
+                                                            x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal);
+                                                            y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical);
+                                                            sample(path, w, h, fill, changed) => { root.sample-artist-banner(1, path, w, h, fill, changed); }
+                                                        }
                                                     }
                                                     TouchArea { enabled: root.artist-banner-radio-active; mouse-cursor: pointer;
                                                         private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
@@ -3777,8 +3815,8 @@ export component AppWindow inherits Window {
                         NeonPanel {
                             width: root.show-artwork && root.workspace-mode != 3 ? root.artwork-pane-width * 1px : (0px * AppTheme.ui-scale);
                             visible: root.show-artwork && root.workspace-mode != 3;
-                            VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                HorizontalLayout { height: (35px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                            VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
+                                HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                     Text { text: "●"; color: AppTheme.green; font-size: (20px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                     Heading { text: "Selected Artwork"; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                     Rectangle { horizontal-stretch: 1; background: transparent; }
@@ -3787,7 +3825,7 @@ export component AppWindow inherits Window {
                                         TouchArea { enabled: root.database-monitor-health == "available" || root.database-monitor-health == "broken"; mouse-cursor: pointer; clicked => root.refresh-database-monitor(); }
                                     }
                                 }
-                                Rectangle { vertical-stretch: 1; background: AppTheme.image-surface; border-radius: (8px * AppTheme.ui-scale); border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale); clip: true;
+                                Rectangle { vertical-stretch: 1; background: AppTheme.image-surface; border-radius: (5px * AppTheme.ui-scale); border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale); clip: true;
                                     square-preview := Rectangle {
                                         width: min(parent.width, parent.height);
                                         height: self.width;
@@ -3806,7 +3844,14 @@ export component AppWindow inherits Window {
                                         height: self.width * 600 / 1400;
                                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
                                         background: #01050a; clip: true;
-                                        Image { source: root.artist-banner-preview; width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical); image-fit: contain; }
+                                        ArtistBannerImage {
+                                            original: root.artist-banner-preview; artwork-path: root.artist-banner-preview-path; sampled: root.sampled-selected-banner;
+                                            width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
+                                            height: parent.height * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);
+                                            x: (parent.width - self.width) / 2 + parent.width * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-horizontal);
+                                            y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered ? 0.0 : root.artist-banner-vertical);
+                                            sample(path, w, h, fill, changed) => { root.sample-artist-banner(2, path, w, h, fill, changed); }
+                                        }
                                         TouchArea { enabled: root.artist-banner-radio-active; mouse-cursor: pointer;
                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-banner-horizontal; self.origin-y = root.artist-banner-vertical; } }
@@ -3945,7 +3990,7 @@ export component AppWindow inherits Window {
                         VerticalLayout { padding: (8px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale);
                             HorizontalLayout { height: (29px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
                                 Text { text: "⌘"; width: (22px * AppTheme.ui-scale); color: AppTheme.magenta; font-size: (22px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
-                                Heading { text: "Candidate Artwork"; width: (140px * AppTheme.ui-scale); font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                                Heading { text: "Candidate Artwork"; width: self.preferred-width + (2px * AppTheme.ui-scale); font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                 Text { text: "⌘"; width: (22px * AppTheme.ui-scale); color: AppTheme.magenta; font-size: (22px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                 LaunchAction {
                                     width: (126px * AppTheme.ui-scale);

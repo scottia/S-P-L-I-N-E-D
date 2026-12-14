@@ -6642,6 +6642,7 @@ fn dismiss_splash_after_workspace_redraw(
 
 #[cfg(all(test, windows))]
 mod artist_overview_render_tests;
+mod artist_banner_display;
 
 fn main() -> Result<(), slint::PlatformError> {
     if let Some(result) = splined_core::storage_maintenance::command() {
@@ -13962,6 +13963,7 @@ fn bind_callbacks(
     controller: Arc<ScanController>,
     context: WindowCallbackContext,
 ) {
+    artist_banner_display::bind(ui);
     let WindowCallbackContext {
         workspace_layout,
         appearance,
@@ -25429,6 +25431,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         state.artist_overview_banner_path.as_str()
     };
     ui.set_artist_overview_banner(load_scaled_image(overview_banner_path, 1400));
+    ui.set_artist_overview_banner_path(overview_banner_path.into());
     ui.set_artist_banner_preview_active(!state.artist_banner_source_path.is_empty());
     let package_active = state.artist_artwork_mode
         && state.artist_package_overview_enabled
@@ -25454,6 +25457,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         banner_preview_path,
         PREVIEW_CACHE_DIMENSION,
     ));
+    ui.set_artist_banner_preview_path(banner_preview_path.as_str().into());
     ui.set_artist_portrait_preview_active(!state.artist_artwork_draft_path.is_empty());
     ui.set_artist_portrait_radio_active(state.artist_portrait_radio_active);
     ui.set_artist_banner_radio_active(state.artist_banner_radio_active);
@@ -36854,7 +36858,7 @@ mod tests {
         assert!(source.contains("Label { text: \"UI Scale\""));
         assert!(source.contains("height: (38px * AppTheme.ui-scale)"));
         assert!(
-            source.contains("height: root.item.kind == \"artist\" ? (74px * AppTheme.ui-scale)")
+            source.contains("height: (root.item.kind == \"artist\" ? 67px : 61px) * AppTheme.ui-scale;")
         );
         assert!(source.contains("width: (165px * AppTheme.ui-scale)"));
         assert!(source.contains("preferred-width: 1680px; preferred-height: 945px;"));
@@ -38877,11 +38881,15 @@ mod tests {
         window.set_size(PhysicalSize::new(width, height));
         ui.show().unwrap();
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
-        let mut draw = || {
+        let draw = |pixels: &mut [Rgb8Pixel]| {
             window.draw_if_needed(|renderer| {
-                renderer.render(&mut pixels, width as usize);
+                renderer.render(pixels, width as usize);
             });
         };
+        let row_color = [81u8, 26, 179, 255];
+        let artwork = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+            &row_color, 1, 1,
+        ));
         let clicks = Rc::new(Cell::new(0));
         let clicked = clicks.clone();
         ui.on_library_row_activated(move |_, _| clicked.set(clicked.get() + 1));
@@ -38898,12 +38906,30 @@ mod tests {
                         key: format!("row-{row}").into(),
                         primary: format!("Library row {row}").into(),
                         kind: kind.into(),
+                        has_artwork: true,
+                        artwork: artwork.clone(),
                         ..Default::default()
                     })
                     .collect(),
             ));
             ui.set_library_scroll_y(0.0);
-            draw();
+            draw(&mut pixels);
+            if kind == "artist" {
+                let mut last = false;
+                let row_starts: Vec<_> = pixels.chunks_exact(width as usize).enumerate().filter_map(|(y, row)| {
+                    let colored = row[40..115].iter().filter(|pixel| {
+                        pixel.r.abs_diff(row_color[0]) <= 2
+                            && pixel.g.abs_diff(row_color[1]) <= 2
+                            && pixel.b.abs_diff(row_color[2]) <= 2
+                    }).count() > 4;
+                    let first = colored && !last;
+                    last = colored;
+                    first.then_some(y)
+                }).collect();
+                let gaps: Vec<_> = row_starts.windows(2).take(4).map(|pair| pair[1] - pair[0]).collect();
+                assert_eq!(gaps, [67; 4], "rendered Artist row pitch at 100% UI scale");
+                assert!(row_starts.len() >= 10, "Only {} Artist rows fit", row_starts.len());
+            }
             ui.window().dispatch_event(WindowEvent::PointerMoved { position });
             ui.window().dispatch_event(WindowEvent::PointerPressed {
                 position,
@@ -38924,7 +38950,7 @@ mod tests {
                 delta_x: 0.0,
                 delta_y: -120.0,
             });
-            draw();
+            draw(&mut pixels);
             let scrolled = ui.get_library_scroll_y();
             assert!(scrolled < before, "wheel down should scroll over {kind}");
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
@@ -38932,7 +38958,7 @@ mod tests {
                 delta_x: 0.0,
                 delta_y: 120.0,
             });
-            draw();
+            draw(&mut pixels);
             assert!(ui.get_library_scroll_y() > scrolled, "wheel up should scroll over {kind}");
             assert_eq!(
                 clicks.get(),
