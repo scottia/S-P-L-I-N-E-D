@@ -208,7 +208,7 @@ html[data-theme=light] .library-row .status-orbit.selected,html[data-theme=light
 .classification-dot.blinking{animation:classification-dot-blink 1s steps(1,end) infinite}
 @keyframes classification-dot-blink{0%,49%{color:var(--dot-a)}50%,100%{color:var(--dot-b)}}
 .album-type-banner .album-staged-indicator{position:absolute;left:50%;top:2px;transform:translateX(-50%);writing-mode:horizontal-tb;color:var(--staged-indicator-a,#ffad32);font-size:15px;line-height:15px;text-shadow:0 0 2px #000;animation:staged-blink 1s steps(2,start) infinite}
-.candidate-toolbar #bypassButton,.candidate-toolbar #uploadArtwork{min-width:58px;text-align:center}
+.candidate-toolbar #clearBypassButton,.candidate-toolbar #uploadArtwork{min-width:58px;text-align:center}
 .review-actions #embedBatchButton.staged{background:#59616a;border-color:#77818c;color:#e3e7eb;filter:saturate(.25)}
 @keyframes staged-blink{50%{color:var(--staged-indicator-b,#a66bff)}}
 @media(prefers-reduced-motion:reduce){.album-type-banner .album-staged-indicator{animation:none;color:var(--staged-indicator-b,#a66bff)}}
