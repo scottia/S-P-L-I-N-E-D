@@ -474,6 +474,17 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             "prepared_id": "", "prepared_sha256": "",
         })
 
+        refinement = {"action": "manual-advanced-search", "artist": "Aaliyah"}
+        for initial in ([], [release]):
+            with self.subTest(initial_results=len(initial)), mock.patch.object(
+                scan.core, "read_input", return_value=json.dumps(refinement),
+            ) as prompt:
+                decision, selected, changes = scan._manual_choose_release(initial)
+                self.assertEqual(decision, "advanced-search")
+                self.assertIsNone(selected)
+                self.assertEqual(changes, refinement)
+                self.assertEqual(len(prompt.call_args.kwargs["options"]), len(initial))
+
     def test_selected_artist_result_completes_without_second_release_lookup(self) -> None:
         selected_artist = "f98711e5-06f7-43ed-8239-da0f61a9c460"
         recording = "71d5f9b0-3085-4c4b-a7da-e326b9be60aa"

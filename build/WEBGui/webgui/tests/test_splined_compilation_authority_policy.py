@@ -39,6 +39,57 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
     def setUp(self) -> None:
         policy._INSTALLED = False
 
+    def test_advanced_caps_a_large_search_and_keeps_the_third_credited_artist(self) -> None:
+        names = ("Thriller", "Bad", "Off the Wall")
+        credit = [{"artist": {"id": ARTIST_ID, "name": "Michael Jackson"}}]
+        recordings = []
+        for family, name in enumerate(names):
+            for part in range(2):
+                recordings.append({
+                    "id": f"{family * 2 + part:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                    "title": "Fixture Track", "score": 94 - family * 2 - part,
+                    "artist-credit": credit,
+                    "releases": [{
+                        "id": f"{family * 50 + part * 25 + index:08x}-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                        "title": name, "status": "Official", "artist-credit": credit,
+                        "release-group": {"id": f"{family:08x}-cccc-4ccc-8ccc-cccccccccccc",
+                                          "title": name, "primary-type": "Album"},
+                    } for index in range(25)],
+                })
+        orchestra = {
+            "id": OTHER_RECORDING_ID, "title": "Fixture Track", "score": 67,
+            "artist-credit": [
+                {"artist": {"id": OTHER_ARTIST_ID, "name": "Fixture Orchestra"}, "joinphrase": " · "},
+                {"artist": {"id": WORK_ID, "name": "Fixture Conductor"}, "joinphrase": " · "},
+                *credit,
+            ],
+            "releases": [{"id": RELEASE_ID, "title": "Orchestra Edition", "status": "Official",
+                          "release-group": {"id": WORK_RECORDING_ID, "title": "Orchestra Edition",
+                                            "primary-type": "Album"}}],
+        }
+        recordings.append(orchestra)
+        core = SimpleNamespace(mb_headers=lambda *_: ({}, "oauth"), MB_BASE="https://musicbrainz.test/ws/2")
+        http = SimpleNamespace(last_mb_request=None, get=Mock(side_effect=[
+            FakeResponse(200, {"id": ARTIST_ID, "name": "Michael Jackson"}),
+            FakeResponse(200, {"recordings": recordings}),
+            FakeResponse(200, {"recordings": recordings}),
+        ]))
+        options = policy.MusicBrainzOptions(1, 0, 7)
+        track = SimpleNamespace(artist="Michael Jackson", title="Fixture Track",
+                                artist_mbid=ARTIST_ID, recording_mbid="")
+        ordinary = policy.resolve_interactive_identity_matches(core, http, Path("config.toml"), {}, track, options)
+        advanced = policy.resolve_advanced_interactive_matches(
+            core, http, Path("config.toml"), {}, track, options,
+            {"track": track.title}, focused_artist_id=ARTIST_ID,
+        )
+        self.assertEqual(len(ordinary.candidates), 151)
+        self.assertEqual(len(advanced.candidates), 50)
+        self.assertEqual([sum(item.release_title == name for item in advanced.candidates) for name in names],
+                         [20, 20, 9])
+        alternate = next(item for item in advanced.candidates if item.release_mbid == RELEASE_ID)
+        self.assertEqual(alternate.score, 67)
+        self.assertEqual(alternate.recording_artist, "Fixture Orchestra · Fixture Conductor · Michael Jackson")
+
     def test_comp_alias_and_lazy_search_find_the_original_and_incubus_release(self) -> None:
         artist = "609e7afd-3552-4102-9501-7611858ea320"
         release = "104b7812-5e6d-4b9d-a26d-33c110482537"

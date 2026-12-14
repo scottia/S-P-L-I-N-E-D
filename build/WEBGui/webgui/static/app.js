@@ -3085,6 +3085,7 @@ function appendMusicBrainzAuthorityEditor(host, decision) {
   details.open = search.open;
   details.addEventListener("toggle", () => { search.open = details.open; });
   details.append(node("summary", "", "Advanced IDs"));
+  details.append(node("p", "musicbrainz-advanced-limit", "Up to 20 editions per family · 50 total"));
   const fields = node("form", "musicbrainz-authority-fields");
   const apply = node("button", "", "Apply IDs"); apply.type = "submit";
   const update = () => { apply.disabled = !Object.values(search.values).some(value => value.trim()); };

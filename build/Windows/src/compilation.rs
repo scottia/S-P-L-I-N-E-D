@@ -21,6 +21,8 @@ const MAX_WORK_RECORDING_LOOKUPS: usize = 8;
 const MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT: usize = 25;
 const MAX_INTERACTIVE_RECORDING_RELEASES: usize = 500;
 const MAX_INTERACTIVE_RESOLUTION_CACHE: usize = 128;
+const ADVANCED_EDITIONS_PER_FAMILY: usize = 20;
+const ADVANCED_EDITION_LIMIT: usize = 50;
 
 static INTERACTIVE_RESOLUTION_CACHE: OnceLock<Mutex<HashMap<String, MusicBrainzResolution>>> =
     OnceLock::new();
@@ -858,8 +860,10 @@ impl CompilationMatchCache {
                 .iter().all(|field| field.trim().is_empty())
         {
             let track = input.track.trim();
+            let mut matches = self.artist_title_suggestions(client, artist_id, current_artist, track, true).await?;
+            limit_advanced_matches(&mut matches);
             return Ok(MusicBrainzResolution {
-                matches: self.artist_title_suggestions(client, artist_id, current_artist, track, true).await?,
+                matches,
                 warnings: Vec::new(),
                 identity_status: "pending".into(),
                 identity_message: "Advanced MusicBrainz search · review the matching release families".into(),
@@ -891,6 +895,7 @@ impl CompilationMatchCache {
             let mut result = self
                 .resolve_identity_matches(client, None, recording, &artist_ids, &name, title)
                 .await;
+            limit_advanced_matches(&mut result.matches);
             if !result.matches.is_empty() {
                 result.identity_message = "Advanced MusicBrainz search · review the matching release families".into();
             }
@@ -1009,7 +1014,7 @@ impl CompilationMatchCache {
                 exact,
             ));
         }
-        finalize_interactive_matches(&mut matches);
+        limit_advanced_matches(&mut matches);
         Ok(MusicBrainzResolution {
             identity_message: "Advanced MusicBrainz search · review the matching release families"
                 .into(),
@@ -1543,6 +1548,25 @@ fn finalize_interactive_matches(matches: &mut Vec<MusicBrainzMatch>) {
     });
 }
 
+fn limit_advanced_matches(matches: &mut Vec<MusicBrainzMatch>) {
+    finalize_interactive_matches(matches);
+    matches.sort_by_key(|item| std::cmp::Reverse(item.score));
+    let mut editions = HashMap::new();
+    let mut additional_editions = Vec::new();
+    for item in std::mem::take(matches) {
+        let count = editions.entry(release_family_id(&item)).or_insert(0);
+        if *count == 0 {
+            matches.push(item);
+        } else if *count < ADVANCED_EDITIONS_PER_FAMILY {
+            additional_editions.push(item);
+        }
+        *count += 1;
+    }
+    matches.extend(additional_editions);
+    matches.truncate(ADVANCED_EDITION_LIMIT);
+    finalize_interactive_matches(matches);
+}
+
 fn release_family_count(matches: &[MusicBrainzMatch]) -> usize {
     matches
         .iter()
@@ -1625,6 +1649,41 @@ fn recording_cache_identity_matches(requested: &str, resolved: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advanced_caps_a_large_search_and_keeps_lower_scoring_release_families() {
+        let edition = |family: usize, index: usize, score: u16| MusicBrainzMatch {
+            recording_mbid: "recording".into(),
+            recording_title: "Fixture Track".into(),
+            recording_artist: "Michael Jackson".into(),
+            artist_mbids: Vec::new(),
+            release_mbid: format!("{family}-{index}"),
+            release_group_mbid: Some(family.to_string()),
+            release_group_title: Some(format!("Album {family}")),
+            release_class: ReleaseClass::Album,
+            release_title: format!("Album {family}"),
+            release_artist: "Michael Jackson".into(),
+            release_date: None,
+            country: None,
+            score,
+            url: String::new(),
+        };
+        let mut results = (0..3)
+            .flat_map(|family| (0..50).map(move |index| edition(family, index, 94 - 2 * family as u16)))
+            .collect::<Vec<_>>();
+        let mut orchestra = edition(3, 0, 67);
+        orchestra.recording_artist = "Fixture Orchestra · Fixture Conductor · Michael Jackson".into();
+        orchestra.artist_mbids = vec!["orchestra".into(), "conductor".into(), "michael".into()];
+        assert!(ids_subset(&["michael".into()], &orchestra.artist_mbids));
+        results.push(orchestra);
+        finalize_interactive_matches(&mut results);
+        assert_eq!(results.len(), 151);
+        limit_advanced_matches(&mut results);
+        assert_eq!(results.len(), 50);
+        assert_eq!([0, 1, 2, 3].map(|family| results.iter().filter(|item| release_family_id(item) == family.to_string()).count()),
+                   [20, 20, 9, 1]);
+        assert_eq!(results.iter().find(|item| item.release_mbid == "3-0").unwrap().score, 67);
+    }
 
     #[test]
     fn advanced_musicbrainz_accepts_release_links_and_keeps_lazy_title_terms_bounded() {

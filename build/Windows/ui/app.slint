@@ -3108,6 +3108,7 @@ export component AppWindow inherits Window {
                                             VerticalLayout { padding: (6px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
                                                 HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                     Text { text: "Advanced IDs"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                                                    if root.musicbrainz-id-editor-expanded: Text { text: "Up to 20 editions per family · 50 total"; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale); vertical-alignment: center; overflow: elide; }
                                                     ExpansionGlyph { expanded: root.musicbrainz-id-editor-expanded; clicked => { root.musicbrainz-id-editor-expanded = !root.musicbrainz-id-editor-expanded; root.transient-region-toggled(); } }
                                                     if root.musicbrainz-id-editor-expanded: NeonAction {
                                                         label: "Apply IDs"; width: (104px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); emphasized: true;

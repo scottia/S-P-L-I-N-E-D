@@ -434,6 +434,7 @@ html[data-theme=light] .classification-neutral{background:#5f6670}
 .musicbrainz-authority-editor summary{padding:7px;color:var(--yellow);font-size:11px;font-weight:800;cursor:pointer}
 .musicbrainz-authority-fields{display:grid;grid-template-columns:repeat(3,minmax(95px,1fr));align-items:end;gap:5px;padding:0 7px 7px}
 .musicbrainz-authority-fields label{display:grid;min-width:0;gap:3px;font-size:10px;font-weight:700}
+.musicbrainz-advanced-limit{margin:0 7px 6px;font-size:10px;color:var(--muted)}
 .musicbrainz-current-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
 .musicbrainz-authority-fields input,.musicbrainz-authority-fields button,.musicbrainz-filter select{min-width:0;border:1px solid var(--line);border-radius:3px;background:var(--panel);color:var(--text);padding:5px;font-size:10px}
 .musicbrainz-results-controls{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 0 3px;padding:5px;border:1px solid var(--line);border-radius:4px;background:var(--card)}

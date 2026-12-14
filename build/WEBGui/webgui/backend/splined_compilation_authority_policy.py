@@ -9,6 +9,7 @@ approved embedded front image may be replaced.
 from __future__ import annotations
 
 import base64
+from collections import Counter
 import copy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
@@ -49,6 +50,8 @@ _MBID_PATTERN = re.compile(
 _EXCLUDED_SECONDARY = {"dj-mix", "live", "mixtape/street", "remix"}
 _MAX_WORK_RECORDING_LOOKUPS = 8
 _MUSICBRAINZ_EMBEDDED_RELEASE_LIMIT = 25
+_ADVANCED_EDITIONS_PER_FAMILY = 20
+_ADVANCED_EDITION_LIMIT = 50
 _INSTALLED = False
 
 
@@ -1419,6 +1422,28 @@ def _discovery_family_count(
     return len({_discovery_family_id(item) for item in candidates})
 
 
+def limit_advanced_results(items, *, score, family):
+    """Give each release family a place before including additional editions."""
+    counts = Counter()
+    representatives = []
+    additional_editions = []
+    for item in sorted(items, key=score, reverse=True):
+        key = family(item)
+        if not counts[key]:
+            representatives.append(item)
+        elif counts[key] < _ADVANCED_EDITIONS_PER_FAMILY:
+            additional_editions.append(item)
+        counts[key] += 1
+    return (representatives + additional_editions)[:_ADVANCED_EDITION_LIMIT]
+
+
+def _advanced_discovery_candidates(candidates):
+    return _finalize_discovery_candidates(limit_advanced_results(
+        _finalize_discovery_candidates(candidates),
+        score=lambda item: item.score, family=_discovery_family_id,
+    ))
+
+
 def _search_recording_candidates(
     core: Any,
     http: Any,
@@ -1633,7 +1658,7 @@ def resolve_advanced_interactive_matches(
                             score=score, match_basis="exact-recording" if exact else "same-artist-title",
                         ))
         return DiscoveryResolution(
-            _finalize_discovery_candidates(candidates), error, identity_message=message,
+            _advanced_discovery_candidates(candidates), error, identity_message=message,
             friendly_artist=name, friendly_title=title, focused_artist_mbid=artist_id,
             used_fuzzy_search=True,
         )
@@ -1686,7 +1711,7 @@ def resolve_advanced_interactive_matches(
     if not found and not error and not recording_id and (lazy := _lazy_recording_clause(title)):
         found, error = search(lazy)
     return DiscoveryResolution(
-        _finalize_discovery_candidates(found), error,
+        _advanced_discovery_candidates(found), error,
         identity_message=message, friendly_artist=name, friendly_title=title,
         focused_artist_mbid=artist_id, used_fuzzy_search=True,
     )

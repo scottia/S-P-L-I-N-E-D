@@ -4676,7 +4676,7 @@ class Services:
                 ]
             advanced_query["query"] = compilation.advanced_album_query(fields)
             artist, title = fields["artist"], fields["album"]
-        return core.decorate_musicbrainz_results(
+        results = core.decorate_musicbrainz_results(
             core.musicbrainz_search_releases(
                 http,
                 r.config_file,
@@ -4688,6 +4688,13 @@ class Services:
             query_artist=artist or row["artist_name"],
             query_album=title or row["album_name"],
         )
+        if advanced is not None:
+            results = compilation.limit_advanced_results(
+                results,
+                score=lambda item: int(item["score"]),
+                family=lambda item: item.get("release_group_id") or item["id"],
+            )
+        return results
 
     def musicbrainz_artwork_preview(self, payload):
         """Import one explicitly identified CAA image into the bounded UI cache."""

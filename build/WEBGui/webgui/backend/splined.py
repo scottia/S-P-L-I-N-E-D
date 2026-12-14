@@ -4243,6 +4243,7 @@ def musicbrainz_search_releases(
     timeout = float(mbcfg.get("mb_recording_timeout", 7.0))
     retry_max = int(mbcfg.get("retry_max", 2))
     min_delay = max(0.0, float(mbcfg.get("mb_min_delay", 1.05)))
+    advanced = bool(query)
     query = query or f'artist:"{artist}" AND release:"{album}"'
 
     for attempt in range(retry_max + 1):
@@ -4314,6 +4315,8 @@ def musicbrainz_search_releases(
                 "release_group_title": str(release_group.get("title") or "").strip(),
             })
             out[-1]["track"] = ""
+            if advanced and item.get("score") is not None:
+                out[-1]["score"] = str(item["score"])
             out[-1]["group"] = (
                 f"{out[-1]['artist']} · "
                 f"{out[-1]['release_class'].title()}"
