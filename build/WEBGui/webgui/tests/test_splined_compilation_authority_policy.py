@@ -80,7 +80,9 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         self.assertEqual({item.release_mbid for item in result.candidates}, {release, loud_rocks})
         self.assertEqual(result.recording_status, "missing")
         self.assertEqual(http.get.call_args_list[0].kwargs["params"]["inc"], "aliases")
+        self.assertIn('alias:"Still Not a Player"', http.get.call_args_list[1].kwargs["params"]["query"])
         self.assertIn('recording:("Still" AND "Not" AND "a" AND "Player")', http.get.call_args.kwargs["params"]["query"])
+        self.assertIn('alias:("Still" AND "Not" AND "a" AND "Player")', http.get.call_args.kwargs["params"]["query"])
         http.get.reset_mock(side_effect=True)
         http.get.side_effect = [
             FakeResponse(200, remix["releases"][0] | {"media": [{"tracks": [{"recording": remix}]}]}),
@@ -93,6 +95,20 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         self.assertEqual(advanced.identity_status, "pending")
         self.assertEqual(track.recording_mbid, "")
         self.assertTrue(http.get.call_args.args[0].endswith(f"/release/{loud_rocks}"))
+        for name in ("Big Punisher", "Big Pun"):
+            http.get.reset_mock(side_effect=True)
+            http.get.side_effect = [
+                FakeResponse(200, {"artists": [{"id": artist, "name": "Big Pun", "score": 100,
+                                               "aliases": [{"name": "Big Punisher"}]}]}),
+                FakeResponse(200, {"recordings": [remix]}),
+            ]
+            advanced = policy.resolve_advanced_interactive_matches(
+                core, http, Path("config.toml"), {}, track, policy.MusicBrainzOptions(1, 0, 7),
+                {"artist": name},
+            )
+            self.assertEqual(advanced.focused_artist_mbid, artist)
+            self.assertEqual(advanced.candidates[0].release_mbid, loud_rocks)
+            self.assertIn(f'alias:"{name}"', http.get.call_args_list[0].kwargs["params"]["query"])
         with self.assertRaisesRegex(ValueError, "MusicBrainz"):
             policy.advanced_musicbrainz_fields({"link": f"https://musicbrainz.org.example/release/{release}"})
 

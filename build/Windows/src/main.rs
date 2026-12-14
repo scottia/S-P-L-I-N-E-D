@@ -9499,7 +9499,9 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
         source.artist_candidate_count = source.candidate_count;
         source.status = "success".to_string();
     }
-    app.operation_status = "Uploaded Artist Art selected".to_string();
+    app.operation_status =
+        "Uploaded Artist Art selected as blue portrait · choose pink to also use it as the banner"
+            .to_string();
     app.operation_tone = "cyan".to_string();
     Ok(index)
 }

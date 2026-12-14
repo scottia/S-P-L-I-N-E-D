@@ -1138,7 +1138,7 @@ impl MusicBrainzClient {
         }
 
         let limit = limit.clamp(1, 100);
-        let url = format!("{API_BASE_URL}/recording");
+        let url = format!("{API_BASE_URL}/recording/");
         let access_token = if self.config.oauth {
             Some(self.valid_access_token().await?)
         } else {

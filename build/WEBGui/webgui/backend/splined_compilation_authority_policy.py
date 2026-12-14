@@ -1533,7 +1533,15 @@ def advanced_musicbrainz_fields(payload: dict[str, Any]) -> dict[str, str]:
 
 def _lazy_recording_clause(title: str) -> str:
     words = re.findall(r"[^\W_]+", title, re.UNICODE)[:12]
-    return "recording:(" + " AND ".join(f'"{_lucene_phrase(word)}"' for word in words) + ")" if len(words) > 1 else ""
+    if len(words) < 2:
+        return ""
+    terms = " AND ".join(f'"{_lucene_phrase(word)}"' for word in words)
+    return f"(recording:({terms}) OR alias:({terms}))"
+
+
+def _recording_title_clause(title: str) -> str:
+    phrase = _lucene_phrase(title)
+    return f'(recording:"{phrase}" OR alias:"{phrase}")'
 
 
 def _release_recording_title_matches(current: str, found: str) -> bool:
@@ -1636,7 +1644,7 @@ def resolve_advanced_interactive_matches(
 
     recording_clause = (
         f"rid:{recording_id}" if recording_id
-        else f'recording:"{_lucene_phrase(title)}"' if title else ""
+        else _recording_title_clause(title) if title else ""
     )
 
     def search(clause: str) -> tuple[list[DiscoveryCandidate], str]:
@@ -1932,7 +1940,7 @@ def resolve_interactive_identity_matches(
     if should_search and local_title:
         for candidate_artist_mbid, candidate_artist_name, _artist_score in resolved_artists:
             query = (
-                f'recording:"{_lucene_phrase(local_title)}" '
+                f"{_recording_title_clause(local_title)} "
                 f"AND arid:{candidate_artist_mbid}"
             )
             suggestions, search_error = _search_recording_candidates(

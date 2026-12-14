@@ -881,7 +881,7 @@ impl CompilationMatchCache {
         let mut clauses = vec![
             recording
                 .map(|id| format!("rid:{id}"))
-                .unwrap_or_else(|| format!("recording:\"{}\"", escape_lucene_phrase(title))),
+                .unwrap_or_else(|| recording_title_clause(title)),
         ];
         if !input.album.trim().is_empty() {
             clauses.push(format!(
@@ -1098,11 +1098,7 @@ async fn fuzzy_artist_title_matches(
     if title.is_empty() {
         return Ok(Vec::new());
     }
-    let query = format!(
-        "recording:\"{}\" AND arid:{}",
-        escape_lucene_phrase(title),
-        artist_mbid
-    );
+    let query = format!("{} AND arid:{artist_mbid}", recording_title_clause(title));
     let mut hits = client
         .search_recordings(&query, policy.recording_search.limit)
         .await?;
@@ -1179,7 +1175,15 @@ fn lazy_recording_clause(title: &str) -> Option<String> {
         .take(12)
         .map(|word| format!("\"{word}\""))
         .collect::<Vec<_>>();
-    (words.len() > 1).then(|| format!("recording:({})", words.join(" AND ")))
+    (words.len() > 1).then(|| {
+        let terms = words.join(" AND ");
+        format!("(recording:({terms}) OR alias:({terms}))")
+    })
+}
+
+fn recording_title_clause(title: &str) -> String {
+    let phrase = escape_lucene_phrase(title);
+    format!("(recording:\"{phrase}\" OR alias:\"{phrase}\")")
 }
 
 async fn same_title_artist_album_matches(
@@ -1190,8 +1194,8 @@ async fn same_title_artist_album_matches(
     policy: &CompReportPolicy,
 ) -> Result<Vec<MusicBrainzMatch>, String> {
     let query = format!(
-        "recording:\"{}\" AND arid:{} AND release:\"{}\"",
-        escape_lucene_phrase(title),
+        "{} AND arid:{} AND release:\"{}\"",
+        recording_title_clause(title),
         artist_mbid,
         escape_lucene_phrase(title)
     );
@@ -1595,8 +1599,10 @@ mod tests {
         assert_eq!(primary_comp_credit("Big Punisher & Joe"), Some("Big Punisher"));
         assert_eq!(
             lazy_recording_clause("Still Not a Player (explicit)").as_deref(),
-            Some("recording:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\")")
+            Some("(recording:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\") OR alias:(\"Still\" AND \"Not\" AND \"a\" AND \"Player\" AND \"explicit\"))")
         );
+        assert_eq!(recording_title_clause("Still Not a Player"),
+                   "(recording:\"Still Not a Player\" OR alias:\"Still Not a Player\")");
     }
 
     #[test]
