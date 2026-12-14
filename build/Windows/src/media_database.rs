@@ -1608,6 +1608,7 @@ struct ExistingAlbum {
 
 #[derive(Debug, Clone)]
 struct ExistingTrack {
+    key: String,
     title: String,
     artist_name: String,
     recording_mbid: String,
@@ -1666,6 +1667,8 @@ struct AlbumRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TrackRow {
+    #[serde(default)]
+    indexed_key: Option<String>,
     album_key: String,
     path: String,
     title: String,
@@ -6118,7 +6121,14 @@ fn rebuild_index_generation(
             let prior_fallback = prior
                 .as_ref()
                 .is_some_and(|value| value.album_mbid.trim().is_empty());
-            if incremental_refresh
+            let history =
+                album_history_status(&completion_history, &album, config, &sources, unix_now());
+            let exact_published_evidence =
+                published_inventory_signature.as_ref() == Some(&inventory_signature);
+            let full_can_reuse = exact_published_evidence
+                && history.state == AlbumHistoryState::New
+                && prior.as_ref().is_some_and(|value| value.status == retained_album_status(value));
+            if (incremental_refresh || full_can_reuse)
                 && !refresh_track_credits
                 && prior.as_ref().is_some_and(|value| {
                     value.track_count == album.audio_files.len() as i64
@@ -6245,9 +6255,7 @@ fn rebuild_index_generation(
             );
             let base_key = album_key(&artist_key, &album_name, &tags);
             let mut logical_key = prior_key
-                .filter(|value| {
-                    value == &base_key || value.starts_with(&(base_key.clone() + ":copy:"))
-                })
+                .filter(|value| reuse || value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
                 .unwrap_or(base_key.clone());
             let staged_path = staged_batch
                 .iter()
@@ -6281,8 +6289,6 @@ fn rebuild_index_generation(
                 mapper,
                 tags.musicbrainz_album_id.trim().is_empty(),
             )?;
-            let history =
-                album_history_status(&completion_history, &album, config, &sources, unix_now());
             let (status, processed_at, bypassed, timeout_until) = match history.state {
                 AlbumHistoryState::Bypassed => (
                     "bypassed".to_string(),
@@ -6451,6 +6457,7 @@ fn rebuild_index_generation(
                         (title, track_artist, recording_mbid, track_artist_mbid)
                     };
                 tracks.push(TrackRow {
+                    indexed_key: prior_track.map(|track| track.key.clone()),
                     album_key: logical_key.clone(),
                     path: canonical_track,
                     title,
@@ -6887,7 +6894,7 @@ fn publish_index_generation(
                              musicbrainz_artistid,file_size,file_mtime_ns,updated_at,splined_version
                          ) VALUES(?1,?2,?3,?4,?5,NULLIF(?6,''),NULLIF(?7,''),?8,?9,?10,?11)",
                         params![
-                            short_hash(&track.path),
+                            track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                             track.album_key,
                             track.path,
                             track.title,
@@ -7256,7 +7263,7 @@ fn rebuild_index_legacy(
         );
         let base_key = album_key(&artist_key, &album_name, &tags);
         let mut logical_key = prior_key
-            .filter(|value| value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
+            .filter(|value| reuse || value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
             .unwrap_or(base_key.clone());
         if let Some(other_path) = used_keys.get(&logical_key)
             && !other_path.eq_ignore_ascii_case(&canonical_path)
@@ -7392,6 +7399,7 @@ fn rebuild_index_legacy(
                     (title, track_artist, recording_mbid, track_artist_mbid)
                 };
             tracks.push(TrackRow {
+                indexed_key: prior_track.map(|track| track.key.clone()),
                 album_key: logical_key.clone(),
                 path: canonical_track,
                 title,
@@ -7598,7 +7606,7 @@ fn promote_incremental_rows(
             "INSERT INTO tracks(track_key, album_key, path, title, artist_name, musicbrainz_recordingid, musicbrainz_artistid, file_size, file_mtime_ns, updated_at, splined_version) \
              VALUES(?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?)",
             params![
-                short_hash(&track.path),
+                track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                 track.album_key,
                 track.path,
                 track.title,
@@ -7777,7 +7785,7 @@ fn promote_rows(
             "INSERT INTO tracks(track_key, album_key, path, title, artist_name, musicbrainz_recordingid, musicbrainz_artistid, file_size, file_mtime_ns, updated_at, splined_version) \
              VALUES(?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?)",
             params![
-                short_hash(&track.path),
+                track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                 track.album_key,
                 track.path,
                 track.title,
@@ -8152,7 +8160,7 @@ fn load_existing_tracks(connection: &Connection) -> Result<HashMap<String, Exist
     let mut statement = connection
         .prepare(
             "SELECT path, title, artist_name, COALESCE(musicbrainz_recordingid,''), \
-             COALESCE(musicbrainz_artistid,''), file_size, file_mtime_ns FROM tracks",
+             COALESCE(musicbrainz_artistid,''), file_size, file_mtime_ns, track_key FROM tracks",
         )
         .map_err(db_error("prepare existing track index"))?;
     let values = statement
@@ -8160,6 +8168,7 @@ fn load_existing_tracks(connection: &Connection) -> Result<HashMap<String, Exist
             Ok((
                 row.get::<_, String>(0)?,
                 ExistingTrack {
+                    key: row.get(7)?,
                     title: row.get(1)?,
                     artist_name: row.get(2)?,
                     recording_mbid: row.get(3)?,
@@ -8296,7 +8305,7 @@ fn existing_tracks_for_album(
     let mut statement = connection
         .prepare(
             "SELECT path,title,artist_name,COALESCE(musicbrainz_recordingid,''),
-                    COALESCE(musicbrainz_artistid,''),file_size,file_mtime_ns
+                    COALESCE(musicbrainz_artistid,''),file_size,file_mtime_ns,track_key
              FROM tracks WHERE lower(album_key)=lower(?1)",
         )
         .map_err(db_error("prepare existing Album tracks"))?;
@@ -8305,6 +8314,7 @@ fn existing_tracks_for_album(
             Ok((
                 row.get::<_, String>(0)?,
                 ExistingTrack {
+                    key: row.get(7)?,
                     title: row.get(1)?,
                     artist_name: row.get(2)?,
                     recording_mbid: row.get(3)?,
@@ -10812,6 +10822,49 @@ mod tests {
         assert_eq!(details["resource_budget"]["database_writers"], 1);
         assert_eq!(details["resource_budget"]["maximum_batch_albums"], 64);
         assert_eq!(details["resource_budget"]["remote_provider_requests"], 0);
+    }
+
+    #[test]
+    fn full_refresh_reuses_verified_inventory_and_retains_opaque_track_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("music");
+        let album = library.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        write_index_test_track(
+            &album.join("01.mp3"), "Track", "Album", "11111111-1111-4111-8111-111111111111",
+        );
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
+        let initial = media_snapshot(&config, true).unwrap();
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        let details = || -> Value {
+            let json: String = connection.query_row(
+                "SELECT details_json FROM db_maintenance_state WHERE action_name='media-index-refresh'",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let cold = details();
+        assert_eq!(cold["album_tag_reads"], 1);
+        connection.execute("UPDATE tracks SET track_key='opaque-windows-track'", []).unwrap();
+        let repeated = media_snapshot(&config, true).unwrap();
+        assert_eq!(repeated.albums[0].album_key, initial.albums[0].album_key);
+        let reused = details();
+        assert_eq!(reused["unchanged_albums"], 1);
+        assert_eq!(reused["album_tag_reads"], 0);
+        assert_eq!(reused["track_tag_reads"], 0);
+        assert_eq!(reused["track_tag_reuses"], 1);
+
+        image::RgbImage::new(30, 30).save(album.join("cover.jpg")).unwrap();
+        let changed = media_snapshot(&config, true).unwrap();
+        assert!(changed.albums[0].has_local_artwork);
+        assert_eq!(changed.albums[0].album_key, initial.albums[0].album_key);
+        let indexed_key: String = connection.query_row(
+            "SELECT track_key FROM tracks", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(indexed_key, "opaque-windows-track");
     }
 
     #[test]

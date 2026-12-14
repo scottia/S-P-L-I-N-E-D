@@ -1,6 +1,7 @@
 use crate::musicbrainz::MusicBrainzClient;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalTrackEvidence {
@@ -16,6 +17,44 @@ pub struct LocalTrackEvidence {
     pub release_group_mbid: Option<String>,
     pub tag_source: &'static str,
     pub compilation: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedAlbumReleaseEvidence {
+    pub directory: PathBuf,
+    pub title: String,
+    pub owner: String,
+    pub track_count: usize,
+}
+
+impl IndexedAlbumReleaseEvidence {
+    pub fn verify(&self, tracks: &[LocalTrackEvidence]) -> Option<String> {
+        let title = normalized_album_identity(&self.title);
+        let owner = normalized_album_identity(&self.owner);
+        if title.is_empty() || owner.is_empty() || tracks.is_empty() || tracks.len() != self.track_count {
+            return None;
+        }
+        let mut agreed_release = None;
+        for track in tracks {
+            let source_owner = track.album_artist.as_deref()?.split('\0').next()?;
+            if !track.path.parent().is_some_and(|path| path.starts_with(&self.directory))
+                || normalized_album_identity(track.album.as_deref()?) != title
+                || normalized_album_identity(source_owner) != owner
+            {
+                return None;
+            }
+            let release = normalize_mbid(track.musicbrainz_album_id.as_deref())?;
+            if agreed_release.as_ref().is_some_and(|id| *id != release) {
+                return None;
+            }
+            agreed_release = Some(release);
+        }
+        agreed_release
+    }
+}
+
+fn normalized_album_identity(value: &str) -> String {
+    value.nfkc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +270,38 @@ mod tests {
 
     const RELEASE_A: &str = "11111111-1111-1111-1111-111111111111";
     const RELEASE_B: &str = "22222222-2222-2222-2222-222222222222";
+
+    #[test]
+    fn indexed_artist_album_requires_unanimous_scoped_release_evidence() {
+        let evidence = IndexedAlbumReleaseEvidence {
+            directory: "Barry White/White Gold".into(),
+            title: "White Gold The Very Best of Barry White".into(),
+            owner: "Barry White".into(),
+            track_count: 2,
+        };
+        let mut tracks = [
+            track("Barry White/White Gold/01.flac", Some(RELEASE_A)),
+            track("Barry White/White Gold/02.flac", Some(RELEASE_A)),
+        ];
+        for track in &mut tracks {
+            track.album = Some("White Gold: The Very Best of Barry White".into());
+            track.album_artist = Some("Barry White".into());
+        }
+        assert_eq!(evidence.verify(&tracks).as_deref(), Some(RELEASE_A));
+        assert!(evidence.verify(&tracks[..1]).is_none());
+        let original = tracks[1].clone();
+        for changed in [
+            LocalTrackEvidence { album: Some("White Gold: The Very Best of Barry White (Deluxe)".into()), ..original.clone() },
+            LocalTrackEvidence { album_artist: Some("Various Artists".into()), ..original.clone() },
+            LocalTrackEvidence { musicbrainz_album_id: None, ..original.clone() },
+            LocalTrackEvidence { musicbrainz_album_id: Some(RELEASE_B.into()), ..original.clone() },
+            LocalTrackEvidence { musicbrainz_album_id: Some("not-an-id".into()), ..original.clone() },
+            LocalTrackEvidence { path: "Another Album/02.flac".into(), ..original.clone() },
+        ] {
+            tracks[1] = changed;
+            assert!(evidence.verify(&tracks).is_none());
+        }
+    }
 
     fn track(path: &str, album_id: Option<&str>) -> LocalTrackEvidence {
         LocalTrackEvidence {

@@ -377,6 +377,7 @@ pub struct MusicBrainzClient {
     token_path: Option<PathBuf>,
     credential: Mutex<Option<OAuthCredential>>,
     last_request: Mutex<Option<Instant>>,
+    report_review_progress: bool,
 }
 
 impl MusicBrainzClient {
@@ -460,6 +461,7 @@ impl MusicBrainzClient {
                 token_path: Some(token_path),
                 credential: Mutex::new(Some(credential)),
                 last_request: Mutex::new(None),
+                report_review_progress: false,
             })
         } else {
             let mode = if effective_config.enabled {
@@ -474,12 +476,27 @@ impl MusicBrainzClient {
                 token_path: None,
                 credential: Mutex::new(None),
                 last_request: Mutex::new(None),
+                report_review_progress: false,
             })
         }
     }
 
     pub fn request_mode(&self) -> &RequestMode {
         &self.mode
+    }
+
+    pub(crate) fn with_review_progress(mut self) -> Self {
+        self.report_review_progress = true;
+        self
+    }
+
+    fn report_retry(&self, next_attempt: u8, attempts: u8, reason: &str) {
+        if self.report_review_progress {
+            crate::gui_events::emit(serde_json::json!({
+                "event": "activity",
+                "message": format!("MusicBrainz · {reason} · retry {next_attempt}/{attempts}")
+            }));
+        }
     }
 
     pub fn token_path(&self) -> Option<&Path> {
@@ -763,7 +780,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -784,6 +801,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -868,7 +886,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -889,6 +907,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -1104,7 +1123,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -1122,6 +1141,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -1188,7 +1208,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -1206,6 +1226,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {

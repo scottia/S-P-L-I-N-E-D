@@ -345,6 +345,7 @@ pub struct LibraryState {
     pub text_filter: String,
     pub artist_filter: String,
     pub album_filter: String,
+    album_searches: [String; 3],
     pub show_tracks: bool,
     pub focused_artist: Option<String>,
     pub focused_album_key: Option<String>,
@@ -587,6 +588,7 @@ impl LibraryState {
             text_filter: String::new(),
             artist_filter: String::new(),
             album_filter: String::new(),
+            album_searches: Default::default(),
             show_tracks: false,
             focused_artist: None,
             focused_album_key: None,
@@ -685,6 +687,28 @@ impl LibraryState {
             .unwrap_or_else(|| self.resolve_catalog_album_category(album))
     }
 
+    pub fn indexed_album_owner_key(&self, album_key: &str) -> Option<&str> {
+        self.artist_owner_keys.get(album_key).map(String::as_str)
+    }
+
+    pub fn indexed_album_release_evidence(
+        &self,
+        album: &AlbumEntry,
+    ) -> Option<crate::scan_musicbrainz::IndexedAlbumReleaseEvidence> {
+        let snapshot = &album.snapshot;
+        if !snapshot.album_mbid.trim().is_empty() || !matches!(self.catalog_album_category(album),
+            AlbumLibraryGroup::Artist | AlbumLibraryGroup::VariousArtists | AlbumLibraryGroup::Soundtracks)
+        {
+            return None;
+        }
+        Some(crate::scan_musicbrainz::IndexedAlbumReleaseEvidence {
+            directory: PathBuf::from(&snapshot.path),
+            title: snapshot.title.clone(),
+            owner: self.artist_owner_label(album).0.to_string(),
+            track_count: usize::try_from(snapshot.track_count).ok()?,
+        })
+    }
+
     fn resolve_catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
         if !self.category_paths_configured
             && !self
@@ -711,6 +735,7 @@ impl LibraryState {
             text_filter: String::new(),
             artist_filter: String::new(),
             album_filter: String::new(),
+            album_searches: Default::default(),
             show_tracks: false,
             focused_artist: None,
             focused_album_key: None,
@@ -2788,7 +2813,28 @@ impl LibraryState {
     }
 
     pub fn set_view(&mut self, view: LibraryView) {
+        let previous = self.album_search_slot();
         self.view = view;
+        self.switch_album_search(previous);
+    }
+
+    fn album_search_slot(&self) -> usize {
+        if self.show_tracks { 2 } else if self.view == LibraryView::Artists { 0 } else { 1 }
+    }
+
+    fn switch_album_search(&mut self, previous: usize) {
+        let next = self.album_search_slot();
+        if previous != next {
+            self.album_searches[previous] = std::mem::take(&mut self.album_filter);
+            self.album_filter = std::mem::take(&mut self.album_searches[next]);
+        }
+    }
+
+    pub fn restore_album_searches(&mut self, previous: &Self) {
+        self.album_searches = previous.album_searches.clone();
+        self.album_searches[previous.album_search_slot()] = previous.album_filter.clone();
+        let active = self.album_search_slot();
+        self.album_filter = std::mem::take(&mut self.album_searches[active]);
     }
 
     /// Switches between the three top-level library tabs.
@@ -3052,7 +3098,9 @@ impl LibraryState {
         if enabled && !self.show_tracks {
             self.set_top_level_view(LibraryView::Artists);
         }
+        let previous = self.album_search_slot();
         self.show_tracks = enabled;
+        self.switch_album_search(previous);
         if !enabled {
             self.completed_fallback_return_key = None;
         }
@@ -3951,6 +3999,7 @@ impl LibraryState {
         refreshed.text_filter = text_filter;
         refreshed.artist_filter = artist_filter;
         refreshed.album_filter = album_filter;
+        refreshed.album_searches = self.album_searches.clone();
         refreshed.show_tracks = show_tracks;
         let refreshed_artist = focused_artist.as_deref().and_then(|artist| {
             let refreshed_groups = refreshed.artists();
@@ -4457,6 +4506,8 @@ pub struct ApplicationState {
     pub artist_banner_source_path: String,
     pub artist_banner_preview_candidate_index: Option<usize>,
     pub artist_banner_zoom: f32,
+    pub artist_banner_upscale_source: String,
+    pub artist_portrait_upscale_source: String,
     pub artist_banner_horizontal: f32,
     pub artist_banner_vertical: f32,
     pub artist_portrait_zoom: f32,
@@ -4627,6 +4678,7 @@ pub struct ApplicationState {
     pub service_status: String,
     pub operation_busy: bool,
     pub operation_status: String,
+    pub operation_result: String,
     pub operation_tone: String,
     pub media_refresh_phase: String,
     pub media_refresh_current_path: String,
@@ -4766,6 +4818,8 @@ impl ApplicationState {
             artist_banner_source_path: String::new(),
             artist_banner_preview_candidate_index: None,
             artist_banner_zoom: 1.0,
+            artist_banner_upscale_source: String::new(),
+            artist_portrait_upscale_source: String::new(),
             artist_banner_horizontal: 0.0,
             artist_banner_vertical: 0.0,
             artist_portrait_zoom: 1.0,
@@ -4905,6 +4959,7 @@ impl ApplicationState {
             service_status: "Ready".to_string(),
             operation_busy: false,
             operation_status: "Ready".to_string(),
+            operation_result: String::new(),
             operation_tone: "cyan".to_string(),
             media_refresh_phase: String::new(),
             media_refresh_current_path: String::new(),
@@ -5038,8 +5093,10 @@ impl ApplicationState {
         {
             return;
         }
-        for album in &mut self.library.albums {
-            if !album.snapshot.album_mbid.trim().is_empty()
+        let selected = self.library.albums.iter().enumerate().filter(|(_, album)| {
+            !self.library.is_curated_fallback(album)
+                && (!album.snapshot.album_mbid.trim().is_empty()
+                    || self.library.indexed_album_release_evidence(album).is_some())
                 && self
                     .artist_overview_album_keys
                     .contains(&album.snapshot.album_key.to_ascii_lowercase())
@@ -5048,9 +5105,9 @@ impl ApplicationState {
                         album.state,
                         AlbumState::TimeoutActive | AlbumState::Bypassed
                     ))
-            {
-                album.selected = true;
-            }
+        }).map(|(index, _)| index).collect::<Vec<_>>();
+        for index in selected {
+            self.library.albums[index].selected = true;
         }
     }
 
@@ -5067,9 +5124,8 @@ impl ApplicationState {
         }
         let mut queue = self.library.queue(self.scan_scope);
         if self.library.view == LibraryView::Artists && !self.library.show_tracks {
-            // An explicit ordinary Album can use the same scan entry point
-            // as an Album in V/A OST, even when it lacks a release ID.
-            // Artist-wide runs and curated Fallback retain their existing scope.
+            // An ordinary Album can recover a blank indexed Release ID from
+            // scoped local Tracks. Curated COMP continues to use Track targets.
             queue.retain(|target| {
                 target.compilation_track_path.is_some()
                     || self.library.albums.iter().any(|album| {
@@ -5078,12 +5134,8 @@ impl ApplicationState {
                             .album_key
                             .eq_ignore_ascii_case(&target.album_key)
                             && (!album.snapshot.album_mbid.trim().is_empty()
-                                || (self.scan_scope == ScanScope::Selected
-                                    && !self.library.artist_run_scope_active
-                                    && !self.library.is_curated_fallback(album)
-                                    && self.library.focused_album_key.as_deref().is_some_and(
-                                        |key| key.eq_ignore_ascii_case(&target.album_key),
-                                    )))
+                                || (!self.library.is_curated_fallback(album)
+                                    && self.library.indexed_album_release_evidence(album).is_some()))
                     })
             });
             if self.scan_scope == ScanScope::Selected
@@ -5105,12 +5157,14 @@ impl ApplicationState {
                                     .contains(&album.snapshot.album_key.to_ascii_lowercase()))
                     })
                 });
-                // Navidrome Artist Overview includes MBID-backed releases in
+                // Artist Overview includes catalog-backed releases in
                 // which the selected artist appears, even when Album Artist
                 // is Various Artists or a soundtrack performer. Treat these
                 // as ordinary albums, but do not repeat completed work.
                 for album in &self.library.albums {
-                    if album.snapshot.album_mbid.trim().is_empty()
+                    if self.library.is_curated_fallback(album)
+                        || (album.snapshot.album_mbid.trim().is_empty()
+                            && self.library.indexed_album_release_evidence(album).is_none())
                         || (!self.artist_bulk_reprocess_requested
                             && matches!(
                                 album.state,
@@ -6536,6 +6590,7 @@ impl ApplicationState {
                 self.run_failed = self.run_failed.saturating_add(1);
                 self.last_error = Some(message.clone());
                 self.operation_status = format!("Processing error · {message}");
+                self.operation_result.clone_from(&self.operation_status);
                 self.operation_tone = "red".to_string();
                 self.push_log(format!("ERROR: {message}"));
             }
@@ -9869,6 +9924,25 @@ mod tests {
     }
 
     #[test]
+    fn album_search_text_is_independent_in_artists_va_and_fallback() {
+        let mut library = LibraryState::empty();
+        library.set_view(LibraryView::Artists);
+        library.set_album_filter("White Gold");
+        library.set_top_level_view(LibraryView::Albums);
+        assert!(library.album_filter.is_empty());
+        library.set_album_filter("Soundtrack");
+        library.set_show_tracks(true);
+        assert!(library.album_filter.is_empty());
+        library.set_album_filter("COMP Tracks");
+        library.set_show_tracks(false);
+        assert_eq!(library.album_filter, "White Gold");
+        library.set_top_level_view(LibraryView::Albums);
+        assert_eq!(library.album_filter, "Soundtrack");
+        library.set_show_tracks(true);
+        assert_eq!(library.album_filter, "COMP Tracks");
+    }
+
+    #[test]
     fn explicitly_selected_artist_album_can_launch_without_a_release_id() {
         let mut state = ApplicationState::new(
             Config::default(),
@@ -9923,8 +9997,7 @@ mod tests {
     fn artist_launch_includes_unfinished_featured_releases_but_not_completed_or_compiled() {
         let mut own = album("own", "Alpha", "New Album", "unprocessed");
         own.album_mbid = "release-own".to_string();
-        let mut second = album("second", "Alpha", "Other Album", "incomplete");
-        second.album_mbid = "release-second".to_string();
+        let second = album("second", "Alpha", "Other Album", "incomplete");
         let mut done = album("done", "Alpha", "Finished Album", "processed");
         done.album_mbid = "release-done".to_string();
         done.has_local_artwork = true;
@@ -9945,6 +10018,7 @@ mod tests {
             },
         )
         .unwrap();
+        state.library.apply_album_category_override("compiled", "fallback").unwrap();
         state.scan_scope = ScanScope::Selected;
         state.library.set_view(LibraryView::Artists);
         state.artist_overview_album_keys.extend(

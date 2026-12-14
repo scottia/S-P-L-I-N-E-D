@@ -78,6 +78,33 @@ component Heading inherits Text { color: AppTheme.foreground; font-size: (19px *
 component Label inherits Text { color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 600; vertical-alignment: center; }
 component SettingsHeading inherits Heading { color: AppTheme.violet; }
 component SettingsLabel inherits Label { color: #ECC05F; }
+component ArtistOverviewCopy inherits Text {
+    in property <bool> over-artwork;
+    in property <color> foreground: AppTheme.foreground;
+    color: root.over-artwork ? transparent : root.foreground;
+    // Paint the shadow and then the text glyphs. No layer covers the artwork.
+    if root.over-artwork: Text {
+        y: 1px * AppTheme.ui-scale; width: root.width; height: root.height;
+        text: root.text; color: #0c1016e0; font-family: root.font-family;
+        font-size: root.font-size; font-weight: root.font-weight;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: root.overflow;
+    }
+    for offset in (root.over-artwork ? [-1px, 1px] : []): Text {
+        x: offset * AppTheme.ui-scale; width: root.width; height: root.height;
+        text: root.text; color: #0c1016d9; font-family: root.font-family;
+        font-size: root.font-size; font-weight: root.font-weight;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: root.overflow;
+    }
+    if root.over-artwork: Text {
+        width: root.width; height: root.height;
+        text: root.text; color: white; font-family: root.font-family;
+        font-size: root.font-size; font-weight: root.font-weight;
+        horizontal-alignment: root.horizontal-alignment;
+        vertical-alignment: root.vertical-alignment; wrap: root.wrap; overflow: root.overflow;
+    }
+}
 component NeonPanel inherits Rectangle {
     background: AppTheme.system ? AppTheme.panel-background : (AppTheme.chalk ? @linear-gradient(135deg, #302936, #17131b) : (AppTheme.light ? @linear-gradient(135deg, #f8f7f4, #ecebea) : @linear-gradient(135deg, #292c2e, #18191b)));
     border-width: (0px * AppTheme.ui-scale);
@@ -302,39 +329,99 @@ component ModeTab inherits Rectangle {
 }
 component OperationStatusBanner inherits Rectangle {
     in property <string> status;
+    in property <string> workspace-message;
+    in property <string> processing-result;
     in property <string> tone;
     in property <string> intensity: "Full";
     in property <string> bar-size: "Small";
-    in property <bool> middle-position: false;
-    in property <bool> header-aligned: false;
+    in property <string> rail-position: "Top";
     in property <bool> active: false;
+    in property <float> progress: -1;
+    private property <bool> show-text: root.intensity != "Off";
+    private property <bool> mild: root.intensity == "Mild";
+    private property <bool> determined: root.active && root.progress >= 0;
+    private property <bool> sweeping: root.active && !root.determined;
+    private property <length> rail-height: (root.bar-size == "Large" ? 5px : root.bar-size == "Medium" ? 4px : 3px) * AppTheme.ui-scale;
+    private property <length> line-font-size: (root.bar-size == "Large" ? 16px : root.bar-size == "Medium" ? 14px : 12px) * AppTheme.ui-scale * AppTheme.font-scale;
     private property <int> activity-phase: 0;
-    private property <color> status-color: root.active ? AppTheme.yellow : (root.tone == "red" ? AppTheme.danger : (root.tone == "orange" ? #ff9b2f : (root.tone == "green" ? AppTheme.green : (root.tone == "violet" ? AppTheme.violet : (root.tone == "magenta" ? AppTheme.magenta : AppTheme.cyan)))));
-    height: root.header-aligned ? (54px * AppTheme.ui-scale) : (root.middle-position ? (root.bar-size == "Large" ? (88px * AppTheme.ui-scale) : (root.bar-size == "Medium" ? (76px * AppTheme.ui-scale) : (64px * AppTheme.ui-scale))) : (root.bar-size == "Large" ? (68px * AppTheme.ui-scale) : (root.bar-size == "Medium" ? (56px * AppTheme.ui-scale) : (44px * AppTheme.ui-scale))));
-    border-radius: (8px * AppTheme.ui-scale);
+    private property <color> status-color: root.tone == "red" ? AppTheme.danger : (root.active ? AppTheme.yellow : (root.tone == "orange" ? AppTheme.orange : (root.tone == "green" ? AppTheme.green : (root.tone == "violet" ? AppTheme.violet : (root.tone == "magenta" ? AppTheme.magenta : AppTheme.cyan)))));
     clip: true;
-    background: root.intensity == "Off" ? AppTheme.header-background : (root.active ? (AppTheme.chalk ? #574728 : (AppTheme.light ? #e4cc77 : #4a3608)) : (root.intensity == "Aggressive" ? (AppTheme.chalk ? #354444 : (AppTheme.light ? #90b4c2 : #123b55)) : (AppTheme.chalk ? AppTheme.quiet-surface : (AppTheme.light ? #c5d7db : #06172dee))));
-    border-width: root.intensity == "Off" ? (0px * AppTheme.ui-scale) : (root.intensity == "Mild" ? (1px * AppTheme.ui-scale) : (root.intensity == "Aggressive" ? (3px * AppTheme.ui-scale) : (2px * AppTheme.ui-scale)));
-    border-color: root.status-color;
-    activity-clock := Timer {
-        interval: 70ms;
-        running: root.active && root.intensity != "Off";
-        triggered => { root.activity-phase = Math.mod(root.activity-phase + 4, 136); }
+    Timer {
+        interval: root.mild ? 60ms : 45ms;
+        running: root.sweeping;
+        triggered => { root.activity-phase = Math.mod(root.activity-phase + 3, 200); }
     }
-    if root.active && root.intensity != "Off": Rectangle {
-        x: -self.width + (parent.width + self.width) * root.activity-phase / 136;
-        width: max((120px * AppTheme.ui-scale), parent.width / 3);
-        height: parent.height;
-        background: AppTheme.light ? @linear-gradient(90deg, #fff1a000, #fff1a0a8, #fff1a000) : @linear-gradient(90deg, #ffd16b00, #ffd16b78, #ffd16b00);
+    rail := Rectangle {
+        x: 3px * AppTheme.ui-scale; width: parent.width - 2 * self.x;
+        y: root.rail-position == "Top" ? 3px * AppTheme.ui-scale : (root.rail-position == "Middle" ? (parent.height - self.height) / 2 : parent.height - self.height - 3px * AppTheme.ui-scale);
+        height: root.rail-height; border-radius: self.height / 2; clip: true;
+        background: root.active ? root.status-color.transparentize(0.72) : root.status-color;
+        if root.determined: Rectangle {
+            width: parent.width * clamp(root.progress, 0, 1);
+            height: parent.height; background: root.status-color;
+        }
+        if root.sweeping: Rectangle {
+            width: parent.width * 0.45; height: parent.height;
+            x: -self.width + (parent.width + self.width) * (100 - abs(100 - root.activity-phase)) / 100;
+            background: @linear-gradient(90deg, transparent, root.status-color, transparent);
+        }
     }
+    if root.show-text: VerticalLayout {
+        x: 7px * AppTheme.ui-scale; width: parent.width - 2 * self.x;
+        y: root.rail-position == "Top" ? rail.y + rail.height : 0px;
+        height: parent.height - 6px * AppTheme.ui-scale - rail.height;
+        Text { text: root.status; color: root.status-color; font-size: root.line-font-size; font-weight: 800; vertical-alignment: center; overflow: elide; }
+        if root.rail-position == "Middle": Rectangle { height: root.rail-height + 5px * AppTheme.ui-scale; }
+        Text { text: root.mild && root.processing-result != "" ? root.processing-result : root.workspace-message; color: AppTheme.foreground; font-size: root.line-font-size; vertical-alignment: center; overflow: elide; }
+        if !root.mild: Text { text: root.processing-result; color: AppTheme.violet; font-size: root.line-font-size; vertical-alignment: center; overflow: elide; }
+    }
+}
+component ArtworkDisclosure inherits Rectangle {
+    in property <bool> expanded;
+    in property <string> subject;
+    callback toggled();
+    width: 25px * AppTheme.ui-scale;
+    height: 25px * AppTheme.ui-scale;
+    border-width: keys.has-focus ? AppTheme.hairline : 0px;
+    border-color: AppTheme.cyan;
+    accessible-role: button;
+    accessible-label: (root.expanded ? "Collapse " : "Expand ") + root.subject;
+    accessible-action-default => { root.toggled(); }
     Text {
-        x: (12px * AppTheme.ui-scale); width: parent.width - (24px * AppTheme.ui-scale); height: parent.height;
-        text: root.status;
-        // The message has no fill of its own: the themed activity bar remains
-        // visible behind the glyphs, like the WebGUI status treatment.
-        color: root.active ? AppTheme.foreground : (root.intensity == "Off" ? AppTheme.foreground : parent.border-color);
-        font-size: (root.middle-position ? (root.bar-size == "Large" ? (24px * AppTheme.ui-scale) : (root.bar-size == "Medium" ? (21px * AppTheme.ui-scale) : (18px * AppTheme.ui-scale))) : (root.bar-size == "Large" ? (20px * AppTheme.ui-scale) : (root.bar-size == "Medium" ? (17px * AppTheme.ui-scale) : (15px * AppTheme.ui-scale)))) * AppTheme.font-scale; font-weight: 800;
-        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+        text: root.expanded ? "−" : "+";
+        color: root.expanded ? AppTheme.cyan : #fa91e5;
+        font-size: 20px * AppTheme.ui-scale * AppTheme.font-scale; font-weight: 800;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    keys := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.toggled(); return accept; }
+            reject
+        }
+    }
+    TouchArea { mouse-cursor: pointer; clicked => { keys.focus(); root.toggled(); } }
+}
+component ClassificationTypeChoice inherits Rectangle {
+    in property <string> selected-type;
+    in property <string> definition;
+    callback selected(string);
+    width: 100px * AppTheme.ui-scale;
+    height: 28px * AppTheme.ui-scale;
+    Button {
+        width: parent.width; height: parent.height;
+        text: root.selected-type + " ▾";
+        accessible-label: "Type for " + root.definition + ", " + root.selected-type;
+        clicked => menu.show();
+    }
+    menu := PopupWindow {
+        x: 0px; y: root.height;
+        VerticalLayout {
+            width: 100px * AppTheme.ui-scale;
+            for choice in ["ARTIST", "ALBUM", "COMP"]: Button {
+                text: choice;
+                clicked => { menu.close(); root.selected(choice); }
+            }
+        }
     }
 }
 component WorkspaceButton inherits Rectangle {
@@ -732,6 +819,7 @@ component MediaLibraryPane inherits NeonPanel {
     in property <bool> expanded: true;
     in-out property <float> pane-width: 350;
     in property <[UiLibraryRow]> library-rows;
+    in property <string> library-empty-message;
     in property <int> artist-inventory-count;
     in property <int> album-inventory-count;
     in property <int> fallback-inventory-count;
@@ -923,7 +1011,12 @@ component MediaLibraryPane inherits NeonPanel {
                 WorkspaceButton { label: "V/A OST"; selected: !root.show-tracks && root.library-view-label == "V/A OST"; activated => { root.set-show-tracks(false); root.change-library-view(1); } }
                 WorkspaceButton { label: "Fallback"; selected: root.show-tracks; activated => root.set-show-tracks(true); }
             }
-            if !root.show-tracks: ListView {
+            if !root.show-tracks && root.library-rows.length == 0: Text {
+                text: root.library-empty-message; color: AppTheme.secondary-foreground;
+                font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; wrap: word-wrap;
+                horizontal-alignment: center; vertical-alignment: center; vertical-stretch: 1;
+            }
+            if !root.show-tracks && root.library-rows.length > 0: ListView {
                 content-y <=> root.list-scroll-y;
                 min-height: (180px * AppTheme.ui-scale);
                 vertical-stretch: 1;
@@ -974,7 +1067,7 @@ component MediaLibraryPane inherits NeonPanel {
                     }
                 }
                 if root.library-rows.length == 0: Rectangle { vertical-stretch: 1; background: transparent;
-                    Text { text: "No fallback albums are available for the current filter."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
+                    Text { text: root.library-empty-message; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; }
                 }
             }
         }
@@ -1614,6 +1707,10 @@ export component EmbedQueueWindow inherits Window {
     in property <string> current-summary;
     in property <string> queue-message;
     in property <string> queue-status: "Embed queue ready";
+    in property <string> status-intensity: "Full";
+    in property <string> status-position: "Top";
+    in property <string> status-size: "Small";
+    in property <float> status-progress: -1;
     in property <bool> current-ready;
     in property <int> staging-count: 0;
     in property <image> current-preview;
@@ -1648,7 +1745,15 @@ export component EmbedQueueWindow inherits Window {
                 }
             }
         }
-        if root.queue-message != "": Text { text: root.queue-message; color: AppTheme.yellow; wrap: word-wrap; height: (34px * AppTheme.ui-scale); }
+        OperationStatusBanner {
+            height: 54px * AppTheme.ui-scale;
+            status: root.queue-status;
+            workspace-message: root.queue-message == root.queue-status ? "" : root.queue-message;
+            intensity: root.status-intensity; bar-size: root.status-size;
+            rail-position: root.status-position;
+            active: root.has-running || root.staging-count > 0;
+            progress: root.status-progress;
+        }
         Text { text: root.jobs.length == 0 ? "No albums staged yet." : "Staged, queued and recent albums"; color: AppTheme.cyan; font-weight: 700; height: (24px * AppTheme.ui-scale); }
         ScrollView { vertical-stretch: 1;
             VerticalLayout { spacing: (7px * AppTheme.ui-scale);
@@ -1671,9 +1776,6 @@ export component EmbedQueueWindow inherits Window {
                     }
                 }
             }
-        }
-        Rectangle { height: (36px * AppTheme.ui-scale); background: AppTheme.card; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale);
-            Text { x: (10px * AppTheme.ui-scale); width: parent.width - (20px * AppTheme.ui-scale); height: parent.height; text: root.queue-status; color: AppTheme.cyan; font-weight: 700; vertical-alignment: center; overflow: elide; }
         }
         HorizontalLayout { alignment: end; height: (34px * AppTheme.ui-scale);
             Button { text: "Remove All"; enabled: !root.has-running && root.staging-count == 0; clicked => root.remove-all(); }
@@ -1823,6 +1925,7 @@ export component AppWindow inherits Window {
     // does not rewrite the user's saved UI Scale preference.
     out property <float> responsive-font-factor: root.width / 1px <= 1050 ? 0.82 : (root.width / 1px <= 1280 ? 0.90 : 1.0);
     in property <[UiLibraryRow]> library-rows;
+    in property <string> library-empty-message;
     in property <int> artist-inventory-count;
     in property <int> album-inventory-count;
     in property <int> fallback-inventory-count;
@@ -1994,6 +2097,8 @@ export component AppWindow inherits Window {
     in property <string> artist-overview-musicbrainz-id;
     in property <image> artist-overview-banner;
     in property <image> artist-banner-preview;
+    in property <string> artist-banner-dimensions;
+    in property <string> artist-portrait-dimensions;
     in property <image> artist-portrait-preview;
     in property <image> artist-selected-banner-preview;
     in property <image> artist-selected-portrait-preview;
@@ -2079,6 +2184,7 @@ export component AppWindow inherits Window {
     in property <bool> operation-busy: false;
     in property <bool> artist-overview-loading: false;
     in property <string> operation-status;
+    in property <string> operation-result;
     in property <string> operation-tone: "cyan";
     in property <bool> current-album-bypassed;
     in-out property <bool> confirm-clear-bypass: false;
@@ -2179,6 +2285,7 @@ export component AppWindow inherits Window {
     in property <image> embed-panel-current-preview;
     in property <string> embed-panel-message;
     in property <string> embed-panel-status;
+    in property <float> embed-panel-progress: -1;
     in property <bool> embed-panel-ready: false;
     in property <bool> embed-panel-paused: false;
     in property <bool> embed-panel-pause-all: false;
@@ -2501,7 +2608,7 @@ export component AppWindow inherits Window {
     callback refresh-archived-backups();
     callback export-portable-settings(); callback import-portable-settings();
     callback completion-acknowledged(); callback apply-selected-sample();
-    callback load-settings(); callback save-settings(); callback save-interface-settings(); callback save-backup-preferences(); callback reset-advanced-settings(); callback reset-database(); callback save-setup();
+    callback load-settings(); callback save-settings(); callback save-interface-settings(bool); callback save-backup-preferences(); callback reset-advanced-settings(); callback reset-database(); callback save-setup();
     callback load-source-policy(string); callback update-source-policy(); callback load-credential(string);
     callback refresh-windows-events(string, string);
     callback save-credential(string, string, string, string, string, string, string);
@@ -2525,16 +2632,27 @@ export component AppWindow inherits Window {
     }
     changed page-index => {
         root.theme-picker-open = false;
+        if root.page-index != 1 { root.restore-status-display-draft(); }
         if root.page-index == 1 && root.settings-section == "Enhancement" { root.settings-preset-select(-1, false); }
     }
     changed settings-section => {
         root.theme-picker-open = false;
+        if root.settings-section != "Runtime" { root.restore-status-display-draft(); }
         if root.page-index == 1 && root.settings-section == "Enhancement" { root.settings-preset-select(-1, false); }
     }
     changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; }
-    property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.running || root.awaiting-candidate || root.awaiting-musicbrainz || root.compilation-report-artist-album;
-    // Completion and error outcomes remain visible until a newer operation
-    // replaces them. "Off" changes the treatment, not the status authority.
+    function restore-status-display-draft() {
+        root.settings-status-bar-intensity = root.status-bar-intensity;
+        root.settings-status-bar-position = root.status-bar-position;
+        root.settings-status-bar-size = root.status-bar-size;
+    }
+    property <bool> status-display-editing: root.page-index == 1 && root.settings-section == "Runtime";
+    in-out property <bool> candidate-findings-expanded: true;
+    property <bool> operation-active: root.operation-busy || root.artist-overview-loading || root.embed-panel-running || (root.running && !root.awaiting-candidate && !root.awaiting-musicbrainz);
+    property <float> status-index-progress: root.media-refresh-running && root.media-refresh-total > 0 ? root.media-refresh-percent / 100.0 : (root.embed-panel-running ? root.embed-panel-progress : -1);
+    property <string> status-activity: root.awaiting-candidate || root.awaiting-musicbrainz ? "Your turn · " + root.operation-status : (root.operation-status == "" ? "Ready" : root.operation-status);
+    property <string> status-workspace-message: root.service-status == root.operation-status || root.service-status == root.operation-result ? "" : root.service-status;
+    property <string> status-processing-result: root.completion-dialog-visible && root.completion-message != "" ? "" : root.operation-result;
     property <bool> operation-visible: root.operation-status != "";
     if AppTheme.chalk: Image {
         source: @image-url("../gui/chalk-texture.svg");
@@ -2561,8 +2679,15 @@ export component AppWindow inherits Window {
             }
             HorizontalLayout { padding-left: (14px * AppTheme.ui-scale); padding-right: (14px * AppTheme.ui-scale); spacing: (12px * AppTheme.ui-scale);
                 BrandMark { compact: true; width: (300px * AppTheme.ui-scale); }
-                if root.operation-visible && root.status-bar-position == "Top": OperationStatusBanner { horizontal-stretch: 1; status: root.operation-status; tone: root.operation-tone; intensity: root.status-bar-intensity; bar-size: root.status-bar-size; header-aligned: true; active: root.operation-active; }
-                if !root.operation-visible || root.status-bar-position != "Top": Rectangle { horizontal-stretch: 1; background: transparent; }
+                OperationStatusBanner {
+                    horizontal-stretch: 1;
+                    status: root.status-activity; workspace-message: root.status-workspace-message;
+                    processing-result: root.status-processing-result; tone: root.operation-tone;
+                    intensity: root.status-display-editing ? root.settings-status-bar-intensity : root.status-bar-intensity;
+                    bar-size: root.status-display-editing ? root.settings-status-bar-size : root.status-bar-size;
+                    rail-position: root.status-display-editing ? root.settings-status-bar-position : root.status-bar-position;
+                    active: root.operation-active; progress: root.status-index-progress;
+                }
                 if root.page-index == 1 || root.page-index == 2 || root.page-index == 4: HeaderAction { label: "⌂  Home"; width: (88px * AppTheme.ui-scale); enabled: !root.setup-required; clicked => { root.help-menu-visible = false; root.theme-menu-visible = false; root.page-index = 0; } }
                 if root.media-refresh-running: NeonAction { label: root.media-refresh-cancel-requested ? "STOPPING…" : "STOP INDEX"; width: (116px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "red"; enabled: !root.media-refresh-cancel-requested; clicked => root.cancel-media-refresh(); }
                 HeaderAction { label: "🎬 Theme ▾"; width: (112px * AppTheme.ui-scale); emphasized: root.theme-menu-visible; clicked => { root.help-menu-visible = false; root.theme-menu-visible = !root.theme-menu-visible; } }
@@ -2765,6 +2890,7 @@ export component AppWindow inherits Window {
                     expanded: root.media-selector-expanded;
                     pane-width <=> root.media-pane-width;
                     library-rows: root.library-rows;
+                    library-empty-message: root.library-empty-message;
                     artist-inventory-count: root.artist-inventory-count;
                     album-inventory-count: root.album-inventory-count;
                     fallback-inventory-count: root.fallback-inventory-count;
@@ -2837,6 +2963,11 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     WorkspaceButton { label: "Album Track Embedding"; selected: root.workspace-mode == 3; queued: root.embed-panel-has-work || root.embed-panel-staging-count > 0; enabled: !root.intro-active; activated => { root.workspace-mode = 3; root.show-embed-queue(); } }
+                                    ArtworkDisclosure {
+                                        subject: "Candidate Findings";
+                                        expanded: root.candidate-findings-expanded;
+                                        toggled => { root.candidate-findings-expanded = !root.candidate-findings-expanded; }
+                                    }
                                 }
                             }
                             if root.awaiting-musicbrainz: VerticalLayout {
@@ -3005,7 +3136,7 @@ export component AppWindow inherits Window {
 
                             if !root.awaiting-musicbrainz && root.workspace-mode == 0: VerticalLayout {
                                 spacing: (6px * AppTheme.ui-scale); vertical-stretch: 1; horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale);
-                                HorizontalLayout { height: (48px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                                if root.candidate-findings-expanded: HorizontalLayout { height: (48px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                     Text { text: "⌘"; color: AppTheme.magenta; font-size: (28px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                     VerticalLayout { spacing: (0px * AppTheme.ui-scale);
                                         Heading { text: "Candidate Findings"; font-size: (18px * AppTheme.ui-scale) * AppTheme.font-scale; }
@@ -3013,7 +3144,7 @@ export component AppWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: 1; background: transparent; }
                                 }
-                                ScrollView { height: (136px * AppTheme.ui-scale);
+                                if root.candidate-findings-expanded: ScrollView { height: (136px * AppTheme.ui-scale);
                                     HorizontalLayout { padding-left: (6px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                         for source in root.source-rows: SourceCard {
                                             height: (130px * AppTheme.ui-scale); source-row: source;
@@ -3159,12 +3290,13 @@ export component AppWindow inherits Window {
                                                                         y: index * overview-panel.biography-line-height;
                                                                         width: parent.width;
                                                                         height: self.visible ? overview-panel.biography-line-height : 0px;
-                                                                        for word in line.words: Text {
+                                                                        for word in line.words: ArtistOverviewCopy {
                                                                             x: word.x * 1px;
                                                                             width: self.preferred-width;
                                                                             height: parent.height;
                                                                             text: word.text;
-                                                                            color: #ffffff;
+                                                                            foreground: #ffffff;
+                                                                            over-artwork: root.artist-overview-banner.width > 0;
                                                                             font-family: "Segoe UI";
                                                                             font-size: overview-panel.biography-font-size;
                                                                             font-weight: 700;
@@ -3246,7 +3378,7 @@ export component AppWindow inherits Window {
                                                                         Text { text: "♪"; color: AppTheme.secondary-foreground; font-size: (24px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-alignment: center; vertical-alignment: center; }
                                                                         Image { source: similar.artwork; width: parent.width; height: parent.height; image-fit: cover; }
                                                                     }
-                                                                    Text { text: similar.name; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-alignment: center; overflow: elide; }
+                                                                    ArtistOverviewCopy { text: similar.name; over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-alignment: center; overflow: elide; }
                                                                 }
                                                                 if similar.available: Rectangle { x: (51px * AppTheme.ui-scale); y: (43px * AppTheme.ui-scale); width: (12px * AppTheme.ui-scale); height: (12px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.image-surface; background: AppTheme.green; }
                                                                 TouchArea { enabled: similar.available; mouse-cursor: similar.available ? pointer : default; clicked => root.artist-overview-similar-selected(similar.name); }
@@ -3255,7 +3387,7 @@ export component AppWindow inherits Window {
                                                     }
                                                     if root.overview-mode == "Artist": VerticalLayout { spacing: (3px * AppTheme.ui-scale);
                                                         Text { text: "🎵 Artist & Featured Artists Top Genres"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (18px * AppTheme.ui-scale); }
-                                                        Text { text: root.artist-overview-genres == "" ? "Genres not tagged" : root.artist-overview-genres; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap; }
+                                                        ArtistOverviewCopy { text: root.artist-overview-genres == "" ? "Genres not tagged" : root.artist-overview-genres; over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap; }
                                                     }
                                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
                                                         Rectangle { width: (27px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); border-radius: (14px * AppTheme.ui-scale); background: root.artist-status-help-visible ? AppTheme.selected-surface : AppTheme.recessed-surface; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
@@ -3375,10 +3507,13 @@ export component AppWindow inherits Window {
                                                             VerticalLayout { spacing: (3px * AppTheme.ui-scale);
                                                                 for track in root.compilation-report-rows: Rectangle { height: track.album-header ? (25px * AppTheme.ui-scale) : (24px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); background: !track.album-header && track.path != "" && track.path == root.compilation-report-preview-track-path ? #263b4b : (track.overridden ? #25272b : (track.album-header ? #182a38 : #171d24)); border-color: track.error-color != transparent ? track.error-color : (track.album-header ? #398efa : track.name-color); border-width: (1px * AppTheme.ui-scale);
                                                                     HorizontalLayout { padding-left: (7px * AppTheme.ui-scale); padding-right: (7px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                                                        Rectangle { width: track.album-header ? (20px * AppTheme.ui-scale) : (14px * AppTheme.ui-scale); height: (20px * AppTheme.ui-scale); border-radius: (4px * AppTheme.ui-scale); border-width: track.album-header ? (1px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: track.album-header ? #102c3d : transparent;
-                                                                            Text { text: track.album-header ? (track.expanded ? "−" : "+") : ""; color: AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+                                                                        if track.album-header: ArtworkDisclosure {
+                                                                            subject: track.album-title + " tracks";
+                                                                            expanded: track.expanded;
+                                                                            toggled => root.compilation-report-album-toggled(track.album-key);
                                                                         }
-                                                                        Text { text: track.album-title; horizontal-stretch: 1; color: track.album-header || track.name-color == transparent ? AppTheme.foreground : track.name-color; font-size: (track.album-header ? (13px * AppTheme.ui-scale) : (11px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: track.album-header ? 800 : 400; overflow: elide; vertical-alignment: center; }
+                                                                        if !track.album-header: Rectangle { width: 14px * AppTheme.ui-scale; }
+                                                                        Text { text: track.album-title; horizontal-stretch: 1; color: track.album-header ? (AppTheme.light ? #4949a6 : #aaaaff) : (track.name-color == transparent ? AppTheme.foreground : track.name-color); font-size: (track.album-header ? (13px * AppTheme.ui-scale) : (11px * AppTheme.ui-scale)) * AppTheme.font-scale; font-weight: track.album-header ? 800 : 400; overflow: elide; vertical-alignment: center; }
                                                                         Text { text: track.file-name; width: max((170px * AppTheme.ui-scale), min((310px * AppTheme.ui-scale), parent.width * 0.38)); horizontal-alignment: right; color: track.album-header ? AppTheme.cyan : (track.name-color == transparent ? AppTheme.secondary-foreground : track.name-color); font-size: (track.album-header ? (10px * AppTheme.ui-scale) : (9px * AppTheme.ui-scale)) * AppTheme.font-scale; overflow: elide; vertical-alignment: center; }
                                                                         if !track.album-header && track.path != "" && track.path == root.compilation-report-preview-track-path && root.selected-artwork-has-track-preview: Image {
                                                                             width: (20px * AppTheme.ui-scale);
@@ -3387,14 +3522,11 @@ export component AppWindow inherits Window {
                                                                             image-fit: contain;
                                                                         }
                                                                     }
-                                                                    TouchArea { mouse-cursor: pointer;
+                                                                    TouchArea { mouse-cursor: pointer; enabled: !track.album-header;
                                                                         clicked => {
-                                                                            if (track.album-header) { if (!root.compilation-report-pending-only) { root.compilation-report-album-toggled(track.album-key); } }
-                                                                            else {
-                                                                                if (root.confirm-compilation-repair) { root.confirm-compilation-repair-action(false); root.confirm-compilation-repair = false; }
-                                                                                if (root.compilation-report-artist-album && !root.compilation-report-preview-mode) { root.compilation-track-activated(track.album-key, track.path, root.include-bypassed); }
-                                                                                else { root.compilation-report-track-activated(track.album-key, track.path, root.include-bypassed); }
-                                                                            }
+                                                                            if (root.confirm-compilation-repair) { root.confirm-compilation-repair-action(false); root.confirm-compilation-repair = false; }
+                                                                            if (root.compilation-report-artist-album && !root.compilation-report-preview-mode) { root.compilation-track-activated(track.album-key, track.path, root.include-bypassed); }
+                                                                            else { root.compilation-report-track-activated(track.album-key, track.path, root.include-bypassed); }
                                                                         }
                                                                         scroll-event(event) => {
                                                                             if (event.delta-y != 0 && artist-scroll.content-height > artist-scroll.visible-height) {
@@ -3409,9 +3541,9 @@ export component AppWindow inherits Window {
                                                     }
                                                     if root.overview-mode == "Artist": VerticalLayout { spacing: (3px * AppTheme.ui-scale);
                                                         Text { text: "Top Songs"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (19px * AppTheme.ui-scale); }
-                                                        Text {
+                                                        ArtistOverviewCopy {
                                                             text: root.artist-overview-top-songs-loading ? "Loading from Navidrome…" : (root.artist-overview-top-songs == "" ? "No top songs reported by Navidrome" : root.artist-overview-top-songs);
-                                                            color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap;
+                                                            over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap;
                                                         }
                                                     }
                                                     Rectangle { vertical-stretch: 1; min-height: (14px * AppTheme.ui-scale); background: transparent; }
@@ -3432,7 +3564,7 @@ export component AppWindow inherits Window {
                                                     if root.overview-mode != "Fallback" && !root.confirm-artist-art-write && !root.confirm-artist-embed: GridLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 0; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.artist-overview-show-all ? "Use Library Status" : "Show All"; height: (34px * AppTheme.ui-scale); tone: root.artist-overview-show-all ? "yellow" : "cyan"; enabled: root.overview-mode == "Artist"; clicked => root.set-artist-overview-show-all(!root.artist-overview-show-all); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 1; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "Refresh Artist Info"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.refresh-artist-info(); }
-                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 2; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "MusicBrainz Artist"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-musicbrainz-id != ""; clicked => root.open-artist-musicbrainz(); }
+                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 2; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "MusicBrainz Artist"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.open-artist-musicbrainz(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 3; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.compilation-report-visible ? "CLOSE REPORT" : (root.overview-mode == "Fallback" ? "REPAIR COMP" : "COMP Report"); height: (34px * AppTheme.ui-scale); tone: "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode; clicked => { if (root.compilation-report-visible) { root.close-compilation-report(); } else if (root.overview-mode == "Fallback") { root.prepare-compilation-repair(root.overview-album-key); } else { root.prepare-artist-compilation-repair(); } } }
                                                             NeonAction { row: 0; col: root.overview-mode == "Album" ? 0 : 4; width: root.overview-mode == "Album" ? parent.width : (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale;
                                                                 label: root.overview-mode == "Album" ? "EMBED Album" : "EMBED All Albums"; height: (34px * AppTheme.ui-scale); tone: "orange";
@@ -3487,7 +3619,7 @@ export component AppWindow inherits Window {
                                                             moved => { if (self.pressed) { root.portrait-framing(root.artist-portrait-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
                                                             scroll-event(event) => { root.portrait-framing(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-portrait-zoom - 0.1) : min(8.0, root.artist-portrait-zoom + 0.1), root.artist-portrait-horizontal, root.artist-portrait-vertical); accept }
                                                         }
-                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "2  ARTIST IMAGE"; color: root.artist-portrait-preview-active ? AppTheme.green : AppTheme.blue; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "2  ARTIST IMAGE" + (root.artist-portrait-dimensions == "" ? "" : " · " + root.artist-portrait-dimensions); color: root.artist-portrait-preview-active ? AppTheme.green : AppTheme.blue; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                                         Rectangle { x: parent.width - (33px * AppTheme.ui-scale); y: (7px * AppTheme.ui-scale); width: (23px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-radius: (12px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.artist-portrait-radio-active ? AppTheme.green : AppTheme.blue; background: AppTheme.image-surface;
                                                             if root.artist-portrait-radio-active: Rectangle { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: (9px * AppTheme.ui-scale); height: (9px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: AppTheme.green; }
                                                             TouchArea { mouse-cursor: pointer; clicked => root.artist-preview-pane-selected("portrait"); }
@@ -3503,7 +3635,7 @@ export component AppWindow inherits Window {
                                                         moved => { if (self.pressed) { root.banner-framing-pan(root.artist-banner-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
                                                         scroll-event(event) => { root.banner-framing-pan(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-banner-zoom - 0.1) : min(8.0, root.artist-banner-zoom + 0.1), root.artist-banner-horizontal, root.artist-banner-vertical); accept }
                                                     }
-                                                    Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "3  ARTIST BANNER"; color: root.artist-banner-preview-active ? AppTheme.green : AppTheme.magenta; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                    Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "3  ARTIST BANNER" + (root.artist-banner-dimensions == "" ? "" : " · " + root.artist-banner-dimensions); color: root.artist-banner-preview-active ? AppTheme.green : AppTheme.magenta; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                                     Rectangle { x: parent.width - (33px * AppTheme.ui-scale); y: (7px * AppTheme.ui-scale); width: (23px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-radius: (12px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.artist-banner-radio-active ? AppTheme.green : AppTheme.magenta; background: AppTheme.image-surface;
                                                         if root.artist-banner-radio-active: Rectangle { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: (9px * AppTheme.ui-scale); height: (9px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: AppTheme.green; }
                                                         TouchArea { mouse-cursor: pointer; clicked => root.artist-preview-pane-selected("banner"); }
@@ -3813,15 +3945,23 @@ export component AppWindow inherits Window {
                                 Text { text: "⌘"; width: (22px * AppTheme.ui-scale); color: AppTheme.magenta; font-size: (22px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                 LaunchAction {
                                     width: (126px * AppTheme.ui-scale);
-                                    label: root.awaiting-candidate || root.awaiting-musicbrainz ? "SKIP ALBUM" : (root.running ? "STOP PROCESS" : (root.compilation-report-visible ? "LAUNCH COMP" : "LAUNCH"));
-                                    enabled: !root.intro-active && !root.compilation-report-preview-mode && (root.running || (root.compilation-report-visible ? root.compilation-report-launchable && !root.operation-busy : (root.artist-artwork-mode && root.workspace-mode == 2 ? root.artist-artwork-launch-ready : root.can-launch)));
+                                    label: root.running ? "SKIP ALBUM" : (root.compilation-report-visible ? "LAUNCH COMP" : "LAUNCH");
+                                    enabled: !root.intro-active && !root.compilation-report-preview-mode
+                                        && (root.running ? ((root.awaiting-candidate || root.awaiting-musicbrainz) && !root.operation-busy)
+                                            : (root.compilation-report-visible ? root.compilation-report-launchable && !root.operation-busy
+                                                : (root.artist-artwork-mode && root.workspace-mode == 2 ? root.artist-artwork-launch-ready
+                                                    : (root.workspace-mode == 0 ? !root.operation-busy && !root.media-refresh-running : root.can-launch))));
                                     clicked => {
-                                        if (root.awaiting-candidate || root.awaiting-musicbrainz) { root.candidate-action("skip_album"); }
-                                        else if (root.running) { root.stop(); }
+                                        if (root.running) { if (root.awaiting-candidate || root.awaiting-musicbrainz) { root.candidate-action("skip_album"); } }
                                         else if (root.artist-artwork-mode && root.workspace-mode == 2) { root.browse-artist-artwork(); }
                                         else if (root.compilation-report-artist-album) { root.compilation-album-launch(root.overview-album-key, root.include-bypassed); }
                                         else { root.launch(); }
                                     }
+                                }
+                                if root.running: NeonAction {
+                                    width: 68px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale;
+                                    label: "STOP"; tone: "red";
+                                    clicked => root.stop();
                                 }
                                 Rectangle { width: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? (164px * AppTheme.ui-scale) : (94px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: AppTheme.chalk ? #403343 : (AppTheme.light ? #c9b9cf : #28174f); border-color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; border-width: (1px * AppTheme.ui-scale);
                                     Text { x: (3px * AppTheme.ui-scale); width: parent.width - (6px * AppTheme.ui-scale); height: parent.height; text: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? "● Loading Artist Art…" : (root.artist-artwork-mode && root.workspace-mode == 0 ? 0 : root.candidate-rows.length) + " candidates"; color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; horizontal-alignment: center; vertical-alignment: center; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
@@ -4087,7 +4227,7 @@ export component AppWindow inherits Window {
                         VerticalLayout { padding: (10px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                             HorizontalLayout { height: (32px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                 SettingsHeading { text: "Processing"; horizontal-stretch: 1; }
-                                NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => { root.save-settings(); root.save-interface-settings(); } }
+                                NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => { root.save-settings(); root.save-interface-settings(false); } }
                             }
                             ScrollView { vertical-stretch: 1;
                                 VerticalLayout { spacing: (7px * AppTheme.ui-scale);
@@ -4116,7 +4256,7 @@ export component AppWindow inherits Window {
                                     }
                                     Text { text: "Run " + root.run-completed + " / " + root.run-total + " Completed  ·  " + root.run-failed + " Failed"; color: root.run-failed > 0 ? AppTheme.danger : AppTheme.green; height: (24px * AppTheme.ui-scale); }
                                     SettingsHeading { text: "Status Bar"; height: (29px * AppTheme.ui-scale); }
-                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Active work fills the bar with the theme's yellow activity color and a moving highlight. Ready, success and error messages use their theme colors. The preview shows the current status when the status bar is visible and a working example otherwise. Mild and Off reduce or hide the activity treatment."; }
+                                    SettingsHelpTip { summary: "How does the status bar show activity?"; detail: "Mild shows two lines. Off hides text and keeps the colored progress bar. Position moves the rail within the status area. Size changes the text and rail thickness."; }
                                     HorizontalLayout { height: (38px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                                         SettingsLabel { text: "Intensity"; width: (208px * AppTheme.ui-scale); }
                                         ComboBox { horizontal-stretch: 1; model: ["Aggressive", "Full", "Mild", "Off"]; current-value <=> root.settings-status-bar-intensity; }
@@ -4130,15 +4270,18 @@ export component AppWindow inherits Window {
                                         ComboBox { horizontal-stretch: 1; model: ["Small", "Medium", "Large"]; current-value <=> root.settings-status-bar-size; }
                                     }
                                     OperationStatusBanner {
-                                        horizontal-stretch: 1;
-                                        status: root.operation-visible ? root.operation-status : "Working · Artwork Search Status Preview";
+                                        horizontal-stretch: 1; height: 60px * AppTheme.ui-scale;
+                                        status: root.status-activity;
+                                        workspace-message: root.operation-visible ? root.status-workspace-message : "Workspace message";
+                                        processing-result: root.operation-visible ? root.status-processing-result : "Most recent processing result";
                                         tone: root.operation-tone;
                                         intensity: root.settings-status-bar-intensity;
                                         bar-size: root.settings-status-bar-size;
-                                        middle-position: root.settings-status-bar-position == "Middle";
-                                        header-aligned: root.settings-status-bar-position == "Top";
+                                        rail-position: root.settings-status-bar-position;
                                         active: root.operation-active || !root.operation-visible;
+                                        progress: root.status-index-progress;
                                     }
+                                    NeonAction { width: 170px * AppTheme.ui-scale; height: 30px * AppTheme.ui-scale; label: "Save Status Display"; clicked => root.save-interface-settings(true); }
                                 }
                             }
                         }
@@ -4344,7 +4487,7 @@ export component AppWindow inherits Window {
                                                 Text { text: group.key == "album_dot" ? "Fixed" : "Rank"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
                                                 Text { text: "Color"; width: 86px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
-                                                if group.key == "key_name": Text { text: "Type"; width: 92px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                if group.key == "key_name": Text { text: "TYPE"; width: 100px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale; font-weight: 800; }
                                                 Text { text: group.definition-label; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                             }
                                             for row in group.rows: HorizontalLayout { height: max((row.blinking ? 42px : 31px) * AppTheme.ui-scale, classification-definition.height); spacing: 6px * AppTheme.ui-scale;
@@ -4363,7 +4506,11 @@ export component AppWindow inherits Window {
                                                     if row.blinking: Text { text: "Blinking"; color: AppTheme.blue; font-size: 9px * AppTheme.ui-scale; height: 12px * AppTheme.ui-scale; }
                                                 }
                                                 NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.media-classification-reset(row.key); }
-                                                if group.key == "key_name": LineEdit { width: 92px * AppTheme.ui-scale; text: row.indicator-type; accepted(value) => root.media-classification-type-changed(row.key, value); }
+                                                if group.key == "key_name": ClassificationTypeChoice {
+                                                    selected-type: row.indicator-type;
+                                                    definition: row.label;
+                                                    selected(value) => root.media-classification-type-changed(row.key, value);
+                                                }
                                                 classification-definition := Rectangle {
                                                     horizontal-stretch: 1; min-width: 160px * AppTheme.ui-scale;
                                                     height: max(25px * AppTheme.ui-scale, definition-label.preferred-height) + (row.webp-supported ? 21px * AppTheme.ui-scale : 0px);
@@ -4387,7 +4534,7 @@ export component AppWindow inherits Window {
                                                     Rectangle { width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; border-radius: 3px; background: white; }
                                                 }
                                                 Rectangle { width: 62px * AppTheme.ui-scale; }
-                                                if group.key == "key_name": Text { text: "OPTION"; width: 92px * AppTheme.ui-scale; color: white; vertical-alignment: center; }
+                                                if group.key == "key_name": Text { text: "OPTION"; width: 100px * AppTheme.ui-scale; color: AppTheme.foreground; vertical-alignment: center; }
                                                 Text { text: group.disable-label; color: AppTheme.foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale; horizontal-stretch: 1; vertical-alignment: center; }
                                             }
                                         }
@@ -4858,13 +5005,6 @@ export component AppWindow inherits Window {
                 }
             }
         }
-    }
-
-    if root.operation-visible && root.status-bar-position != "Top": OperationStatusBanner {
-        width: root.status-bar-position == "Middle" ? min((1500px * AppTheme.ui-scale), root.width - (40px * AppTheme.ui-scale)) : min(root.status-bar-size == "Large" ? (1400px * AppTheme.ui-scale) : (root.status-bar-size == "Medium" ? (1250px * AppTheme.ui-scale) : (1100px * AppTheme.ui-scale)), root.width - (40px * AppTheme.ui-scale));
-        x: (root.width - self.width) / 2;
-        y: root.status-bar-position == "Middle" ? (root.height - self.height) / 2 : root.height - self.height - (12px * AppTheme.ui-scale);
-        status: root.operation-status; tone: root.operation-tone; intensity: root.status-bar-intensity; bar-size: root.status-bar-size; middle-position: root.status-bar-position == "Middle"; active: root.operation-active;
     }
 
     if root.theme-menu-visible: Rectangle {

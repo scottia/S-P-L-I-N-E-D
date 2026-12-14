@@ -545,6 +545,9 @@ impl ScanController {
             };
             if queue.is_empty() {
                 self.running.store(false, Ordering::SeqCst);
+                if !open_musicbrainz && state.artist_overview_loading {
+                    return Err("The selected Artist is loading. Select an Album when it is ready.".to_string());
+                }
                 return Err("Select at least one eligible album before launching.".to_string());
             }
             state.phase = RunPhase::Running;
@@ -730,7 +733,7 @@ impl ScanController {
                 } else if !selection_changed && app.last_error.is_none() {
                     app.push_log("SPLINED run completed.".to_string());
                 }
-                app.service_status = if cancelled {
+                app.operation_result = if cancelled {
                     format!(
                         "Stopped · {} of {} completed",
                         app.run_completed, app.run_total
@@ -754,16 +757,16 @@ impl ScanController {
                     app.push_log(format!(
                         "Catalog view retained: {error} Reopen SPLINED or use Refresh DB when the catalog is available."
                     ));
-                    format!("{} · Catalog view needs reload", app.service_status)
+                    "Catalog view needs reload".to_string()
                 } else {
-                    app.service_status.clone()
+                    String::new()
                 };
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
-                } else if selection_changed || app.operation_status != app.service_status {
+                } else if selection_changed || !app.operation_status.is_empty() {
                     "orange".to_string()
                 } else {
-                    "green".to_string()
+                    "cyan".to_string()
                 };
                 // A failed search is recoverable operator context, not a
                 // completed run. Keep the focused Artist/Album and current
@@ -820,8 +823,13 @@ impl ScanController {
             &self.debug,
             format!("processing-decision action={}", quoted(&action)),
         );
-        gui_events::submit_decision(decision)?;
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock()
+                .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+            if !matches!(state.phase, RunPhase::AwaitingCandidate | RunPhase::AwaitingMusicBrainz) {
+                return Err("This review is no longer waiting for a decision.".to_string());
+            }
+            gui_events::submit_decision(decision)?;
             state.phase = RunPhase::Running;
             state.operation_busy = true;
             state.operation_status = match action.as_str() {
@@ -1014,10 +1022,15 @@ fn run_target(
             .bypass_override
             .then(|| PathBuf::from(&request.target.path)),
     );
-    let focused_artist = state
+    let (focused_artist, indexed_album_release_evidence) = state
         .lock()
-        .ok()
-        .and_then(|app| app.library.focused_artist.clone());
+        .map(|app| {
+            let evidence = app.library.albums.iter()
+                .find(|album| album.snapshot.album_key == request.target.album_key)
+                .and_then(|album| app.library.indexed_album_release_evidence(album));
+            (app.library.focused_artist.clone(), evidence)
+        })
+        .unwrap_or_default();
     gui_events::set_scan_context(ScanContext {
         compilation_track_path: request
             .target
@@ -1028,6 +1041,7 @@ fn run_target(
         fallback_artist: focused_artist,
         indexed_album_path: Some(PathBuf::from(&request.target.path)),
         indexed_album_key: Some(request.target.album_key.clone()),
+        indexed_album_release_evidence,
     });
 
     let relay_state = Arc::clone(state);
@@ -1181,6 +1195,7 @@ fn finish_with_error(
         state.last_error = Some(error.clone());
         state.operation_busy = false;
         state.operation_status = format!("Processing error · {error}");
+        state.operation_result = state.operation_status.clone();
         state.operation_tone = "red".to_string();
         state.push_log(format!("ERROR: {error}"));
     }

@@ -26,6 +26,7 @@ pub struct ScanContext {
     pub fallback_artist: Option<String>,
     pub indexed_album_path: Option<PathBuf>,
     pub indexed_album_key: Option<String>,
+    pub indexed_album_release_evidence: Option<crate::scan_musicbrainz::IndexedAlbumReleaseEvidence>,
 }
 
 pub fn set_sender(sender: Option<Sender<Value>>) {

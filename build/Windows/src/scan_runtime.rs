@@ -107,7 +107,7 @@ pub async fn run_scan_library_read_report(
     }
 
     let inventory = inventory_album_directories(root, &config.library.ignored_subs)?;
-    let musicbrainz = MusicBrainzClient::new(&config.musicbrainz)?;
+    let musicbrainz = MusicBrainzClient::new(&config.musicbrainz)?.with_review_progress();
     let discogs_credential_file = Path::new(&config.credentials.credential_dir)
         .join("discogs.json")
         .to_string_lossy()
@@ -307,8 +307,20 @@ pub async fn run_scan_library_read_report(
             .bold()
         );
 
-        let tracks = match read_album_track_evidence(album) {
+        let indexed_release_evidence = gui_events::scan_context().indexed_album_release_evidence;
+        let tracks = match if indexed_release_evidence.is_some() {
+            crate::scan_tags::read_scoped_album_release_evidence(album)
+        } else {
+            read_album_track_evidence(album)
+        } {
             Ok(tracks) => tracks,
+            Err(error) if indexed_release_evidence.is_some() => {
+                gui_events::emit(json!({
+                    "event": "album_skipped", "album_path": album.path, "reason": error
+                }));
+                summary.unresolved += 1;
+                continue;
+            }
             Err(error) => {
                 summary.failed += 1;
                 println!("  {}", format!("ERROR: {error}").red().bold());
@@ -320,6 +332,20 @@ pub async fn run_scan_library_read_report(
         let compilation = compilation_context(&tracks);
         let tagged_album = tagged_album_title(&tracks);
         let mbid_audit = tagged_album_id_audit(&tracks);
+        let mut recovered_release = None;
+        if let Some(evidence) = indexed_release_evidence {
+            if let Some(release) = evidence.verify(&tracks) {
+                recovered_release = Some(release);
+            } else {
+                gui_events::emit(json!({
+                    "event": "album_skipped",
+                    "album_path": album.path,
+                    "reason": "No consistent Release ID in the selected Album's local tracks"
+                }));
+                summary.unresolved += 1;
+                continue;
+            }
+        }
 
         println!(
             "  Tracks:      {}",
@@ -335,7 +361,7 @@ pub async fn run_scan_library_read_report(
                 .bold()
         );
 
-        if manual_album_eligible(&tracks) {
+        if recovered_release.is_none() && manual_album_eligible(&tracks) {
             let cache_dir = comp_cache.as_deref().unwrap_or(cache_dir);
             prepare_persistent_cache_dir(cache_dir)?;
             let _comp_cleanup = RunCacheCleanup::new(cache_dir);
@@ -557,7 +583,15 @@ pub async fn run_scan_library_read_report(
             print_album_id_diagnostics(&musicbrainz, &tracks, &mbid_audit).await;
         }
 
-        let decision = match resolve_album_release_with_fallback(&musicbrainz, &tracks).await {
+        let release_decision = if let Some(release_mbid) = recovered_release {
+            Ok(AlbumReleaseDecision::Resolved {
+                release_mbid,
+                authority: crate::scan_musicbrainz::ReleaseAuthority::ExactAlbumId,
+            })
+        } else {
+            resolve_album_release_with_fallback(&musicbrainz, &tracks).await
+        };
+        let decision = match release_decision {
             Ok(decision) => decision,
             Err(error) => {
                 summary.failed += 1;
@@ -2366,7 +2400,7 @@ async fn run_normal_musicbrainz_browser(
     } else {
         let mut options = config.musicbrainz.clone();
         options.enabled = true;
-        Some(MusicBrainzClient::new(&options)?)
+        Some(MusicBrainzClient::new(&options)?.with_review_progress())
     };
     let musicbrainz = manual_musicbrainz.as_ref().unwrap_or(musicbrainz);
     let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
@@ -2765,7 +2799,7 @@ async fn run_compilation_album(
     let manual_musicbrainz = if !musicbrainz.is_enabled() && gui_events::musicbrainz_requested() {
         let mut options = config.musicbrainz.clone();
         options.enabled = true;
-        Some(MusicBrainzClient::new(&options)?)
+        Some(MusicBrainzClient::new(&options)?.with_review_progress())
     } else {
         None
     };
