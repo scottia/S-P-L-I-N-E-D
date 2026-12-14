@@ -222,6 +222,7 @@ pub enum CandidateDecision {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MusicBrainzMatchDecision {
+    Search,
     Use(usize),
     UseExisting {
         index: usize,
@@ -247,6 +248,7 @@ fn parse_musicbrainz_match_decision(
     value: &Value,
 ) -> Result<Option<MusicBrainzMatchDecision>, String> {
     match value.get("action").and_then(Value::as_str).unwrap_or("") {
+        "search_musicbrainz" => Ok(Some(MusicBrainzMatchDecision::Search)),
         "use_existing_compilation_artwork" => Ok(Some(MusicBrainzMatchDecision::UseExisting {
             index: value.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
             upscale: value
@@ -512,6 +514,14 @@ mod tests {
                 artist_mbids: "5f9ee42f-84b1-42bb-a318-09a05b3fcde1".to_string(),
                 release_mbid: "4f725973-aaf1-4d0d-a775-0a90ed2a0757".to_string(),
             }
+        );
+    }
+
+    #[test]
+    fn parses_explicit_musicbrainz_search_without_selecting_artwork() {
+        assert_eq!(
+            parse_musicbrainz_match_decision(&json!({"action": "search_musicbrainz"})).unwrap(),
+            Some(MusicBrainzMatchDecision::Search)
         );
     }
 

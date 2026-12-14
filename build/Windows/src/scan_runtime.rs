@@ -2406,6 +2406,7 @@ async fn run_normal_musicbrainz_browser(
         );
         let (selected, selected_from_authority, preview_write) =
             match gui_events::wait_for_musicbrainz_match_decision()? {
+                gui_events::MusicBrainzMatchDecision::Search => continue,
                 gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                     (matches[index].clone(), false, None)
                 }
@@ -2836,6 +2837,7 @@ async fn run_compilation_album(
     // Returning to MusicBrainz Matches must not repeat provider discovery or
     // downloads, and ranking is restored from the original deterministic run.
     let mut source_results_cache = std::collections::HashMap::<String, CachedPipelineResult>::new();
+    let comp_report_policy = crate::comp_report_policy::policy();
 
     for (track_index, track) in tracks.iter().enumerate().skip(resume_index) {
         if gui_events::cancelled() {
@@ -2957,7 +2959,10 @@ async fn run_compilation_album(
             emit_compilation_existing_artwork(track, source);
         }
         let mut use_existing = false;
-        let mut lookup_pending = true;
+        let mut lookup_pending = !show_existing_before_remote_search(
+            &comp_report_policy,
+            &existing_sources,
+        );
         let search_artist = focused_track_artist(&track.artist);
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
         authority.recording_mbid = recording_mbid.clone();
@@ -3108,6 +3113,10 @@ async fn run_compilation_album(
                     },
                 );
                 match gui_events::wait_for_musicbrainz_match_decision()? {
+                    gui_events::MusicBrainzMatchDecision::Search => {
+                        lookup_pending = true;
+                        continue 'match_selection;
+                    }
                     gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                         selected_match = Some(matches[index].clone());
                         selected_from_authority = false;
@@ -3755,6 +3764,7 @@ fn emit_musicbrainz_matches(
     authority: &MusicBrainzSessionAuthority,
     identity: MusicBrainzIdentityDisplay<'_>,
 ) {
+    let local_first = !searched && matches.is_empty() && !identity.existing_sources.is_empty();
     let items = matches.iter().enumerate().map(|(index, item)| json!({
         "index": index + 1, "recording_mbid": item.recording_mbid, "recording_title": item.recording_title,
         "recording_artist": item.recording_artist, "artist_mbids": item.artist_mbids,
@@ -3769,6 +3779,7 @@ fn emit_musicbrainz_matches(
     gui_events::emit(
         json!({ "event": "musicbrainz_matches", "track_path": track.path,
         "artist": track.artist, "title": track.title, "searched": searched,
+        "local_first": local_first,
         "focused_artist": identity.focused_artist,
         "album_artist": track.album_artist.as_deref().unwrap_or(&track.artist),
         "album": track.album.as_deref().unwrap_or(""),
@@ -3794,13 +3805,22 @@ fn emit_musicbrainz_matches(
             "release_mbid": identity.existing_release_ids.get(track).map(String::as_str).unwrap_or(""),
             "title": track.parent().and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or("")
         })).collect::<Vec<_>>(),
-        "notice": if matches.is_empty() && identity.status != "valid" {
+        "notice": if local_first {
+            "Verified local artwork is available. Select it now or search MusicBrainz for another release."
+        } else if matches.is_empty() && identity.status != "valid" {
             "No matching release was found. Correct the Recording and Artist IDs with Apply IDs, search manually, or leave the track unchanged."
         } else {
             ""
         },
         "items": items }),
     );
+}
+
+fn show_existing_before_remote_search(
+    policy: &crate::comp_report_policy::CompReportPolicy,
+    existing_sources: &[(PathBuf, PathBuf, &'static str)],
+) -> bool {
+    policy.existing_artwork.show_before_remote_search && !existing_sources.is_empty()
 }
 
 struct FinalizationOptions<'a> {
@@ -4821,6 +4841,21 @@ mod tests {
             release_ids.get(&track).map(String::as_str),
             Some("21588dcc-2b03-4956-afb0-c6014773efef")
         );
+    }
+
+    #[test]
+    fn verified_local_compilation_artwork_precedes_remote_search_only_when_enabled() {
+        let source = vec![(
+            PathBuf::from(r"C:\Music\Artist\Album\01.flac"),
+            PathBuf::from(r"C:\Music\Artist\Album\cover.jpg"),
+            "artist-album-cover",
+        )];
+        let mut policy = crate::comp_report_policy::policy();
+        assert!(show_existing_before_remote_search(&policy, &source));
+        assert!(!show_existing_before_remote_search(&policy, &[]));
+
+        policy.existing_artwork.show_before_remote_search = false;
+        assert!(!show_existing_before_remote_search(&policy, &source));
     }
 
     #[test]

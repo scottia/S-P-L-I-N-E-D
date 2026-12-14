@@ -14661,6 +14661,20 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         let controller = Arc::clone(&controller);
+        ui.on_musicbrainz_search(move || {
+            let decision = state
+                .lock()
+                .map_err(|_| "The SPLINED application state is unavailable.".to_string())
+                .and_then(|mut app| app.musicbrainz_search_decision());
+            let result = decision.and_then(|decision| controller.submit_decision(decision));
+            record_action_result(&state, result);
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        let controller = Arc::clone(&controller);
         ui.on_musicbrainz_leave_unchanged(move || {
             let decision = state
                 .lock()
@@ -26522,6 +26536,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_fallback_active(state.fallback_active);
     ui.set_musicbrainz_retry_available(state.musicbrainz_retry_available);
     ui.set_musicbrainz_matches_available(state.musicbrainz_matches_available);
+    ui.set_musicbrainz_local_first(state.musicbrainz_local_first);
     ui.set_musicbrainz_back_available(state.musicbrainz_back_available);
     ui.set_selected_musicbrainz_artist(SharedString::from(
         state

@@ -4543,6 +4543,7 @@ pub struct ApplicationState {
     pub fallback_album: String,
     pub musicbrainz_retry_available: bool,
     pub musicbrainz_matches_available: bool,
+    pub musicbrainz_local_first: bool,
     pub musicbrainz_back_available: bool,
     pub musicbrainz_artist_filter: Option<String>,
     pub musicbrainz_release_type_filter: Option<String>,
@@ -4822,6 +4823,7 @@ impl ApplicationState {
             fallback_album: String::new(),
             musicbrainz_retry_available: false,
             musicbrainz_matches_available: false,
+            musicbrainz_local_first: false,
             musicbrainz_back_available: false,
             musicbrainz_artist_filter: None,
             musicbrainz_release_type_filter: None,
@@ -6322,6 +6324,17 @@ impl ApplicationState {
         Ok(json!({"action": "leave_unchanged"}))
     }
 
+    pub fn musicbrainz_search_decision(&mut self) -> Result<Value, String> {
+        if self.phase != RunPhase::AwaitingMusicBrainz || !self.musicbrainz_local_first {
+            return Err("MusicBrainz search is not available for this review.".to_string());
+        }
+        self.musicbrainz_local_first = false;
+        self.operation_busy = true;
+        self.operation_status = "Searching MusicBrainz for matching releases…".to_string();
+        self.operation_tone = "violet".to_string();
+        Ok(json!({"action": "search_musicbrainz"}))
+    }
+
     pub fn apply_runtime_event(&mut self, event: &Value) {
         let name = event.get("event").and_then(Value::as_str).unwrap_or("");
         match name {
@@ -6333,6 +6346,7 @@ impl ApplicationState {
                 self.current_compilation_track_path.clear();
                 self.edit_preview_path.clear();
                 self.musicbrainz_cover_preview_path.clear();
+                self.musicbrainz_local_first = false;
                 if let Some(album) = self.library.albums.iter().find(|album| {
                     album
                         .snapshot
@@ -6655,6 +6669,7 @@ impl ApplicationState {
     }
 
     fn apply_musicbrainz_matches(&mut self, event: &Value) {
+        self.musicbrainz_local_first = bool_field(event, "local_first");
         self.musicbrainz_existing_artwork_path = string_field(event, "existing_artwork_path");
         self.musicbrainz_existing_artwork_kind = string_field(event, "existing_artwork_kind");
         self.musicbrainz_existing_artwork_title = string_field(event, "existing_artwork_title");
@@ -6834,7 +6849,13 @@ impl ApplicationState {
             .collect::<HashSet<_>>()
             .len();
         let notice = string_field(event, "notice");
-        self.operation_status = if self.musicbrainz_identity_status == "failed" {
+        self.operation_status = if self.musicbrainz_local_first {
+            if notice.is_empty() {
+                "Verified local artwork is ready · select it or search MusicBrainz".to_string()
+            } else {
+                notice.clone()
+            }
+        } else if self.musicbrainz_identity_status == "failed" {
             format!(
                 "MB Failed · {}",
                 if self.musicbrainz_identity_message.trim().is_empty() {
@@ -6886,12 +6907,16 @@ impl ApplicationState {
                 }
             )
         };
-        self.operation_tone = match self.musicbrainz_identity_status.as_str() {
-            "valid" => "green",
-            "invalid" | "failed" => "red",
-            _ => "orange",
-        }
-        .to_string();
+        self.operation_tone = if self.musicbrainz_local_first {
+            "green".to_string()
+        } else {
+            match self.musicbrainz_identity_status.as_str() {
+                "valid" => "green",
+                "invalid" | "failed" => "red",
+                _ => "orange",
+            }
+            .to_string()
+        };
         self.push_log(format!(
             "MusicBrainz Recording-ID lookup returned {release_family_count} release families and {} editions.",
             self.musicbrainz_results.len(),
@@ -9007,6 +9032,35 @@ mod tests {
         state.edit_preview_path = "memory-preview://musicbrainz-existing/1".to_string();
         let upscaled = state.musicbrainz_existing_decision().unwrap();
         assert_eq!(upscaled["preserve_source_resolution"], false);
+    }
+
+    #[test]
+    fn verified_local_artwork_requires_an_explicit_action_before_remote_search() {
+        let directory = TempDir::new().unwrap();
+        let image = directory.path().join("cover.png");
+        fs::write(&image, b"cached cover").unwrap();
+        let mut state = application_state();
+        state.apply_runtime_event(&json!({
+            "event": "musicbrainz_matches",
+            "compilation_track": true,
+            "local_first": true,
+            "existing_artwork_path": image.to_string_lossy(),
+            "existing_artwork_kind": "artist-album-cover",
+            "notice": "Verified local artwork is available. Select it now or search MusicBrainz for another release.",
+            "items": []
+        }));
+
+        assert!(state.musicbrainz_local_first);
+        assert!(!state.operation_busy);
+        assert_eq!(state.operation_tone, "green");
+        assert!(state.operation_status.contains("Verified local artwork"));
+        assert_eq!(
+            state.musicbrainz_search_decision().unwrap()["action"],
+            "search_musicbrainz"
+        );
+        assert!(!state.musicbrainz_local_first);
+        assert!(state.operation_busy);
+        assert!(state.musicbrainz_search_decision().is_err());
     }
 
     #[test]
