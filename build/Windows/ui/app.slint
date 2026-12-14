@@ -3821,15 +3821,12 @@ export component AppWindow inherits Window {
                                 Rectangle { width: (24px * AppTheme.ui-scale); background: transparent; }
                                 NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && (!root.compilation-report-preview-mode || (!root.operation-busy && root.compilation-report-preview-track-path != "")); clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
                                 NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: root.candidate-rows.length > 0 && (!root.artist-artwork-mode || root.workspace-mode == 2) && !root.operation-busy && !root.compilation-report-preview-mode; clicked => root.open-candidate-compare(); }
-                                NeonAction {
-                                    label: root.current-album-bypassed ? "Bypassed" : "Bypass";
+                                if root.current-album-bypassed: NeonAction {
+                                    label: "Remove Bypass";
                                     width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;
-                                    tone: root.current-album-bypassed ? "red" : "orange";
-                                    enabled: !root.operation-busy && !root.compilation-report-preview-mode && (root.current-album-bypassed || root.awaiting-candidate);
-                                    clicked => {
-                                        if (root.current-album-bypassed) { root.confirm-clear-bypass = true; }
-                                        else { root.candidate-action("bypass"); }
-                                    }
+                                    tone: "red";
+                                    enabled: !root.operation-busy && !root.compilation-report-preview-mode;
+                                    clicked => { root.confirm-clear-bypass = true; }
                                 }
                                 if root.artist-artwork-mode && root.workspace-mode == 2: NeonAction {
                                     label: "Upload Art"; width: (86px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;

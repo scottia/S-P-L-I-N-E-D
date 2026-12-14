@@ -41,7 +41,7 @@ const post = (path, value = {}, options = {}) => api(path, {...options, method: 
 
 const processingKinds = new Set(["scan", "comp", "embed-album"]);
 const processingControls = "#searchButton, #writeButton, #upscaleButton, #embedBatchButton, #embedAllAlbums, "
-  + "#musicbrainzButton, #bypassButton, #startStaged, #removeAllStaged, #compReportButton, "
+  + "#musicbrainzButton, #clearBypassButton, #startStaged, #removeAllStaged, #compReportButton, "
   + "#fallbackReport :is(.fallback-launch,.fallback-repair,.fallback-save,.fallback-swap,.fallback-track), "
   + ":is(#musicbrainzReview,#compDecisionTools) button, .fallback-library-track, [data-processing-control]";
 let processingCommand = "";
@@ -805,7 +805,8 @@ renderReview = function () {
     && !!compTargetScope().album_id && !state.launchStopping;
   $("musicbrainzButton").disabled = state.writePending || compWritePending
     || (compContext ? !canSearchComp : !state.album || state.editorMode !== "album");
-  $("bypassButton").disabled = !state.album || state.editorMode !== "album";
+  $("clearBypassButton").hidden = !state.album || state.editorMode !== "album" || state.album.status !== "bypassed";
+  $("clearBypassButton").disabled = !state.album || state.editorMode !== "album" || state.album.status !== "bypassed";
   $("writeNotice").textContent = "";
   // Saved-art preview mode suppresses automatic MusicBrainz processing, but
   // the displayed track artwork remains an editable COMP source.  This keeps
@@ -2435,7 +2436,7 @@ async function renderJob(job) {
   if (kind !== "musicbrainz-results" && options.some(option => option.image)) actionButton("Use suggested", () => decide("s"));
   if (kind === "normal-picker" || kind === "local-comparison") actionButton("Keep / skip this album", () => decide("k"));
   if (kind === "fallback-picker" || context.musicbrainz) actionButton("MusicBrainz matches", () => decide("m"));
-  actionButton(kind === "normal-picker" ? "Bypass album" : "Leave unchanged", () => decide("b"));
+  if (kind !== "normal-picker") actionButton("Leave unchanged", () => decide("b"));
   if (kind === "fallback-picker") {
     const details = node("details", "settings-section"); details.append(node("summary", "", "Find by MusicBrainz authority")); body.append(details);
     const artist = field(details, "Artist ID", context.authority?.artist_mbids || "");
@@ -4314,10 +4315,10 @@ $("workspaceDialog").addEventListener("close", () => {
   }
 });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
-$("bypassButton").addEventListener("click", () => runAction(async () => {
+$("clearBypassButton").addEventListener("click", () => runAction(async () => {
   if (!state.album) return;
-  const result = await post("/api/bypass", {album_id: state.album.id, enabled: state.album.status !== "bypassed"});
-  state.album.status = result.bypassed ? "bypassed" : "unprocessed"; renderHero(); setStatus(result.bypassed ? "Album bypassed" : "Album bypass removed");
+  await post("/api/bypass", {album_id: state.album.id, enabled: false});
+  state.album.status = "unprocessed"; renderHero(); setStatus("Album bypass removed");
 }));
 async function stageAllArtistAlbums() {
   const albumOverview = singleAlbumOverviewActive();

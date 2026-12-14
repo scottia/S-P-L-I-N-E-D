@@ -6102,7 +6102,6 @@ impl ApplicationState {
                     .ok_or_else(|| "No Local artwork candidate is available.".to_string())?;
                 Ok(json!({"action": "use", "index": candidate.index}))
             }
-            "bypass" => Ok(json!({"action": "bypass"})),
             "clear_bypass" => Ok(json!({"action": "clear_bypass"})),
             "skip_album" => Ok(json!({"action": "skip_album"})),
             "retry_musicbrainz"
@@ -10556,6 +10555,11 @@ mod tests {
     #[test]
     fn musicbrainz_candidate_action_follows_the_available_browser_direction() {
         let mut state = application_state();
+        assert!(state.candidate_decision("bypass").is_err());
+        assert_eq!(
+            state.candidate_decision("clear_bypass").unwrap()["action"],
+            "clear_bypass"
+        );
         assert!(state.candidate_decision("retry_musicbrainz").is_err());
         assert!(state.candidate_decision("back_to_musicbrainz").is_err());
 

@@ -211,10 +211,10 @@ class BrowserFallbackTests(unittest.TestCase):
         self.assertIn('id="fullscreenButton"', document)
         self.assertNotIn('id="reviewWork"', document)
 
-        self.assertLess(
-            document.index('id="bypassButton"'),
-            document.index('id="uploadArtwork"'),
-        )
+        self.assertNotIn('id="bypassButton"', document)
+        self.assertIn('id="clearBypassButton"', document)
+        self.assertNotIn('"Bypass album"', operations)
+        self.assertIn('{album_id: state.album.id, enabled: false}', operations)
 
     def test_signed_path_handle_changes_when_saved_artwork_changes(self) -> None:
         with TemporaryDirectory() as directory:
