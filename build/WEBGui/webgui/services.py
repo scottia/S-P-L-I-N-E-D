@@ -516,8 +516,7 @@ class Services:
             with closing(self.runtime.database.connect()) as db, db:
                 updated = db.execute(
                     "UPDATE compilation_track_artwork SET artwork_sha256=? "
-                    "WHERE track_path=? AND outcome IN ('embedded-replaced','embedded-existing') "
-                    "AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'",
+                    "WHERE track_path=? AND outcome IN ('embedded-replaced','embedded-existing')",
                     (digest, str(path)),
                 )
                 if updated.rowcount != 1:
@@ -613,8 +612,6 @@ class Services:
                 == expected
                 and str(projected["outcome"] or "")
                 in {"embedded-replaced", "embedded-existing"}
-                and str(projected["source_kind"] or "").casefold()
-                != "operator-accepted-existing-artwork"
             ):
                 # The coordination row is the opposing-client ownership
                 # authority.  ``source_kind`` is independent artwork-source
@@ -631,9 +628,7 @@ class Services:
             if not artwork or hashlib.sha256(artwork).hexdigest() != expected:
                 return False
             if (event.get("operation") == "repair-comp-track" and projected is not None
-                and projected["outcome"] in {"embedded-replaced", "embedded-existing"}
-                and str(projected["source_kind"] or "").casefold()
-                != "operator-accepted-existing-artwork"):
+                and projected["outcome"] in {"embedded-replaced", "embedded-existing"}):
                 # Repair replaces the thumbnail of an existing completion.
                 # Retain the validated identity and original source in this ledger.
                 updated = db.execute(
@@ -675,9 +670,7 @@ class Services:
                     "SELECT count(*) FROM tracks JOIN compilation_track_artwork "
                     "ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
                     "WHERE tracks.album_key=? AND compilation_track_artwork.outcome "
-                    "IN ('embedded-replaced','embedded-existing') "
-                    "AND lower(coalesce(compilation_track_artwork.source_kind,'')) "
-                    "<> 'operator-accepted-existing-artwork'",
+                    "IN ('embedded-replaced','embedded-existing')",
                     (track["album_key"],),
                 ).fetchone()[0]
             )
@@ -2849,9 +2842,7 @@ class Services:
                 "JOIN compilation_track_artwork artwork "
                 "ON lower(artwork.track_path)=lower(tracks.path) "
                 "WHERE tracks.album_key=? AND artwork.outcome IN "
-                "('embedded-replaced','embedded-existing') "
-                "AND lower(coalesce(artwork.source_kind,'')) "
-                "<> 'operator-accepted-existing-artwork'",
+                "('embedded-replaced','embedded-existing')",
                 (album_id,),
             ).fetchone()[0]
             now = tags.utc_now()
@@ -3670,7 +3661,7 @@ class Services:
         )
 
     def _record_comp_track_artwork(
-        self, row, record, body, outcome, *, authority_validated, existing_only=False
+        self, row, record, body, outcome, *, authority_validated, existing_only=False, operator_accepted=False
     ):
         now = tags.utc_now()
         track_path = str(record["path"])
@@ -3680,10 +3671,11 @@ class Services:
             recording = core.valid_mbid(str(record.get("musicbrainz_recordingid") or ""))
             artists = sorted(compilation._mbids(record.get("musicbrainz_artistid") or ""))
         authoritative = bool(recording and artists)
-        if existing_only and not authoritative:
+        recorded = authoritative or (existing_only and operator_accepted)
+        if existing_only and not recorded:
             return False
         with closing(self.runtime.database.connect()) as db, db:
-            if authoritative:
+            if recorded:
                 conflict = (
                     "DO UPDATE SET recording_mbid=excluded.recording_mbid,artist_mbid=excluded.artist_mbid,"
                     "source_kind=excluded.source_kind,source_locator=excluded.source_locator,"
@@ -3707,9 +3699,11 @@ class Services:
                     "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(track_path) " + conflict,
                     (
                         track_path,
-                        recording,
-                        "; ".join(artists),
-                        "existing-embedded-artwork" if existing_only else "webgui-selected-artwork",
+                        recording if authoritative else "",
+                        "; ".join(artists) if authoritative else "",
+                        "operator-accepted-existing-artwork" if operator_accepted else (
+                            "existing-embedded-artwork" if existing_only else "webgui-selected-artwork"
+                        ),
                         "comp-report",
                         None,
                         hashlib.sha256(body).hexdigest(),
@@ -3738,9 +3732,7 @@ class Services:
                     "SELECT count(*) FROM tracks JOIN compilation_track_artwork "
                     "ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
                     "WHERE tracks.album_key=? AND compilation_track_artwork.outcome "
-                    "IN ('embedded-replaced','embedded-existing') "
-                    "AND lower(coalesce(compilation_track_artwork.source_kind,'')) "
-                    "<> 'operator-accepted-existing-artwork'",
+                    "IN ('embedded-replaced','embedded-existing')",
                     (row["album_key"],),
                 ).fetchone()[0]
             )
@@ -3761,7 +3753,7 @@ class Services:
                 ),
             )
         self.catalog.invalidate_artist_projection()
-        return authoritative
+        return recorded
 
     @serialized
     def save_existing_comp_artwork(self, artist_id, tracks):
@@ -3789,6 +3781,8 @@ class Services:
         saved_identities = {}
         recording_credits = {}
         musicbrainz = None
+        operator_override = self.runtime.cfg.get("output", {}).get("skip_save_comp_identity_verification") is True
+
         def verified_identity(recording, artists):
             nonlocal musicbrainz
             if recording not in saved_identities:
@@ -3832,7 +3826,7 @@ class Services:
                 key = target["track_key"]
                 record = indexed.get(key)
                 try:
-                    reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity)
+                    reason = self._save_existing_comp_track(album, record, target["sha256"], verified_identity, operator_override)
                 except (OSError, ValueError):
                     reason = "Unable to verify the embedded artwork"
                 results.append({"album_id": album["album_key"], "track_key": key, "saved": not reason, "reason": reason})
@@ -3842,7 +3836,7 @@ class Services:
         })
         return results
 
-    def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity):
+    def _save_existing_comp_track(self, album, record, expected_sha256, verified_identity, operator_override):
         if record is None:
             return "Track is no longer indexed"
         path, folder = Path(record["path"]), Path(album["path"])
@@ -3856,19 +3850,22 @@ class Services:
             side = self.catalog.comp_thumbnail_side
             if image.size != (side, side):
                 return "Artwork needs the configured COMP thumbnail size"
-            image.load()
-        track = core.read_track(path)
-        recording = core.valid_mbid(str(track.recording_mbid or ""))
-        artists = compilation._mbids(track.artist_mbid or "")
-        if not recording or not artists or not verified_identity(recording, artists):
-            return "Recording and Artist IDs could not be verified"
-        evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
+            if not operator_override:
+                image.load()
+        evidence = record
+        if not operator_override:
+            track = core.read_track(path)
+            recording = core.valid_mbid(str(track.recording_mbid or ""))
+            artists = compilation._mbids(track.artist_mbid or "")
+            if not recording or not artists or not verified_identity(recording, artists):
+                return "Recording and Artist IDs could not be verified"
+            evidence = {**record, "musicbrainz_recordingid": recording, "musicbrainz_artistid": "; ".join(sorted(artists))}
         after = path.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino) or not inside(path, folder):
             return "Track changed. Reopen the report to check it again"
         if not self._record_comp_track_artwork(
-            album, evidence, artwork, "embedded-existing", authority_validated=True,
-            existing_only=True,
+            album, evidence, artwork, "embedded-existing", authority_validated=not operator_override,
+            existing_only=True, operator_accepted=operator_override,
         ):
             return "Another operation recorded or changed this track"
         return ""

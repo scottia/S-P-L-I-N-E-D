@@ -3976,7 +3976,6 @@ fn find_existing_compilation_artworks_with(
         .prepare(
             "SELECT track_path, artist_mbid, artwork_sha256 FROM compilation_track_artwork \
              WHERE lower(recording_mbid)=lower(?) AND outcome IN ('embedded-replaced','embedded-existing') \
-             AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork' \
              ORDER BY applied_at DESC",
         )
         .map_err(db_error("prepare existing embedded compilation artwork lookup"))?;
@@ -4156,9 +4155,7 @@ pub fn completed_compilation_track_paths(
 ) -> Result<HashSet<PathBuf>, String> {
     let (connection, mapper) = runtime_connection_and_mapper(config)?;
     let mut statement = connection.prepare(
-        "SELECT track_path, recording_mbid, artist_mbid, artwork_sha256 FROM compilation_track_artwork \
-         WHERE outcome IN ('embedded-replaced','embedded-existing') \
-           AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'"
+        "SELECT track_path, recording_mbid, artist_mbid, artwork_sha256, source_kind FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')"
     ).map_err(db_error("prepare compilation resume ledger"))?;
     let saved = statement
         .query_map([], |row| {
@@ -4167,6 +4164,7 @@ pub fn completed_compilation_track_paths(
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
             ))
         })
         .map_err(db_error("query compilation resume ledger"))?
@@ -4175,21 +4173,29 @@ pub fn completed_compilation_track_paths(
     drop(statement);
     let saved = saved
         .into_iter()
-        .map(|(path, recording, artists, artwork_sha256)| {
+        .map(|(path, recording, artists, artwork_sha256, source)| {
             (
                 path.to_ascii_lowercase(),
-                (path, recording, artists, artwork_sha256),
+                (path, recording, artists, artwork_sha256, source),
             )
         })
         .collect::<HashMap<_, _>>();
     let mut completed = HashSet::new();
     for (path, recording, artists) in identities {
         let canonical = mapper.to_canonical(&path.to_string_lossy())?;
-        let Some((saved_path, saved_recording, saved_artists, saved_artwork_sha256)) =
+        let Some((saved_path, saved_recording, saved_artists, saved_artwork_sha256, source)) =
             saved.get(&canonical.to_ascii_lowercase())
         else {
             continue;
         };
+        if source == "operator-accepted-existing-artwork" {
+            if embedded_front_sha256s(path).is_ok_and(|hashes| {
+                hashes.iter().any(|hash| hash.eq_ignore_ascii_case(saved_artwork_sha256))
+            }) {
+                completed.insert(path.clone());
+            }
+            continue;
+        }
         let authoritative_identity =
             extract_mbids(recording).len() == 1 && !extract_mbids(artists).is_empty();
         let identity_matches = authoritative_identity
@@ -4505,8 +4511,7 @@ pub fn embed_compilation_report_artwork(
     }
     let verified = transaction.query_row(
         "SELECT recording_mbid,artist_mbid FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
-         AND outcome IN ('embedded-existing','embedded-replaced') AND artwork_sha256=?2 \
-         AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'",
+         AND outcome IN ('embedded-existing','embedded-replaced') AND artwork_sha256=?2",
         params![track, hex_bytes(&Sha256::digest(original))],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     ).optional().map_err(db_error("read prior COMP identity"))?;
@@ -4538,13 +4543,14 @@ pub fn record_existing_compilation_artwork(
     album_key: &str,
     album_path: &Path,
     track_path: &Path,
-    recording: &str,
-    artist_mbids: &str,
+    identity: Option<(&str, &str)>,
     artwork: &[u8],
 ) -> Result<String, String> {
-    if extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty() {
+    let (recording, artist_mbids) = identity.unwrap_or(("", ""));
+    if identity.is_some() && (extract_mbids(recording).len() != 1 || extract_mbids(artist_mbids).is_empty()) {
         return Err("Recording and Artist IDs could not be verified".into());
     }
+    let source = if identity.is_some() { "existing-embedded-artwork" } else { "operator-accepted-existing-artwork" };
     let (mut connection, mapper) = runtime_connection_and_mapper(config)?;
     let track = mapper.to_canonical(&track_path.to_string_lossy())?;
     let album = mapper.to_canonical(&album_path.to_string_lossy())?;
@@ -4562,13 +4568,13 @@ pub fn record_existing_compilation_artwork(
     let written = transaction.execute(
         "INSERT INTO compilation_track_artwork \
          (track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) \
-         VALUES (?1,?2,?3,'existing-embedded-artwork','comp-report',?4,'embedded-existing',?5,?6) \
+         VALUES (?1,?2,?3,?4,'comp-report',?5,'embedded-existing',?6,?7) \
          ON CONFLICT(track_path) DO UPDATE SET recording_mbid=excluded.recording_mbid, \
            artist_mbid=excluded.artist_mbid, source_kind=excluded.source_kind, source_locator=excluded.source_locator, \
            release_mbid=NULL, artwork_sha256=excluded.artwork_sha256, outcome=excluded.outcome, \
            applied_at=excluded.applied_at, splined_version=excluded.splined_version \
          WHERE compilation_track_artwork.outcome='embedded-unresolved'",
-        params![track, recording, artist_mbids, digest, now, env!("CARGO_PKG_VERSION")],
+        params![track, recording, artist_mbids, source, digest, now, env!("CARGO_PKG_VERSION")],
     ).map_err(db_error("record existing COMP artwork"))?;
     if written != 1 {
         return Err("Another operation already recorded this track".into());
@@ -4576,8 +4582,7 @@ pub fn record_existing_compilation_artwork(
     let completed = transaction.query_row(
         "SELECT COUNT(DISTINCT lower(tracks.path)) FROM tracks JOIN compilation_track_artwork art \
            ON lower(art.track_path)=lower(tracks.path) WHERE lower(tracks.album_key)=lower(?1) \
-           AND art.outcome IN ('embedded-existing','embedded-replaced') \
-           AND lower(coalesce(art.source_kind,'')) <> 'operator-accepted-existing-artwork'",
+           AND art.outcome IN ('embedded-existing','embedded-replaced')",
         [album_key], |row| row.get::<_, i64>(0),
     ).map_err(db_error("count recorded COMP tracks"))?.max(0) as usize;
     record_compilation_progress_with_connection(&transaction, &mapper, album_path,
@@ -4610,7 +4615,7 @@ pub fn saved_existing_comp_artwork_matches(config: &Config, path: &Path, digest:
     let path = mapper.to_canonical(&path.to_string_lossy())?;
     connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
-           AND source_kind='existing-embedded-artwork' \
+           AND source_kind IN ('existing-embedded-artwork','operator-accepted-existing-artwork') \
            AND outcome='embedded-existing' AND artwork_sha256=?2)",
         params![path, digest], |row| row.get(0),
     ).map_err(db_error("verify saved existing COMP artwork"))
@@ -4639,8 +4644,7 @@ pub fn apply_compilation_thumbnail_repair(
     let updated = transaction
         .execute(
             "UPDATE compilation_track_artwork SET artwork_sha256=? WHERE track_path=? \
-        AND outcome IN ('embedded-replaced','embedded-existing') \
-        AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'",
+        AND outcome IN ('embedded-replaced','embedded-existing')",
             params![digest, track],
         )
         .map_err(db_error("record verified COMP repair thumbnail"))?;
@@ -4744,7 +4748,6 @@ fn record_compilation_progress_with_connection(
             .query_row(
                 "SELECT COUNT(DISTINCT lower(track_path)) FROM compilation_track_artwork \
                  WHERE outcome IN ('embedded-replaced','embedded-existing') \
-                 AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork' \
                  AND (lower(substr(track_path,1,length(?1)))=lower(?1) \
                  OR lower(substr(track_path,1,length(?2)))=lower(?2))",
                 params![slash_prefix, backslash_prefix],
@@ -7721,9 +7724,7 @@ fn load_compilation_track_snapshots(
     let mut verified = connection
         .prepare(
             "SELECT track_path FROM compilation_track_artwork
-         WHERE outcome IN ('embedded-replaced','embedded-existing')
-           AND lower(coalesce(source_kind,'')) <> 'operator-accepted-existing-artwork'
-         ORDER BY track_path",
+         WHERE outcome IN ('embedded-replaced','embedded-existing') ORDER BY track_path",
         )
         .map_err(db_error("prepare verified COMP paths"))?;
     let verified = verified
@@ -12251,7 +12252,7 @@ mod tests {
     }
 
     #[test]
-    fn save_existing_comp_artwork_requires_identity_and_ignores_legacy_operator_acceptance() {
+    fn save_existing_comp_artwork_records_completion_without_publishing_a_write() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("music");
         let album = root.join("Compilation");
@@ -12287,7 +12288,7 @@ mod tests {
         let recording = "11111111-1111-4111-8111-111111111111";
         let artist = "22222222-2222-4222-8222-222222222222";
         let record = |key| record_existing_compilation_artwork(
-            &config, key, &album, &track, recording, artist, b"verified front cover",
+            &config, key, &album, &track, Some((recording, artist)), b"verified front cover",
         );
         assert!(verified_comp_recording_artists(&config, recording).unwrap().is_empty());
         assert!(record("different-album").is_err());
@@ -12313,31 +12314,14 @@ mod tests {
              VALUES('manual','album',?1,'Manual','Artist',0,0,?2,'test')",
             params![manual_path, now],
         ).unwrap();
-        assert!(record_existing_compilation_artwork(
-            &config, "album", &album, &manual, "", "", b"operator-approved cover"
-        ).is_err());
-        let accepted = hex_bytes(&Sha256::digest(b"operator-approved cover"));
-        connection.execute(
-            "INSERT INTO compilation_track_artwork \
-             (track_path,recording_mbid,artist_mbid,source_kind,source_locator,artwork_sha256,outcome,applied_at,splined_version) \
-             VALUES(?1,'','','operator-accepted-existing-artwork','comp-report',?2,'embedded-existing',?3,'legacy')",
-            params![manual_path, accepted, now],
+        let accepted = record_existing_compilation_artwork(&config, "album", &album, &manual,
+            None, b"operator-approved cover").unwrap();
+        assert!(saved_existing_comp_artwork_matches(&config, &manual, &accepted).unwrap());
+        let saved: (String, String, String) = connection.query_row(
+            "SELECT source_kind,recording_mbid,artist_mbid FROM compilation_track_artwork WHERE track_path=?1",
+            [manual_path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         ).unwrap();
-        assert!(!saved_existing_comp_artwork_matches(&config, &manual, &accepted).unwrap());
-        let completed = completed_compilation_track_paths(
-            &config, &album, &[(manual.clone(), String::new(), String::new())],
-        ).unwrap();
-        assert!(completed.is_empty());
-        let progress: (i64, i64, String) = connection.query_row(
-            "SELECT total_tracks,completed_tracks,status FROM compilation_album_progress", [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ).unwrap();
-        assert_eq!(progress, (2, 1, "incomplete".into()));
-        let snapshot = load_snapshot(&connection, &db, &mapper).unwrap();
-        let manual = snapshot.albums[0].compilation_tracks.iter()
-            .find(|item| item.path.eq_ignore_ascii_case(&manual.to_string_lossy()))
-            .unwrap();
-        assert!(!manual.embedded_artwork_recorded);
+        assert_eq!(saved, ("operator-accepted-existing-artwork".into(), String::new(), String::new()));
     }
 
     #[test]

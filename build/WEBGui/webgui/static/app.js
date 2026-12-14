@@ -968,13 +968,17 @@ function compClassificationKey(track, settings = activeMediaClassification()) {
   const applicable = [];
   if (compTrackNeedsArtwork(track)) applicable.push("comp_default");
   if (status === "purple") applicable.push("comp_mismatched");
-  if (status === "green") applicable.push("comp_complete");
+  if (status === "green" || compTrackReadyToSave(track)) applicable.push("comp_complete");
   if (status === "dark_grey") applicable.push("comp_override");
   if (status === "check-error" || track.checkError) applicable.push("comp_error");
   return rankedClassification(applicable, "comp_override", settings);
 }
 function compTrackNeedsArtwork(track) {
   return displayedCompTrackStatus(track) === "blue" && track.artwork_present === false;
+}
+function compTrackReadyToSave(track) {
+  return state.server?.skip_save_comp_identity_verification === true
+    && displayedCompTrackStatus(track) === "blue" && Boolean(track.save_existing_sha256);
 }
 function compFileListName(track, settings = activeMediaClassification()) {
   const status = displayedCompTrackStatus(track);
@@ -1003,7 +1007,7 @@ function applyCompTrackPalette(row, track) {
 }
 function compTrackStatusClass(track) {
   const status = displayedCompTrackStatus(track);
-  if (status === "green") return "complete";
+  if (status === "green" || compTrackReadyToSave(track)) return "complete";
   if (status === "purple") return "purple";
   if (status === "dark_grey") return "opposing-track-override";
   if (status === "checking") return "checking";
@@ -1013,7 +1017,7 @@ function compTrackStatusClass(track) {
 }
 function compTrackStatusLabel(track) {
   const status = displayedCompTrackStatus(track);
-  if (status === "blue" && track.save_existing_sha256) return "Ready to verify existing artwork";
+  if (compTrackReadyToSave(track)) return "Ready to save existing artwork";
   if (status === "blue" && track.image) return "Artwork present · completion unrecorded";
   if (status === "blue" && track.artwork_present !== false) {
     return track.artwork_present ? "Artwork present · completion unrecorded" : "Checking thumbnail";

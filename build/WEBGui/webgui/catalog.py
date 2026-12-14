@@ -499,26 +499,6 @@ def embedded_track_artwork_bytes(path: Path, *, strict: bool = False) -> bytes |
     return artwork
 
 
-def comp_completion_condition(db, alias: str = "compilation_track_artwork") -> str:
-    """Return the completion predicate while tolerating reduced SQLite fixtures."""
-    outcome = f"{alias}.outcome IN ('embedded-replaced','embedded-existing')"
-    try:
-        cursor = db.execute("SELECT * FROM compilation_track_artwork LIMIT 0")
-        columns = {
-            str(getattr(column, "name", None) or column[0]).casefold()
-            for column in (cursor.description or ())
-        }
-    except (sqlite3.OperationalError, sqlite3.DatabaseError):
-        columns = set()
-    if "source_kind" in columns:
-        return (
-            outcome
-            + f" AND lower(coalesce({alias}.source_kind,'')) "
-            "<> 'operator-accepted-existing-artwork'"
-        )
-    return outcome
-
-
 def embedded_track_image(path: Path, *, cache: Path | None = None) -> bytes | None:
     artwork = embedded_track_artwork_bytes(path)
     if not artwork:
@@ -824,7 +804,7 @@ class Catalog:
             "FROM cache_entries JOIN tracks ON cache_entries.cache_key=?||tracks.track_key "
             "AND cache_entries.album_key=tracks.album_key AND cache_entries.cache_type=? "
             "WHERE EXISTS (SELECT 1 FROM compilation_track_artwork "
-            "WHERE track_path=tracks.path AND " + comp_completion_condition(db) + ")" + scope,
+            "WHERE track_path=tracks.path AND outcome IN ('embedded-replaced','embedded-existing'))" + scope,
             parameters,
         )
         result = {}
@@ -1555,7 +1535,7 @@ class Catalog:
         for row in db.execute(
             "SELECT tracks.album_key,tracks.track_key FROM tracks "
             "JOIN compilation_track_artwork ON lower(compilation_track_artwork.track_path)=lower(tracks.path) "
-            "WHERE " + comp_completion_condition(db) + " "
+            "WHERE compilation_track_artwork.outcome IN ('embedded-replaced','embedded-existing') "
             "ORDER BY tracks.album_key,tracks.path"
         ):
             result.setdefault(str(row["album_key"]), str(row["track_key"]))
@@ -2178,7 +2158,7 @@ class Catalog:
                 str(row["track_path"] or "").casefold()
                 for row in db.execute(
                     "SELECT track_path FROM compilation_track_artwork "
-                    "WHERE " + comp_completion_condition(db)
+                    "WHERE outcome IN ('embedded-replaced','embedded-existing')"
                 ).fetchall()
             }
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
@@ -4554,8 +4534,7 @@ class Catalog:
             completed = set()
             if has_ledger:
                 completed = {str(row[0]).casefold() for row in db.execute(
-                    "SELECT track_path FROM compilation_track_artwork WHERE "
-                    + comp_completion_condition(db),
+                    "SELECT track_path FROM compilation_track_artwork WHERE outcome IN ('embedded-replaced','embedded-existing')",
                 )}
             saved = self._saved_comp_classifications(db, [album_id])
         tracks = [
@@ -4628,7 +4607,7 @@ class Catalog:
                 raise KeyError("Recorded COMP thumbnail not found")
             recorded = db.execute(
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
-                "AND " + comp_completion_condition(db),
+                "AND outcome IN ('embedded-replaced','embedded-existing')",
                 (str(row["track_path"]),),
             ).fetchone()
         folder, path = Path(row["album_path"]), Path(row["track_path"])
@@ -4787,7 +4766,7 @@ class Catalog:
             ).fetchone() is not None
             completed = {str(row[0]).casefold() for row in db.execute(
                 "SELECT track_path FROM compilation_track_artwork "
-                "WHERE " + comp_completion_condition(db),
+                "WHERE outcome IN ('embedded-replaced','embedded-existing')",
             )} if has_ledger else set()
             saved = self._saved_comp_classifications(db, album_ids)
         groups: dict[str, dict[str, object]] = {}
@@ -4881,7 +4860,7 @@ class Catalog:
             ).fetchone() is not None
             recorded = has_ledger and db.execute(
                 "SELECT 1 FROM compilation_track_artwork WHERE track_path=? "
-                "AND " + comp_completion_condition(db), (str(path),),
+                "AND outcome IN ('embedded-replaced','embedded-existing')", (str(path),),
             ).fetchone() is not None
             event = None
             if read_coordination:
