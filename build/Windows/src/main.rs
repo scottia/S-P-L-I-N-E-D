@@ -26002,7 +26002,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         .map(|item| {
             let group_key = musicbrainz_group_key(item);
             let group = musicbrainz_group_label(item);
-            let group = if state.musicbrainz_advanced_artist.is_empty() {
+            let linked_artwork = item.is_linked_artwork();
+            let group = if linked_artwork || state.musicbrainz_advanced_artist.is_empty() {
                 group
             } else {
                 format!("{} · {group}", state.musicbrainz_advanced_artist)
@@ -26034,7 +26035,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             } else {
                 String::new()
             };
-            let linked_artwork = item.is_linked_artwork();
             let verified_recording = if !state.musicbrainz_advanced_artist.is_empty()
                 && item.verified_recording_id && !item.recording_mbid.is_empty()
             {

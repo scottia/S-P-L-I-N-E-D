@@ -3138,7 +3138,7 @@ function renderMusicBrainzWorkspace() {
     node("span", "", identity.message || (decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
   if (decision.context?.advanced_search && identity.verified_recording_id)
-    identityBand.append(node("span", "", `Verified Recording ID ${identity.verified_recording_id}`));
+    identityBand.append(node("span", "", `Verified Track Recording ID ${identity.verified_recording_id}`));
   const current = decision.context?.current_album || {}, authorityCard = node("section", "musicbrainz-current-album");
   const currentHeading = node("div", "musicbrainz-current-heading");
   currentHeading.append(node("strong", "", "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"));

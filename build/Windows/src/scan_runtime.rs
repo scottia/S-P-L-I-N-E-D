@@ -3223,7 +3223,7 @@ async fn run_compilation_album(
                                 matches = result.matches;
                                 friendly_artist = result.friendly_artist;
                                 friendly_title = result.friendly_title;
-                                used_fuzzy_search = true;
+                                used_fuzzy_search = result.used_fuzzy_search;
                                 visited_releases.clear();
                                 current_release = None;
                             }
