@@ -776,7 +776,7 @@ fn windows_artist_selection_renders_while_album_coordination_waits_on_artwork() 
         let states = HashMap::from([("fixture-release".into(), AlbumWriteState {
             writer: "webgui".into(), event_id: "fixture-write".into(), revision: 1,
         })]);
-        apply_album_coordination_states(&worker_state, &states, &mut HashMap::new(), |_, _| {
+        apply_album_coordination_states(&worker_state, &states, &mut ObservedAlbumCoordination::default(), |_, _| {
             reading.send(()).unwrap();
             waiting.recv_timeout(Duration::from_secs(15)).unwrap();
             Ok(None)
