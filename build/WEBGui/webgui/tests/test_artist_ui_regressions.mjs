@@ -94,9 +94,9 @@ test("portable Settings uses SPL in Setup and the installed workspace", () => {
   assert.match(settings, /if \(settingUp && setupFile\) payload\.portable_settings = await portableSettingsText\(setupFile\)/);
 });
 
-test("Catalog Maintenance appears above File Storage in Library & Files", () => {
+test("Library & Files places routine library changes above advanced preferences and storage", () => {
   const settings = operationsSource.slice(operationsSource.indexOf("async function openSettings("));
-  assert.match(settings, /if \(section\.id === "library"\) \{[\s\S]*?renderCatalogMaintenance\(fields, advanced\);\s*renderStorageSettings\(fields, saved\.config\.storage_root, advanced\);/);
+  assert.match(settings, /Save library settings[\s\S]*?renderCatalogMaintenance\(fields, advanced\);[\s\S]*?Advanced library preferences[\s\S]*?Storage and database details/);
   assert.doesNotMatch(settings, /section\.id === "catalog"/);
 });
 
