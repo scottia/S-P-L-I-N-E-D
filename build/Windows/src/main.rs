@@ -36953,7 +36953,7 @@ mod tests {
         assert!(pending_card.has_artwork);
         assert_ne!(pending_card.frame_condition.as_str(), "frame_comp_pending");
         assert!(!pending_card.fully_complete);
-        let pending_path = Path::new(&track_set.last().unwrap().path);
+        let pending_path = std::path::Path::new(&track_set.last().unwrap().path);
         let savable = super::existing_comp_report_targets(&app);
         assert_eq!(savable.len(), 1);
         assert_eq!(savable[0].0.path, pending_path);
