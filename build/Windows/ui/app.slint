@@ -8,8 +8,8 @@ export struct UiArtistAlbumRow { key: string, title: string, display-title: stri
 export struct UiAdjustmentPresetRow { index: int, name: string, summary: string, saved: bool }
 export struct UiBannerThemeRow { key: string, name: string, background: color, frame: color, letters: color, at-baseline: bool }
 export struct UiAlbumFrameThemeRow { key: string, name: string, color: color, at-baseline: bool }
-export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, blinking: bool, webp-supported: bool, webp-enabled: bool }
-export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, rows: [UiMediaClassificationRow] }
+export struct UiMediaClassificationRow { key: string, label: string, indicator-type: string, rank: int, rankable: bool, enabled: bool, primary: color, secondary: color, has-secondary: bool, webp-supported: bool, webp-enabled: bool }
+export struct UiMediaClassificationGroup { key: string, label: string, definition-label: string, disable-label: string, disabled: bool, has-webp: bool, rows: [UiMediaClassificationRow] }
 export struct UiArtistOverviewLegendCounts { shown: int, completed: int, in-process: int, validating: int, overridden: int }
 export struct UiSimilarArtistRow { name: string, artwork: image, available: bool }
 export struct UiBiographyWord { text: string, x: float, width: float }
@@ -1341,11 +1341,13 @@ component SettingsColorSwatch inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
     in property <bool> enabled: true;
+    in property <bool> borderless: false;
+    private property <length> inset: root.borderless ? 0px : 4px * AppTheme.ui-scale;
     callback activated(length, length);
     border-radius: 4px * AppTheme.ui-scale;
-    border-width: root.selected ? 2px : 1px;
+    border-width: root.borderless ? 0px : (root.selected ? 2px : 1px);
     border-color: root.selected ? AppTheme.cyan : AppTheme.border;
-    background: root.enabled ? AppTheme.card : AppTheme.quiet-surface;
+    background: root.borderless ? transparent : (root.enabled ? AppTheme.card : AppTheme.quiet-surface);
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { root.open(); }
@@ -1353,12 +1355,108 @@ component SettingsColorSwatch inherits Rectangle {
     function open() {
         root.activated(self.absolute-position.x, self.absolute-position.y + self.height);
     }
-    Rectangle { x: 4px * AppTheme.ui-scale; y: 4px * AppTheme.ui-scale; width: parent.width - 8px * AppTheme.ui-scale; height: parent.height - 8px * AppTheme.ui-scale; background: root.swatch; border-radius: 2px * AppTheme.ui-scale; }
+    Rectangle {
+        x: root.inset; y: root.inset;
+        width: parent.width - 2 * root.inset; height: parent.height - 2 * root.inset;
+        background: root.swatch;
+        border-radius: (root.borderless ? 4px : 2px) * AppTheme.ui-scale;
+    }
+    if root.borderless && root.enabled && (root.selected || keys.has-focus): Rectangle {
+        width: parent.width / 2; height: 2px * AppTheme.ui-scale;
+        x: (parent.width - self.width) / 2; y: parent.height - 4px * AppTheme.ui-scale;
+        background: AppTheme.foreground; border-radius: self.height / 2;
+    }
     keys := FocusScope {
         focus-on-click: false;
         key-pressed(event) => { if (event.text == Key.Return || event.text == " ") { root.open(); return accept; } reject }
     }
     TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { keys.focus(); root.open(); } }
+}
+
+component ClassificationRankHandle inherits Rectangle {
+    in property <string> label;
+    in property <int> rank;
+    in property <bool> focus-requested;
+    private property <bool> shift-click;
+    callback moved(int);
+    callback focus-restored();
+    width: 48px * AppTheme.ui-scale;
+    accessible-role: button;
+    accessible-label: root.label + ", rank " + root.rank;
+    accessible-description: "Click to move down or Shift-click to move up. Use the Up and Down arrow keys to reorder.";
+    accessible-action-default => { root.moved(1); }
+    forward-focus: keys;
+    changed focus-requested => {
+        if root.focus-requested { keys.focus(); root.focus-restored(); }
+    }
+    Text {
+        text: "↕ " + root.rank;
+        color: keys.has-focus || handle.has-hover ? AppTheme.foreground : AppTheme.cyan;
+        font-weight: 700; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    handle := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                root.shift-click = event.modifiers.shift;
+                keys.focus();
+            }
+        }
+        clicked => { root.moved(root.shift-click ? -1 : 1); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow { root.moved(-1); return accept; }
+            if event.text == Key.DownArrow { root.moved(1); return accept; }
+            if event.text == Key.Return || event.text == " " {
+                root.moved(event.modifiers.shift ? -1 : 1); return accept;
+            }
+            reject
+        }
+    }
+}
+
+component ClassificationReset inherits Rectangle {
+    in property <string> definition;
+    callback reset();
+    width: 62px * AppTheme.ui-scale;
+    min-height: 30px * AppTheme.ui-scale * max(1, AppTheme.font-scale);
+    accessible-role: button;
+    accessible-label: "Reset " + root.definition + " colors";
+    accessible-action-default => { root.reset(); }
+    forward-focus: keys;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 12px * AppTheme.ui-scale * AppTheme.font-scale;
+            Path {
+                width: parent.height; height: parent.height;
+                x: (parent.width - self.width) / 2; y: 0px;
+                viewbox-width: 24; viewbox-height: 24;
+                stroke: keys.has-focus || reset-touch.has-hover ? AppTheme.cyan : AppTheme.secondary-foreground;
+                stroke-width: 1px * AppTheme.ui-scale;
+                commands: "M 4 10 A 8 8 0 1 1 6 18 M 4 4 V 10 H 10";
+            }
+        }
+        Text {
+            text: "Reset"; horizontal-alignment: center;
+            font-size: 10px * AppTheme.ui-scale * AppTheme.font-scale;
+            color: keys.has-focus || reset-touch.has-hover ? AppTheme.cyan : AppTheme.foreground;
+        }
+    }
+    reset-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.reset(); }
+    }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " { root.reset(); return accept; }
+            reject
+        }
+    }
 }
 
 component SettingsEnhancementSlider inherits Rectangle {
@@ -2067,6 +2165,7 @@ export component AppWindow inherits Window {
     in property <[UiBannerThemeRow]> theme-banner-rows;
     in property <[UiAlbumFrameThemeRow]> theme-frame-rows;
     in property <[UiMediaClassificationGroup]> media-classification-groups;
+    private property <string> media-classification-rank-focus;
     in-out property <float> media-classification-wheel-diameter: 128;
     out property <float> media-classification-wheel-maximum: 288;
     in-out property <bool> media-classification-sharing: false;
@@ -4647,7 +4746,7 @@ export component AppWindow inherits Window {
                                                     }
                                                 }
                                                 HorizontalLayout { height: 27px * AppTheme.ui-scale; spacing: 8px * AppTheme.ui-scale;
-                                                    Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-width: AppTheme.hairline; border-color: AppTheme.border; border-radius: 3px; }
+                                                    Rectangle { width: 26px * AppTheme.ui-scale; background: root.theme-selected-color; border-radius: 3px * AppTheme.ui-scale; }
                                                     Text { text: root.theme-selected-label + "  " + root.theme-selected-hex; color: AppTheme.foreground; font-size: 11px * AppTheme.ui-scale * AppTheme.font-scale; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                                                     NeonAction { label: "Edit Color"; width: 88px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.open-theme-picker(root.theme-color-target, self.absolute-position.x, self.absolute-position.y + self.height); }
                                                 }
@@ -4718,12 +4817,12 @@ export component AppWindow inherits Window {
                                                     for label in ["Frame", "Letters"]: Text { text: label; width: 66px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                     Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 }
-                                                for style in root.theme-banner-rows: HorizontalLayout { height: 32px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                for style in root.theme-banner-rows: HorizontalLayout { min-height: 32px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                                     LineEdit { text: style.name; horizontal-stretch: 1; edited(value) => root.banner-theme-name-changed(style.key, value); }
-                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
-                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
-                                                    SettingsColorSwatch { height: 28px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
-                                                    NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 28px * AppTheme.ui-scale; label-font-size: 9px * AppTheme.ui-scale; clicked => root.theme-style-reset(style.key); }
+                                                    SettingsColorSwatch { borderless: true; height: 26px * AppTheme.ui-scale; width: 82px * AppTheme.ui-scale; label: style.name + " background"; swatch: style.background; selected: root.theme-color-target == style.key + ".background"; activated(x, y) => { root.theme-color-target-changed(style.key + ".background"); } }
+                                                    SettingsColorSwatch { borderless: true; height: 26px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " frame"; swatch: style.frame; selected: root.theme-color-target == style.key + ".frame"; activated(x, y) => { root.theme-color-target-changed(style.key + ".frame"); } }
+                                                    SettingsColorSwatch { borderless: true; height: 26px * AppTheme.ui-scale; width: 66px * AppTheme.ui-scale; label: style.name + " letters"; swatch: style.letters; selected: root.theme-color-target == style.key + ".letters"; activated(x, y) => { root.theme-color-target-changed(style.key + ".letters"); } }
+                                                    ClassificationReset { definition: style.name; reset => root.theme-style-reset(style.key); }
                                                 }
                                             }
                                             VerticalLayout { width: 165px * AppTheme.ui-scale; spacing: 4px * AppTheme.ui-scale; padding-top: 58px * AppTheme.ui-scale;
@@ -4740,52 +4839,62 @@ export component AppWindow inherits Window {
                                             Text { text: group.label; color: AppTheme.foreground; font-weight: 800; font-size: 13px * AppTheme.ui-scale * AppTheme.font-scale; height: 20px * AppTheme.ui-scale; }
                                             HorizontalLayout { height: 18px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                                 Text { text: "Enable"; width: 42px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
-                                                Text { text: group.key == "album_dot" ? "Fixed" : "Rank"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
+                                                Text { text: group.key == "album_dot" ? "Fixed" : "Rank"; width: 48px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
                                                 Text { text: "Color"; width: 86px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 Text { text: "Baseline"; width: 62px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; horizontal-alignment: center; }
                                                 if group.key == "key_name": Text { text: "TYPE"; width: 100px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 11px * AppTheme.ui-scale; font-weight: 800; }
-                                                Text { text: group.definition-label; horizontal-stretch: 1; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
-                                            }
-                                            for row in group.rows: HorizontalLayout { height: max((row.blinking ? 42px : 31px) * AppTheme.ui-scale, classification-definition.height); spacing: 6px * AppTheme.ui-scale;
-                                                MediaClassificationCheck { label: "Enable " + row.label; checked: row.enabled; toggled(value) => root.media-classification-enabled-changed(row.key, value); }
-                                                if row.rankable: HorizontalLayout { width: 64px * AppTheme.ui-scale; spacing: 2px * AppTheme.ui-scale;
-                                                    NeonAction { label: "↑"; width: 19px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.media-classification-rank-moved(row.key, -1); }
-                                                    Text { text: "↕" + row.rank; width: 22px * AppTheme.ui-scale; color: AppTheme.cyan; vertical-alignment: center; horizontal-alignment: center; }
-                                                    NeonAction { label: "↓"; width: 19px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label-font-size: 11px * AppTheme.ui-scale; clicked => root.media-classification-rank-moved(row.key, 1); }
+                                                HorizontalLayout { spacing: 6px * AppTheme.ui-scale; horizontal-stretch: 1; max-width: 410px * AppTheme.ui-scale;
+                                                    Text { text: group.definition-label; horizontal-stretch: 1; min-width: 160px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
+                                                    if group.has-webp: Text { text: "WebP"; width: 46px * AppTheme.ui-scale; horizontal-alignment: center; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; }
                                                 }
-                                                if !row.rankable: Text { text: row.rank > 0 ? "" + row.rank : "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                            }
+                                            for row in group.rows: HorizontalLayout { min-height: 34px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
+                                                MediaClassificationCheck { label: "Enable " + row.label; checked: row.enabled; toggled(value) => root.media-classification-enabled-changed(row.key, value); }
+                                                if row.rankable: ClassificationRankHandle {
+                                                    label: row.label; rank: row.rank;
+                                                    focus-requested: root.media-classification-rank-focus == row.key;
+                                                    focus-restored => { root.media-classification-rank-focus = ""; }
+                                                    moved(direction) => {
+                                                        let key = row.key;
+                                                        root.media-classification-rank-moved(key, direction);
+                                                        root.media-classification-rank-focus = key;
+                                                    }
+                                                }
+                                                if !row.rankable: Text { text: row.rank > 0 ? "" + row.rank : "n/a"; width: 48px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
                                                 VerticalLayout { width: 86px * AppTheme.ui-scale; alignment: center;
                                                     HorizontalLayout { spacing: 6px * AppTheme.ui-scale;
-                                                        SettingsColorSwatch { enabled: !group.disabled; width: 40px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label: row.label + " color 1"; swatch: row.primary; selected: root.theme-color-target == "classification." + row.key + ".0"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".0"); } }
-                                                        if row.has-secondary: SettingsColorSwatch { enabled: !group.disabled; width: 40px * AppTheme.ui-scale; height: 25px * AppTheme.ui-scale; label: row.label + " color 2"; swatch: row.secondary; selected: root.theme-color-target == "classification." + row.key + ".1"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".1"); } }
+                                                        SettingsColorSwatch { borderless: true; enabled: !group.disabled; width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; label: row.label + " color 1"; swatch: row.primary; selected: root.theme-color-target == "classification." + row.key + ".0"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".0"); } }
+                                                        if row.has-secondary: SettingsColorSwatch { borderless: true; enabled: !group.disabled; width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; label: row.label + " color 2"; swatch: row.secondary; selected: root.theme-color-target == "classification." + row.key + ".1"; activated(x, y) => { root.theme-color-target-changed("classification." + row.key + ".1"); } }
                                                     }
-                                                    if row.blinking: Text { text: "Blinking"; color: AppTheme.blue; font-size: 9px * AppTheme.ui-scale; height: 12px * AppTheme.ui-scale; }
                                                 }
-                                                NeonAction { label: "↶ Reset"; width: 62px * AppTheme.ui-scale; height: 26px * AppTheme.ui-scale; label-font-size: 10px * AppTheme.ui-scale; clicked => root.media-classification-reset(row.key); }
+                                                ClassificationReset { definition: row.label; reset => root.media-classification-reset(row.key); }
                                                 if group.key == "key_name": ClassificationTypeChoice {
                                                     selected-type: row.indicator-type;
                                                     definition: row.label;
                                                     selected(value) => root.media-classification-type-changed(row.key, value);
                                                 }
-                                                classification-definition := Rectangle {
-                                                    horizontal-stretch: 1; min-width: 160px * AppTheme.ui-scale;
-                                                    height: max(25px * AppTheme.ui-scale, definition-label.preferred-height) + (row.webp-supported ? 21px * AppTheme.ui-scale : 0px);
-                                                    definition-label := Text {
-                                                        y: 0px; width: parent.width; height: max(24px * AppTheme.ui-scale, self.preferred-height);
+                                                HorizontalLayout { spacing: 6px * AppTheme.ui-scale; horizontal-stretch: 1; max-width: 410px * AppTheme.ui-scale;
+                                                    Text {
+                                                        horizontal-stretch: 1; min-width: 160px * AppTheme.ui-scale;
                                                         text: row.label; color: AppTheme.foreground; font-size: 12px * AppTheme.ui-scale * AppTheme.font-scale;
                                                         vertical-alignment: center; wrap: word-wrap;
                                                     }
-                                                    if row.webp-supported: HorizontalLayout {
-                                                        y: definition-label.height + 2px * AppTheme.ui-scale; height: 17px * AppTheme.ui-scale; spacing: 2px * AppTheme.ui-scale;
-                                                        MediaClassificationCheck { width: 22px * AppTheme.ui-scale; height: 17px * AppTheme.ui-scale; label: row.label + " WebP"; checked: row.webp-enabled; toggled(value) => root.media-classification-webp-changed(row.key, value); }
-                                                        Text { text: "WebP"; color: AppTheme.secondary-foreground; vertical-alignment: center; font-size: 10px * AppTheme.ui-scale; }
+                                                    if group.has-webp: Rectangle {
+                                                        width: 46px * AppTheme.ui-scale;
+                                                        if row.webp-supported: MediaClassificationCheck {
+                                                            width: parent.width; height: parent.height;
+                                                            label: row.label + " WebP"; checked: row.webp-enabled;
+                                                            toggled(value) => root.media-classification-webp-changed(row.key, value);
+                                                        }
                                                     }
                                                 }
+                                                Rectangle { horizontal-stretch: 1; }
                                             }
                                             Rectangle { height: AppTheme.hairline; background: AppTheme.border; }
                                             HorizontalLayout { height: 28px * AppTheme.ui-scale; spacing: 6px * AppTheme.ui-scale;
                                                 MediaClassificationCheck { label: group.disable-label; checked: group.disabled; toggled(value) => root.media-classification-disable-changed(group.key, value); }
-                                                Text { text: "n/a"; width: 64px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
+                                                Text { text: "n/a"; width: 48px * AppTheme.ui-scale; color: AppTheme.secondary-foreground; font-size: 10px * AppTheme.ui-scale; vertical-alignment: center; horizontal-alignment: center; }
                                                 HorizontalLayout { width: 86px * AppTheme.ui-scale;
                                                     Rectangle { width: 40px * AppTheme.ui-scale; height: 23px * AppTheme.ui-scale; border-radius: 3px; background: white; }
                                                 }

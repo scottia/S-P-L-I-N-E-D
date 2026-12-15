@@ -27441,7 +27441,6 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
                     colors.get(1).map(String::as_str).unwrap_or("#454B52"),
                 ),
                 has_secondary: colors.len() > 1,
-                blinking: definition.blinking,
                 webp_supported: !definition.webp_key.is_empty(),
                 webp_enabled: !definition.webp_key.is_empty()
                     && media_settings
@@ -27451,6 +27450,7 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
                         .unwrap_or(false),
             });
         }
+        let has_webp = media_rows.iter().any(|row| row.webp_supported);
         let mut rows = current_groups.row_data(group_index).map(|group| group.rows).unwrap_or_default();
         sync_ui_rows(rows.clone(), media_rows, |updated| rows = updated);
         media_groups.push(UiMediaClassificationGroup {
@@ -27459,6 +27459,7 @@ fn sync_media_classification_ui(ui: &AppWindow, state: &ApplicationState) {
             definition_label: group.definition_label.clone().into(),
             disable_label: group.disable_label.clone().into(),
             disabled: group_disabled,
+            has_webp,
             rows,
         });
     }
@@ -41506,7 +41507,7 @@ mod tests {
     fn media_classification_swatch_targets_the_shared_oled_wheel() {
         use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
         use slint::platform::{
-            Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
+            Key, Platform, PlatformError, PointerEventButton, WindowAdapter, WindowEvent,
         };
         use slint::{ComponentHandle, LogicalPosition, PhysicalSize, Rgb8Pixel};
         use std::rc::Rc;
@@ -41541,6 +41542,17 @@ mod tests {
             ui.set_theme_color_target(target);
             super::sync_ui(&ui, &selection_state);
         });
+        let weak = ui.as_weak();
+        let rank_state = state.clone();
+        ui.on_media_classification_rank_moved(move |key, direction| {
+            let mut fixture = rank_state.lock().unwrap();
+            let settings = &mut fixture.config.media_classification;
+            let current = settings.ranks[key.as_str()];
+            settings
+                .move_rank(key.as_str(), current.saturating_add_signed(direction as i8).max(1))
+                .unwrap();
+            super::sync_media_classification_ui(&weak.unwrap(), &fixture);
+        });
         ui.set_setup_required(false);
         ui.set_page_index(1);
         ui.set_settings_section("Media Classification".into());
@@ -41554,16 +41566,26 @@ mod tests {
             let groups = ui.get_media_classification_groups();
             assert_eq!(groups.iter().map(|group| group.key.to_string()).collect::<Vec<_>>(),
                 ["key_name", "banner", "album_dot", "album_frame", "comp_track"]);
+            assert_eq!(
+                groups.iter().filter(|group| group.has_webp)
+                    .map(|group| group.key.to_string()).collect::<Vec<_>>(),
+                ["key_name", "album_dot"],
+            );
             let dots = groups.iter().find(|group| group.key == "album_dot").unwrap();
             assert_eq!(dots.rows.row_count(), 8);
+            assert_eq!(
+                dots.rows.iter().filter(|row| row.webp_supported)
+                    .map(|row| row.key.to_string()).collect::<Vec<_>>(),
+                ["dot_cover_present"],
+            );
             assert!(dots.rows.iter().enumerate().all(|(index, row)| !row.rankable && row.rank == index as i32 + 1));
             let dot_override = dots.rows.row_data(1).unwrap();
             assert_eq!(dot_override.key, "dot_override");
             assert_eq!(dot_override.primary, super::theme_swatch_color("#6B737B"));
-            assert!(dot_override.blinking && dot_override.has_secondary);
+            assert!(dot_override.has_secondary);
             let blue = dots.rows.row_data(5).unwrap();
             assert_eq!(blue.key, "dot_animated_webp");
-            assert!(blue.enabled && blue.blinking);
+            assert!(blue.enabled);
             fixture.config.media_classification.sharing_enabled = false;
             super::sync_media_classification_ui(&ui, &fixture);
             let dots = ui.get_media_classification_groups().iter().find(|group| group.key == "album_dot").unwrap();
@@ -41671,6 +41693,26 @@ mod tests {
             capture("selected", &pixels);
             assert_eq!(ui.get_theme_color_target().as_str(), "compiled.background");
             assert_eq!(ui.get_theme_selected_hex().as_str(), "#010203");
+
+            if width == 1150 {
+                let cyan = Rgb8Pixel { r: 0x21, g: 0xD8, b: 0xFF };
+                let (row_y, swatch_x) = pixels.chunks_exact(width).enumerate().skip(415).take(285)
+                    .find_map(|(y, row)| {
+                        row[350..420].windows(32)
+                            .position(|span| span.iter().all(|pixel| *pixel == cyan))
+                            .map(|x| (y, x + 350))
+                    })
+                    .expect("the Missing Artist Art swatch should be visible");
+                click(swatch_x - 32, row_y + 8);
+                let rank = || state.lock().unwrap().config.media_classification.ranks["artist_missing_art"];
+                assert_eq!(rank(), 2);
+                for (key, expected) in [(Key::DownArrow, 3), (Key::UpArrow, 2), (Key::UpArrow, 1)] {
+                    draw(&mut pixels);
+                    ui.window().dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+                    ui.window().dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+                    assert_eq!(rank(), expected, "the moved classification rule should retain focus");
+                }
+            }
 
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
                 position: scroll, delta_x: 0.0, delta_y: 1800.0,

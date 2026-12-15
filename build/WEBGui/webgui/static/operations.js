@@ -2847,7 +2847,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
         continue;
       }
       const hasType = group.id === "key_name";
-      const section = node("section", "classification-group" + (hasType ? " classification-has-type" : "")), groupHeading = node("div", "classification-group-heading");
+      const hasWebP = group.rows.some(row => row.webp_key);
+      const section = node("section", "classification-group"
+        + (hasType ? " classification-has-type" : "")
+        + (hasWebP ? " classification-has-webp" : ""));
+      const groupHeading = node("div", "classification-group-heading");
       section.dataset.section = group.id;
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
@@ -2855,6 +2859,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       section.append(groupHeading);
       const columnHeader = node("div", "classification-row classification-column-header");
       for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", ...(hasType ? ["Type"] : []), group.definition_label]) columnHeader.append(node("span", "", label));
+      if (hasWebP) columnHeader.append(node("span", "classification-webp-heading", "WebP"));
       section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
       const ordered = group.rankable ? [
@@ -2898,12 +2903,21 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           control.disabled = groupDisabled(); swatches.append(control);
           return control;
         });
-        if (definition.blinking) swatches.append(node("small", "classification-blink", "Blinking"));
         row.append(swatches);
         if (definition.webp_key) {
-          const webp = node("label", "classification-webp"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.webp[definition.webp_key]; input.addEventListener("change", () => classification.webp[definition.webp_key] = input.checked); webp.append(input, node("span", "", "WebP")); label.append(webp);
+          const webp = node("input", "classification-webp");
+          webp.type = "checkbox";
+          webp.checked = !!classification.webp[definition.webp_key];
+          webp.setAttribute("aria-label", `${definition.label} WebP`);
+          webp.addEventListener("change", () => classification.webp[definition.webp_key] = webp.checked);
+          row.append(webp);
         }
-        const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+        const reset = node("button", "palette-reset"); reset.type = "button";
+        reset.setAttribute("aria-label", `Reset ${definition.label} colors`);
+        const resetIcon = node("span", "", "↶");
+        resetIcon.setAttribute("aria-hidden", "true");
+        reset.append(resetIcon, node("span", "", "Reset"));
+        reset.addEventListener("click", () => {
           for (const [index, color] of mediaContract.defaults.colors[definition.key].entries()) {
             colors[index] = color;
             paintSwatch(colorControls[index], color);
