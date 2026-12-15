@@ -457,6 +457,9 @@ impl LastFm {
         let Some(found) = self.request_artist(artist, "").await? else {
             return Ok(Vec::new());
         };
+        if !found.name.is_empty() && !super::same_artist_art_name(&found.name, artist) {
+            return Ok(Vec::new());
+        }
         let mut seen = HashSet::new();
         Ok(found
             .image
@@ -467,6 +470,7 @@ impl LastFm {
                     && !url.contains("2a96cbd8b46e442fc41c2b86b821562f")
                     && seen.insert(url.to_string())
             })
+            .take(8)
             .map(|image| ArtworkReference {
                 source: "lastfm".to_string(),
                 id: format!("{}:{}", found.name, image.size),

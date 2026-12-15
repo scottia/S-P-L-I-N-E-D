@@ -96,8 +96,7 @@ impl ITunes {
         for result in found
             .results
             .into_iter()
-            .filter(|result| result.artist_id != 0 && same_text(&result.artist_name, artist))
-            .take(3)
+            .filter(|result| super::same_artist_art_name(&result.artist_name, artist))
         {
             let Ok(profile) = Url::parse(&result.artist_link_url) else {
                 continue;
@@ -121,6 +120,7 @@ impl ITunes {
                     approved: true,
                     types: vec!["ArtistImage".to_string()],
                 });
+                if references.len() >= 3 { break; }
             }
         }
         Ok(references)
@@ -322,11 +322,9 @@ fn high_resolution_artwork_url(url: &str, size: u32) -> String {
 }
 
 fn artist_profile_artwork_url(html: &str) -> Option<String> {
-    let tag = html
-        .split("<meta")
-        .find(|tag| tag.contains("property=\"og:image\""))?;
-    let value = tag.split("content=\"").nth(1)?.split('"').next()?;
-    let mut url = Url::parse(value).ok()?;
+    let meta = regex::Regex::new(r#"(?i)<meta\s+[^>]*property=["']og:image["'][^>]*content=["']([^"']+)"#).ok()?;
+    let value = meta.captures(html)?.get(1)?.as_str().replace("&amp;", "&");
+    let mut url = Url::parse(&value).ok()?;
     if url.scheme() != "https"
         || !url.host_str()?.ends_with(".mzstatic.com")
         || !url.path().starts_with("/image/thumb/")

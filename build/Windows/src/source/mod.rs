@@ -54,6 +54,15 @@ pub struct ArtworkReference {
     pub types: Vec<String>,
 }
 
+/// Provider Artist Art matching as used by the accepted v3.0.51 WebGUI.
+pub(crate) fn same_artist_art_name(left: &str, right: &str) -> bool {
+    use unicode_casefold::UnicodeCaseFold;
+    let key = |value: &str| value.case_fold()
+        .filter(|ch| ch.is_alphanumeric() || *ch == '_')
+        .collect::<String>();
+    key(left) == key(right)
+}
+
 pub type ProviderDiscoveryFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<ArtworkReference>, String>> + Send + 'a>>;
 

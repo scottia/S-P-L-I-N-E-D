@@ -1503,6 +1503,7 @@ component EnhancementSidebar inherits Rectangle {
     callback reset-portrait-fit(); callback reset-banner-fit(); callback activate-detailed();
     callback open-default-settings();
     callback unknown-artist();
+    callback artist-effect(string,int);
     width: root.expanded ? (185px * AppTheme.ui-scale) : (34px * AppTheme.ui-scale);
     background: AppTheme.panel-background; border-color: AppTheme.border; border-width: (1px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale);
     HorizontalLayout { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: parent.width - (10px * AppTheme.ui-scale); height: (28px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
@@ -1532,14 +1533,15 @@ component EnhancementSidebar inherits Rectangle {
         VerticalLayout { padding: (7px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
             HorizontalLayout { height: (24px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
                 Text { text: root.open-menu == 1 ? "Filters" : (root.open-menu == 2 ? (root.artist-mode ? "Artist Imaging Fitment" : "Fitment") : "Detailed"); color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-stretch: 1; vertical-alignment: center; }
-                if root.open-menu == 3: NeonAction { label: "Activate All 6"; width: (112px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); label-font-size: (10px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "active"; clicked => root.activate-detailed(); }
+                if root.open-menu == 3 && !root.artist-mode: NeonAction { label: "Activate All 6"; width: (112px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); label-font-size: (10px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "active"; clicked => root.activate-detailed(); }
                 InlineGlyph { glyph: "×"; width: (22px * AppTheme.ui-scale); height: (22px * AppTheme.ui-scale); clicked => { root.open-menu = 0; } }
             }
             if root.artist-mode && !root.artist-controls-enabled: Text { text: "Select one Artist radio, or enable Themed Packaging to edit both."; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (49px * AppTheme.ui-scale); }
             if root.open-menu == 1: ScrollView { vertical-stretch: 1; content-width: self.visible-width; mouse-drag-pan-enabled: false;
                 VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                     for row in root.filter-rows: EnhancementMenuSlider { item: row; active: !root.artist-mode || root.artist-controls-enabled;
-                        step(name, delta) => root.filter-step(name, delta); set-value(name, position) => root.filter-set(name, position);
+                        step(name, delta) => { if root.artist-mode { root.artist-effect(name, row.value + delta); } else { root.filter-step(name, delta); } }
+                        set-value(name, position) => { if root.artist-mode { root.artist-effect(name, round(position * 200 - 100)); } else { root.filter-set(name, position); } }
                         open-default-settings => root.open-default-settings();
                     }
                 }
@@ -1547,16 +1549,16 @@ component EnhancementSidebar inherits Rectangle {
             if root.open-menu == 2: ScrollView { vertical-stretch: 1; content-width: self.visible-width; mouse-drag-pan-enabled: false;
                 VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                     if root.artist-mode: Text { text: "Wheel over the image to zoom; click and drag the image to position it."; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (38px * AppTheme.ui-scale); }
-                    if root.artist-mode: CompactFitMenuRow { label: "Artist"; zoom: root.portrait-zoom; horizontal: root.portrait-horizontal; vertical: root.portrait-vertical; active: root.portrait-active && root.artist-controls-enabled; changed(z, x, y) => root.portrait-fit(z, x, y); reset => root.reset-portrait-fit(); }
-                    if root.artist-mode: CompactFitMenuRow { label: "Banner"; zoom: root.banner-zoom; horizontal: root.banner-horizontal; vertical: root.banner-vertical; active: root.banner-active && root.artist-controls-enabled; changed(z, x, y) => root.banner-fit(z, x, y); reset => root.reset-banner-fit(); }
+                    if root.artist-mode && root.portrait-active && root.artist-controls-enabled: CompactFitMenuRow { label: "Artist"; zoom: root.portrait-zoom; horizontal: root.portrait-horizontal; vertical: root.portrait-vertical; active: root.portrait-active && root.artist-controls-enabled; changed(z, x, y) => root.portrait-fit(z, x, y); reset => root.reset-portrait-fit(); }
+                    if root.artist-mode && root.banner-active && root.artist-controls-enabled: CompactFitMenuRow { label: "Banner"; zoom: root.banner-zoom; horizontal: root.banner-horizontal; vertical: root.banner-vertical; active: root.banner-active && root.artist-controls-enabled; changed(z, x, y) => root.banner-fit(z, x, y); reset => root.reset-banner-fit(); }
                     if !root.artist-mode: Text { text: "Artist and banner fitment is available when editing Artist Art."; color: AppTheme.secondary-foreground; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; wrap: word-wrap; height: (55px * AppTheme.ui-scale); }
                 }
             }
             if root.open-menu == 3: ScrollView { vertical-stretch: 1; content-width: self.visible-width; mouse-drag-pan-enabled: false;
                 VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                     for row in root.advanced-rows: EnhancementMenuSlider { item: row; active: !root.artist-mode || root.artist-controls-enabled; tint-palette-color: root.tint-palette-color; tint-palette-ready: root.tint-palette-ready;
-                        step(name, delta) => { if name == "Default" { root.filter-step("Detailed Default", delta); } else { root.adjustment-step(name, delta); } }
-                        set-value(name, position) => { if name == "Default" { root.filter-set("Detailed Default", position); } else { root.adjustment-set(name, position); } }
+                        step(name, delta) => { if root.artist-mode { root.artist-effect(name, row.value + delta); } else if name == "Default" { root.filter-step("Detailed Default", delta); } else { root.adjustment-step(name, delta); } }
+                        set-value(name, position) => { if root.artist-mode { root.artist-effect(name, round(position * 200 - 100)); } else if name == "Default" { root.filter-set("Detailed Default", position); } else { root.adjustment-set(name, position); } }
                         open-default-settings => root.open-default-settings();
                     }
                 }
@@ -2203,6 +2205,13 @@ export component AppWindow inherits Window {
     in property <string> selected-artwork-override-notice;
     in property <bool> selected-artwork-embed-available: false;
     in property <bool> artist-artwork-mode: false;
+    in property <image> artist-package-portrait;
+    in property <image> artist-package-banner;
+    in property <string> artist-candidate-count;
+    in-out property <string> artist-candidate-query;
+    in property <bool> artist-compare-ready;
+    callback artist-candidate-query-changed(string);
+    callback artist-effect-changed(string,int);
     in property <bool> selected-artwork-artist-overview: false;
     in property <bool> selected-artwork-artist-has-art: false;
     in property <bool> selected-artwork-has-track-preview: false;
@@ -3685,25 +3694,30 @@ export component AppWindow inherits Window {
                                                             height: self.width * 3 / 7;
                                                             x: (parent.width - self.width) / 2;
                                                             y: (parent.height - self.height + 32px * AppTheme.ui-scale) / 2;
-                                                            Image { source: root.artist-banner-preview.width > 0 ? root.artist-banner-preview : root.artist-overview-banner; width: parent.width; height: parent.height; image-fit: contain; }
+                                                            Image { source: root.artist-package-banner; width: parent.width; height: parent.height; image-fit: contain; }
                                                             Rectangle { visible: root.artist-portrait-preview.width > 0 || root.artist-overview-artwork.width > 0; width: parent.height * 0.48; height: self.width; x: parent.width * 0.05; y: parent.height * 0.27; border-radius: self.width / 2; border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.image-surface; clip: true;
-                                                                Image { source: root.artist-portrait-preview.width > 0 ? root.artist-portrait-preview : root.artist-overview-artwork; width: parent.width; height: parent.height; image-fit: cover; }
+                                                                Image { source: root.artist-package-portrait; width: parent.width; height: parent.height; image-fit: cover; }
                                                             }
                                                         }
-                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "1  CURRENT PACKAGE"; color: AppTheme.green; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "CURRENT PACKAGE"; color: AppTheme.green; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
                                                         Rectangle { x: parent.width - (33px * AppTheme.ui-scale); y: (7px * AppTheme.ui-scale); width: (23px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-radius: (12px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.green; background: root.artist-current-radio-active ? AppTheme.green : AppTheme.image-surface;
                                                             TouchArea { mouse-cursor: pointer; clicked => root.artist-current-package-selected(); }
                                                         }
                                                     }
                                                     Rectangle { x: (parent.width + (6px * AppTheme.ui-scale)) / 2; y: (0px * AppTheme.ui-scale); width: (parent.width - (6px * AppTheme.ui-scale)) / 2; height: (parent.height - (6px * AppTheme.ui-scale)) / 2; background: AppTheme.image-surface; border-width: (1px * AppTheme.ui-scale); border-color: root.artist-portrait-radio-active ? AppTheme.green : AppTheme.border; border-radius: (7px * AppTheme.ui-scale); clip: true;
-                                                        Image { source: root.artist-portrait-preview; width: parent.width * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); height: parent.height * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-vertical); image-fit: contain; }
+                                                        Rectangle {
+                                                            width: min(parent.width * 0.95, max(0px, parent.height - 32px * AppTheme.ui-scale) * 0.95);
+                                                            height: self.width; x: (parent.width - self.width)/2; y: (parent.height - self.height + 32px*AppTheme.ui-scale)/2;
+                                                            border-radius: self.width/2; clip: true; background: AppTheme.image-surface;
+                                                            Image { source: root.artist-portrait-preview; width: parent.width * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); height: parent.height * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-vertical); image-fit: cover; }
+                                                        }
                                                         TouchArea { enabled: root.artist-portrait-radio-active; mouse-cursor: pointer;
                                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-portrait-horizontal; self.origin-y = root.artist-portrait-vertical; } }
                                                             moved => { if (self.pressed) { root.portrait-framing(root.artist-portrait-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
-                                                            scroll-event(event) => { root.portrait-framing(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-portrait-zoom - 0.1) : min(8.0, root.artist-portrait-zoom + 0.1), root.artist-portrait-horizontal, root.artist-portrait-vertical); accept }
+                                                            scroll-event(event) => { root.portrait-framing(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-portrait-zoom - 0.1 * max(1.0, root.artist-portrait-zoom / 2)) : min(8.0, root.artist-portrait-zoom + 0.1 * max(1.0, root.artist-portrait-zoom / 2)), root.artist-portrait-horizontal, root.artist-portrait-vertical); accept }
                                                         }
-                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "2  ARTIST IMAGE" + (root.artist-portrait-dimensions == "" ? "" : " · " + root.artist-portrait-dimensions); color: root.artist-portrait-preview-active ? AppTheme.green : AppTheme.blue; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
+                                                        Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "ARTIST IMAGE" + (root.artist-portrait-dimensions == "" ? "" : " · " + root.artist-portrait-dimensions); color: root.artist-portrait-preview-active ? AppTheme.green : AppTheme.blue; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                                         Rectangle { x: parent.width - (33px * AppTheme.ui-scale); y: (7px * AppTheme.ui-scale); width: (23px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-radius: (12px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.artist-portrait-radio-active ? AppTheme.green : AppTheme.blue; background: AppTheme.image-surface;
                                                             if root.artist-portrait-radio-active: Rectangle { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: (9px * AppTheme.ui-scale); height: (9px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: AppTheme.green; }
                                                             TouchArea { mouse-cursor: pointer; clicked => root.artist-preview-pane-selected("portrait"); }
@@ -3723,10 +3737,10 @@ export component AppWindow inherits Window {
                                                         private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                                         pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-banner-horizontal; self.origin-y = root.artist-banner-vertical; } }
                                                         moved => { if (self.pressed) { root.banner-framing-pan(root.artist-banner-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
-                                                        scroll-event(event) => { root.banner-framing-pan(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-banner-zoom - 0.1) : min(8.0, root.artist-banner-zoom + 0.1), root.artist-banner-horizontal, root.artist-banner-vertical); accept }
+                                                        scroll-event(event) => { root.banner-framing-pan(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-banner-zoom - 0.1 * max(1.0, root.artist-banner-zoom / 2)) : min(8.0, root.artist-banner-zoom + 0.1 * max(1.0, root.artist-banner-zoom / 2)), root.artist-banner-horizontal, root.artist-banner-vertical); accept }
                                                     }
                                                     }
-                                                    Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "3  ARTIST BANNER" + (root.artist-banner-dimensions == "" ? "" : " · " + root.artist-banner-dimensions); color: root.artist-banner-preview-active ? AppTheme.green : AppTheme.magenta; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
+                                                    Text { x: (9px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: (25px * AppTheme.ui-scale); text: "ARTIST BANNER" + (root.artist-banner-dimensions == "" ? "" : " · " + root.artist-banner-dimensions); color: root.artist-banner-preview-active ? AppTheme.green : AppTheme.magenta; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                                     Rectangle { x: parent.width - (33px * AppTheme.ui-scale); y: (7px * AppTheme.ui-scale); width: (23px * AppTheme.ui-scale); height: (23px * AppTheme.ui-scale); border-radius: (12px * AppTheme.ui-scale); border-width: (2px * AppTheme.ui-scale); border-color: root.artist-banner-radio-active ? AppTheme.green : AppTheme.magenta; background: AppTheme.image-surface;
                                                         if root.artist-banner-radio-active: Rectangle { x: (5px * AppTheme.ui-scale); y: (5px * AppTheme.ui-scale); width: (9px * AppTheme.ui-scale); height: (9px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: AppTheme.green; }
                                                         TouchArea { mouse-cursor: pointer; clicked => root.artist-preview-pane-selected("banner"); }
@@ -3792,6 +3806,7 @@ export component AppWindow inherits Window {
                                     tint-palette-ready: root.tint-palette-ready;
                                     toggle-expanded => { root.enhancement-panel-expanded = !root.enhancement-panel-expanded; }
                                     reset-preview => { root.enhancement-reset-active = true; root.reset-enhancement-preview(); }
+                                    artist-effect(name, value) => root.artist-effect-changed(name,value);
                                     filter-step(name, delta) => root.filter-intensity-step(name, delta);
                                     filter-set(name, position) => root.filter-intensity-set(name, position);
                                     adjustment-step(name, delta) => root.adjustment-step(name, delta * (name == "Hue" || name == "Tint" ? 5 : 2));
@@ -3902,30 +3917,30 @@ export component AppWindow inherits Window {
                                             y: (parent.height - self.height) / 2 + parent.height * (root.artist-banner-preview-rendered || root.artist-current-radio-active ? 0.0 : root.artist-banner-vertical);
                                             sample(path, w, h, fill, changed) => { root.sample-artist-banner(2, path, w, h, fill, changed); }
                                         }
-                                        TouchArea { enabled: root.artist-banner-radio-active; mouse-cursor: pointer;
+                                        TouchArea { enabled: root.artist-banner-radio-active && (!root.artist-package-preview-active || root.artist-theme-art-enabled); mouse-cursor: pointer;
                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-banner-horizontal; self.origin-y = root.artist-banner-vertical; } }
                                             moved => { if (self.pressed) { root.banner-framing-pan(root.artist-banner-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
-                                            scroll-event(event) => { root.banner-framing-pan(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-banner-zoom - 0.1) : min(8.0, root.artist-banner-zoom + 0.1), root.artist-banner-horizontal, root.artist-banner-vertical); accept }
+                                            scroll-event(event) => { root.banner-framing-pan(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-banner-zoom - 0.1 * max(1.0, root.artist-banner-zoom / 2)) : min(8.0, root.artist-banner-zoom + 0.1 * max(1.0, root.artist-banner-zoom / 2)), root.artist-banner-horizontal, root.artist-banner-vertical); accept }
                                         }
                                     }
                                     if root.artist-artwork-mode && (root.artist-portrait-radio-active || root.artist-current-radio-active) && root.artist-selected-portrait-preview.width > 0: Rectangle {
                                         property <bool> in-package: root.artist-package-preview-active || root.artist-current-radio-active;
-                                        width: self.in-package ? parent.artist-package-width * 3 / 7 * 0.58 : max(0px, min(parent.width, parent.height) - (30px * AppTheme.ui-scale));
+                                        width: self.in-package ? parent.artist-package-width * 3 / 7 * 0.58 : min(parent.width, parent.height) * 0.95;
                                         height: self.width; x: self.in-package ? (parent.width - parent.artist-package-width) / 2 + parent.artist-package-width * 0.04 : (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         border-radius: self.width / 2;
                                         border-width: self.in-package ? (2px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
                                         border-color: AppTheme.cyan; background: #020913; clip: true;
                                         Image { source: root.artist-selected-portrait-preview; width: parent.width; height: parent.height; image-fit: contain; }
-                                        TouchArea { enabled: root.artist-portrait-radio-active; mouse-cursor: pointer;
+                                        TouchArea { enabled: root.artist-portrait-radio-active && (!root.artist-package-preview-active || root.artist-theme-art-enabled); mouse-cursor: pointer;
                                             private property <float> origin-x: 0.0; private property <float> origin-y: 0.0;
                                             pointer-event(event) => { if (event.kind == PointerEventKind.down) { self.origin-x = root.artist-portrait-horizontal; self.origin-y = root.artist-portrait-vertical; } }
                                             moved => { if (self.pressed) { root.portrait-framing(root.artist-portrait-zoom, self.origin-x + (self.mouse-x - self.pressed-x) / self.width, self.origin-y + (self.mouse-y - self.pressed-y) / self.height); } }
-                                            scroll-event(event) => { root.portrait-framing(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-portrait-zoom - 0.1) : min(8.0, root.artist-portrait-zoom + 0.1), root.artist-portrait-horizontal, root.artist-portrait-vertical); accept }
+                                            scroll-event(event) => { root.portrait-framing(event.delta-y > (0px * AppTheme.ui-scale) ? max(0.5, root.artist-portrait-zoom - 0.1 * max(1.0, root.artist-portrait-zoom / 2)) : min(8.0, root.artist-portrait-zoom + 0.1 * max(1.0, root.artist-portrait-zoom / 2)), root.artist-portrait-horizontal, root.artist-portrait-vertical); accept }
                                         }
                                     }
-                                    if root.artist-package-preview-active: Rectangle { x: (8px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: (153px * AppTheme.ui-scale); height: (26px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: root.artist-theme-art-enabled ? #d1061f1b : AppTheme.card; border-width: (1px * AppTheme.ui-scale); border-color: root.artist-theme-art-enabled ? AppTheme.green : AppTheme.border;
+                                    if root.artist-artwork-mode && root.artist-portrait-radio-active && root.artist-banner-radio-active: Rectangle { x: (8px * AppTheme.ui-scale); y: (8px * AppTheme.ui-scale); width: (153px * AppTheme.ui-scale); height: (26px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); background: root.artist-theme-art-enabled ? #d1061f1b : AppTheme.card; border-width: (1px * AppTheme.ui-scale); border-color: root.artist-theme-art-enabled ? AppTheme.green : AppTheme.border;
                                         Text { text: "Themed Packaging"; color: root.artist-theme-art-enabled ? AppTheme.green : AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
                                         TouchArea { mouse-cursor: pointer; clicked => root.artist-theme-art-toggle(); }
                                     }
@@ -4069,12 +4084,12 @@ export component AppWindow inherits Window {
                                     clicked => root.stop();
                                 }
                                 Rectangle { width: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? (164px * AppTheme.ui-scale) : (94px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: AppTheme.chalk ? #403343 : (AppTheme.light ? #c9b9cf : #28174f); border-color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; border-width: (1px * AppTheme.ui-scale);
-                                    Text { x: (3px * AppTheme.ui-scale); width: parent.width - (6px * AppTheme.ui-scale); height: parent.height; text: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? "● Loading Artist Art…" : (root.artist-artwork-mode && root.workspace-mode == 0 ? 0 : root.candidate-rows.length) + " candidates"; color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; horizontal-alignment: center; vertical-alignment: center; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
+                                    Text { x: (3px * AppTheme.ui-scale); width: parent.width - (6px * AppTheme.ui-scale); height: parent.height; text: root.artist-artwork-mode ? root.artist-candidate-count : root.candidate-rows.length + " candidates"; color: root.artist-artwork-mode && root.operation-busy && root.candidate-rows.length == 0 ? AppTheme.cyan : AppTheme.magenta; horizontal-alignment: center; vertical-alignment: center; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; }
                                 }
                                 Rectangle { width: (24px * AppTheme.ui-scale); background: transparent; }
-                                NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && (!root.compilation-report-preview-mode || (!root.operation-busy && root.compilation-report-preview-track-path != "")); clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
-                                NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: root.candidate-rows.length > 0 && (!root.artist-artwork-mode || root.workspace-mode == 2) && !root.operation-busy && !root.compilation-report-preview-mode; clicked => root.open-candidate-compare(); }
-                                if root.current-album-bypassed: NeonAction {
+                                if !root.artist-artwork-mode: NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && (!root.compilation-report-preview-mode || (!root.operation-busy && root.compilation-report-preview-track-path != "")); clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
+                                NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: (root.artist-artwork-mode ? root.artist-compare-ready : root.candidate-rows.length > 0) && (!root.artist-artwork-mode || root.workspace-mode == 2) && !root.operation-busy && !root.compilation-report-preview-mode; clicked => root.open-candidate-compare(); }
+                                if !root.artist-artwork-mode && root.current-album-bypassed: NeonAction {
                                     label: "Remove Bypass";
                                     width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;
                                     tone: "red";
@@ -4087,6 +4102,12 @@ export component AppWindow inherits Window {
                                     clicked => root.upload-artwork(false);
                                 }
                                 Rectangle { horizontal-stretch: 1; background: transparent; }
+                            }
+                            if root.artist-artwork-mode: LineEdit {
+                                height: 27px * AppTheme.ui-scale; placeholder-text: "Search candidates";
+                                enabled: !root.candidate-filter-locked;
+                                text: root.artist-candidate-query;
+                                edited(value) => root.artist-candidate-query-changed(value);
                             }
                             if root.candidate-result-sources.length > 0: ScrollView {
                                 height: (36px * AppTheme.ui-scale);
@@ -4166,7 +4187,7 @@ export component AppWindow inherits Window {
                                     }
                                     if root.candidate-rows.length == 0 || (root.artist-artwork-mode && root.workspace-mode == 0): Rectangle {
                                         width: (250px * AppTheme.ui-scale); background: transparent;
-                                        Text { text: root.artist-artwork-mode && root.workspace-mode == 0 ? "Artist Art preview is paused. Return to Artists Art Enhancements to continue." : "No candidate artwork is loaded for the current album."; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; }
+                                        Text { text: root.artist-artwork-mode && root.workspace-mode == 0 ? "Artist Art preview is paused. Return to Artists Art Enhancements to continue." : root.artist-artwork-mode ? "Press LAUNCH to search artist art, or select an album to inspect folder art." : "No candidate artwork is loaded for the current album."; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; }
                                     }
                                 }
                             }

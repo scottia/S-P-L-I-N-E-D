@@ -4155,6 +4155,16 @@ impl CandidateState {
         self.upscaled && self.acceptable && !self.is_rejected()
     }
 
+    fn matches_artist_filter(&self, dimension: &str, key: &str) -> bool {
+        match (dimension, key) {
+            ("type", "Other") => self.image_type == "ArtistBanner",
+            ("type", "Local") => self.source.eq_ignore_ascii_case("local"),
+            ("type", "Upscalable") => self.upscaled && self.acceptable,
+            ("range", _) => self.range_class.eq_ignore_ascii_case(key),
+            _ => self.matches_filter(dimension, key),
+        }
+    }
+
     fn matches_filter(&self, dimension: &str, key: &str) -> bool {
         match dimension {
             "source" => self.source.eq_ignore_ascii_case(key),
@@ -4511,6 +4521,9 @@ pub struct ApplicationState {
     pub artist_theme_adjustments: AdjustmentState,
     pub artist_current_adjustments: AdjustmentState,
     pub artist_current_filter_levels: [i32; 14],
+    pub artist_art_effects: [[i32; 18]; 4],
+    pub artist_art_candidate_query: String,
+    pub artist_art_search_generation: u64,
     pub artist_art_search_epoch: Option<u64>,
     pub artist_art_search_cancelled: bool,
     /// In-memory banner framing preview; never a WRITE Artist Art target.
@@ -4832,6 +4845,9 @@ impl ApplicationState {
             artist_theme_adjustments: adjustments.clone(),
             artist_current_adjustments: adjustments.clone(),
             artist_current_filter_levels: [0; 14],
+            artist_art_effects: [[0; 18]; 4],
+            artist_art_candidate_query: String::new(),
+            artist_art_search_generation: 0,
             artist_art_search_epoch: None,
             artist_art_search_cancelled: false,
             artist_banner_preview_path: String::new(),
@@ -5623,6 +5639,14 @@ impl ApplicationState {
                 .all(|dimension| self.candidate_passes_dimension(candidate, dimension))
     }
 
+    pub fn artist_candidate_is_visible(&self, candidate: &CandidateState) -> bool {
+        self.candidate_range_filter.as_ref().is_none_or(|range| range_filter_matches(&candidate.range_class, range))
+            && ["source", "type", "policy", "range"].into_iter()
+                .all(|dimension| self.candidate_filter_sets(dimension).is_none_or(|(_, excluded)| {
+                    !excluded.iter().any(|key| candidate.matches_artist_filter(dimension, key))
+                }))
+    }
+
     fn candidate_filter_sets(
         &self,
         dimension: &str,
@@ -5807,7 +5831,13 @@ impl ApplicationState {
     ) -> usize {
         let candidate_count = candidates
             .iter()
-            .filter(|candidate| candidate.matches_filter(dimension, key))
+            .filter(|candidate| {
+                if self.artist_artwork_mode {
+                    candidate.matches_artist_filter(dimension, key)
+                } else {
+                    candidate.matches_filter(dimension, key)
+                }
+            })
             .count();
         if dimension == "type" && key.eq_ignore_ascii_case("Samples") {
             return self
