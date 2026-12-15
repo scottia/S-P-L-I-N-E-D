@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from pathlib import Path
 from io import BytesIO
 import sqlite3
@@ -579,6 +580,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
                 FakeResponse(200, artist),
                 FakeResponse(200, exact),
                 FakeResponse(200, {"recordings": [alternate]}),
+                FakeResponse(200, {"recordings": []}),
             ]),
         )
         core = SimpleNamespace(
@@ -760,6 +762,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             FakeResponse(200, {"id": ARTIST_ID, "name": "A Great Big World"}),
             FakeResponse(200, exact),
             FakeResponse(200, {"recordings": []}),
+            FakeResponse(200, {"recordings": []}),
         ]))
 
         result = policy.resolve_interactive_identity_matches(
@@ -822,6 +825,7 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             FakeResponse(200, {"id": ARTIST_ID, "name": "10,000 Maniacs"}),
             FakeResponse(200, exact), FakeResponse(200, work),
             FakeResponse(200, related), FakeResponse(200, {"recordings": []}),
+            FakeResponse(200, {"recordings": []}),
         ]))
         result = policy.resolve_interactive_identity_matches(
             SimpleNamespace(
@@ -1530,215 +1534,73 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
         self.assertTrue(captured["cfg"]["output"]["evaluate_final_image"])
         self.assertEqual(cfg["range"]["ideal"], 1800)
 
-    def test_manual_local_lookup_is_lazy_artist_scoped_and_cached(self) -> None:
+    def test_comp_search_browses_artist_album_editions_and_keeps_exact_match_first(self) -> None:
+        credit = [{"artist": {"id": ARTIST_ID, "name": "Artist"}}]
+        various = [{"artist": {"id": OTHER_ARTIST_ID, "name": "Various Artists"}}]
+        exact_release = {
+            "id": RELEASE_ID, "status": "Official", "title": "Compilation",
+            "artist-credit": various,
+            "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]},
+        }
+        album = {
+            "id": WORK_ID, "status": "Official", "title": "Artist Album",
+            "artist-credit": credit, "release-group": {"primary-type": "Album"},
+        }
+        live = album | {
+            "id": WORK_RECORDING_ID, "title": "Live",
+            "release-group": {"primary-type": "Album", "secondary-types": ["Live"]},
+        }
+        hit = {"id": OTHER_RECORDING_ID, "title": "Song", "score": 100, "artist-credit": credit}
+        exact = hit | {"id": RECORDING_ID, "releases": [exact_release]}
+        http = SimpleNamespace(last_mb_request=None, get=Mock(side_effect=[
+            FakeResponse(200, {"id": ARTIST_ID, "name": "Artist"}),
+            FakeResponse(200, exact),
+            FakeResponse(200, {"recordings": []}),
+            FakeResponse(200, {"recordings": [hit]}),
+            FakeResponse(200, {"releases": [album, live], "release-count": 2}),
+        ]))
+        core = SimpleNamespace(mb_headers=lambda *_: ({}, "oauth"), MB_BASE="https://musicbrainz.test/ws/2")
+        target = SimpleNamespace(artist="Artist", title="Song", artist_mbid=ARTIST_ID, recording_mbid=RECORDING_ID)
+        result = policy.resolve_interactive_identity_matches(
+            core, http, Path("config.toml"), {}, target, policy.MusicBrainzOptions(1, 0, 7),
+        )
+        self.assertEqual([(item.release_mbid, item.score) for item in result.candidates],
+                         [(RELEASE_ID, 100), (WORK_ID, 94)])
+        self.assertIn('release:"Song"', http.get.call_args_list[3].kwargs["params"]["query"])
+        self.assertEqual(http.get.call_args.kwargs["params"]["recording"], OTHER_RECORDING_ID)
+
+    def test_comp_existing_lookup_ignores_folder_covers_and_keeps_embedded_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            database = root / "splined.db"
-            album_path = root / "Artist" / "Album"
-            other_path = root / "Other" / "Album"
-            album_path.mkdir(parents=True)
-            other_path.mkdir(parents=True)
-            track_path = album_path / "01.flac"
-            other_track = other_path / "01.flac"
-            track_path.write_bytes(b"track")
-            other_track.write_bytes(b"other")
-            cover_path = album_path / "cover.jpg"
-            other_cover = other_path / "cover.jpg"
-            cover_path.write_bytes(b"cover")
-            other_cover.write_bytes(b"cover")
-
-            connection = sqlite3.connect(database)
-            connection.executescript(
-                "CREATE TABLE artists (artist_key TEXT PRIMARY KEY, "
-                "artist_name TEXT, musicbrainz_artistid TEXT);"
-                "CREATE TABLE albums (album_key TEXT PRIMARY KEY, "
-                "artist_key TEXT, album_name TEXT, musicbrainz_albumid TEXT, "
-                "musicbrainz_releasegroupid TEXT, release_year TEXT, "
-                "compilation INTEGER, path TEXT, cover_path TEXT, "
-                "cover_format TEXT, cover_width INTEGER, cover_height INTEGER, "
-                "cover_found INTEGER);"
-                "CREATE TABLE tracks (track_key TEXT PRIMARY KEY, album_key TEXT, "
-                "path TEXT, title TEXT, artist_name TEXT, "
-                "musicbrainz_recordingid TEXT, musicbrainz_artistid TEXT, "
-                "file_size INTEGER, file_mtime_ns INTEGER, updated_at TEXT, "
-                "splined_version TEXT);"
+            comp = root / "Compilation"
+            comp.mkdir()
+            folder_cover = comp / "cover.png"
+            Image.new("RGB", (20, 20), "red").save(folder_cover)
+            target = SimpleNamespace(
+                path=comp / "track.mp3", recording_mbid=RECORDING_ID,
+                artist_mbid=f"{ARTIST_ID}; {OTHER_ARTIST_ID}", title="Song",
             )
-            connection.executemany(
-                "INSERT INTO artists VALUES(?, ?, ?)",
-                [
-                    ("artist", "Artist", ARTIST_ID),
-                    ("other", "Other", OTHER_ARTIST_ID),
-                ],
-            )
-            connection.executemany(
-                "INSERT INTO albums VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [
-                    ("album", "artist", "Original", "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "", "1960", 0, str(album_path), str(cover_path), "JPEG", 1000, 1000, 1),
-                    ("other-album", "other", "Other", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "", "1961", 0, str(other_path), str(other_cover), "JPEG", 1000, 1000, 1),
-                ],
-            )
-            connection.commit()
-            connection.close()
-
-            core = SimpleNamespace(
-                runtime_cache_dir=lambda *_args: root,
-                AUDIO_EXTENSIONS={".flac"},
-                display_version=lambda: "test",
-            )
-            source_track = SimpleNamespace(
-                recording_mbid=RECORDING_ID,
-                artist_mbid=ARTIST_ID,
-                title="Song",
-            )
-            stat = track_path.stat()
-            indexed_rows = [
-                {
-                    "track_key": str(track_path),
-                    "album_key": "album",
-                    "path": str(track_path),
-                    "title": "Song",
-                    "artist_name": "Artist",
-                    "musicbrainz_recordingid": RECORDING_ID,
-                    "musicbrainz_artistid": ARTIST_ID,
-                    "file_size": stat.st_size,
-                    "file_mtime_ns": stat.st_mtime_ns,
-                    "updated_at": "now",
-                }
-            ]
-            with patch.object(
-                policy,
-                "inspect_album_tracks",
-                return_value=(indexed_rows, 1, 0),
-            ) as inspect:
-                first = policy.local_artwork_rows(
-                    core,
-                    root / "config.toml",
-                    {},
-                    source_track,
-                    current_album_path=root / "Compilation",
+            core = SimpleNamespace(runtime_cache_dir=lambda *_: root)
+            args = (core, root / "config.toml", {}, target)
+            with closing(sqlite3.connect(root / "splined.db")) as connection, connection:
+                connection.execute(
+                    "CREATE TABLE compilation_track_artwork (track_path TEXT, recording_mbid TEXT, "
+                    "artist_mbid TEXT, release_mbid TEXT, artwork_sha256 TEXT, outcome TEXT, applied_at TEXT)"
                 )
-            self.assertEqual(len(first), 1)
-            self.assertEqual(first[0]["album_name"], "Original")
-            self.assertEqual(inspect.call_count, 1)
-            self.assertEqual(inspect.call_args.args[0].audio_files, [track_path])
-
-            with patch.object(
-                policy,
-                "inspect_album_tracks",
-                side_effect=AssertionError("SQL cache should satisfy lookup"),
-            ):
-                second = policy.local_artwork_rows(
-                    core,
-                    root / "config.toml",
-                    {},
-                    source_track,
-                    current_album_path=root / "Compilation",
-                )
-            self.assertEqual(len(second), 1)
-            self.assertTrue(second[0]["recording_match"])
-
-            with patch.object(
-                policy,
-                "inspect_album_tracks",
-                side_effect=AssertionError("safe title lookup should use the SQL cache"),
-            ):
-                title_match = policy.local_artwork_rows(
-                    core,
-                    root / "config.toml",
-                    {},
-                    SimpleNamespace(
-                        recording_mbid=OTHER_RECORDING_ID,
-                        artist_mbid=ARTIST_ID,
-                        title="Song",
-                    ),
-                    current_album_path=root / "Compilation",
-                )
-            self.assertEqual(len(title_match), 1)
-            self.assertFalse(title_match[0]["recording_match"])
-            self.assertEqual(title_match[0]["album_name"], "Original")
-
-            blocked_variant = policy.local_artwork_rows(
-                core,
-                root / "config.toml",
-                {},
-                SimpleNamespace(
-                    recording_mbid=OTHER_RECORDING_ID,
-                    artist_mbid=ARTIST_ID,
-                    title="Song (Live)",
-                ),
-                current_album_path=root / "Compilation",
-            )
-            self.assertEqual(blocked_variant, [])
-
-    def test_manual_local_cache_accepts_multi_artist_identity(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            database = root / "splined.db"
-            album_path = root / "Artist" / "Album"
-            album_path.mkdir(parents=True)
-            track_path = album_path / "01.flac"
-            cover_path = album_path / "cover.jpg"
-            track_path.write_bytes(b"track")
-            cover_path.write_bytes(b"cover")
-            stat = track_path.stat()
-            artist_key = policy._artist_key({ARTIST_ID, OTHER_ARTIST_ID})
-
-            connection = sqlite3.connect(database)
-            connection.executescript(
-                "CREATE TABLE artists (artist_key TEXT PRIMARY KEY, "
-                "artist_name TEXT, musicbrainz_artistid TEXT);"
-                "CREATE TABLE albums (album_key TEXT PRIMARY KEY, "
-                "artist_key TEXT, album_name TEXT, musicbrainz_albumid TEXT, "
-                "musicbrainz_releasegroupid TEXT, release_year TEXT, "
-                "compilation INTEGER, path TEXT, cover_path TEXT, "
-                "cover_format TEXT, cover_width INTEGER, cover_height INTEGER, "
-                "cover_found INTEGER);"
-                "CREATE TABLE tracks (track_key TEXT PRIMARY KEY, album_key TEXT, "
-                "path TEXT, title TEXT, artist_name TEXT, "
-                "musicbrainz_recordingid TEXT, musicbrainz_artistid TEXT, "
-                "file_size INTEGER, file_mtime_ns INTEGER, updated_at TEXT, "
-                "splined_version TEXT);"
-            )
-            connection.execute(
-                "INSERT INTO artists VALUES(?, ?, ?)",
-                ("artist", "Artist", ARTIST_ID),
-            )
-            connection.execute(
-                "INSERT INTO albums VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    "album", "artist", "Original",
-                    "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "", "1960", 0,
-                    str(album_path), str(cover_path), "JPEG", 1000, 1000, 1,
-                ),
-            )
-            connection.execute(
-                "INSERT INTO tracks VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    str(track_path), "album", str(track_path), "Duet", "Artists",
-                    RECORDING_ID, artist_key, stat.st_size, stat.st_mtime_ns,
-                    "now", "test",
-                ),
-            )
-            connection.commit()
-            connection.close()
-
-            core = SimpleNamespace(
-                runtime_cache_dir=lambda *_args: root,
-                AUDIO_EXTENSIONS={".flac"},
-                display_version=lambda: "test",
-            )
-            rows = policy.local_artwork_rows(
-                core,
-                root / "config.toml",
-                {},
-                SimpleNamespace(
-                    recording_mbid=RECORDING_ID,
-                    artist_mbid=f"{ARTIST_ID}; {OTHER_ARTIST_ID}",
-                ),
-                current_album_path=root / "Compilation",
-            )
-            self.assertEqual(len(rows), 1)
-            self.assertEqual(rows[0]["album_name"], "Original")
+                self.assertEqual(policy.local_artwork_rows(*args, current_album_path=comp), [])
+                target.path.write_bytes(b"target")
+                other_track = root / "history.mp3"
+                other_track.write_bytes(b"history")
+                connection.execute("INSERT INTO compilation_track_artwork VALUES(?,?,?,?,?,?,?)", (
+                    str(other_track), RECORDING_ID, OTHER_ARTIST_ID, RELEASE_ID,
+                    "ab" * 32, "embedded-replaced", "2026-12-14",
+                ))
+            rows = policy.local_artwork_rows(*args, current_album_path=comp)
+            self.assertEqual([Path(row["track_path"]) for row in rows], [target.path, other_track])
+            self.assertTrue(all(row["embedded_track"] and "cover_path" not in row for row in rows))
+            self.assertEqual(rows[1]["artwork_sha256"], "ab" * 32)
+            rows = policy.local_artwork_rows(*args, current_album_path=comp, release_mbid=RELEASE_ID)
+            self.assertEqual([Path(row["track_path"]) for row in rows], [other_track])
 
     def test_install_does_not_wrap_normal_track_reader(self) -> None:
         reader = lambda _album: ["normal"]

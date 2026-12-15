@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from difflib import SequenceMatcher
 from functools import partial
 import hashlib
+import itertools
 import math
 import os
 from pathlib import Path
@@ -33,7 +34,6 @@ from mutagen.mp4 import MP4, MP4Cover
 import requests
 from splined_db_audit import connect_sqlite
 
-from splined_media_tags import cover_statistics, inspect_album_tracks
 from splined_audio_integrity import assert_artwork_only
 from webgui.comp_report_policy import (
     artist_names_compatible as shared_artist_names_compatible,
@@ -209,15 +209,6 @@ def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
     return core.runtime_cache_dir(config_file, cfg) / "splined.db"
 
 
-def _local_title_reuse_allowed(title: str) -> bool:
-    """Keep same-title local reuse explicit and reject edition variants."""
-    value = str(title or "").strip()
-    if not value or "(" in value or ")" in value:
-        return False
-    words = re.findall(r"[^\W_]+", value.casefold(), flags=re.UNICODE)
-    return not any(word in {"live", "remix"} for word in words)
-
-
 def local_artwork_rows(
     core: Any,
     config_file: Path,
@@ -227,320 +218,62 @@ def local_artwork_rows(
     current_album_path: Path,
     release_mbid: str = "",
 ) -> list[dict[str, Any]]:
-    """Resolve local Recording or safe Artist/title artwork lazily.
+    """Offer only front art read from the target or a verified COMP write."""
+    current_track = Path(str(getattr(track, "path", "") or ""))
+    title = str(getattr(track, "title", "") or "")
+    artist = str(getattr(track, "artist", "") or "")
+    recording = next(iter(_mbids(getattr(track, "recording_mbid", None))), "")
+    artist_ids = _mbids(getattr(track, "artist_mbid", None))
+    linked_release = next(iter(_mbids(release_mbid)), "")
 
-    The normal media index must remain representative-track based. This helper
-    first checks its persistent SQL cache, then limits tag reads to albums
-    already indexed under the requested Artist MBID.
-    """
-    recordings = _mbids(getattr(track, "recording_mbid", None))
-    artists = _mbids(getattr(track, "artist_mbid", None))
-    target_title = str(getattr(track, "title", "") or "").strip()
-    if not artists:
-        return []
-    database = _database_path(core, config_file, cfg)
-    if not database.is_file():
-        return []
-    recording_mbid = next(iter(recordings), "")
-    artist_mbids = sorted(artists)
-    artist_mbids_key = _artist_key(artist_mbids)
-    release_ids = _mbids(release_mbid)
-    exact_release_mbid = next(iter(release_ids), "")
-    artist_placeholders = ",".join("?" for _value in artist_mbids)
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = connect_sqlite(database, timeout=10.0)
-        connection.row_factory = sqlite3.Row
-        evidence = getattr(connection, "comp_album_artist_evidence", None)
-        album_artist_id = evidence() if evidence else "ar.musicbrainz_artistid"
-        cover_name = str(cfg.get("output", {}).get("file_name") or "cover")
-        release_clause = (
-            "AND lower(al.musicbrainz_albumid)=? "
-            if exact_release_mbid
-            else ""
-        )
-        select_columns = (
-            "SELECT t.path AS track_path, t.title AS track_title, "
-            "t.artist_name AS track_artist, al.album_key, al.album_name, "
-            "al.musicbrainz_albumid, al.musicbrainz_releasegroupid, "
-            "al.release_year, al.compilation, al.path AS album_path, "
-            "al.cover_path, al.cover_format, al.cover_width, al.cover_height, "
-            "ar.artist_name AS album_artist, t.file_size, t.file_mtime_ns "
-            "FROM tracks t "
-            "JOIN albums al ON al.album_key=t.album_key "
-            "JOIN artists ar ON ar.artist_key=al.artist_key "
-        )
-        common_where = (
-            "AND lower(t.musicbrainz_artistid)=? "
-            f"AND lower({album_artist_id}) IN ({artist_placeholders}) "
-            "AND trim(al.musicbrainz_albumid)<>'' "
-            f"{release_clause}"
-            "AND lower(al.path)<>lower(?) "
-            "ORDER BY al.compilation ASC, al.release_year ASC, "
-            "al.album_name COLLATE NOCASE, al.path COLLATE NOCASE"
-        )
-        exact_select = (
-            select_columns
-            + "WHERE lower(t.musicbrainz_recordingid)=? "
-            + common_where
-        )
-        title_select = (
-            select_columns
-            + "WHERE lower(trim(t.title))=lower(trim(?)) "
-            + common_where
-        )
-        common_params = (
-            artist_mbids_key,
-            *artist_mbids,
-            *((exact_release_mbid,) if exact_release_mbid else ()),
-            str(current_album_path),
-        )
-        exact_params = (
-            recording_mbid,
-            *common_params,
-        )
-
-        def current_cover(row):
-            folder = Path(str(row["album_path"] or ""))
-            indexed = Path(str(row["cover_path"] or ""))
-            if indexed.parent == folder and indexed.is_file() and not indexed.is_symlink():
-                return {}
-            if not folder.is_dir():
-                return None
-            stats = cover_statistics(core.AlbumDir(folder, []), cover_name)
-            if not stats["cover_width"] or not stats["cover_height"]:
-                return None
-            return {key: stats[key] for key in ("cover_path", "cover_width", "cover_height", "cover_format")}
-
-        def usable(
-            rows: Iterable[sqlite3.Row], *, recording_match: bool
-        ) -> list[dict[str, Any]]:
-            found: list[dict[str, Any]] = []
-            seen_albums: set[str] = set()
-            for row in rows:
-                track_path = Path(str(row["track_path"] or ""))
-                try:
-                    stat = track_path.stat()
-                except OSError:
-                    continue
-                if (
-                    int(row["file_size"] or 0) != int(stat.st_size)
-                    or int(row["file_mtime_ns"] or 0) != int(stat.st_mtime_ns)
-                ):
-                    continue
-                album_identity = str(row["album_path"] or "").casefold()
-                if not album_identity or album_identity in seen_albums:
-                    continue
-                cover = current_cover(row)
-                if cover is None:
-                    continue
-                seen_albums.add(album_identity)
-                found.append(dict(row, recording_match=recording_match) | cover)
-            return found
-
-        found_rows: list[dict[str, Any]] = []
-        if recording_mbid:
-            cached = usable(
-                connection.execute(exact_select, exact_params),
-                recording_match=True,
-            )
-            if cached:
-                found_rows.extend(cached)
-        if not found_rows and _local_title_reuse_allowed(target_title):
-            cached_title = usable(
-                connection.execute(title_select, (target_title, *common_params)),
-                recording_match=False,
-            )
-            if cached_title:
-                found_rows.extend(cached_title)
-
-        candidate_albums = [] if found_rows else list(
-            connection.execute(
-                "SELECT al.album_key, al.album_name, al.musicbrainz_albumid, "
-                "al.musicbrainz_releasegroupid, al.release_year, "
-                "al.compilation, al.path AS album_path, al.cover_path, "
-                "al.cover_format, al.cover_width, al.cover_height, "
-                "ar.artist_name AS album_artist "
-                "FROM albums al JOIN artists ar "
-                "ON ar.artist_key=al.artist_key "
-                f"WHERE lower({album_artist_id}) IN ({artist_placeholders}) "
-                f"{release_clause}"
-                "AND lower(al.path)<>lower(?) "
-                "ORDER BY al.compilation ASC, al.release_year ASC, "
-                "al.album_name COLLATE NOCASE, al.path COLLATE NOCASE",
-                (
-                    *artist_mbids,
-                    *((exact_release_mbid,) if exact_release_mbid else ()),
-                    str(current_album_path),
-                ),
-            )
-        )
-        extensions = {
-            str(value).casefold()
-            for value in getattr(core, "AUDIO_EXTENSIONS", set())
+    def row(path: Path, release: str = "", digest: str = "") -> dict[str, Any]:
+        return {
+            "track_path": str(path),
+            "track_title": title,
+            "track_artist": artist,
+            "album_path": str(path.parent),
+            "album_name": path.parent.name,
+            "album_artist": artist,
+            "musicbrainz_albumid": release,
+            "embedded_track": True,
+            "artwork_sha256": digest,
         }
-        version = str(core.display_version())
-        for album_row in candidate_albums:
-            album_path = Path(str(album_row["album_path"] or ""))
-            cover = current_cover(album_row)
-            if cover is None:
-                continue
-            try:
-                audio_files = sorted(
-                    (
-                        path
-                        for path in album_path.iterdir()
-                        if path.is_file()
-                        and path.suffix.casefold() in extensions
-                    ),
-                    key=lambda path: path.name.casefold(),
-                )
-            except OSError:
-                continue
-            if not audio_files:
-                continue
-            existing = {
-                str(row["path"]): row
-                for row in connection.execute(
-                    "SELECT * FROM tracks WHERE album_key=?",
-                    (str(album_row["album_key"]),),
-                )
-            }
-            lazy_album = type(
-                "LazyManualAlbum",
-                (),
-                {"audio_files": audio_files},
-            )()
-            track_rows, _reads, _reuses = inspect_album_tracks(
-                lazy_album,
-                str(album_row["album_key"]),
-                existing,
-            )
-            # PostgreSQL owns its indexed track relationships. Local lookup
-            # can read newer tags without replacing those catalog rows.
-            if evidence is None:
-                connection.execute(
-                    "DELETE FROM tracks WHERE album_key=?",
-                    (str(album_row["album_key"]),),
-                )
-                connection.executemany(
-                    "INSERT INTO tracks"
-                    "(track_key, album_key, path, title, artist_name, "
-                    "musicbrainz_recordingid, musicbrainz_artistid, "
-                    "file_size, file_mtime_ns, updated_at, splined_version) "
-                    "VALUES(:track_key, :album_key, :path, :title, "
-                    ":artist_name, :musicbrainz_recordingid, "
-                    ":musicbrainz_artistid, :file_size, :file_mtime_ns, "
-                    ":updated_at, :splined_version)",
-                    [
-                        dict(row, splined_version=version)
-                        for row in track_rows
-                    ],
-                )
-                connection.commit()
-            exact_matches = [
-                row
-                for row in track_rows
-                if recording_mbid
-                and row["musicbrainz_recordingid"] == recording_mbid
-                and row["musicbrainz_artistid"] == artist_mbids_key
-            ]
-            title_matches = [
-                row
-                for row in track_rows
-                if not exact_matches
-                and _local_title_reuse_allowed(target_title)
-                and _local_title_reuse_allowed(str(row.get("title") or ""))
-                and str(row.get("title") or "").strip().casefold()
-                == target_title.casefold()
-                and row["musicbrainz_artistid"] == artist_mbids_key
-            ]
-            matches = exact_matches or title_matches
-            if matches:
-                result = dict(album_row) | cover
-                if not result.get("musicbrainz_albumid"):
-                    release_id = core.valid_mbid(core.read_track(Path(matches[0]["path"])).album_mbid or "")
-                    if not release_id:
-                        continue
-                    result["musicbrainz_albumid"] = release_id
-                result.update(
-                    track_path=matches[0]["path"],
-                    track_title=matches[0]["title"],
-                    track_artist=matches[0]["artist_name"],
-                    file_size=matches[0]["file_size"],
-                    file_mtime_ns=matches[0]["file_mtime_ns"],
-                    recording_match=bool(exact_matches),
-                )
-                found_rows.append(result)
 
-        # A prior verified COMP write is also a local SELECT EXISTING source.
-        # Keep folder cover.* and embedded-track sources separate: compilation
-        # folder art is never used for a track, while the recorded embedded
-        # bytes are extracted later by the interactive scanner.
-        if recording_mbid:
-            covered_albums = {
-                str(row.get("album_path") or "").casefold()
-                for row in found_rows
-            }
-            try:
-                embedded_rows = list(connection.execute(
-                    "SELECT track_path, artist_mbid FROM compilation_track_artwork "
-                    "WHERE lower(recording_mbid)=lower(?) "
-                    "AND outcome IN ('embedded-replaced','embedded-existing') "
-                    "ORDER BY applied_at DESC, track_path COLLATE NOCASE",
-                    (recording_mbid,),
-                ))
-            except sqlite3.Error:
-                # Older/partial indexes may not yet have the COMP artwork
-                # history table. Folder cover matches remain valid sources.
-                embedded_rows = []
-            for embedded in embedded_rows:
-                track_path = Path(str(embedded["track_path"] or ""))
-                album_path = track_path.parent
-                album_identity = str(album_path).casefold()
-                if (
-                    not track_path.is_file()
-                    or album_identity in covered_albums
-                    or not (_mbids(str(embedded["artist_mbid"] or "")) & artists)
-                ):
-                    continue
-                covered_albums.add(album_identity)
-                found_rows.append(
-                    {
-                        "track_path": str(track_path),
-                        "track_title": target_title,
-                        "track_artist": str(getattr(track, "artist", "") or ""),
-                        "album_path": str(album_path),
-                        "album_name": album_path.name,
-                        "album_artist": str(getattr(track, "artist", "") or ""),
-                        "cover_path": "",
-                        "cover_format": "",
-                        "cover_width": 0,
-                        "cover_height": 0,
-                        "musicbrainz_albumid": "",
-                        "musicbrainz_releasegroupid": "",
-                        "recording_match": True,
-                        "embedded_track": True,
-                    }
-                )
+    found = []
+    if not linked_release and current_track.parent == current_album_path and current_track.is_file():
+        found.append(row(current_track))
+    database = _database_path(core, config_file, cfg)
+    if not (recording and artist_ids and database.is_file()):
+        return found
 
-        unique: list[dict[str, Any]] = []
-        seen_sources: set[tuple[str, str]] = set()
-        for row in found_rows:
-            identity = (
-                str(row.get("album_path") or "").casefold(),
-                "embedded" if row.get("embedded_track") else "cover",
-            )
-            if identity in seen_sources:
+    connection = connect_sqlite(database, timeout=10.0)
+    connection.row_factory = sqlite3.Row
+    seen = {item["track_path"].casefold() for item in found}
+    try:
+        for event in connection.execute(
+            "SELECT track_path, artist_mbid, release_mbid, artwork_sha256 "
+            "FROM compilation_track_artwork WHERE lower(recording_mbid)=? "
+            "AND outcome IN ('embedded-replaced','embedded-existing') "
+            "ORDER BY applied_at DESC, track_path COLLATE NOCASE",
+            (recording,),
+        ):
+            path = Path(str(event["track_path"] or ""))
+            release = str(event["release_mbid"] or "").casefold()
+            digest = str(event["artwork_sha256"] or "")
+            key = str(path).casefold()
+            if (
+                key in seen or not digest or not (_mbids(event["artist_mbid"]) & artist_ids)
+                or (linked_release and release != linked_release) or not path.is_file()
+            ):
                 continue
-            seen_sources.add(identity)
-            unique.append(row)
-        return unique
+            seen.add(key)
+            found.append(row(path, release, digest))
     except sqlite3.Error:
-        return []
+        # Older catalog snapshots may omit the COMP artwork ledger.
+        pass
     finally:
-        if connection is not None:
-            connection.close()
+        connection.close()
+    return found
 
 
 def _cached_releases(
@@ -1311,6 +1044,7 @@ def _project_discovery_candidates(
     *,
     score: int,
     match_basis: str = "exact-recording",
+    comp_release_only: bool = False,
 ) -> list[DiscoveryCandidate]:
     recording_ids = _mbids(recording.get("id"))
     artist_ids = _credit_mbids(recording.get("artist-credit"))
@@ -1326,6 +1060,8 @@ def _project_discovery_candidates(
             continue
         release_ids = _mbids(release.get("id"))
         classification = _browser_release_class(release)
+        if comp_release_only and classification is not None:
+            classification = _release_class(release)
         if len(release_ids) != 1 or classification is None:
             continue
         release_class, class_rank = classification
@@ -1764,10 +1500,57 @@ def _interactive_work_candidates(
                 lookup,
                 score=int(comp_report_policy()["recording_search"]["related_work_score"]),
                 match_basis="related-work",
+                comp_release_only=True,
             ))
+            if len(lookup.get("releases") or []) >= 25 and found:
+                break
         if found:
             return found, ""
     return [], last_error
+
+
+def _same_title_artist_album_candidates(core, http, headers, options, artist_mbid, artist_name, title):
+    """Browse same-title Artist albums that the Recording search truncates."""
+    query = f'{_recording_title_clause(title)} AND arid:{artist_mbid} AND release:"{_lucene_phrase(title)}"'
+    payload, error = _request_musicbrainz_entity(
+        http, f"{core.MB_BASE}/recording/",
+        {"query": query, "fmt": "json", "limit": "25"}, headers, options, "Artist Album search",
+    )
+    if payload is None:
+        return [], error
+    policy = comp_report_policy()["recording_search"]
+    matches = []
+    hits = (
+        hit for hit in payload.get("recordings") or []
+        if int(hit.get("score") or 0) >= policy["minimum_score"]
+        and artist_mbid in _credit_mbids(hit.get("artist-credit"))
+    )
+    for hit in itertools.islice(hits, 4):
+        recording_id = next(iter(_mbids(hit.get("id"))), "")
+        if not recording_id:
+            continue
+        releases = []
+        for offset in range(0, 500, 100):
+            page, error = _request_musicbrainz_entity(
+                http, f"{core.MB_BASE}/release",
+                {"recording": recording_id, "inc": "artist-credits+release-groups",
+                 "fmt": "json", "limit": "100", "offset": str(offset)},
+                headers, options, "Recording releases",
+            )
+            if page is None:
+                return matches, error
+            rows = page.get("releases") or []
+            releases.extend(release for release in rows if
+                str((release.get("release-group") or {}).get("primary-type") or "").casefold() == "album"
+                and artist_mbid in _credit_mbids(release.get("artist-credit")))
+            if not rows or offset + len(rows) >= int(page.get("release-count", offset + len(rows))):
+                break
+        matches.extend(item for item in _project_discovery_candidates(
+            hit | {"releases": releases},
+            score=min(int(hit["score"]), policy["maximum_non_exact_score"]),
+            match_basis="same-artist-title", comp_release_only=True,
+        ) if _artist_names_compatible(artist_name, item.release_artist))
+    return matches, ""
 
 
 def resolve_interactive_identity_matches(
@@ -1936,7 +1719,10 @@ def resolve_interactive_identity_matches(
             recording_status = "valid"
             friendly_title = str(recording.get("title") or local_title).strip()
             candidates.extend(
-                _project_discovery_candidates(recording, score=100)
+                _project_discovery_candidates(
+                    recording, score=comp_report_policy()["recording_search"]["exact_recording_score"],
+                    comp_release_only=True,
+                )
             )
             if _discovery_family_count(candidates) <= 1:
                 work_candidates, work_error = _interactive_work_candidates(
@@ -1980,12 +1766,12 @@ def resolve_interactive_identity_matches(
                 options,
                 query,
                 artist_mbid=candidate_artist_mbid,
-                tagged_recording_mbid=tagged_recording_mbid,
+                tagged_recording_mbid="",
             )
             if not candidates and not suggestions and not search_error and (lazy := _lazy_recording_clause(local_title)):
                 suggestions, search_error = _search_recording_candidates(
                     core, http, headers, options, f"{lazy} AND arid:{candidate_artist_mbid}",
-                    artist_mbid=candidate_artist_mbid, tagged_recording_mbid=tagged_recording_mbid,
+                    artist_mbid=candidate_artist_mbid, tagged_recording_mbid="",
                 )
             candidates.extend(suggestions)
             if search_error:
@@ -1994,6 +1780,13 @@ def resolve_interactive_identity_matches(
                     f"{candidate_artist_name}: {search_error}"
                 )
 
+    if exact_valid and finalized_exact and needs_artist_album and local_title:
+        albums, search_error = _same_title_artist_album_candidates(
+            core, http, headers, options, focused_artist_mbid, friendly_artist, local_title,
+        )
+        candidates.extend(albums)
+        if search_error:
+            warnings.append(search_error)
     finalized = _finalize_discovery_candidates(candidates)
     used_fuzzy = any(item.score < 95 for item in finalized)
     if exact_valid:

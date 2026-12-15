@@ -60,7 +60,7 @@ use splined_core::final_artwork::{
 };
 use splined_core::inspect::inspect_image;
 use splined_core::local_artwork::{
-    embedded_candidate, install_prepared_canonical_artwork,
+    embedded_candidate, embedded_front_candidate, install_prepared_canonical_artwork,
 };
 use splined_core::media_classification_settings::exchange_with_postgres as exchange_media_classification;
 use splined_core::media_database::{
@@ -131,6 +131,7 @@ static FULL_THUMBNAIL_REFRESH_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FOCUSED_THUMBNAIL_REFRESH_REVISION: AtomicU64 = AtomicU64::new(0);
 static ARTIST_BIOGRAPHY_ACTIONS: ArtistBiographyActions = ArtistBiographyActions::new();
 static PREVIEW_RENDER_REVISION: AtomicU64 = AtomicU64::new(0);
+static COMP_REPORT_PREVIEW_REVISION: AtomicU64 = AtomicU64::new(0);
 static NEW_MEDIA_CHECK_REVISION: AtomicU64 = AtomicU64::new(0);
 static ARTIST_ALBUM_EVIDENCE_CHANGES: LazyLock<Mutex<HashSet<String>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
@@ -5858,12 +5859,7 @@ fn apply_track_coordination_states(
                     }
                     invalidate_embedded_track_metadata(Path::new(path));
                     let _ = cached_embedded_front_metadata(Path::new(path));
-                    if let Some(cache) = COMP_REPORT_THUMB_CACHE.get()
-                        && let Ok(mut cache) = cache.lock()
-                    {
-                        let prefix = format!("{}|", path.to_ascii_lowercase());
-                        cache.retain(|key, _| !key.starts_with(&prefix));
-                    }
+                    invalidate_compilation_report_thumb(path);
                     if app
                         .compilation_report_preview_track_path
                         .eq_ignore_ascii_case(path)
@@ -8366,7 +8362,7 @@ fn activate_compilation_track(
         // Reading embedded artwork from a NAS can take seconds. Keep it off
         // the Slint event loop so the COMP loading status can repaint first.
         std::thread::spawn(move || {
-            let result = embedded_candidate(Path::new(&track_path), Path::new(&cache_dir))
+            let result = embedded_front_candidate(Path::new(&track_path), Path::new(&cache_dir))
                 .map(|candidate| candidate.map(|candidate| candidate.path().to_path_buf()));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Ok(mut app) = state.lock() {
@@ -8399,6 +8395,7 @@ fn cached_compilation_report_thumb(
     audio_path: &Path,
     cache_dir: &Path,
 ) -> Result<Option<PathBuf>, String> {
+    let revision = COMP_REPORT_PREVIEW_REVISION.load(Ordering::SeqCst);
     let metadata = fs::metadata(audio_path)
         .map_err(|error| format!("Unable to inspect COMP track for preview: {error}"))?;
     let audio_modified = metadata.modified().ok();
@@ -8422,8 +8419,10 @@ fn cached_compilation_report_thumb(
         return Ok(cached.image_path.clone());
     }
     let image_path =
-        embedded_candidate(audio_path, cache_dir)?.map(|candidate| candidate.path().to_path_buf());
-    if let Ok(mut cache) = cache.lock() {
+        embedded_front_candidate(audio_path, cache_dir)?.map(|candidate| candidate.path().to_path_buf());
+    if let Ok(mut cache) = cache.lock()
+        && COMP_REPORT_PREVIEW_REVISION.load(Ordering::SeqCst) == revision
+    {
         if cache.len() >= 256 {
             cache.clear();
         }
@@ -8438,6 +8437,16 @@ fn cached_compilation_report_thumb(
     }
     cache_compilation_report_thumb_metadata(audio_path, &metadata, image_path.as_deref());
     Ok(image_path)
+}
+
+fn invalidate_compilation_report_thumb(path: &str) {
+    COMP_REPORT_PREVIEW_REVISION.fetch_add(1, Ordering::SeqCst);
+    if let Some(cache) = COMP_REPORT_THUMB_CACHE.get()
+        && let Ok(mut cache) = cache.lock()
+    {
+        let prefix = format!("{}|", path.to_ascii_lowercase());
+        cache.retain(|key, _| !key.starts_with(&prefix));
+    }
 }
 
 fn cache_compilation_report_thumb_metadata(
@@ -8552,6 +8561,7 @@ fn preview_compilation_report_track(
         None
     };
     if let Some((track_path, cache_dir)) = preview_request {
+        let revision = COMP_REPORT_PREVIEW_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
         let state = Arc::clone(state);
         let weak = weak.clone();
         let album_key = album_key.to_string();
@@ -8560,7 +8570,8 @@ fn preview_compilation_report_track(
                 cached_compilation_report_thumb(Path::new(&track_path), Path::new(&cache_dir));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Ok(mut app) = state.lock() {
-                    if !app.compilation_report_preview_mode
+                    if COMP_REPORT_PREVIEW_REVISION.load(Ordering::SeqCst) != revision
+                        || !app.compilation_report_preview_mode
                         || !app
                             .compilation_report_preview_album_key
                             .eq_ignore_ascii_case(&album_key)
@@ -8643,9 +8654,12 @@ fn embed_compilation_report_preview(
             embed_compilation_report_artwork(&config, &album, path, &original, &bytes,
                 identity.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str())))
         })();
-        let saved = result.as_ref().ok().and_then(|_| cached_compilation_report_thumb(
-            Path::new(&track), &processing_directory(&config, "comp_report", ""),
-        ).ok().flatten());
+        let saved = result.as_ref().ok().and_then(|_| {
+            invalidate_compilation_report_thumb(&track);
+            cached_compilation_report_thumb(
+                Path::new(&track), &processing_directory(&config, "comp_report", ""),
+            ).ok().flatten()
+        });
         let _ = slint::invoke_from_event_loop(move || {
             if let Ok(mut app) = state.lock() {
                 app.operation_busy = false;
@@ -23360,7 +23374,12 @@ fn edit_existing_cover(
         let app = state
             .lock()
             .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
-        if apply && compilation_artwork_context(&app) {
+        if apply && (compilation_artwork_context(&app)
+            || app.library.albums.iter().any(|album| {
+                album.snapshot.path.eq_ignore_ascii_case(&app.current_album_path)
+                    && app.library.is_curated_fallback(album)
+            }))
+        {
             return Err(
                 "COMP fallback artwork must be embedded in the selected track; no album cover.* will be written."
                     .to_string(),
@@ -26553,6 +26572,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         }
     } else if state.phase == RunPhase::AwaitingCandidate {
         state.selected_candidate().is_some()
+    } else if compilation_context {
+        false
     } else {
         !current_cover_path.trim().is_empty()
             || state.selected_candidate().is_some_and(|candidate| {
@@ -29683,6 +29704,7 @@ fn cache_recent_runtime_compilation_track_completion(state: &Arc<Mutex<Applicati
     let Some((path, width, height)) = completed else {
         return;
     };
+    invalidate_compilation_report_thumb(&path);
     if let Some(album_path) = Path::new(&path).parent() {
         invalidate_selected_artwork_album(album_path);
     }
@@ -34841,6 +34863,8 @@ mod tests {
         config.output.embedded_thumbnail_size = side;
         let album_key: String = db.query_row("SELECT album_key FROM albums", [], |row| row.get(0)).unwrap();
         let shown = super::front_artwork_at_size(&track, side, true).unwrap();
+        let saved_before = super::cached_compilation_report_thumb(&track, &cache).unwrap().unwrap();
+        assert_eq!(fs::read(&saved_before).unwrap(), shown);
         let mut new_cover = std::io::Cursor::new(Vec::new());
         image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(side, side, image::Rgb([40, 80, 140])))
             .write_to(&mut new_cover, image::ImageFormat::Jpeg).unwrap();
@@ -34854,6 +34878,23 @@ mod tests {
         assert!(reembed(&album_key, &shown, Some((recording, artist))).unwrap());
         splined_core::artwork_integrity::verify_only_front_artwork(&original_file, &track).unwrap();
         assert!(super::embedded_front_matches(&track, new_cover.get_ref()).unwrap());
+        // A NAS may keep the previous metadata stamp following an artwork-only write.
+        let metadata = fs::metadata(&track).unwrap();
+        let key = format!("{}|{}", track.to_string_lossy().to_ascii_lowercase(),
+            cache.to_string_lossy().to_ascii_lowercase());
+        super::COMP_REPORT_THUMB_CACHE.get().unwrap().lock().unwrap().insert(
+            key,
+            super::CachedCompReportThumb {
+                audio_len: metadata.len(),
+                audio_modified: metadata.modified().ok(),
+                image_path: Some(saved_before.clone()),
+            },
+        );
+        assert_eq!(super::cached_compilation_report_thumb(&track, &cache).unwrap(), Some(saved_before.clone()));
+        super::invalidate_compilation_report_thumb(&track.to_string_lossy());
+        let saved_after = super::cached_compilation_report_thumb(&track, &cache).unwrap().unwrap();
+        assert_ne!(saved_after, saved_before);
+        assert_eq!(fs::read(saved_after).unwrap(), *new_cover.get_ref());
         assert_eq!(db.query_row(
             "SELECT outcome FROM compilation_track_artwork", [], |row| row.get::<_, String>(0),
         ).unwrap(), "embedded-replaced");

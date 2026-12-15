@@ -1988,65 +1988,22 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             result["id"], lambda value: value["state"] in {"done", "failed"}
         )
 
-    def test_comp_existing_title_match_uses_the_postgres_catalog(self):
+    def test_comp_existing_ignores_indexed_folder_covers_without_writing_catalog(self):
         target = SimpleNamespace(
             recording_mbid="55555555-5555-4555-8555-555555555555",
             artist_mbid="22222222-2222-4222-8222-222222222222",
             title="Track 1",
         )
+        self.assertTrue(self.cover.is_file())
         compilation_path = self.root / "music" / "Various Artists" / "Billboard"
-        rows = core.compilation_local_artwork_rows(
-            self.config, self.cfg, target, current_album_path=compilation_path,
-        )
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["album_name"], "Test Album")
-        self.assertFalse(rows[0]["recording_match"])
-        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
-        with closing(self.db.connect()) as db, db:
-            db.execute("UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=''")
+        with closing(self.db.connect()) as db:
             before = db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall()
         rows = core.compilation_local_artwork_rows(
             self.config, self.cfg, target, current_album_path=compilation_path,
         )
-        self.assertEqual([row["musicbrainz_albumid"] for row in rows], [self.row["musicbrainz_albumid"]])
-        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        self.assertEqual(rows, [])
         with closing(self.db.connect()) as db:
             self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
-
-    def test_comp_existing_title_uses_representative_evidence_without_an_owner_mbid(self):
-        for path in self.files:
-            audio = FLAC(path)
-            del audio["musicbrainz_albumartistid"]
-            audio.save()
-        self.services.refresh_index(mode="full")
-        with closing(self.db.connect()) as db:
-            owner = db.execute(
-                "SELECT artists.* FROM albums JOIN artists ON artists.artist_key=albums.artist_key "
-                "WHERE albums.album_key=?",
-                (self.row["album_key"],),
-            ).fetchone()
-            self.assertEqual(owner["artist_key"], "tag:test artist")
-            self.assertFalse(owner["musicbrainz_artistid"])
-        target = SimpleNamespace(
-            recording_mbid="55555555-5555-4555-8555-555555555555",
-            artist_mbid="22222222-2222-4222-8222-222222222222",
-            title="Track 1",
-        )
-        rows = core.compilation_local_artwork_rows(
-            self.config, self.cfg, target,
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
-        )
-        self.assertEqual([row["album_name"] for row in rows], ["Test Album"])
-        self.assertFalse(rows[0]["recording_match"])
-        with closing(self.db.connect()) as db, db:
-            db.execute(
-                "UPDATE artists SET musicbrainz_artistid=? WHERE artist_key=?",
-                ("55555555-5555-4555-8555-555555555555", owner["artist_key"]),
-            )
-        self.assertEqual(core.compilation_local_artwork_rows(
-            self.config, self.cfg, target,
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
-        ), [])
 
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())

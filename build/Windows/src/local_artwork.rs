@@ -614,13 +614,28 @@ pub fn embedded_candidate(
     audio_path: &Path,
     cache_dir: &Path,
 ) -> Result<Option<DownloadedCandidate>, String> {
+    embedded_candidate_from_track(audio_path, cache_dir, false)
+}
+
+pub fn embedded_front_candidate(
+    audio_path: &Path,
+    cache_dir: &Path,
+) -> Result<Option<DownloadedCandidate>, String> {
+    embedded_candidate_from_track(audio_path, cache_dir, true)
+}
+
+fn embedded_candidate_from_track(
+    audio_path: &Path,
+    cache_dir: &Path,
+    front_only: bool,
+) -> Result<Option<DownloadedCandidate>, String> {
     let tagged = lofty::read_from_path(audio_path)
         .map_err(|error| format!("Unable to read embedded artwork tags: {error}"))?;
     let mut first: Option<Vec<u8>> = None;
     let mut front: Option<Vec<u8>> = None;
     for tag in tagged.tags() {
         for picture in tag.pictures() {
-            if first.is_none() {
+            if !front_only && first.is_none() {
                 first = Some(picture.data().to_vec());
             }
             if picture.pic_type() == PictureType::CoverFront {
@@ -635,15 +650,22 @@ pub fn embedded_candidate(
     let Some(bytes) = front.or(first) else {
         return Ok(None);
     };
-    let extension = match image::guess_format(&bytes) {
+    cache_embedded_front_artwork(&bytes, cache_dir).map(Some)
+}
+
+pub(crate) fn cache_embedded_front_artwork(
+    bytes: &[u8],
+    cache_dir: &Path,
+) -> Result<DownloadedCandidate, String> {
+    let extension = match image::guess_format(bytes) {
         Ok(image::ImageFormat::Jpeg) => "jpg",
         Ok(image::ImageFormat::Png) => "png",
         Ok(image::ImageFormat::WebP) => "webp",
         _ => return Err("Embedded front cover is not JPEG, PNG, or WebP.".to_string()),
     };
-    let path = cache_dir.join(format!("front-{}.{extension}", crate::storage::sha256_hex(&bytes)));
-    install_embedded_preview_cache(&path, &bytes)?;
-    DownloadedCandidate::from_existing_path("embedded", path, 0, "").map(Some)
+    let path = cache_dir.join(format!("front-{}.{extension}", crate::storage::sha256_hex(bytes)));
+    install_embedded_preview_cache(&path, bytes)?;
+    DownloadedCandidate::from_existing_path("embedded", path, 0, "")
 }
 
 fn install_embedded_preview_cache(path: &Path, bytes: &[u8]) -> Result<(), String> {

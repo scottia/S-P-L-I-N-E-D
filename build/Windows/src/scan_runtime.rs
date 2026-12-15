@@ -5,7 +5,7 @@ use crate::compilation::{
 use crate::config::{Config, Mode, OutputConfig, configured_samples_dir};
 use crate::download::DownloadedCandidate;
 use crate::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, replace_embedded_front,
+    embedded_front_matches, embedded_front_metadata, front_artwork_at_size, replace_embedded_front,
 };
 use crate::final_artwork::{
     FinalArtworkAction, FinalArtworkResult, PreparedArtwork, PreparedArtworkInfo,
@@ -17,15 +17,16 @@ use crate::gui_events;
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::inspect::inspect_image;
 use crate::local_artwork::{
-    LocalPreflightAction, embedded_candidate, embedded_preview_cache_dir, inspect_local_preflight,
+    LocalPreflightAction, cache_embedded_front_artwork, embedded_front_candidate,
+    embedded_preview_cache_dir, inspect_local_preflight,
     install_prepared_canonical_artwork,
 };
 use crate::media_database::{
-    CompilationArtworkApplication, CompilationLocalArtwork, RuntimeArtworkMaterial,
+    CompilationArtworkApplication, RuntimeArtworkMaterial,
     cached_artist_musicbrainz_identity, cached_track_musicbrainz_identity,
     clear_album_bypass_from_runtime, compilation_resume_track, completed_compilation_track_paths,
     find_existing_compilation_artworks, find_local_compilation_artwork,
-    find_local_compilation_artworks, persist_track_musicbrainz_identity,
+    persist_track_musicbrainz_identity,
     record_album_outcome_from_runtime, record_compilation_artwork_application,
     record_compilation_progress, record_compilation_resume_track,
 };
@@ -307,7 +308,9 @@ pub async fn run_scan_library_read_report(
             .bold()
         );
 
-        let indexed_release_evidence = gui_events::scan_context().indexed_album_release_evidence;
+        let scan_context = gui_events::scan_context();
+        let requested_comp_track = scan_context.compilation_track_path.is_some();
+        let indexed_release_evidence = scan_context.indexed_album_release_evidence;
         let tracks = match if indexed_release_evidence.is_some() {
             crate::scan_tags::read_scoped_album_release_evidence(album)
         } else {
@@ -361,7 +364,16 @@ pub async fn run_scan_library_read_report(
                 .bold()
         );
 
-        if recovered_release.is_none() && manual_album_eligible(&tracks) {
+        let comp_eligible = recovered_release.is_none() && manual_album_eligible(&tracks);
+        if requested_comp_track && !comp_eligible {
+            summary.unresolved += 1;
+            gui_events::emit(json!({
+                "event": "album_skipped", "album_path": album.path,
+                "reason": "The selected track is no longer eligible for COMP artwork review."
+            }));
+            continue;
+        }
+        if comp_eligible {
             let cache_dir = comp_cache.as_deref().unwrap_or(cache_dir);
             prepare_persistent_cache_dir(cache_dir)?;
             let _comp_cleanup = RunCacheCleanup::new(cache_dir);
@@ -2248,61 +2260,16 @@ fn resolved_track_authority(
 
 type CompilationExistingSource = (PathBuf, PathBuf, &'static str);
 
-fn merge_local_compilation_artworks(
-    sources: &mut Vec<CompilationExistingSource>,
-    release_ids: &mut std::collections::HashMap<PathBuf, String>,
-    found: Vec<CompilationLocalArtwork>,
-) -> bool {
-    let mut changed = false;
-    for item in found {
-        let kind = if item.recording_match {
-            "artist-album-cover"
-        } else {
-            "artist-album-cover-title"
-        };
-        release_ids.insert(item.track_path.clone(), item.release_mbid);
-        if let Some(index) = sources.iter().position(|(track, _, _)| {
-            track
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&item.track_path.to_string_lossy())
-        }) {
-            let current = &sources[index];
-            if !current
-                .1
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&item.cover_path.to_string_lossy())
-                || current.2 != kind
-            {
-                sources[index] = (item.track_path, item.cover_path, kind);
-                changed = true;
-            }
-        } else {
-            sources.push((item.track_path, item.cover_path, kind));
-            changed = true;
-        }
-    }
-    sources.sort_by_key(|(_, _, kind)| match *kind {
-        "artist-album-cover" => 0,
-        "artist-album-cover-title" => 1,
-        _ => 2,
-    });
-    changed
-}
-
 fn emit_compilation_existing_artwork(
     track: &LocalTrackEvidence,
     source: &CompilationExistingSource,
 ) {
-    let (source_track, _, kind) = source;
-    gui_events::emit(json!({"event": "compilation_existing_artwork",
-    "track_path": track.path, "source_track_path": source_track,
-    "message": if *kind == "artist-album-cover" {
-        "Existing Artist Album cover verified for the same Recording and Artist IDs."
-    } else if *kind == "artist-album-cover-title" {
-        "Existing Artist Album cover found by Artist ID and exact song title; Recording ID differs."
-    } else {
-        "Existing embedded art verified for the same Recording and Artist IDs."
-    }}));
+    let (source_track, _, _) = source;
+    gui_events::emit(json!({
+        "event": "compilation_existing_artwork",
+        "track_path": track.path, "source_track_path": source_track,
+        "message": "Existing embedded front artwork is available for review."
+    }));
 }
 
 fn persist_validated_track_identity(
@@ -2950,9 +2917,9 @@ async fn run_compilation_album(
         // alter normal resume or provider discovery; explicit targeted edits
         // retain the existing strict error behavior.
         let embedded_preview = if targeted_edit {
-            embedded_candidate(&track.path, &embedded_preview_cache)?
+            embedded_front_candidate(&track.path, &embedded_preview_cache)?
         } else {
-            embedded_candidate(&track.path, &embedded_preview_cache).unwrap_or(None)
+            embedded_front_candidate(&track.path, &embedded_preview_cache).unwrap_or(None)
         };
         let embedded_artwork_path = embedded_preview
             .as_ref()
@@ -2965,31 +2932,9 @@ async fn run_compilation_album(
         );
 
         let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
-        let mut existing_release_ids = std::collections::HashMap::<PathBuf, String>::new();
-        let mut existing_sources = Vec::<CompilationExistingSource>::new();
-        if let Some(recording) = recording_mbid.as_deref() {
-            match find_local_compilation_artworks(
-                config,
-                recording,
-                &artist_mbids,
-                &album.path,
-                &focused_track_artist(&track.artist),
-                &track.title,
-                None,
-            ) {
-                Ok(found) => {
-                    merge_local_compilation_artworks(
-                        &mut existing_sources,
-                        &mut existing_release_ids,
-                        found,
-                    );
-                }
-                Err(error) => {
-                    gui_events::emit(json!({"event": "compilation_lookup_warning",
-                        "track_path": track.path, "message": format!("Artist Album cover lookup unavailable: {error}")}));
-                }
-            }
-        }
+        let mut existing_sources = embedded_artwork_path.as_ref().map(|path| {
+            (track.path.clone(), path.clone(), "embedded-track")
+        }).into_iter().collect::<Vec<CompilationExistingSource>>();
         let embedded_existing = match recording_mbid.as_deref() {
             Some(recording) => match find_existing_compilation_artworks(
                 config,
@@ -3001,7 +2946,7 @@ async fn run_compilation_album(
                 Ok(found) => found
                     .into_iter()
                     .filter_map(|existing| {
-                        match embedded_candidate(&existing.track_path, &embedded_preview_cache) {
+                        match embedded_front_candidate(&existing.track_path, &embedded_preview_cache) {
                             Ok(Some(candidate)) => {
                                 fs::read(candidate.path()).ok().and_then(|bytes| {
                                     let digest = Sha256::digest(&bytes);
@@ -3046,7 +2991,7 @@ async fn run_compilation_album(
             emit_compilation_existing_artwork(track, source);
         }
         let mut use_existing = false;
-        let mut lookup_pending = !show_existing_before_remote_search(
+        let mut lookup_pending = gui_events::musicbrainz_requested() || !show_existing_before_remote_search(
             &comp_report_policy,
             &existing_sources,
         );
@@ -3097,67 +3042,6 @@ async fn run_compilation_album(
                         &track.title,
                     )
                     .await;
-                // The initial local lookup can run only with identity already
-                // present in tags or SQLite. MusicBrainz may establish a usable
-                // Recording after that point, so repeat the Artist Album lookup
-                // before rendering the result page. Prefer the Recording tied to
-                // an already discovered local release; otherwise the best
-                // artist-restricted result is sufficient to discover exact-title
-                // local albums without assigning an Album ID to the COMP track.
-                let matched_local_release = resolution.matches.iter().find(|item| {
-                    existing_release_ids
-                        .values()
-                        .any(|release| release.eq_ignore_ascii_case(&item.release_mbid))
-                });
-                let resolved_lookup = matched_local_release
-                    .or_else(|| resolution.matches.first())
-                    .map(|item| {
-                        (
-                            item.recording_mbid.clone(),
-                            matched_local_release.map(|_| item.release_mbid.clone()),
-                        )
-                    });
-                let resolved_artist_ids = resolution
-                    .focused_artist_mbid
-                    .as_ref()
-                    .map(|artist| vec![artist.clone()])
-                    .unwrap_or_else(|| artist_mbids.clone());
-                let needs_resolved_local_lookup = !existing_sources
-                    .iter()
-                    .any(|(_, _, kind)| *kind == "artist-album-cover");
-                if needs_resolved_local_lookup
-                    && let Some((resolved_recording, release_filter)) = resolved_lookup
-                    && !resolved_artist_ids.is_empty()
-                {
-                    match find_local_compilation_artworks(
-                        config,
-                        &resolved_recording,
-                        &resolved_artist_ids,
-                        &album.path,
-                        &search_artist,
-                        &track.title,
-                        release_filter.as_deref(),
-                    ) {
-                        Ok(found) => {
-                            if merge_local_compilation_artworks(
-                                &mut existing_sources,
-                                &mut existing_release_ids,
-                                found,
-                            ) {
-                                existing_source = existing_sources.first().cloned();
-                                if let Some(source) = &existing_source {
-                                    emit_compilation_existing_artwork(track, source);
-                                }
-                            }
-                        }
-                        Err(error) => gui_events::emit(json!({
-                            "event": "compilation_lookup_warning",
-                            "track_path": track.path,
-                            "message": format!("Resolved Artist Album cover lookup unavailable: {error}")
-                        })),
-                    }
-                }
-                matches = resolution.matches;
                 identity_status = resolution.identity_status;
                 identity_message = resolution.identity_message;
                 recording_status = resolution.recording_status;
@@ -3201,7 +3085,6 @@ async fn run_compilation_album(
                         focused_artist_mbid: focused_artist_mbid.as_deref(),
                         focused_artist: &search_artist,
                         existing_sources: &existing_sources,
-                        existing_release_ids: &existing_release_ids,
                     },
                 );
                 match gui_events::wait_for_musicbrainz_match_decision()? {
@@ -3660,25 +3543,23 @@ async fn run_compilation_album(
             let already_has_artwork = effective_mode == Mode::Write
                 && embedded_front_matches(&track.path, &embedded_bytes).unwrap_or(false);
             let mut batch_state = &comp_policy.batch.completion_states[0];
+            let mut saved_preview = None;
             if effective_mode == Mode::Write {
                 if !already_has_artwork {
                     replace_embedded_front(&track.path, &embedded_bytes)?;
                 }
-                let embedded_dimensions =
-                    embedded_front_metadata(&track.path)?.map(|(width, height, _)| (width, height));
-                if embedded_dimensions
-                    != Some((
-                        embedding_output.embedded_thumbnail_size,
-                        embedding_output.embedded_thumbnail_size,
-                    ))
-                {
+                let verified = front_artwork_at_size(
+                    &track.path, embedding_output.embedded_thumbnail_size, false,
+                )?;
+                if verified != embedded_bytes {
                     return Err(format!(
-                        "The embedded artwork for {} did not verify at the preferred {} × {} size.",
-                        track.path.display(),
-                        embedding_output.embedded_thumbnail_size,
-                        embedding_output.embedded_thumbnail_size
+                        "The embedded artwork in {} differs from the selected image after writing.",
+                        track.path.display()
                     ));
                 }
+                saved_preview = cache_embedded_front_artwork(&verified, &embedded_preview_cache)
+                    .ok()
+                    .map(|candidate| candidate.path().to_path_buf());
                 let has_authoritative_identity =
                     crate::compilation::extract_mbids(&track_recording).len() == 1
                         && !crate::compilation::extract_mbids(&track_artists).is_empty();
@@ -3734,6 +3615,7 @@ async fn run_compilation_album(
                 } else { "ReadOnly" },
                 "mode": format!("{:?}", effective_mode).to_ascii_lowercase(),
                 "source": chosen.downloaded.candidate.source, "release_mbid": selected_release,
+                "embedded_artwork_path": saved_preview,
                 "width": embedding_output.embedded_thumbnail_size,
                 "height": embedding_output.embedded_thumbnail_size,
                 "batch_state": batch_state,
@@ -3882,7 +3764,6 @@ struct MusicBrainzIdentityDisplay<'a> {
     focused_artist_mbid: Option<&'a str>,
     focused_artist: &'a str,
     existing_sources: &'a [(PathBuf, PathBuf, &'static str)],
-    existing_release_ids: &'a std::collections::HashMap<PathBuf, String>,
 }
 
 fn emit_musicbrainz_matches(
@@ -3935,7 +3816,6 @@ fn emit_musicbrainz_matches(
         "existing_artwork_title": identity.existing_sources.first().and_then(|(track, _, _)| track.parent()).and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or(""),
         "existing_artwork_items": identity.existing_sources.iter().map(|(track, cover, kind)| json!({
             "track_path": track, "artwork_path": cover, "kind": kind,
-            "release_mbid": identity.existing_release_ids.get(track).map(String::as_str).unwrap_or(""),
             "title": track.parent().and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or("")
         })).collect::<Vec<_>>(),
         "notice": if local_first {
@@ -4970,50 +4850,11 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn resolved_local_compilation_match_promotes_the_existing_title_choice() {
-        let track = PathBuf::from(r"C:\Music\The Outfield\Play Deep\02 - Your Love.mp3");
-        let cover = PathBuf::from(r"C:\Music\The Outfield\Play Deep\cover.jpg");
-        let artwork = |recording_match| CompilationLocalArtwork {
-            track_path: track.clone(),
-            album_path: track.parent().unwrap().to_path_buf(),
-            album_title: "Play Deep".to_string(),
-            album_artist: "The Outfield".to_string(),
-            release_mbid: "21588dcc-2b03-4956-afb0-c6014773efef".to_string(),
-            release_group_mbid: String::new(),
-            cover_path: cover.clone(),
-            cover_format: "jpeg".to_string(),
-            cover_width: 1200,
-            cover_height: 1200,
-            recording_match,
-        };
-        let mut sources = Vec::new();
-        let mut release_ids = std::collections::HashMap::new();
-
-        assert!(merge_local_compilation_artworks(
-            &mut sources,
-            &mut release_ids,
-            vec![artwork(false)],
-        ));
-        assert_eq!(sources[0].2, "artist-album-cover-title");
-        assert!(merge_local_compilation_artworks(
-            &mut sources,
-            &mut release_ids,
-            vec![artwork(true)],
-        ));
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0].2, "artist-album-cover");
-        assert_eq!(
-            release_ids.get(&track).map(String::as_str),
-            Some("21588dcc-2b03-4956-afb0-c6014773efef")
-        );
-    }
-
-    #[test]
     fn verified_local_compilation_artwork_precedes_remote_search_only_when_enabled() {
         let source = vec![(
             PathBuf::from(r"C:\Music\Artist\Album\01.flac"),
-            PathBuf::from(r"C:\Music\Artist\Album\cover.jpg"),
-            "artist-album-cover",
+            PathBuf::from(r"C:\Temp\comp-preview\front.jpg"),
+            "embedded-track",
         )];
         let mut policy = crate::comp_report_policy::policy();
         assert!(show_existing_before_remote_search(&policy, &source));

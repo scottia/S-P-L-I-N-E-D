@@ -6469,6 +6469,12 @@ impl ApplicationState {
             "compilation_track_started" => {
                 let track_path = string_field(event, "track_path");
                 self.current_compilation_track_path = track_path.to_ascii_lowercase();
+                self.compilation_track_preview_path.clear();
+                self.compilation_track_preview_owner.clear();
+                let preview = string_field(event, "embedded_artwork_path");
+                if !preview.is_empty() {
+                    self.set_compilation_track_preview(&track_path, Path::new(&preview));
+                }
                 let index = event.get("index").and_then(Value::as_u64).unwrap_or(0);
                 let total = event.get("total").and_then(Value::as_u64).unwrap_or(0);
                 self.operation_status = format!(
@@ -6493,6 +6499,23 @@ impl ApplicationState {
                 let written = action.eq_ignore_ascii_case("EmbeddedReplaced")
                     || action.eq_ignore_ascii_case("EmbeddedExisting");
                 if written {
+                    if self.current_compilation_track_path.eq_ignore_ascii_case(&track_path)
+                        || self.compilation_track_preview_owner.eq_ignore_ascii_case(&track_path)
+                    {
+                        self.clear_compilation_track_preview(&track_path);
+                        self.edit_preview_path.clear();
+                        self.embedded_thumbnail_preview_path.clear();
+                        self.embedded_thumbnail_owner_key.clear();
+                        let preview = string_field(event, "embedded_artwork_path");
+                        if !preview.is_empty() {
+                            self.set_compilation_track_preview(&track_path, Path::new(&preview));
+                        }
+                    }
+                    self.service_status = if string_field(event, "batch_state") == "unresolved" {
+                        "COMP artwork embedded and verified · track identity remains unresolved".into()
+                    } else {
+                        "COMP artwork embedded and verified in the selected track".into()
+                    };
                     self.library.note_catalog_evidence_changed();
                     for album in &mut self.library.albums {
                         for track in &mut album.snapshot.compilation_tracks {
@@ -6755,6 +6778,7 @@ impl ApplicationState {
         self.musicbrainz_existing_artwork_path = string_field(event, "existing_artwork_path");
         self.musicbrainz_existing_artwork_kind = string_field(event, "existing_artwork_kind");
         self.musicbrainz_existing_artwork_title = string_field(event, "existing_artwork_title");
+        let comp = bool_field(event, "compilation_track");
         self.musicbrainz_existing_artworks = event
             .get("existing_artwork_items")
             .and_then(Value::as_array)
@@ -6768,12 +6792,13 @@ impl ApplicationState {
                         title: string_field(item, "title"),
                         release_mbid: string_field(item, "release_mbid"),
                     })
-                    .filter(|item| !item.artwork_path.is_empty())
+                    .filter(|item| !item.artwork_path.is_empty() && (!comp || item.kind == "embedded-track"))
                     .collect()
             })
             .unwrap_or_default();
         if self.musicbrainz_existing_artworks.is_empty()
             && !self.musicbrainz_existing_artwork_path.is_empty()
+            && (!comp || self.musicbrainz_existing_artwork_kind == "embedded-track")
         {
             self.musicbrainz_existing_artworks
                 .push(MusicBrainzExistingArtwork {
@@ -6783,6 +6808,12 @@ impl ApplicationState {
                     title: self.musicbrainz_existing_artwork_title.clone(),
                     release_mbid: String::new(),
                 });
+        }
+        if comp && self.musicbrainz_existing_artworks.is_empty() {
+            self.musicbrainz_existing_artwork_path.clear();
+            self.musicbrainz_existing_artwork_kind.clear();
+            self.musicbrainz_existing_artwork_title.clear();
+            self.musicbrainz_local_first = false;
         }
         self.selected_musicbrainz_existing =
             (!self.musicbrainz_existing_artworks.is_empty()).then_some(0);
@@ -9369,12 +9400,15 @@ mod tests {
         }));
         assert!(!state.library.compilation_track_rows()[0].embedded_artwork_recorded);
 
+        state.set_compilation_track_preview(r"C:\Music\Alpha\Fresh\01.flac", Path::new("old-thumb.jpg"));
         state.apply_runtime_event(&json!({
             "event": "compilation_track_completed",
             "track_path": r"C:\Music\Alpha\Fresh\01.flac",
-            "action": "EmbeddedReplaced"
+            "action": "EmbeddedReplaced",
+            "embedded_artwork_path": "verified-thumb.jpg"
         }));
         assert!(state.library.compilation_track_rows()[0].embedded_artwork_recorded);
+        assert_eq!(state.compilation_track_preview_path, "verified-thumb.jpg");
 
         state.library.albums[0]
             .snapshot

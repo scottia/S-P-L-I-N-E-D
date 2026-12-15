@@ -383,25 +383,25 @@ def inspect_candidate_file(path: Path, source: str, priority: int) -> core.Candi
     )
 
 
-def _front_picture(items: list[Any]) -> Any | None:
+def _front_picture(items: list[Any], *, front_only: bool = False) -> Any | None:
     if not items:
         return None
     for item in items:
         if int(getattr(item, "type", 0) or 0) == 3:
             return item
-    return items[0]
+    return None if front_only else items[0]
 
 
-def embedded_candidate(audio_path: Path, cache: Path) -> core.Candidate | None:
+def embedded_candidate(audio_path: Path, cache: Path, *, front_only: bool = False) -> core.Candidate | None:
     data: bytes | None = None
     try:
         suffix = audio_path.suffix.lower()
         if suffix == ".mp3":
-            picture = _front_picture(list(ID3(audio_path).getall("APIC")))
+            picture = _front_picture(list(ID3(audio_path).getall("APIC")), front_only=front_only)
             if picture is not None:
                 data = bytes(picture.data)
         elif suffix == ".flac":
-            picture = _front_picture(list(FLAC(audio_path).pictures))
+            picture = _front_picture(list(FLAC(audio_path).pictures), front_only=front_only)
             if picture is not None:
                 data = bytes(picture.data)
         elif suffix in {".m4a", ".mp4"}:
@@ -430,7 +430,7 @@ def embedded_candidate(audio_path: Path, cache: Path) -> core.Candidate | None:
         )
         return None
 
-    digest = hashlib.sha256(str(audio_path).encode("utf-8", "surrogateescape") + data[:4096]).hexdigest()[:24]
+    digest = hashlib.sha256(data).hexdigest()
     path = cache / f"splined-local-embedded-{digest}.{core.EXTENSIONS[fmt]}"
     path.write_bytes(data)
     return core.Candidate(
@@ -972,24 +972,27 @@ def _manual_emit_existing_artwork(
     rows: list[dict[str, Any]],
     cache: Path,
 ) -> list[dict[str, Any]]:
-    """Expose authorized local Album matches beside native-style MB results."""
+    """Expose embedded front art beside MusicBrainz results."""
     items: list[dict[str, Any]] = []
     eligible_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
-        cover = Path(str(row.get("cover_path") or ""))
-        if row.get("embedded_track"):
-            candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache)
-            if candidate is None:
-                continue
-            cover = candidate.path
-            row = dict(
-                row,
-                cover_path=str(cover),
-                cover_format=str(candidate.format),
-                cover_width=int(candidate.width),
-                cover_height=int(candidate.height),
-            )
+        if not row.get("embedded_track"):
+            continue
+        candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache, front_only=True)
+        if candidate is None:
+            continue
+        cover = candidate.path
+        digest = str(row.get("artwork_sha256") or "")
+        if digest and cover.stem != f"splined-local-embedded-{digest.casefold()}":
+            continue
+        row = dict(
+            row,
+            cover_path=str(cover),
+            cover_format=str(candidate.format),
+            cover_width=int(candidate.width),
+            cover_height=int(candidate.height),
+        )
         identity = str(cover).casefold()
         if not identity or identity in seen or not cover.is_file():
             continue
@@ -1004,13 +1007,7 @@ def _manual_emit_existing_artwork(
                 "release_group_id": str(
                     row.get("musicbrainz_releasegroupid") or ""
                 ),
-                "kind": (
-                    "embedded-track"
-                    if row.get("embedded_track")
-                    else "recording-match"
-                    if row.get("recording_match")
-                    else "artist-title-match"
-                ),
+                "kind": "embedded-track",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,
@@ -2095,22 +2092,7 @@ def run_manual_compilation_album(
                 if force_musicbrainz or selected_release_item is not None
                 else ""
             )
-            linked_artwork_selected = (
-                advanced_search is not None and selected_release_item is not None
-                and not selected_release_item.recording_mbid
-            )
-            local_rows = (
-                [selected_local_row]
-                if selected_local_row is not None
-                else [] if linked_artwork_selected
-                else core.compilation_local_artwork_rows(
-                    config_file,
-                    cfg,
-                    authority_track,
-                    current_album_path=album.path,
-                    release_mbid=exact_release,
-                )
-            )
+            local_rows = [selected_local_row] if selected_local_row is not None else []
             local_match = local_rows[0] if local_rows else {}
             local_candidates: list[core.Candidate] = []
             remote: list[core.Candidate] = []

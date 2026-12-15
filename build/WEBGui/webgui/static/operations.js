@@ -1541,7 +1541,8 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     hoveredExisting: null,
     artistFilter: preserveSelection ? currentDecision.artistFilter : "",
     releaseTypeFilter: preserveSelection ? currentDecision.releaseTypeFilter : "",
-    existingArtwork: job.progress?.current?.musicbrainz_existing?.items || [],
+    existingArtwork: (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
+      job.kind === "comp" && item?.kind !== "embedded-track" ? null : item),
     authority: {...authority, ...(context.authority || {})},
     diagnostics: job.progress?.current?.diagnostics?.items || [], authoritySaved: job.progress?.current?.authority_saved || null,
   };
