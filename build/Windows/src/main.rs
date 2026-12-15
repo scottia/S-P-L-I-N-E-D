@@ -29042,15 +29042,28 @@ fn artist_overview_ui_model_with_show_all(
                     comp_track_is_presented_as_override(state, &path.to_string_lossy())
                 });
             let overridden = ordinary_override || comp_override;
-            let pending_comp_artwork = !fully_complete && fallback_progress.is_some_and(|(done, total)| done < total)
-                && snapshot.compilation_tracks.iter().any(|track| {
-                        !track.embedded_artwork_recorded
-                            && scoped_paths.iter().any(|path| {
-                                path.to_string_lossy().eq_ignore_ascii_case(&track.path)
-                            })
-                            && comp_track_pending_artwork(state, Path::new(&track.path))
-                            && comp_track_artwork_present(Path::new(&track.path)) == Some(false)
-                    });
+            let mut pending_comp_completion = false;
+            let mut pending_comp_artwork = false;
+            if !fully_complete && fallback_progress.is_some_and(|(done, total)| done < total) {
+                for track in &snapshot.compilation_tracks {
+                    let path = Path::new(&track.path);
+                    if track.embedded_artwork_recorded
+                        || !scoped_paths.iter().any(|scoped| {
+                            scoped.to_string_lossy().eq_ignore_ascii_case(&track.path)
+                        })
+                        || !comp_track_pending_artwork(state, path)
+                        || comp_report_thumbnail_error(path)
+                    {
+                        continue;
+                    }
+
+                    pending_comp_completion = true;
+                    if comp_track_artwork_present(path) == Some(false) {
+                        pending_comp_artwork = true;
+                        break;
+                    }
+                }
+            }
             let incomplete = !overridden && !fully_complete && if fallback {
                 scoped_paths.iter().any(|path| comp_report_thumbnail_error(path))
             } else {
@@ -29060,10 +29073,10 @@ fn artist_overview_ui_model_with_show_all(
                 )
             };
             let frame_applicable = [
-                missing_album_art.then_some("frame_default"),
+                (missing_album_art || pending_comp_completion).then_some("frame_default"),
                 (overridden && state.config.media_classification.sharing_enabled).then_some("frame_override"),
-                (pending_comp_artwork && check_embedded).then_some("frame_comp_embedding"),
-                pending_comp_artwork.then_some("frame_comp_pending"),
+                (pending_comp_completion && check_embedded).then_some("frame_comp_embedding"),
+                pending_comp_completion.then_some("frame_comp_pending"),
                 check_embedded.then_some("frame_mismatched"),
                 incomplete.then_some("frame_error"),
                 fully_complete.then_some("frame_complete"),
@@ -36951,7 +36964,9 @@ mod tests {
             .row_data(0)
             .unwrap();
         assert!(pending_card.has_artwork);
-        assert_ne!(pending_card.frame_condition.as_str(), "frame_comp_pending");
+        assert_eq!(pending_card.frame_condition, "frame_default");
+        assert_eq!(pending_card.frame_primary, super::theme_swatch_color("#F4CC4D"));
+        assert_eq!(pending_card.frame_secondary, super::theme_swatch_color("#FB46EC"));
         assert!(!pending_card.fully_complete);
         let pending_path = std::path::Path::new(&track_set.last().unwrap().path);
         let savable = super::existing_comp_report_targets(&app);
@@ -36975,7 +36990,12 @@ mod tests {
         let pending_card = super::artist_overview_ui_model_with_show_all(&app, false, true)
             .row_data(0)
             .unwrap();
-        assert_eq!(pending_card.frame_condition.as_str(), "frame_comp_pending");
+        assert_eq!(pending_card.frame_condition, "frame_default");
+        app.config.media_classification.move_rank("frame_comp_pending", 1).unwrap();
+        let ranked_card = super::artist_overview_ui_model_with_show_all(&app, false, true)
+            .row_data(0)
+            .unwrap();
+        assert_eq!(ranked_card.frame_condition, "frame_comp_pending");
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_missing_art");
         assert_eq!(super::comp_key_indicator(&app, pending_path, "Blue", false, false), "album_name_comp_pending");
@@ -38777,17 +38797,64 @@ mod tests {
                 bullet.tip == "Checking Embedded Art against the thumbnail preference…"
             })
         }));
-        assert_ne!(card.frame_condition, "frame_comp_pending");
+        assert!(card.frame_condition.is_empty());
         app.library.albums[0].snapshot.compilation_tracks.push(MediaTrackSnapshot {
             path: "donna.mp3".to_string(),
             title: "Donna".to_string(),
             artist: "10cc".to_string(),
             embedded_artwork_recorded: false,
         });
+
+        app.config.scan.postgres_coordination = true;
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert!(card.frame_condition.is_empty(), "shared completion is still unknown");
+        app.comp_track_postgres_completion.insert(
+            "donna.mp3".into(),
+            super::PostgresCompCompletion::Pending,
+        );
+        app.config.media_classification.colors.insert(
+            "frame_default".into(),
+            vec!["#123456".into(), "#654321".into()],
+        );
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert_eq!(card.frame_condition, "frame_default");
+        assert_eq!(card.frame_primary, super::theme_swatch_color("#123456"));
+        assert_eq!(card.frame_secondary, super::theme_swatch_color("#654321"));
+
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
-            .insert("donna.mp3".into(), (1, 1, None));
+            .insert("donna.mp3".into(), (1, 1, Some((1024, 1024, 1))));
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert_eq!(card.frame_condition, "frame_default");
+        assert!(!(0..card.bullets.row_count()).any(|index| {
+            card.bullets.row_data(index).is_some_and(|bullet| bullet.key == "dot_comp_pending")
+        }));
+
+        let original_settings = app.config.media_classification.clone();
+        app.config.media_classification.move_rank("frame_comp_pending", 1).unwrap();
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
         assert_eq!(card.frame_condition, "frame_comp_pending");
+
+        EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
+            .insert("wallstreet.mp3".into(), (1, 1, Some((1024, 1024, 1))));
+        app.config.media_classification.move_rank("frame_comp_embedding", 1).unwrap();
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert_eq!(card.frame_condition, "frame_comp_embedding");
+        assert_eq!(card.frame_primary, super::theme_swatch_color("#FB46EC"));
+        assert_eq!(card.frame_secondary, super::theme_swatch_color("#7C4DFF"));
+
+        app.config.media_classification.move_rank("frame_mismatched", 1).unwrap();
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert_eq!(card.frame_condition, "frame_mismatched");
+
+        app.config.media_classification = original_settings;
+        app.config.scan.postgres_coordination = false;
+        {
+            let mut cache = EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap();
+            cache.insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
+            cache.insert("donna.mp3".into(), (1, 1, None));
+        }
+        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
+        assert_eq!(card.frame_condition, "frame_default");
         assert!(!(0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
