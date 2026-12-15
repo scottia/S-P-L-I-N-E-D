@@ -330,6 +330,15 @@ pub struct ArtistClassificationIndex {
     pub artists_by_album_path: HashMap<String, Vec<String>>,
     pub dirty_artists: HashSet<String>,
     pub dirty_album_paths: HashSet<String>,
+    pub shared_completion: SharedArtistCompletion,
+}
+
+/// Verified opposing evidence for this inventory generation and artwork size.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedArtistCompletion {
+    pub side: u32,
+    pub albums: HashSet<String>,
+    pub comp_tracks: HashMap<String, (i64, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -661,6 +670,8 @@ impl LibraryState {
         self.artist_positioned_tracks = projection.positioned_track_credits;
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
+        self.fallback_track_identity_cache.borrow_mut().clear();
+        self.fallback_track_progress_cache.borrow_mut().clear();
         self.overview_scope_cache.borrow_mut().clear();
     }
 
@@ -1105,20 +1116,17 @@ impl LibraryState {
                 .or_default()
                 .extend(ids.iter().cloned());
         }
-        for (identity, labels) in &self.artist_credit_labels {
-            for label in labels {
-                record_selected_name(label, identity);
-            }
-        }
+        let mut owner_identities = HashSet::new();
         for album in &self.albums {
             let (label, mbids) = self.artist_owner_label(album);
             let identity = artist_projection_identity(label);
             if !label.is_empty() && !Self::is_synthetic_album_artist(label) {
+                owner_identities.insert(identity.clone());
                 ids_by_name
-                    .entry(identity)
+                    .entry(identity.clone())
                     .or_default()
                     .extend(catalog_ordered_mbids(mbids));
-                record_selected_name(label, &artist_projection_identity(label));
+                record_selected_name(label, &identity);
             }
         }
         for artist in self.artist_appearance_album_keys.keys() {
@@ -1130,11 +1138,15 @@ impl LibraryState {
                 .unwrap_or_default();
             if !artist.is_empty() && !mbid.is_empty() {
                 ids_by_name
-                    .entry(identity)
+                    .entry(identity.clone())
                     .or_default()
                     .extend(catalog_ordered_mbids(&mbid));
             }
-            record_selected_name(artist, &artist_projection_identity(artist));
+            // The accepted catalog only adds a virtual credit row when the
+            // owner inputs have no row for this normalized name.
+            if !owner_identities.contains(&identity) {
+                record_selected_name(artist, &identity);
+            }
         }
 
         let mut by_mbid = HashMap::<String, Vec<String>>::new();
@@ -1537,6 +1549,16 @@ impl LibraryState {
     /// Artist, which is especially expensive for a shared/network catalog.
     pub fn artist_state_album_index_map(&self) -> BTreeMap<String, Vec<usize>> {
         self.artists()
+    }
+
+    pub fn artist_classification_identity(&self, artist: &str) -> String {
+        Self::presentation_identity(&self.artist_presentation_lookups().aliases, artist)
+    }
+
+    pub fn artist_classification_album_fingerprint(&self, album_key: &str) -> Option<&str> {
+        self.artist_owner_labels.get(album_key)
+            .map(|owner| owner.inventory_fingerprint.as_str())
+            .filter(|fingerprint| !fingerprint.is_empty())
     }
 
     /// Similar Artist status comes from the current eligible catalog projection.
@@ -2249,7 +2271,7 @@ impl LibraryState {
                 .snapshot
                 .compilation_tracks
                 .iter()
-                .map(|track| Self::fallback_track_artist_identities(album, track))
+                .map(|track| self.artist_classification_track_identities(album, track))
                 .collect();
             self.fallback_track_identity_cache
                 .borrow_mut()
@@ -2304,6 +2326,39 @@ impl LibraryState {
             entry.0 = recorded;
         }
         entry.1.clone()
+    }
+
+    /// Map each positioned credit into the same presentation group as the
+    /// Artist list. A track credited under two aliases contributes once.
+    pub fn artist_classification_track_identities(
+        &self,
+        album: &AlbumEntry,
+        track: &MediaTrackSnapshot,
+    ) -> HashSet<String> {
+        let identities = if let Some(tracks) =
+            self.artist_positioned_tracks.get(&album.snapshot.album_key)
+        {
+            let credits = tracks.get(&track.path).or_else(|| {
+                let mapper = crate::media_database::PathMapper::new(
+                    &self.canonical_root,
+                    &self.local_root,
+                )
+                .ok()?;
+                tracks.get(&mapper.to_canonical(&track.path).ok()?)
+            });
+            credits
+                .into_iter()
+                .flatten()
+                .map(|credit| artist_projection_identity(&credit.name))
+                .collect()
+        } else {
+            Self::fallback_track_artist_identities(album, track)
+        };
+        let lookups = self.artist_presentation_lookups();
+        identities
+            .into_iter()
+            .map(|identity| lookups.aliases.get(&identity).cloned().unwrap_or(identity))
+            .collect()
     }
 
     fn artist_credit_position(track_artist: &str, artist: &str) -> Option<usize> {
