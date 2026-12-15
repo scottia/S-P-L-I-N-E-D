@@ -2324,13 +2324,14 @@ test("idle Album coordination only refreshes an Artist workspace it affects", as
 });
 
 test("shared category moves and Automatic resets quietly refresh the library", async () => {
-  let categories = {album: "soundtracks"};
+  let categoryRevision = "automatic";
   let listClears = 0;
   const refreshes = [];
+  const state = {libraryReady: true, jobs: [], compTrackOverrides: new Map()};
   const context = load(sharedStatePollFunctions, {
-    state: {libraryReady: true, jobs: [], compTrackOverrides: new Map()},
+    state,
     api: async path => path === "/api/library/index-status"
-      ? {album_category_overrides: categories} : [],
+      ? {album_category_revision: categoryRevision} : [],
     renderIndexProgress() {},
     applyAlbumCoordination: () => [],
     applyCompTrackCoordination: () => [],
@@ -2339,10 +2340,17 @@ test("shared category moves and Automatic resets quietly refresh the library", a
     auditEvent() {},
   });
   await context.pollSharedState();
+  assert.deepEqual(refreshes, []);
+  categoryRevision = "soundtracks";
+  state.pendingArtistSelection = {request: 1};
+  vm.runInContext("sharedStateNextPollAt = 0", context);
+  await context.pollSharedState();
+  assert.deepEqual(refreshes, []);
+  state.pendingArtistSelection = null;
   vm.runInContext("sharedStateNextPollAt = 0", context);
   await context.pollSharedState();
   assert.deepEqual(refreshes, [false]);
-  categories = {};
+  categoryRevision = "automatic";
   vm.runInContext("sharedStateNextPollAt = 0", context);
   await context.pollSharedState();
   assert.deepEqual(refreshes, [false, false]);

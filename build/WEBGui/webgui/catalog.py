@@ -1116,6 +1116,10 @@ class Catalog:
         self.invalidate_artist_projection(discard_persisted=False)
         return dict(loaded)
 
+    def album_category_revision(self) -> str:
+        categories = self.reload_category_overrides()
+        return sha256(json.dumps(categories, sort_keys=True).encode()).hexdigest()
+
     def set_album_category(self, album_id: str, category: str) -> dict[str, object]:
         """Persist one explicit Album placement without changing tags or rescanning."""
         album_id = str(album_id or "").strip()

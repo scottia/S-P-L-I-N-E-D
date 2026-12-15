@@ -895,6 +895,9 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     },
                     "error": context.error,
                     "artist_separator_warning": context.services.artist_separator_warning() if context.services else "",
+                    "album_category_revision": (
+                        context.services.catalog.album_category_revision() if context.services else None
+                    ),
                 }
             )
         return result
@@ -1366,7 +1369,7 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         return {
             **indexer.status(services.runtime.database),
-            "album_category_overrides": services.catalog.reload_category_overrides(),
+            "album_category_revision": services.catalog.album_category_revision(),
         }
 
     @app.get("/api/artist")

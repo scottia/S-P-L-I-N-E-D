@@ -4142,8 +4142,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 29)
-            self.assertTrue(status.json()["database_migration"]["automatic"])
+            migration = status.json()["database_migration"]
+            self.assertEqual(migration["current"], migration["target"])
+            self.assertTrue(migration["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(
                 restarted_app.state.context.services.catalog.image_source(
