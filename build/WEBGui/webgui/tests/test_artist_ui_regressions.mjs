@@ -491,6 +491,7 @@ function load(source, values) {
     + between(appSource, "function fallbackAlbumNameEvidence", "function albumFileListName")
     + between(appSource, "function compTrackStatusCounts", "function renderFallbackOverview"), context,
   );
+  vm.runInContext(between(appSource, "function artistArtworkActive", "function activeArtworkDecision"), context);
   Object.assign(context, {
     compReportTrackIsOverridden: () => false, compTrackOverride: () => null,
     refreshDefaultArtistBatchSelection: () => false, renderCandidateLaunchControl() {},
@@ -965,6 +966,10 @@ const compDecisionFunctions = between(
   appSource,
   "function currentCompSelectionScope",
   "function currentCandidate",
+) + "\n" + between(
+  operationsSource,
+  "function uploadedCompArtwork",
+  "function useUploadedArtwork",
 );
 const editableArtworkFunctions = compDecisionFunctions + "\n" + between(
   appSource,
@@ -1138,6 +1143,8 @@ test("uploaded Artist Art starts blue while retaining explicit pink role choice"
   let renders = 0;
   const context = load(uploadedArtworkFunction, {
     state,
+    activeArtworkDecision: () => null,
+    compContextActive: () => false,
     renderCandidates: () => { renders += 1; },
     selectCandidate: (candidate, role) => selections.push([candidate, role]),
   });
@@ -1151,6 +1158,31 @@ test("uploaded Artist Art starts blue while retaining explicit pink role choice"
   assert.equal(renders, 1);
   assert.match(appSource, /Every Artist Art candidate can be[\s\S]*candidate-radio artist[\s\S]*candidate-radio banner/);
   assert.doesNotMatch(appSource, /function candidateBanner\(/);
+});
+
+test("Artist Art LAUNCH and STOP own only Artist provider discovery", async () => {
+  const source = between(operationsSource, "async function activateCandidateWork", "async function activateCompTrackWork");
+  const state = {
+    editorMode: "artist", workspace: "enhance", compReportVisible: false, searchRequest: 1,
+    albumSearchActive: true, queuedDecisionPending: true, launchActive: true,
+  };
+  let searchSignal;
+  const context = load(source, {
+    state, AbortController, setStatus() {},
+    searchArtist(signal) {
+      searchSignal = signal;
+      return new Promise(resolve => signal.addEventListener("abort", resolve, {once: true}));
+    },
+    stopCandidateWork() { throw new Error("Artist Art stopped Album or COMP work"); },
+  });
+  const launch = context.activateCandidateWork();
+  assert.equal(searchSignal.aborted, false);
+  await context.activateCandidateWork();
+  await launch;
+  assert.equal(searchSignal.aborted, true);
+  assert.equal(state.artistArtSearch, null);
+  assert.equal(state.launchActive, true);
+  assert.equal(state.queuedDecisionPending, true);
 });
 
 test("Artist metadata rerenders retain the visible portrait element", () => {
@@ -2993,6 +3025,31 @@ test("selected MusicBrainz release embeds directly from the exact release previe
   }]);
 });
 
+test("Current Album COMP upload replaces the selected track from empty or populated MusicBrainz results", async () => {
+  for (const options of [[], [{id: "another-release"}]]) {
+    const decisions = [];
+    const selected = {uploaded: true, replaceCompTrack: true, image: "/api/image/disposable-cover"};
+    const decision = {
+      kind: "musicbrainz-results", jobKind: "comp", jobId: "job",
+      context: {album_id: "comp-1", track_key: "track-1"},
+      payload: {album_id: "comp-1", track_keys: ["track-1"]},
+      selectedResult: options.length ? 0 : null, selected, options,
+    };
+    const context = load(writeArtworkFunction, {
+      state: {queuedDecision: decision, editorMode: "fallback", album: {id: "comp-1"},
+        fallbackTrack: {key: "track-1"}, fx: {}},
+      activeCompPrepared: () => null,
+      submitQueuedDecision: async value => decisions.push(JSON.parse(value)),
+    });
+    await context.writeArtwork();
+    assert.equal(decisions.length, 1);
+    assert.equal(decisions[0].action, "webgui-embed-upload");
+    assert.equal(decisions[0].artwork.image, selected.image);
+    assert.equal(decisions[0].number, undefined);
+  }
+  assert.match(appSource, /musicbrainz-current-heading[\s\S]*?musicbrainz-info-link", "Upload Art"[\s\S]*?replaceCompTrack: true/);
+});
+
 test("Fallback embedded art is hidden until explicit report preview mode", () => {
   const state = {
     editorMode: "fallback", fallbackPreviewMode: false,
@@ -3097,7 +3154,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.textContent = "EMBED Batch"/);
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.disabled = compContext \|\|/);
   assert.doesNotMatch(operationsSource, /textContent = compContext \? "EMBED Thumbs"/);
-  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?writeArtworkOnce\)\)\)/);
+  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => artistArtworkSelection\(\)\s+\? writeArtworkOnce\(\)\s+: runProcessingCommand\(compContextActive\(\) \? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce\)\)\)/);
   assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?stageAlbumOnce\)\)\)/);
   assert.match(operationsSource, /Writing selected cover…/);
   assert.match(operationsSource, /Writing selected Artist Art…/);
@@ -3115,7 +3172,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(decision\.jobKind\)/);
   assert.match(operationsSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
   assert.doesNotMatch(appSource, /"Use Selected Album"/);
-  assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\)\)[\s\S]*?MusicBrainz Release Cover/);
+  assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\) && !decision.selected\?\.uploaded\)[\s\S]*?MusicBrainz Release Cover/);
 });
 
 test("saved panel sizes restore only after the authenticated workspace is visible", () => {
@@ -3254,7 +3311,10 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
     payload: {artist_id: "10k-maniacs", album_id: "billboard-1994", track_keys: ["10k-because-the-night"]},
     progress: {current: {
       fallback_authority: {artist: "10,000 Maniacs", track: "Because the Night"},
-      musicbrainz_existing: {items: [{title: "Campfire Songs", image: "/api/image/existing"}]},
+      musicbrainz_existing: {items: [
+        {title: "Campfire Songs", image: "/api/image/existing", kind: "embedded-track"},
+        {title: "Folder Cover", image: "/api/image/folder", kind: "recording-match"},
+      ]},
     }},
   };
   const prompt = {nonce: "nonce-1", context: {
@@ -3280,6 +3340,7 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
   assert.deepEqual(state.queuedDecision.payload.track_keys, ["10k-because-the-night"]);
   assert.equal(state.queuedDecision.options[0].recording_id, "recording-because-the-night");
   assert.equal(state.queuedDecision.existingArtwork[0].title, "Campfire Songs");
+  assert.equal(state.queuedDecision.existingArtwork[1], null);
   assert.equal(state.queuedDecision.context.identity.status, "valid");
   assert.equal(state.queuedDecision.selectedResult, null);
   assert.equal(focused.length, 1);
@@ -3386,17 +3447,32 @@ test("MusicBrainz result decisions ignore stale image candidates and preserve re
 
   const renderer = load(renderMusicBrainzFunction, {});
   const grouped = renderer.musicBrainzFamilies([
+    {...options[0], family_id: "verified", family_title: "Verified Release", score: "100", release_class: "Compilation", release_artist: "Various Artists"},
     {...options[1], family_id: "campfire", family_title: "Campfire Songs", score: "95", release_class: "Compilation", release_artist: "10,000 Maniacs"},
     {...options[1], id: "release-2004-eu", family_id: "campfire", family_title: "Campfire Songs", score: "95", release_class: "Compilation", release_artist: "10,000 Maniacs"},
     {...options[0], family_id: "appearance", family_title: "Other Release", score: "70", release_class: "Soundtrack", release_artist: "Various Artists"},
   ]);
-  assert.equal(grouped.length, 2);
-  assert.equal(grouped[0].title, "Campfire Songs");
-  assert.equal(grouped[0].score, 95);
-  assert.equal(grouped[0].options.length, 2);
+  assert.equal(grouped.length, 3);
+  assert.equal(grouped[0].title, "Verified Release");
   assert.equal(grouped[0].section, 0);
-  assert.equal(grouped[1].section, 2);
+  assert.equal(grouped[1].title, "Campfire Songs");
+  assert.equal(grouped[1].options.length, 2);
+  assert.equal(grouped[1].section, 0);
+  assert.equal(grouped[2].section, 2);
   assert.match(appSource, /originalIndex[\s\S]*previewMusicBrainzResult\(decision, resultIndex, true\)/);
+});
+
+test("COMP review matches the shared family and edition order and Artist filter", () => {
+  const fixture = JSON.parse(readFileSync(
+    new URL("../../../../tests/fixtures/comp-musicbrainz-review.json", import.meta.url), "utf8",
+  ));
+  const renderer = load(renderMusicBrainzFunction, {});
+  const decision = {jobKind: "comp"};
+  const rows = editions => Array.from(renderer.musicBrainzFamilies(editions, "Big Pun", true))
+    .flatMap(family => Array.from(family.options, ({option}) => [family.section, family.key, option.id]));
+  assert.deepEqual(rows(fixture.editions), fixture.ordered);
+  assert.deepEqual(rows(fixture.editions.filter(option =>
+    renderer.musicBrainzFilterArtist(decision, option) === "Various Artists")), fixture.various_artists);
 });
 
 test("MusicBrainz zero-result prompts open the authority workspace", async () => {

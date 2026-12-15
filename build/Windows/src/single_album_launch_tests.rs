@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 const ARTIST: &str = "P1-01 Fixture Artist";
 const ALBUM: &str = "23 Track Live Fixture";
 const OTHER_ALBUM: &str = "Scope Sentinel Album";
-const TEST_NAME: &str = "single_album_launch_tests::single_artist_album_actions_reach_review";
+const TEST_NAME: &str = "single_album_launch_tests::single_unresolved_ordinary_album_skips_without_comp";
 
 struct FixturePlatform(Rc<MinimalSoftwareWindow>);
 
@@ -35,7 +35,7 @@ impl Platform for FixturePlatform {
 }
 
 #[test]
-fn single_artist_album_actions_reach_review() {
+fn single_unresolved_ordinary_album_skips_without_comp() {
     // The scan relay and proxy environment are process-wide. Give the fixture
     // an independent scan session and send no synthetic credit data to providers.
     if std::env::var_os("SPLINED_SINGLE_ALBUM_TEST_CHILD").is_none() {
@@ -183,25 +183,16 @@ fn single_artist_album_actions_reach_review() {
             button: PointerEventButton::Left,
         });
 
-        wait_for_notice(&notices, &events, |_| {
-            state.lock().unwrap().phase == RunPhase::AwaitingMusicBrainz
-        });
-        sync_ui(&ui, &state);
-        assert!(ui.get_awaiting_musicbrainz());
-        ui.invoke_stop();
         wait_for_notice(&notices, &events, |notice| {
             matches!(notice, ControllerNotice::RunFinished)
         });
         sync_ui(&ui, &state);
-        assert_eq!(ui.get_operation_status(), "Stopped · 0 of 1 completed");
+        assert_eq!(ui.get_operation_result(), "Review finished · 0 completed · 1 skipped");
+        assert!(!ui.get_awaiting_musicbrainz());
         let app = state.lock().unwrap();
+        assert_eq!(app.phase, RunPhase::Idle);
         assert_eq!(app.run_completed, 0);
-        let track_total = if direct_musicbrainz { 1 } else { 23 };
-        assert!(
-            app.log
-                .iter()
-                .any(|line| line == &format!("Fallback track 1 of {track_total}: 01.wav"))
-        );
+        assert_eq!(app.run_skipped, 1);
         drop(app);
         let log = events.lock().unwrap();
         let targets: Vec<_> = log
@@ -211,15 +202,14 @@ fn single_artist_album_actions_reach_review() {
         assert_eq!(targets.len(), 1, "{log:#?}");
         assert!(targets[0].contains(&album_key));
         assert!(
-            log.iter().any(|event| {
-                event.contains("name=\"compilation_track_started\"") && event.contains("01.wav")
-            }),
+            log.iter().any(|event| event.contains("name=\"album_skipped\"")),
             "{log:#?}"
         );
-        assert_eq!(targets[0].contains("01.wav"), direct_musicbrainz);
+        assert!(!targets[0].contains("01.wav"));
+        assert!(!log.iter().any(|event| event.contains("name=\"compilation_track_started\"")));
         assert!(targets[0].contains(&serde_json::to_string(&album_path).unwrap()));
         assert!(log.iter().any(|event| event.starts_with(
-            "processing-finished cancelled=true selection_changed=false completed=0 "
+            "processing-finished cancelled=false selection_changed=false completed=0 "
         )));
         assert!(
             !log.iter()

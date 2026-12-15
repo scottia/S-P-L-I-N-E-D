@@ -213,7 +213,7 @@ fn artist_image_references(
         .into_iter()
         .filter(|result| {
             result.id != 0
-                && same_text(&result.name, artist)
+                && super::same_artist_art_name(&result.name, artist)
                 && result.picture_xl.starts_with("https://")
                 && seen.insert(result.id)
         })

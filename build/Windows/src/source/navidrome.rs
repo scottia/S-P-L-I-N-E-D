@@ -480,27 +480,28 @@ impl NavidromeCompanion {
     pub async fn artists(&self) -> Result<Vec<NavidromeArtist>, String> {
         let response = self.request_value("getArtists", &[]).await?;
         let mut result = Vec::new();
-        if let Some(indexes) = response
+        fn entries(value: &Value) -> &[Value] {
+            match value {
+                Value::Array(items) => items.as_slice(),
+                Value::Object(_) => std::slice::from_ref(value),
+                _ => &[],
+            }
+        }
+        for index in response
             .get("artists")
             .and_then(|artists| artists.get("index"))
-            .and_then(Value::as_array)
+            .into_iter()
+            .flat_map(entries)
         {
-            for index in indexes {
-                for value in index
-                    .get("artist")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    result.push(NavidromeArtist {
-                        id: json_text(value, "id"),
-                        name: json_text(value, "name"),
-                        cover_art_id: json_text(value, "coverArt"),
-                        artist_image_url: json_text(value, "artistImageUrl"),
-                        musicbrainz_id: json_text(value, "musicBrainzId"),
-                        album_count: json_u32(value, "albumCount"),
-                    });
-                }
+            for value in index.get("artist").into_iter().flat_map(entries) {
+                result.push(NavidromeArtist {
+                    id: json_text(value, "id"),
+                    name: json_text(value, "name"),
+                    cover_art_id: json_text(value, "coverArt"),
+                    artist_image_url: json_text(value, "artistImageUrl"),
+                    musicbrainz_id: json_text(value, "musicBrainzId"),
+                    album_count: json_u32(value, "albumCount"),
+                });
             }
         }
         Ok(result)

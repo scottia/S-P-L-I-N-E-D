@@ -18,6 +18,9 @@ pub type ProcessingDebugSink = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControllerNotice {
+    /// Status text/progress changed without changing the projected library or
+    /// review controls. The UI can paint this without rebuilding every Artist.
+    StatusChanged,
     StateChanged,
     AlbumEvidenceChanged(String),
     RunFinished,
@@ -384,7 +387,11 @@ fn musicbrainz_review_target(state: &ApplicationState) -> Result<ScanTarget, Str
         .iter()
         .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(album_key))
         .ok_or_else(|| "The selected album is no longer available.".to_string())?;
-    let compilation_track_path = if album.snapshot.album_mbid.trim().is_empty() {
+    let compilation_track_path = if state.library.is_curated_fallback(album)
+        || album.snapshot.compilation_tracks.iter().any(|track| {
+            state.library.selected_compilation_track_paths.contains(&track.path.to_ascii_lowercase())
+        })
+    {
         // An explicitly selected fallback track is the user's authority. Do not
         // silently replace it with the first incomplete track in the compilation;
         // that can search and preview artwork for an entirely different artist.
@@ -468,7 +475,7 @@ impl ScanController {
                 "Stopping the active library index at its next checkpoint…".into();
             app.operation_tone = "orange".into();
         }
-        let _ = self.notices.send(ControllerNotice::StateChanged);
+        let _ = self.notices.send(ControllerNotice::StatusChanged);
         true
     }
 
@@ -500,7 +507,7 @@ impl ScanController {
                             "MusicBrainz results requested for the current album.".to_string(),
                         );
                     }
-                    let _ = self.notices.send(ControllerNotice::StateChanged);
+                    let _ = self.notices.send(ControllerNotice::StatusChanged);
                     Ok(())
                 }
                 _ => {
@@ -542,12 +549,16 @@ impl ScanController {
             };
             if queue.is_empty() {
                 self.running.store(false, Ordering::SeqCst);
+                if !open_musicbrainz && state.artist_overview_loading {
+                    return Err("The selected Artist is loading. Select an Album when it is ready.".to_string());
+                }
                 return Err("Select at least one eligible album before launching.".to_string());
             }
             state.phase = RunPhase::Running;
             state.last_error = None;
             state.run_total = queue.len();
             state.run_completed = 0;
+            state.run_skipped = 0;
             state.run_failed = 0;
             state.operation_busy = true;
             state.operation_status = if open_musicbrainz {
@@ -727,7 +738,7 @@ impl ScanController {
                 } else if !selection_changed && app.last_error.is_none() {
                     app.push_log("SPLINED run completed.".to_string());
                 }
-                app.service_status = if cancelled {
+                app.operation_result = if cancelled {
                     format!(
                         "Stopped · {} of {} completed",
                         app.run_completed, app.run_total
@@ -743,6 +754,8 @@ impl ScanController {
                         app.run_completed,
                         app.run_failed.max(1)
                     )
+                } else if app.run_skipped > 0 {
+                    format!("Review finished · {} completed · {} skipped", app.run_completed, app.run_skipped)
                 } else {
                     format!("Run complete · {} completed", app.run_completed)
                 };
@@ -751,16 +764,16 @@ impl ScanController {
                     app.push_log(format!(
                         "Catalog view retained: {error} Reopen SPLINED or use Refresh DB when the catalog is available."
                     ));
-                    format!("{} · Catalog view needs reload", app.service_status)
+                    "Catalog view needs reload".to_string()
                 } else {
-                    app.service_status.clone()
+                    String::new()
                 };
                 app.operation_tone = if cancelled || app.last_error.is_some() {
                     "red".to_string()
-                } else if selection_changed || app.operation_status != app.service_status {
+                } else if selection_changed || app.run_skipped > 0 || !app.operation_status.is_empty() {
                     "orange".to_string()
                 } else {
-                    "green".to_string()
+                    "cyan".to_string()
                 };
                 // A failed search is recoverable operator context, not a
                 // completed run. Keep the focused Artist/Album and current
@@ -817,8 +830,13 @@ impl ScanController {
             &self.debug,
             format!("processing-decision action={}", quoted(&action)),
         );
-        gui_events::submit_decision(decision)?;
-        if let Ok(mut state) = self.state.lock() {
+        {
+            let mut state = self.state.lock()
+                .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+            if !matches!(state.phase, RunPhase::AwaitingCandidate | RunPhase::AwaitingMusicBrainz) {
+                return Err("This review is no longer waiting for a decision.".to_string());
+            }
+            gui_events::submit_decision(decision)?;
             state.phase = RunPhase::Running;
             state.operation_busy = true;
             state.operation_status = match action.as_str() {
@@ -929,7 +947,7 @@ impl ScanController {
                         "orange".into()
                     };
                 }
-                let _ = notices.send(ControllerNotice::StateChanged);
+                let _ = notices.send(ControllerNotice::StatusChanged);
                 !cancelled.load(Ordering::SeqCst)
             })?;
             self.state
@@ -1011,10 +1029,18 @@ fn run_target(
             .bypass_override
             .then(|| PathBuf::from(&request.target.path)),
     );
-    let focused_artist = state
+    let (focused_artist, indexed_album_release_evidence) = state
         .lock()
-        .ok()
-        .and_then(|app| app.library.focused_artist.clone());
+        .map(|app| {
+            let evidence = app.library.albums.iter()
+                .find(|album| album.snapshot.album_key == request.target.album_key)
+                .and_then(|album| {
+                    request.target.compilation_track_path.is_none()
+                        .then(|| app.library.indexed_album_release_evidence(album)).flatten()
+                });
+            (app.library.focused_artist.clone(), evidence)
+        })
+        .unwrap_or_default();
     gui_events::set_scan_context(ScanContext {
         compilation_track_path: request
             .target
@@ -1025,6 +1051,7 @@ fn run_target(
         fallback_artist: focused_artist,
         indexed_album_path: Some(PathBuf::from(&request.target.path)),
         indexed_album_key: Some(request.target.album_key.clone()),
+        indexed_album_release_evidence,
     });
 
     let relay_state = Arc::clone(state);
@@ -1077,9 +1104,10 @@ fn run_target(
             let path = album_completed_in_write_mode
                 .then(|| event.get("album_path").and_then(Value::as_str))
                 .flatten();
-            let notice = path.map_or(ControllerNotice::StateChanged, |path| {
-                ControllerNotice::AlbumEvidenceChanged(path.to_owned())
-            });
+            let notice = path.map_or_else(
+                || runtime_event_notice(&event),
+                |path| ControllerNotice::AlbumEvidenceChanged(path.to_owned()),
+            );
             let _ = relay_notices.send(notice);
         }
     });
@@ -1137,6 +1165,27 @@ fn run_target(
     }
 }
 
+fn runtime_event_notice(event: &Value) -> ControllerNotice {
+    match event.get("event").and_then(Value::as_str).unwrap_or_default() {
+        // These events update the persistent activity text or diagnostics log
+        // only. Reprojecting the complete Artist/Album model for each one can
+        // starve Slint's scroll and paint loop during provider searches.
+        "activity"
+        | "post_cover_timing"
+        | "source_results_cache_hit"
+        | "provider_diagnostics"
+        | "compilation_lookup_warning"
+        | "compilation_candidate_title_retry"
+        | "comp_report_policy_pinned"
+        | "compilation_existing_artwork"
+        | "compilation_track_skipped"
+        | "album_postponed"
+        | "album_skipped"
+        | "scan_completed" => ControllerNotice::StatusChanged,
+        _ => ControllerNotice::StateChanged,
+    }
+}
+
 fn finish_with_error(
     state: &Arc<Mutex<ApplicationState>>,
     running: &Arc<AtomicBool>,
@@ -1156,6 +1205,7 @@ fn finish_with_error(
         state.last_error = Some(error.clone());
         state.operation_busy = false;
         state.operation_status = format!("Processing error · {error}");
+        state.operation_result = state.operation_status.clone();
         state.operation_tone = "red".to_string();
         state.push_log(format!("ERROR: {error}"));
     }
@@ -1378,6 +1428,7 @@ mod tests {
     #[test]
     fn direct_musicbrainz_reaches_the_pinned_comp_track_from_album_focus() {
         let mut app = state_without_selection();
+        app.library.apply_album_category_override("album", "fallback").unwrap();
         let track = "C:/missing/album/one.mp3";
         app.library.albums[0].snapshot.album_mbid.clear();
         app.library.albums[0].snapshot.compilation_tracks = vec![MediaTrackSnapshot {
@@ -1668,6 +1719,33 @@ mod tests {
         }));
         assert!(track.contains("width=1200 height=1200 embed_thumbnails=true"));
         assert!(track.contains("upscale_backend=\"lanczos\""));
+    }
+
+    #[test]
+    fn activity_notices_do_not_request_a_full_library_projection() {
+        for event in [
+            "activity",
+            "post_cover_timing",
+            "compilation_lookup_warning",
+            "compilation_existing_artwork",
+        ] {
+            assert_eq!(
+                runtime_event_notice(&serde_json::json!({"event": event})),
+                ControllerNotice::StatusChanged
+            );
+        }
+        for event in [
+            "album_started",
+            "candidates",
+            "decision_required",
+            "musicbrainz_matches",
+            "compilation_track_completed",
+        ] {
+            assert_eq!(
+                runtime_event_notice(&serde_json::json!({"event": event})),
+                ControllerNotice::StateChanged
+            );
+        }
     }
 
     #[test]
