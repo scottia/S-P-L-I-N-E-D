@@ -2708,6 +2708,8 @@ export component AppWindow inherits Window {
     in-out property <string> database-backup-directory;
     in-out property <string> diagnostics-backup-directory;
     in-out property <string> snapshot-backup-directory;
+    in property <bool> snapshot-publishing: false;
+    in property <string> snapshot-publish-message;
     in-out property <string> settings-restore-path;
     in-out property <string> database-restore-path;
     in-out property <string> snapshot-restore-path;
@@ -4460,11 +4462,11 @@ export component AppWindow inherits Window {
                             SettingsHeading { text: "Library & Files"; horizontal-stretch: 1; }
                             NeonAction { width: (72px * AppTheme.ui-scale); height: (30px * AppTheme.ui-scale); label: "Save"; tone: root.settings-section-dirty ? "active" : "cyan"; clicked => root.save-settings(); }
                         }
-                        Text { text: "Choose where music, the library index, disposable previews, credentials, and logs live."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
+                        Text { text: "Choose where Windows reads music, manage its library index, or create a catalog snapshot for WebGUI."; color: AppTheme.secondary-foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; height: (36px * AppTheme.ui-scale); wrap: word-wrap; }
                         ScrollView { vertical-stretch: 1;
                             VerticalLayout { spacing: (5px * AppTheme.ui-scale);
                                 SettingsHelpTip { summary: "Which folders does SPLINED use?"; detail: "The music library is read as your collection. The database directory contains splined.db, which records inventory and progress. Temporary cache holds disposable artwork and previews; logs contain diagnostics. Saving settings validates these paths and reloads the library, but does not write music files."; }
-                                SettingsHeading { text: "Library And Application Paths"; height: (27px * AppTheme.ui-scale); }
+                                SettingsHeading { text: "Music and storage folders"; height: (27px * AppTheme.ui-scale); }
                                 PathSettingField {
                                     label: "Storage Root";
                                     value <=> root.settings-next-storage-root;
@@ -4493,8 +4495,8 @@ export component AppWindow inherits Window {
                                 if root.settings-scan-mode: Text { text: "Optional alternate folder to scan while the Music Library remains the catalog authority."; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (30px * AppTheme.ui-scale); wrap: word-wrap; }
                                 PathSettingField { label: "Database Directory"; value <=> root.settings-database-dir; hint: "Owns splined.db"; enabled: false; browse => root.browse-setting-directory("database"); }
                                 HorizontalLayout { height: (36px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
-                                    SettingsHeading { text: "Library Index"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
-                                    NeonAction { width: (128px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "STOP INDEX") : "Refresh DB"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
+                                    SettingsHeading { text: "Library changes"; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
+                                    NeonAction { width: (186px * AppTheme.ui-scale); height: (32px * AppTheme.ui-scale); label: root.media-refresh-running ? (root.media-refresh-cancel-requested ? "Stopping…" : "Stop index refresh") : "Run full index refresh"; tone: root.media-refresh-running ? "red" : "yellow"; enabled: root.media-refresh-running ? !root.media-refresh-cancel-requested : (!root.running && !root.operation-busy && !root.snapshot-publishing); clicked => { if (root.media-refresh-running) { root.cancel-media-refresh(); } else { root.refresh-library(true); } } }
                                 }
                                 if root.media-refresh-running: Rectangle { height: (54px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.quiet-surface;
                                     VerticalLayout { padding: (5px * AppTheme.ui-scale); spacing: (3px * AppTheme.ui-scale);
@@ -4505,7 +4507,34 @@ export component AppWindow inherits Window {
                                         Text { text: root.media-refresh-current-path; color: AppTheme.secondary-foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                     }
                                 }
-                                SettingsHelpTip { summary: "What does Refresh DB do?"; detail: "Perform a deliberate full SQLite index rebuild. One representative track defines each normal Album; unchanged tag evidence is reused and full tags are read for changed COMP/Fallback tracks. The yellow Home notice offers a separate incremental update only when Album folders were added or removed. Neither action inspects embedded art or modifies music files. Another Windows client must close the shared database first."; }
+                                SettingsHelpTip { summary: "When should I refresh the full index?"; detail: "Use a full refresh to recheck the entire Windows library index. It reuses unchanged tag information. For added or removed Album folders, use the library-change notice on Home when it appears. Another Windows client must close the shared database first."; }
+                                Rectangle { height: 1px * AppTheme.ui-scale; background: AppTheme.border; }
+                                SettingsHeading { text: "Windows catalog snapshot"; height: 27px * AppTheme.ui-scale; }
+                                Text {
+                                    text: "Create a snapshot after Windows finishes catalog work you want to bring into WebGUI. Keep the SQLite file and its companion .snapshot.json together.";
+                                    color: AppTheme.secondary-foreground; wrap: word-wrap;
+                                }
+                                PathSettingField {
+                                    label: "Snapshot folder";
+                                    value <=> root.snapshot-backup-directory;
+                                    hint: "Folder for the SQLite snapshot and companion JSON";
+                                    enabled: !root.snapshot-publishing;
+                                    browse => root.browse-backup-directory("snapshot");
+                                }
+                                NeonAction {
+                                    width: 188px * AppTheme.ui-scale; height: 32px * AppTheme.ui-scale;
+                                    label: root.snapshot-publishing ? "Creating snapshot…" : "Create snapshot";
+                                    enabled: !root.running && !root.operation-busy && !root.media-refresh-running && !root.snapshot-publishing;
+                                    tone: "active";
+                                    clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false);
+                                }
+                                if root.snapshot-publish-message != "": Text {
+                                    text: root.snapshot-publish-message; color: AppTheme.yellow; wrap: word-wrap;
+                                }
+                                Text {
+                                    text: "In WebGUI, open Settings → Library & Files, turn on Advanced, then open Windows catalog snapshot. Refresh the list and select the snapshot you created.";
+                                    color: AppTheme.secondary-foreground; wrap: word-wrap;
+                                }
                                 if root.settings-advanced-visible: VerticalLayout { spacing: (6px * AppTheme.ui-scale);
                                     SettingsHeading { text: "Artist Credit Separator"; height: (27px * AppTheme.ui-scale); }
                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
@@ -5245,9 +5274,10 @@ export component AppWindow inherits Window {
                         NeonAction { label: "Backup .JSON Diagnostic Summary"; height: (38px * AppTheme.ui-scale); emphasized: true; enabled: !root.running; clicked => root.backup-action("backup-diagnostics", root.diagnostics-backup-directory, "", false, false, false, false, true); }
                     }
                     if root.backup-selected-type == "Backup SQLite Database Snapshots": VerticalLayout { spacing: (7px * AppTheme.ui-scale);
-                        SettingsHeading { text: "Authoritative SQLite Database Snapshot"; height: (28px * AppTheme.ui-scale); }
-                        Text { text: "Windows online backup · schema and library_root validation · quick_check · SHA-256 · atomic publication"; color: AppTheme.secondary-foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (26px * AppTheme.ui-scale); wrap: word-wrap; }
-                        NeonAction { label: "Create SQLite Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
+                        SettingsHeading { text: "Windows catalog snapshot"; height: (28px * AppTheme.ui-scale); }
+                        Text { text: "Create a snapshot here for use in WebGUI. The Library & Files page explains how to compare it."; color: AppTheme.secondary-foreground; wrap: word-wrap; }
+                        NeonAction { label: root.snapshot-publishing ? "Creating snapshot…" : "Create snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running && !root.operation-busy && !root.media-refresh-running && !root.snapshot-publishing; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
+                        if root.snapshot-publish-message != "": Text { text: root.snapshot-publish-message; color: AppTheme.yellow; wrap: word-wrap; }
                     }
                     Text { text: "Automatic jobs run only while SPLINED is open and idle."; color: AppTheme.secondary-foreground; wrap: word-wrap; height: (28px * AppTheme.ui-scale); }
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
@@ -5258,9 +5288,7 @@ export component AppWindow inherits Window {
                     Text { text: root.backup-snapshot-summary; color: AppTheme.yellow; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; height: (28px * AppTheme.ui-scale); overflow: elide; }
 
                     Rectangle { height: (1px * AppTheme.ui-scale); background: AppTheme.border; }
-                    SettingsHeading { text: "▦  SQL Database Snapshots"; height: (32px * AppTheme.ui-scale); }
-                    PathSettingField { label: "Snapshot Directory"; value <=> root.snapshot-backup-directory; hint: "Windows → WebGUI reconciliation snapshots"; browse => root.browse-backup-directory("snapshot"); }
-                    NeonAction { label: "Create SQLite Snapshot"; height: (38px * AppTheme.ui-scale); emphasized: true; tone: "yellow"; enabled: !root.running; clicked => root.backup-action("create-snapshot", root.snapshot-backup-directory, "", false, false, false, false, false); }
+                    SettingsHeading { text: "Catalog snapshot status"; height: (32px * AppTheme.ui-scale); }
                     HorizontalLayout { height: (26px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale);
                         Text { text: "Current / Max Files"; color: #ECC05F; width: (230px * AppTheme.ui-scale); }
                         Text { text: root.snapshot-current-max; color: AppTheme.yellow; }
