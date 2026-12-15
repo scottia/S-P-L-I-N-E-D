@@ -75,7 +75,8 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
-  if (artistArtworkActive() && ["searchButton", "writeButton", "upscaleButton"].includes(control.id)) return false;
+  if (control.id === "searchButton" && artistArtworkActive()) return false;
+  if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
   // Opening a report row can automatically launch another COMP track.
   // Saved-art preview is still available while the worker is awaiting input.
@@ -633,7 +634,7 @@ function coverPayload() {
     {album_id: state.album.id, upscale: !!state.upscalePreview});
 }
 async function writeArtwork() {
-  if (!artistArtworkActive() && state.pendingCompWrite?.jobId) return;
+  if (!artistArtworkSelection() && state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
     if (decision.selected?.uploaded) {
@@ -788,7 +789,7 @@ async function writeArtwork() {
   refreshLibraryArtistRow(state.artist.id); renderHero(); renderPanes(); renderReview(); setStatus("Written: " + result.written.join(", "));
 }
 async function writeArtworkOnce() {
-  const pending = artistArtworkActive() ? "artistArtWritePending" : "writePending";
+  const pending = artistArtworkSelection() ? "artistArtWritePending" : "writePending";
   if (state[pending]) {
     setStatus("Artwork write is already in progress", "busy");
     return;
@@ -812,7 +813,7 @@ renderReview = function () {
     && !!(state.selectedPortrait?.image || state.selectedBanner?.image || state.artist?.portrait || state.artist?.banner);
   const writeUnavailable = entry ? !state.artist : !writable || (state.editorMode === "album" ? !editableArtworkSource()
     : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !editableArtworkSource() : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
-  const artistArtwork = artistArtworkActive();
+  const artistArtwork = artistArtworkSelection();
   const compWritePending = !artistArtwork && !!state.pendingCompWrite?.jobId;
   const writePending = artistArtwork ? state.artistArtWritePending : state.writePending;
   $("writeButton").disabled = writePending || compWritePending || writeUnavailable;

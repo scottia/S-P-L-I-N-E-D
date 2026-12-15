@@ -2697,13 +2697,19 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page = browser.new_page(viewport={"width": 1500, "height": 1000})
                     page.goto(f"http://127.0.0.1:{port}")
                     page.locator("#artistList .library-row[data-artist-id]").first.click()
-                    page.locator("#artistArtEntry").click()
                     launch = page.locator("#searchButton")
-                    # A waiting Album job must not turn Artist Art LAUNCH into STOP.
-                    page.evaluate("""() => {
-                        state.jobs = [{id: "waiting-album", kind: "scan", state: "waiting"}];
-                        renderCandidateLaunchControl();
-                    }""")
+                    # Keep the Album job present through every poll and every
+                    # Artist Art action, including upscale and save.
+                    waiting = {"id": "waiting-album", "kind": "scan", "state": "waiting",
+                               "payload": {}, "progress": {}}
+                    page.route("**/api/jobs", lambda route: route.fulfill(json=[waiting])
+                               if route.request.method == "GET" else route.continue_())
+                    page.evaluate("() => pollJobs()")
+                    page.wait_for_function("() => state.jobs.some(job => job.id === 'waiting-album')")
+                    write = page.locator("#writeButton")
+                    expect(write).to_have_text("Artist Art")
+                    write.click()
+                    expect(page.locator("#statusText")).to_contain_text("Artist Art ready")
                     expect(launch).to_have_text("LAUNCH")
                     launch.click()
                     controls = page.locator("#candidateResultControls")
@@ -2749,8 +2755,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.wait_for_function("() => state.fit.banner.x > 0 && state.fit.banner.y > 0")
                     page.locator("#upscaleButton").click()
                     expect(page.locator("#statusText")).to_contain_text("Upscale preview")
-                    page.locator("#writeButton").click()
+                    write.click()
                     expect(page.locator("#statusText")).to_have_text("Written: artist.png, banner.png")
+                    self.assertTrue(page.evaluate("state.jobs.some(job => job.id === 'waiting-album')"))
                     reloaded = page.evaluate("({portrait: state.artist.portrait, banner: state.artist.banner})")
                     self.assertTrue(reloaded["portrait"])
                     self.assertTrue(reloaded["banner"])

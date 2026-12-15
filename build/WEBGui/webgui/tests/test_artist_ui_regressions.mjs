@@ -3154,7 +3154,7 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.textContent = "EMBED Batch"/);
   assert.match(operationsSource, /\$\("embedBatchButton"\)\.disabled = compContext \|\|/);
   assert.doesNotMatch(operationsSource, /textContent = compContext \? "EMBED Thumbs"/);
-  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?writeArtworkOnce\)\)\)/);
+  assert.match(appSource, /\$\("writeButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => artistArtworkSelection\(\)\s+\? writeArtworkOnce\(\)\s+: runProcessingCommand\(compContextActive\(\) \? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce\)\)\)/);
   assert.match(appSource, /\$\("embedBatchButton"\)\.addEventListener\("click", \(\) => runAction\(\(\) => runProcessingCommand\([\s\S]*?stageAlbumOnce\)\)\)/);
   assert.match(operationsSource, /Writing selected cover…/);
   assert.match(operationsSource, /Writing selected Artist Art…/);

@@ -820,6 +820,9 @@ function musicBrainzArtworkSource(option) {
 function artistArtworkActive() {
   return state.editorMode === "artist" && state.workspace === "enhance" && !state.compReportVisible;
 }
+function artistArtworkSelection() {
+  return artistArtworkActive() || (state.editorMode === "artist" && !state.compReportVisible && !state.queuedDecision);
+}
 function activeArtworkDecision() {
   if (artistArtworkActive()) return null;
   const decision = state.queuedDecision;
@@ -4742,8 +4745,9 @@ $("musicbrainzArtistButton").addEventListener("click", () => {
     : "https://musicbrainz.org/search?query=" + encodeURIComponent(name) + "&type=artist&method=indexed";
   window.open(url, "_blank", "noopener");
 });
-$("writeButton").addEventListener("click", () => runAction(() => runProcessingCommand(
-  compContextActive() ? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce)));
+$("writeButton").addEventListener("click", () => runAction(() => artistArtworkSelection()
+  ? writeArtworkOnce()
+  : runProcessingCommand(compContextActive() ? "Preparing COMP artwork…" : "Writing artwork…", writeArtworkOnce)));
 $("themedPackaging").addEventListener("click", () => { state.themedPackaging = !state.themedPackaging; renderReview(); setStatus(state.themedPackaging ? "Themed Packaging adjustments active" : "Themed Packaging preview off"); });
 $("compareButton").addEventListener("click", () => {
   const choices = state.candidates.filter(candidate => state.compare.has(candidate.image));
@@ -4789,7 +4793,9 @@ async function showUpscalePreview() {
   } catch (error) { if (isCurrent()) setErrorStatus(error); }
   finally { if (request === state.selectionRequest) renderReview(); }
 }
-$("upscaleButton").addEventListener("click", () => runAction(() => runProcessingCommand("Preparing upscale preview…", showUpscalePreview)));
+$("upscaleButton").addEventListener("click", () => runAction(() => artistArtworkSelection()
+  ? showUpscalePreview()
+  : runProcessingCommand("Preparing upscale preview…", showUpscalePreview)));
 $("embedBatchButton").addEventListener("click", () => runAction(() => runProcessingCommand("Staging Album · " + (state.album?.name || ""), stageAlbumOnce)));
 $("removeAllStaged").addEventListener("click", () => runAction(() => runProcessingCommand(
   "Clearing staged Albums…", () => queueAction("clear", null, null, null, "embed-album"))));
