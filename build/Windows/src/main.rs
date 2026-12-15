@@ -28099,7 +28099,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         let Some((artist, albums)) = index.albums_by_artist.get(&identity) else {
             continue;
         };
-        let group_identity = state.library.artist_classification_identity(artist);
         let art_present = state.library.artist_art_presence.get(&identity).copied();
         let mut verified = art_present.is_some() && !albums.is_empty();
         let mut unresolved_write = false;
@@ -28144,9 +28143,9 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                             comp_progress,
                         )
                     });
-                let progress = comp_progress.get(&group_identity).copied();
+                let progress = comp_progress.get(&identity).copied();
                 let embedded_check = if *fallback {
-                    comp_checks.get(&group_identity).copied().filter(|check| {
+                    comp_checks.get(&identity).copied().filter(|check| {
                         check.needs_attention()
                             || progress.is_some_and(|(_, total)| check.tracks == total)
                     })
@@ -28157,8 +28156,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     !track.embedded_artwork_recorded
                         && state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase())
                             == Some(&PostgresCompCompletion::UnresolvedWrite)
-                        && state.library.artist_classification_track_identities(album, track)
-                            .contains(&group_identity)
+                        && LibraryState::track_matches_artist_in_album(album, track, artist)
                 });
                 verified &= *overridden || embedded_check.is_some_and(|check|
                     if *fallback {
@@ -31795,7 +31793,9 @@ fn fallback_embedded_checks_by_artist(
     drop(cache);
     let mut results: HashMap<String, AlbumEmbeddedCheck> = HashMap::new();
     for (track, dimensions) in checked_tracks {
-        for identity in state.library.artist_classification_track_identities(album, track) {
+        for identity in
+            splined_core::application::LibraryState::fallback_track_artist_identities(album, track)
+        {
             let result = results.entry(identity).or_default();
             result.tracks += 1;
             match dimensions {

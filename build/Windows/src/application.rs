@@ -661,8 +661,6 @@ impl LibraryState {
         self.artist_positioned_tracks = projection.positioned_track_credits;
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
-        self.fallback_track_identity_cache.borrow_mut().clear();
-        self.fallback_track_progress_cache.borrow_mut().clear();
         self.overview_scope_cache.borrow_mut().clear();
     }
 
@@ -1542,10 +1540,6 @@ impl LibraryState {
         self.artists()
     }
 
-    pub fn artist_classification_identity(&self, artist: &str) -> String {
-        Self::presentation_identity(&self.artist_presentation_lookups().aliases, artist)
-    }
-
     /// Similar Artist status comes from the current eligible catalog projection.
     pub fn indexed_similar_artist_names<'a>(
         &self,
@@ -2256,7 +2250,7 @@ impl LibraryState {
                 .snapshot
                 .compilation_tracks
                 .iter()
-                .map(|track| self.artist_classification_track_identities(album, track))
+                .map(|track| Self::fallback_track_artist_identities(album, track))
                 .collect();
             self.fallback_track_identity_cache
                 .borrow_mut()
@@ -2311,39 +2305,6 @@ impl LibraryState {
             entry.0 = recorded;
         }
         entry.1.clone()
-    }
-
-    /// Map each positioned credit into the same presentation group as the
-    /// Artist list. A track credited under two aliases contributes once.
-    pub fn artist_classification_track_identities(
-        &self,
-        album: &AlbumEntry,
-        track: &MediaTrackSnapshot,
-    ) -> HashSet<String> {
-        let identities = if let Some(tracks) =
-            self.artist_positioned_tracks.get(&album.snapshot.album_key)
-        {
-            let credits = tracks.get(&track.path).or_else(|| {
-                let mapper = crate::media_database::PathMapper::new(
-                    &self.canonical_root,
-                    &self.local_root,
-                )
-                .ok()?;
-                tracks.get(&mapper.to_canonical(&track.path).ok()?)
-            });
-            credits
-                .into_iter()
-                .flatten()
-                .map(|credit| artist_projection_identity(&credit.name))
-                .collect()
-        } else {
-            Self::fallback_track_artist_identities(album, track)
-        };
-        let lookups = self.artist_presentation_lookups();
-        identities
-            .into_iter()
-            .map(|identity| lookups.aliases.get(&identity).cloned().unwrap_or(identity))
-            .collect()
     }
 
     fn artist_credit_position(track_artist: &str, artist: &str) -> Option<usize> {
@@ -7820,14 +7781,7 @@ mod tests {
     }
 
     #[test]
-    fn artist_classification_uses_one_group_for_both_leading_article_credits() {
-        let mut comp = album("comp", "Various Artists", "Compilation", "processed");
-        comp.compilation_tracks.push(MediaTrackSnapshot {
-            path: r"C:\Music\Compilation\01.flac".into(),
-            title: "Time".into(),
-            artist: "The Alan Parsons Project".into(),
-            embedded_artwork_recorded: true,
-        });
+    fn art004_secondary_credit_spelling_does_not_bridge_distinct_owner_names() {
         let mut state = LibraryState::from_snapshot(MediaSnapshot {
             artist_catalog: None,
             schema_version: crate::media_database::SCHEMA_VERSION,
@@ -7835,30 +7789,21 @@ mod tests {
             canonical_root: r"C:\Music".into(),
             local_root: r"C:\Music".into(),
             albums: vec![
-                album("one", "Alan Parsons Project", "One", "processed"),
-                album("two", "The Alan Parsons Project", "Two", "processed"),
-                comp,
+                album("one", "R B", "One", "processed"),
+                album("two", "R And B", "Two", "processed"),
             ],
         })
         .unwrap();
-        let identity = state.artist_classification_identity("Alan Parsons Project");
-        assert_eq!(identity, state.artist_classification_identity("The Alan Parsons Project"));
-        let path = state.albums[2].snapshot.compilation_tracks[0].path.clone();
-        let credits = ["Alan Parsons Project", "The Alan Parsons Project"]
-            .into_iter()
-            .enumerate()
-            .map(|(position, name)| crate::media_database::CatalogCredit {
-                name: name.into(),
-                position: Some(position),
-                mbid: None,
-                explicit: true,
-            })
-            .collect();
         state
-            .artist_positioned_tracks
-            .insert("comp".into(), [(path, credits)].into());
-        let progress = state.fallback_track_progress_by_identity(2);
-        assert_eq!(progress, HashMap::from([(identity, (1, 1))]));
+            .artist_credit_labels
+            .insert(artist_projection_identity("R&B"), ["R&B".into()].into());
+        state
+            .artist_appearance_album_keys
+            .insert("R&B".into(), ["one".into()].into());
+
+        assert_eq!(state.artists().keys().cloned().collect::<BTreeSet<_>>(),
+            ["R And B".into(), "R B".into()].into());
+        assert_eq!(state.artist_indices("R&B"), vec![0]);
     }
 
     #[test]
