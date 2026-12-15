@@ -387,6 +387,17 @@ impl Default for UiPreferences {
 pub const CURRENT_WORKSPACE_LAYOUT_REVISION: u32 = 5;
 pub const CURRENT_BACKUP_PREFERENCES_REVISION: u32 = 1;
 
+/// Native workspace IDs predate the three-panel layout and are deliberately
+/// non-contiguous. Keep legacy `1` archives opening Enhancements instead of
+/// restoring a mode for which the Slint workspace has no page.
+pub const fn normalize_workspace_mode(value: u8) -> u8 {
+    match value {
+        1 | 2 => 2,
+        3 => 3,
+        _ => 0,
+    }
+}
+
 const fn legacy_workspace_layout_revision() -> u32 {
     0
 }
@@ -1504,6 +1515,15 @@ mod tests {
     #[test]
     fn new_interface_defaults_candidate_filter_collapsed() {
         assert!(!UiPreferences::default().candidate_filter_expanded);
+    }
+
+    #[test]
+    fn workspace_modes_restore_only_pages_present_in_the_native_ui() {
+        assert_eq!(normalize_workspace_mode(0), 0);
+        assert_eq!(normalize_workspace_mode(1), 2);
+        assert_eq!(normalize_workspace_mode(2), 2);
+        assert_eq!(normalize_workspace_mode(3), 3);
+        assert_eq!(normalize_workspace_mode(9), 0);
     }
 
     #[test]

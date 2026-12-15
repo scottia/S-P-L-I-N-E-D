@@ -107,7 +107,7 @@ impl Discogs {
         for result in search
             .results
             .into_iter()
-            .filter(|result| result.id != 0 && same_artist(&result.title, artist))
+            .filter(|result| result.id != 0 && super::same_artist_art_name(&result.title, artist))
             .take(5)
         {
             if !seen.insert(result.id) {
@@ -125,7 +125,7 @@ impl Discogs {
                 _ => continue,
             };
             let found = match response.json::<ArtistResponse>().await {
-                Ok(found) if same_artist(&found.name, artist) => found,
+                Ok(found) if super::same_artist_art_name(&found.name, artist) => found,
                 _ => continue,
             };
             references.extend(artist_image_references(result.id, found));
@@ -263,6 +263,7 @@ fn artist_image_references(id: u64, artist: ArtistResponse) -> Vec<ArtworkRefere
     images.sort_by_key(|image| !image.image_type.eq_ignore_ascii_case("primary"));
     images
         .into_iter()
+        .take(4)
         .filter_map(|image| {
             let url = if image.uri.trim().is_empty() {
                 image.resource_url.trim()
@@ -278,7 +279,6 @@ fn artist_image_references(id: u64, artist: ArtistResponse) -> Vec<ArtworkRefere
                 types: vec!["ArtistImage".to_string()],
             })
         })
-        .take(4)
         .collect()
 }
 

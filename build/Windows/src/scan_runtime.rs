@@ -5,7 +5,7 @@ use crate::compilation::{
 use crate::config::{Config, Mode, OutputConfig, configured_samples_dir};
 use crate::download::DownloadedCandidate;
 use crate::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, replace_embedded_front,
+    embedded_front_matches, embedded_front_metadata, front_artwork_at_size, replace_embedded_front,
 };
 use crate::final_artwork::{
     FinalArtworkAction, FinalArtworkResult, PreparedArtwork, PreparedArtworkInfo,
@@ -17,15 +17,16 @@ use crate::gui_events;
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::inspect::inspect_image;
 use crate::local_artwork::{
-    LocalPreflightAction, embedded_candidate, embedded_preview_cache_dir, inspect_local_preflight,
+    LocalPreflightAction, cache_embedded_front_artwork, embedded_front_candidate,
+    embedded_preview_cache_dir, inspect_local_preflight,
     install_prepared_canonical_artwork,
 };
 use crate::media_database::{
-    CompilationArtworkApplication, CompilationLocalArtwork, RuntimeArtworkMaterial,
+    CompilationArtworkApplication, RuntimeArtworkMaterial,
     cached_artist_musicbrainz_identity, cached_track_musicbrainz_identity,
     clear_album_bypass_from_runtime, compilation_resume_track, completed_compilation_track_paths,
     find_existing_compilation_artworks, find_local_compilation_artwork,
-    find_local_compilation_artworks, persist_track_musicbrainz_identity,
+    install_verified_compilation_thumbnail, persist_track_musicbrainz_identity,
     record_album_outcome_from_runtime, record_compilation_artwork_application,
     record_compilation_progress, record_compilation_resume_track,
 };
@@ -107,7 +108,7 @@ pub async fn run_scan_library_read_report(
     }
 
     let inventory = inventory_album_directories(root, &config.library.ignored_subs)?;
-    let musicbrainz = MusicBrainzClient::new(&config.musicbrainz)?;
+    let musicbrainz = MusicBrainzClient::new(&config.musicbrainz)?.with_review_progress();
     let discogs_credential_file = Path::new(&config.credentials.credential_dir)
         .join("discogs.json")
         .to_string_lossy()
@@ -307,8 +308,22 @@ pub async fn run_scan_library_read_report(
             .bold()
         );
 
-        let tracks = match read_album_track_evidence(album) {
+        let scan_context = gui_events::scan_context();
+        let requested_comp_track = scan_context.compilation_track_path.is_some();
+        let indexed_release_evidence = scan_context.indexed_album_release_evidence;
+        let tracks = match if indexed_release_evidence.is_some() {
+            crate::scan_tags::read_scoped_album_release_evidence(album)
+        } else {
+            read_album_track_evidence(album)
+        } {
             Ok(tracks) => tracks,
+            Err(error) if indexed_release_evidence.is_some() => {
+                gui_events::emit(json!({
+                    "event": "album_skipped", "album_path": album.path, "reason": error
+                }));
+                summary.unresolved += 1;
+                continue;
+            }
             Err(error) => {
                 summary.failed += 1;
                 println!("  {}", format!("ERROR: {error}").red().bold());
@@ -320,6 +335,20 @@ pub async fn run_scan_library_read_report(
         let compilation = compilation_context(&tracks);
         let tagged_album = tagged_album_title(&tracks);
         let mbid_audit = tagged_album_id_audit(&tracks);
+        let mut recovered_release = None;
+        if let Some(evidence) = indexed_release_evidence {
+            if let Some(release) = evidence.verify(&tracks) {
+                recovered_release = Some(release);
+            } else {
+                gui_events::emit(json!({
+                    "event": "album_skipped",
+                    "album_path": album.path,
+                    "reason": "No consistent Release ID in the selected Album's local tracks"
+                }));
+                summary.unresolved += 1;
+                continue;
+            }
+        }
 
         println!(
             "  Tracks:      {}",
@@ -335,7 +364,16 @@ pub async fn run_scan_library_read_report(
                 .bold()
         );
 
-        if manual_album_eligible(&tracks) {
+        let comp_eligible = recovered_release.is_none() && manual_album_eligible(&tracks);
+        if requested_comp_track && !comp_eligible {
+            summary.unresolved += 1;
+            gui_events::emit(json!({
+                "event": "album_skipped", "album_path": album.path,
+                "reason": "The selected track is no longer eligible for COMP artwork review."
+            }));
+            continue;
+        }
+        if comp_eligible {
             let cache_dir = comp_cache.as_deref().unwrap_or(cache_dir);
             prepare_persistent_cache_dir(cache_dir)?;
             let _comp_cleanup = RunCacheCleanup::new(cache_dir);
@@ -557,7 +595,15 @@ pub async fn run_scan_library_read_report(
             print_album_id_diagnostics(&musicbrainz, &tracks, &mbid_audit).await;
         }
 
-        let decision = match resolve_album_release_with_fallback(&musicbrainz, &tracks).await {
+        let release_decision = if let Some(release_mbid) = recovered_release {
+            Ok(AlbumReleaseDecision::Resolved {
+                release_mbid,
+                authority: crate::scan_musicbrainz::ReleaseAuthority::ExactAlbumId,
+            })
+        } else {
+            resolve_album_release_with_fallback(&musicbrainz, &tracks).await
+        };
+        let decision = match release_decision {
             Ok(decision) => decision,
             Err(error) => {
                 summary.failed += 1;
@@ -1005,7 +1051,7 @@ pub async fn run_scan_library_read_report(
                 let _ = io::stdout().flush();
             }
             'candidate_review: loop {
-                match gui_events::wait_for_candidate_decision() {
+                match wait_for_artwork_candidate(&mut result) {
                     Ok(gui_events::CandidateDecision::Use {
                         index,
                         upscale,
@@ -1205,6 +1251,9 @@ pub async fn run_scan_library_read_report(
                             "  ERROR: MusicBrainz match navigation is available only for curated compilation tracks."
                         );
                         continue 'album_loop;
+                    }
+                    Ok(gui_events::CandidateDecision::UseUpload { .. }) => {
+                        unreachable!("uploaded candidates are converted to indexed candidates")
                     }
                     Err(error) => {
                         summary.failed += 1;
@@ -2142,6 +2191,7 @@ struct MusicBrainzBrowserDisplay<'a> {
     searched: bool,
     resolutions: &'a std::collections::HashMap<String, String>,
     notice: Option<&'a str>,
+    advanced_artist: Option<&'a str>,
 }
 
 impl MusicBrainzSessionAuthority {
@@ -2210,61 +2260,16 @@ fn resolved_track_authority(
 
 type CompilationExistingSource = (PathBuf, PathBuf, &'static str);
 
-fn merge_local_compilation_artworks(
-    sources: &mut Vec<CompilationExistingSource>,
-    release_ids: &mut std::collections::HashMap<PathBuf, String>,
-    found: Vec<CompilationLocalArtwork>,
-) -> bool {
-    let mut changed = false;
-    for item in found {
-        let kind = if item.recording_match {
-            "artist-album-cover"
-        } else {
-            "artist-album-cover-title"
-        };
-        release_ids.insert(item.track_path.clone(), item.release_mbid);
-        if let Some(index) = sources.iter().position(|(track, _, _)| {
-            track
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&item.track_path.to_string_lossy())
-        }) {
-            let current = &sources[index];
-            if !current
-                .1
-                .to_string_lossy()
-                .eq_ignore_ascii_case(&item.cover_path.to_string_lossy())
-                || current.2 != kind
-            {
-                sources[index] = (item.track_path, item.cover_path, kind);
-                changed = true;
-            }
-        } else {
-            sources.push((item.track_path, item.cover_path, kind));
-            changed = true;
-        }
-    }
-    sources.sort_by_key(|(_, _, kind)| match *kind {
-        "artist-album-cover" => 0,
-        "artist-album-cover-title" => 1,
-        _ => 2,
-    });
-    changed
-}
-
 fn emit_compilation_existing_artwork(
     track: &LocalTrackEvidence,
     source: &CompilationExistingSource,
 ) {
-    let (source_track, _, kind) = source;
-    gui_events::emit(json!({"event": "compilation_existing_artwork",
-    "track_path": track.path, "source_track_path": source_track,
-    "message": if *kind == "artist-album-cover" {
-        "Existing Artist Album cover verified for the same Recording and Artist IDs."
-    } else if *kind == "artist-album-cover-title" {
-        "Existing Artist Album cover found by Artist ID and exact song title; Recording ID differs."
-    } else {
-        "Existing embedded art verified for the same Recording and Artist IDs."
-    }}));
+    let (source_track, _, _) = source;
+    gui_events::emit(json!({
+        "event": "compilation_existing_artwork",
+        "track_path": track.path, "source_track_path": source_track,
+        "message": "Existing embedded front artwork is available for review."
+    }));
 }
 
 fn persist_validated_track_identity(
@@ -2366,7 +2371,7 @@ async fn run_normal_musicbrainz_browser(
     } else {
         let mut options = config.musicbrainz.clone();
         options.enabled = true;
-        Some(MusicBrainzClient::new(&options)?)
+        Some(MusicBrainzClient::new(&options)?.with_review_progress())
     };
     let musicbrainz = manual_musicbrainz.as_ref().unwrap_or(musicbrainz);
     let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
@@ -2389,6 +2394,7 @@ async fn run_normal_musicbrainz_browser(
     let mut source_results = std::collections::HashMap::<String, CachedPipelineResult>::new();
     let mut resolutions = std::collections::HashMap::<String, String>::new();
     let mut browser_notice = None::<String>;
+    let mut advanced_artist = None::<String>;
 
     loop {
         emit_normal_musicbrainz_matches(
@@ -2402,10 +2408,28 @@ async fn run_normal_musicbrainz_browser(
                 searched: use_search,
                 resolutions: &resolutions,
                 notice: browser_notice.take().as_deref(),
+                advanced_artist: advanced_artist.as_deref(),
             },
         );
         let (selected, selected_from_authority, preview_write) =
             match gui_events::wait_for_musicbrainz_match_decision()? {
+                gui_events::MusicBrainzMatchDecision::Search => continue,
+                gui_events::MusicBrainzMatchDecision::Advanced(query) => {
+                    match match_cache
+                        .advanced_matches(musicbrainz, &query, &search_artist, &track.title, None)
+                        .await
+                    {
+                        Ok(result) => {
+                            matches = result.matches;
+                            browser_notice = Some(result.identity_message);
+                            advanced_artist = Some(result.friendly_artist);
+                            visited.clear();
+                            current_release = None;
+                        }
+                        Err(error) => browser_notice = Some(error),
+                    }
+                    continue;
+                }
                 gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                     (matches[index].clone(), false, None)
                 }
@@ -2438,8 +2462,34 @@ async fn run_normal_musicbrainz_browser(
                     index,
                     cover_path,
                     upscale,
-                } if index < matches.len() => {
-                    (matches[index].clone(), false, Some((cover_path, upscale)))
+                    uploaded,
+                } if index < matches.len() => (
+                    matches[index].clone(),
+                    false,
+                    Some((cover_path, upscale, uploaded)),
+                ),
+                gui_events::MusicBrainzMatchDecision::WritePreview {
+                    cover_path,
+                    upscale,
+                    uploaded: true,
+                    index: usize::MAX,
+                } => {
+                    return Ok(NormalBrowserOutcome::Use {
+                        pipeline: Box::new(uploaded_cover_pipeline(Path::new(&cover_path))?),
+                        selected: 0,
+                        provider_context: Box::new(ProviderContext {
+                            artist_credit: track
+                                .album_artist
+                                .clone()
+                                .unwrap_or_else(|| track.artist.clone()),
+                            release_title: track.album.clone().unwrap_or_default(),
+                            release_group_mbid: None,
+                            release_group_title: track.album.clone(),
+                            apple_collection_ids: Vec::new(),
+                        }),
+                        explicit_write: true,
+                        upscale,
+                    });
                 }
                 gui_events::MusicBrainzMatchDecision::WritePreview { .. } => {
                     return Err("Selected MusicBrainz preview release does not exist.".to_string());
@@ -2517,8 +2567,12 @@ async fn run_normal_musicbrainz_browser(
             release_group_title: Some(selected.release_title.clone()),
             apple_collection_ids: Vec::new(),
         };
-        if let Some((cover_path, upscale)) = preview_write {
-            let pipeline = musicbrainz_preview_pipeline(Path::new(&cover_path), &selected)?;
+        if let Some((cover_path, upscale, uploaded)) = preview_write {
+            let pipeline = if uploaded {
+                uploaded_cover_pipeline(Path::new(&cover_path))?
+            } else {
+                musicbrainz_preview_pipeline(Path::new(&cover_path), &selected)?
+            };
             return Ok(NormalBrowserOutcome::Use {
                 pipeline: Box::new(pipeline),
                 selected: 0,
@@ -2636,7 +2690,7 @@ async fn run_normal_musicbrainz_browser(
         );
 
         loop {
-            match gui_events::wait_for_candidate_decision()? {
+            match wait_for_artwork_candidate(&mut pipeline)? {
                 gui_events::CandidateDecision::Use {
                     index,
                     explicit_write,
@@ -2714,7 +2768,7 @@ fn emit_normal_musicbrainz_matches(
                 "release_class": item.release_class,
                 "release_title": item.release_title, "release_artist": item.release_artist,
                 "release_date": item.release_date, "country": item.country, "score": item.score,
-                "url": item.url,
+                "url": item.url, "verified_recording_id": item.verified_recording_id,
                 "resolution": display.resolutions.get(&item.release_mbid),
                 "visited": display.visited_releases.contains(&item.release_mbid),
                 "current": display.current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)) })
@@ -2736,6 +2790,7 @@ fn emit_normal_musicbrainz_matches(
         "artist_status": if authority.artist_mbids.len() == 1 { "valid" } else { "invalid" },
         "focused_artist_mbid": if authority.artist_mbids.len() == 1 { authority.artist_mbids[0].as_str() } else { "" },
         "friendly_artist": friendly_artist,
+        "advanced_artist": display.advanced_artist.unwrap_or(""),
         "friendly_title": friendly_title,
         "existing_artwork_path": existing_source.map(|(_, path, _)| path.to_string_lossy().into_owned()).unwrap_or_default(),
         "existing_artwork_kind": existing_source.map(|(_, _, kind)| *kind).unwrap_or(""),
@@ -2764,7 +2819,7 @@ async fn run_compilation_album(
     let manual_musicbrainz = if !musicbrainz.is_enabled() && gui_events::musicbrainz_requested() {
         let mut options = config.musicbrainz.clone();
         options.enabled = true;
-        Some(MusicBrainzClient::new(&options)?)
+        Some(MusicBrainzClient::new(&options)?.with_review_progress())
     } else {
         None
     };
@@ -2861,9 +2916,9 @@ async fn run_compilation_album(
         // alter normal resume or provider discovery; explicit targeted edits
         // retain the existing strict error behavior.
         let embedded_preview = if targeted_edit {
-            embedded_candidate(&track.path, &embedded_preview_cache)?
+            embedded_front_candidate(&track.path, &embedded_preview_cache)?
         } else {
-            embedded_candidate(&track.path, &embedded_preview_cache).unwrap_or(None)
+            embedded_front_candidate(&track.path, &embedded_preview_cache).unwrap_or(None)
         };
         let embedded_artwork_path = embedded_preview
             .as_ref()
@@ -2876,31 +2931,9 @@ async fn run_compilation_album(
         );
 
         let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
-        let mut existing_release_ids = std::collections::HashMap::<PathBuf, String>::new();
-        let mut existing_sources = Vec::<CompilationExistingSource>::new();
-        if let Some(recording) = recording_mbid.as_deref() {
-            match find_local_compilation_artworks(
-                config,
-                recording,
-                &artist_mbids,
-                &album.path,
-                &focused_track_artist(&track.artist),
-                &track.title,
-                None,
-            ) {
-                Ok(found) => {
-                    merge_local_compilation_artworks(
-                        &mut existing_sources,
-                        &mut existing_release_ids,
-                        found,
-                    );
-                }
-                Err(error) => {
-                    gui_events::emit(json!({"event": "compilation_lookup_warning",
-                        "track_path": track.path, "message": format!("Artist Album cover lookup unavailable: {error}")}));
-                }
-            }
-        }
+        let mut existing_sources = embedded_artwork_path.as_ref().map(|path| {
+            (track.path.clone(), path.clone(), "embedded-track")
+        }).into_iter().collect::<Vec<CompilationExistingSource>>();
         let embedded_existing = match recording_mbid.as_deref() {
             Some(recording) => match find_existing_compilation_artworks(
                 config,
@@ -2912,7 +2945,7 @@ async fn run_compilation_album(
                 Ok(found) => found
                     .into_iter()
                     .filter_map(|existing| {
-                        match embedded_candidate(&existing.track_path, &embedded_preview_cache) {
+                        match embedded_front_candidate(&existing.track_path, &embedded_preview_cache) {
                             Ok(Some(candidate)) => {
                                 fs::read(candidate.path()).ok().and_then(|bytes| {
                                     let digest = Sha256::digest(&bytes);
@@ -2957,7 +2990,13 @@ async fn run_compilation_album(
             emit_compilation_existing_artwork(track, source);
         }
         let mut use_existing = false;
-        let mut lookup_pending = true;
+        // Report launches pin a track and explicitly request replacement-artwork
+        // discovery. Existing art has already been published for that track.
+        let mut lookup_pending = !pause_for_existing_artwork(
+            &comp_policy,
+            &existing_sources,
+            targeted_edit || gui_events::musicbrainz_requested(),
+        );
         let search_artist = focused_track_artist(&track.artist);
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
         authority.recording_mbid = recording_mbid.clone();
@@ -2968,7 +3007,7 @@ async fn run_compilation_album(
             None
         };
         let mut selected_match: Option<MusicBrainzMatch> = None;
-        let mut direct_preview: Option<(String, Option<gui_events::UpscaleOverrides>)> = None;
+        let mut direct_preview = None;
         let mut existing_upscale: Option<gui_events::UpscaleOverrides> = None;
         let mut selected_from_authority = false;
         let mut visited_releases = std::collections::HashSet::<String>::new();
@@ -2983,6 +3022,9 @@ async fn run_compilation_album(
         let mut friendly_title = track.title.clone();
         let mut used_fuzzy_search = false;
         let mut focused_artist_mbid = None::<String>;
+        let mut verified_artist_name = None::<String>;
+        let mut advanced_search = false;
+        let mut lookup_incomplete = false;
         // The same Recording and Artist IDs may offer verified embedded art
         // immediately. MusicBrainz remains available if the operator wants a
         // different release; folder-level cover.* is never borrowed here.
@@ -2990,6 +3032,7 @@ async fn run_compilation_album(
 
         'match_selection: loop {
             if lookup_pending {
+                advanced_search = false;
                 used_search = true;
                 lookup_pending = false;
                 let resolution = match_cache
@@ -3002,67 +3045,8 @@ async fn run_compilation_album(
                         &track.title,
                     )
                     .await;
-                // The initial local lookup can run only with identity already
-                // present in tags or SQLite. MusicBrainz may establish a usable
-                // Recording after that point, so repeat the Artist Album lookup
-                // before rendering the result page. Prefer the Recording tied to
-                // an already discovered local release; otherwise the best
-                // artist-restricted result is sufficient to discover exact-title
-                // local albums without assigning an Album ID to the COMP track.
-                let matched_local_release = resolution.matches.iter().find(|item| {
-                    existing_release_ids
-                        .values()
-                        .any(|release| release.eq_ignore_ascii_case(&item.release_mbid))
-                });
-                let resolved_lookup = matched_local_release
-                    .or_else(|| resolution.matches.first())
-                    .map(|item| {
-                        (
-                            item.recording_mbid.clone(),
-                            matched_local_release.map(|_| item.release_mbid.clone()),
-                        )
-                    });
-                let resolved_artist_ids = resolution
-                    .focused_artist_mbid
-                    .as_ref()
-                    .map(|artist| vec![artist.clone()])
-                    .unwrap_or_else(|| artist_mbids.clone());
-                let needs_resolved_local_lookup = !existing_sources
-                    .iter()
-                    .any(|(_, _, kind)| *kind == "artist-album-cover");
-                if needs_resolved_local_lookup
-                    && let Some((resolved_recording, release_filter)) = resolved_lookup
-                    && !resolved_artist_ids.is_empty()
-                {
-                    match find_local_compilation_artworks(
-                        config,
-                        &resolved_recording,
-                        &resolved_artist_ids,
-                        &album.path,
-                        &search_artist,
-                        &track.title,
-                        release_filter.as_deref(),
-                    ) {
-                        Ok(found) => {
-                            if merge_local_compilation_artworks(
-                                &mut existing_sources,
-                                &mut existing_release_ids,
-                                found,
-                            ) {
-                                existing_source = existing_sources.first().cloned();
-                                if let Some(source) = &existing_source {
-                                    emit_compilation_existing_artwork(track, source);
-                                }
-                            }
-                        }
-                        Err(error) => gui_events::emit(json!({
-                            "event": "compilation_lookup_warning",
-                            "track_path": track.path,
-                            "message": format!("Resolved Artist Album cover lookup unavailable: {error}")
-                        })),
-                    }
-                }
                 matches = resolution.matches;
+                lookup_incomplete = resolution.lookup_incomplete;
                 identity_status = resolution.identity_status;
                 identity_message = resolution.identity_message;
                 recording_status = resolution.recording_status;
@@ -3071,6 +3055,7 @@ async fn run_compilation_album(
                 friendly_title = resolution.friendly_title;
                 used_fuzzy_search = resolution.used_fuzzy_search;
                 focused_artist_mbid = resolution.focused_artist_mbid;
+                verified_artist_name = focused_artist_mbid.as_ref().map(|_| friendly_artist.clone());
                 for warning in resolution.warnings {
                     gui_events::emit(json!({
                         "event": "compilation_lookup_warning", "track_path": track.path,
@@ -3100,14 +3085,42 @@ async fn run_compilation_album(
                         artist_status: &artist_status,
                         friendly_artist: &friendly_artist,
                         friendly_title: &friendly_title,
+                        advanced_search,
+                        lookup_incomplete,
                         used_fuzzy_search,
                         focused_artist_mbid: focused_artist_mbid.as_deref(),
                         focused_artist: &search_artist,
                         existing_sources: &existing_sources,
-                        existing_release_ids: &existing_release_ids,
                     },
                 );
                 match gui_events::wait_for_musicbrainz_match_decision()? {
+                    gui_events::MusicBrainzMatchDecision::Search => {
+                        lookup_pending = true;
+                        continue 'match_selection;
+                    }
+                    gui_events::MusicBrainzMatchDecision::Advanced(query) => {
+                        match match_cache
+                            .advanced_matches(
+                                musicbrainz, &query, verified_artist_name.as_deref().unwrap_or(&search_artist), &track.title,
+                                focused_artist_mbid.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok(result) => {
+                                advanced_search = true;
+                                lookup_incomplete = false;
+                                identity_message = result.identity_message;
+                                matches = result.matches;
+                                friendly_artist = result.friendly_artist;
+                                friendly_title = result.friendly_title;
+                                used_fuzzy_search = result.used_fuzzy_search;
+                                visited_releases.clear();
+                                current_release = None;
+                            }
+                            Err(error) => identity_message = error,
+                        }
+                        continue 'match_selection;
+                    }
                     gui_events::MusicBrainzMatchDecision::Use(index) if index < matches.len() => {
                         selected_match = Some(matches[index].clone());
                         selected_from_authority = false;
@@ -3130,10 +3143,20 @@ async fn run_compilation_album(
                         index,
                         cover_path,
                         upscale,
+                        uploaded,
                     } if index < matches.len() => {
                         selected_match = Some(matches[index].clone());
                         selected_from_authority = false;
-                        direct_preview = Some((cover_path, upscale));
+                        direct_preview = Some((cover_path, upscale, uploaded));
+                    }
+                    gui_events::MusicBrainzMatchDecision::WritePreview {
+                        cover_path,
+                        upscale,
+                        uploaded: true,
+                        index: usize::MAX,
+                    } => {
+                        selected_match = None;
+                        direct_preview = Some((cover_path, upscale, true));
                     }
                     gui_events::MusicBrainzMatchDecision::WritePreview { .. } => {
                         return Err(
@@ -3183,6 +3206,7 @@ async fn run_compilation_album(
                             continue 'match_selection;
                         }
                         identity_status = edited.identity_status;
+                        lookup_incomplete = false;
                         identity_message = edited.identity_message;
                         recording_status = edited.recording_status;
                         artist_status = edited.artist_status;
@@ -3190,6 +3214,7 @@ async fn run_compilation_album(
                         friendly_title = edited.friendly_title;
                         used_fuzzy_search = edited.used_fuzzy_search;
                         focused_artist_mbid = edited.focused_artist_mbid;
+                        verified_artist_name = focused_artist_mbid.as_ref().map(|_| friendly_artist.clone());
                         matches = edited.matches;
                         authority.apply(&recording_mbid, &artist_mbids, "", "", "");
                         existing_source = None;
@@ -3228,13 +3253,17 @@ async fn run_compilation_album(
                 }
             }
 
-            let mut pipeline = if let Some((cover_path, _)) = direct_preview.as_ref() {
-                musicbrainz_preview_pipeline(
-                    Path::new(cover_path),
-                    selected_match.as_ref().ok_or_else(|| {
-                        "The selected MusicBrainz release is no longer available.".to_string()
-                    })?,
-                )?
+            let mut pipeline = if let Some((cover_path, _, uploaded)) = direct_preview.as_ref() {
+                if *uploaded {
+                    uploaded_cover_pipeline(Path::new(cover_path))?
+                } else {
+                    musicbrainz_preview_pipeline(
+                        Path::new(cover_path),
+                        selected_match.as_ref().ok_or_else(|| {
+                            "The selected MusicBrainz release is no longer available.".to_string()
+                        })?,
+                    )?
+                }
             } else if use_existing {
                 let (source_track, image_path, kind) =
                     existing_source.as_ref().ok_or_else(|| {
@@ -3430,11 +3459,11 @@ async fn run_compilation_album(
 
             let (chosen_index, upscale_overrides, explicit_write) = if use_existing {
                 (0, existing_upscale.take(), true)
-            } else if let Some((_, upscale)) = direct_preview.take() {
+            } else if let Some((_, upscale, _)) = direct_preview.take() {
                 (0, upscale, true)
             } else {
                 loop {
-                    match gui_events::wait_for_candidate_decision()? {
+                    match wait_for_artwork_candidate(&mut pipeline)? {
                         gui_events::CandidateDecision::Use {
                             index,
                             upscale,
@@ -3519,28 +3548,19 @@ async fn run_compilation_album(
             // MusicBrainz tags remain strictly read-only.
             let track_recording = authority.recording_mbid.clone().unwrap_or_default();
             let track_artists = authority.artist_mbids.join(",");
+            let side = embedding_output.embedded_thumbnail_size;
             let already_has_artwork = effective_mode == Mode::Write
-                && embedded_front_matches(&track.path, &embedded_bytes).unwrap_or(false);
+                && front_artwork_at_size(&track.path, side, false)
+                    .is_ok_and(|front| front == embedded_bytes);
             let mut batch_state = &comp_policy.batch.completion_states[0];
+            let mut saved_preview = None;
             if effective_mode == Mode::Write {
                 if !already_has_artwork {
-                    replace_embedded_front(&track.path, &embedded_bytes)?;
+                    install_verified_compilation_thumbnail(&track.path, &embedded_bytes, side, || Ok(()))?;
                 }
-                let embedded_dimensions =
-                    embedded_front_metadata(&track.path)?.map(|(width, height, _)| (width, height));
-                if embedded_dimensions
-                    != Some((
-                        embedding_output.embedded_thumbnail_size,
-                        embedding_output.embedded_thumbnail_size,
-                    ))
-                {
-                    return Err(format!(
-                        "The embedded artwork for {} did not verify at the preferred {} × {} size.",
-                        track.path.display(),
-                        embedding_output.embedded_thumbnail_size,
-                        embedding_output.embedded_thumbnail_size
-                    ));
-                }
+                saved_preview = cache_embedded_front_artwork(&embedded_bytes, &embedded_preview_cache)
+                    .ok()
+                    .map(|candidate| candidate.path().to_path_buf());
                 let has_authoritative_identity =
                     crate::compilation::extract_mbids(&track_recording).len() == 1
                         && !crate::compilation::extract_mbids(&track_artists).is_empty();
@@ -3596,6 +3616,7 @@ async fn run_compilation_album(
                 } else { "ReadOnly" },
                 "mode": format!("{:?}", effective_mode).to_ascii_lowercase(),
                 "source": chosen.downloaded.candidate.source, "release_mbid": selected_release,
+                "embedded_artwork_path": saved_preview,
                 "width": embedding_output.embedded_thumbnail_size,
                 "height": embedding_output.embedded_thumbnail_size,
                 "batch_state": batch_state,
@@ -3739,11 +3760,12 @@ struct MusicBrainzIdentityDisplay<'a> {
     artist_status: &'a str,
     friendly_artist: &'a str,
     friendly_title: &'a str,
+    advanced_search: bool,
+    lookup_incomplete: bool,
     used_fuzzy_search: bool,
     focused_artist_mbid: Option<&'a str>,
     focused_artist: &'a str,
     existing_sources: &'a [(PathBuf, PathBuf, &'static str)],
-    existing_release_ids: &'a std::collections::HashMap<PathBuf, String>,
 }
 
 fn emit_musicbrainz_matches(
@@ -3755,6 +3777,7 @@ fn emit_musicbrainz_matches(
     authority: &MusicBrainzSessionAuthority,
     identity: MusicBrainzIdentityDisplay<'_>,
 ) {
+    let local_first = !searched && matches.is_empty() && !identity.existing_sources.is_empty();
     let items = matches.iter().enumerate().map(|(index, item)| json!({
         "index": index + 1, "recording_mbid": item.recording_mbid, "recording_title": item.recording_title,
         "recording_artist": item.recording_artist, "artist_mbids": item.artist_mbids,
@@ -3763,12 +3786,16 @@ fn emit_musicbrainz_matches(
         "release_class": item.release_class, "release_title": item.release_title,
         "release_artist": item.release_artist, "release_date": item.release_date,
         "country": item.country, "score": item.score, "url": item.url,
+        "verified_recording_id": item.verified_recording_id || (identity.recording_status == "valid"
+            && authority.recording_mbid.as_deref() == Some(item.recording_mbid.as_str())),
         "visited": visited_releases.contains(&item.release_mbid),
-        "current": current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)),
+        "current": item.score != 0 && current_release.is_some_and(|value| value.eq_ignore_ascii_case(&item.release_mbid)),
     })).collect::<Vec<_>>();
     gui_events::emit(
         json!({ "event": "musicbrainz_matches", "track_path": track.path,
         "artist": track.artist, "title": track.title, "searched": searched,
+        "local_first": local_first,
+        "lookup_incomplete": identity.lookup_incomplete,
         "focused_artist": identity.focused_artist,
         "album_artist": track.album_artist.as_deref().unwrap_or(&track.artist),
         "album": track.album.as_deref().unwrap_or(""),
@@ -3783,6 +3810,7 @@ fn emit_musicbrainz_matches(
         "artist_status": identity.artist_status,
         "focused_artist_mbid": identity.focused_artist_mbid.unwrap_or(""),
         "friendly_artist": identity.friendly_artist,
+        "advanced_artist": if identity.advanced_search { identity.friendly_artist } else { "" },
         "friendly_title": identity.friendly_title,
         "used_fuzzy_search": identity.used_fuzzy_search,
         "compilation_track": true,
@@ -3791,16 +3819,27 @@ fn emit_musicbrainz_matches(
         "existing_artwork_title": identity.existing_sources.first().and_then(|(track, _, _)| track.parent()).and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or(""),
         "existing_artwork_items": identity.existing_sources.iter().map(|(track, cover, kind)| json!({
             "track_path": track, "artwork_path": cover, "kind": kind,
-            "release_mbid": identity.existing_release_ids.get(track).map(String::as_str).unwrap_or(""),
             "title": track.parent().and_then(|folder| folder.file_name()).and_then(|name| name.to_str()).unwrap_or("")
         })).collect::<Vec<_>>(),
-        "notice": if matches.is_empty() && identity.status != "valid" {
+        "notice": if local_first {
+            "Verified local artwork is available. Select it now or search MusicBrainz for another release."
+        } else if matches.is_empty() && identity.status != "valid" {
             "No matching release was found. Correct the Recording and Artist IDs with Apply IDs, search manually, or leave the track unchanged."
         } else {
             ""
         },
         "items": items }),
     );
+}
+
+fn pause_for_existing_artwork(
+    policy: &crate::comp_report_policy::CompReportPolicy,
+    existing_sources: &[(PathBuf, PathBuf, &'static str)],
+    explicit_search: bool,
+) -> bool {
+    !explicit_search
+        && policy.existing_artwork.show_before_remote_search
+        && !existing_sources.is_empty()
 }
 
 struct FinalizationOptions<'a> {
@@ -4145,6 +4184,38 @@ fn existing_compilation_pipeline(
         diagnostics: Vec::new(),
         provider_timings: Vec::new(),
     })
+}
+
+fn wait_for_artwork_candidate(
+    pipeline: &mut PipelineResult,
+) -> Result<gui_events::CandidateDecision, String> {
+    match gui_events::wait_for_candidate_decision()? {
+        gui_events::CandidateDecision::UseUpload {
+            path,
+            upscale,
+            explicit_write,
+        } => {
+            let index = pipeline.candidates.len();
+            pipeline
+                .candidates
+                .extend(uploaded_cover_pipeline(Path::new(&path))?.candidates);
+            Ok(gui_events::CandidateDecision::Use {
+                index,
+                upscale,
+                explicit_write,
+            })
+        }
+        decision => Ok(decision),
+    }
+}
+
+fn uploaded_cover_pipeline(path: &Path) -> Result<PipelineResult, String> {
+    let mut pipeline = existing_compilation_pipeline(path, path, "uploaded")?;
+    let item = &mut pipeline.candidates[0];
+    item.reference.source = "local".into();
+    item.reference.types = vec!["Front".into()];
+    item.downloaded.candidate.source = "local".into();
+    Ok(pipeline)
 }
 
 fn musicbrainz_preview_pipeline(
@@ -4785,42 +4856,19 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn resolved_local_compilation_match_promotes_the_existing_title_choice() {
-        let track = PathBuf::from(r"C:\Music\The Outfield\Play Deep\02 - Your Love.mp3");
-        let cover = PathBuf::from(r"C:\Music\The Outfield\Play Deep\cover.jpg");
-        let artwork = |recording_match| CompilationLocalArtwork {
-            track_path: track.clone(),
-            album_path: track.parent().unwrap().to_path_buf(),
-            album_title: "Play Deep".to_string(),
-            album_artist: "The Outfield".to_string(),
-            release_mbid: "21588dcc-2b03-4956-afb0-c6014773efef".to_string(),
-            release_group_mbid: String::new(),
-            cover_path: cover.clone(),
-            cover_format: "jpeg".to_string(),
-            cover_width: 1200,
-            cover_height: 1200,
-            recording_match,
-        };
-        let mut sources = Vec::new();
-        let mut release_ids = std::collections::HashMap::new();
+    fn explicit_comp_report_search_continues_after_existing_artwork_is_published() {
+        let source = vec![(
+            PathBuf::from(r"C:\Music\Artist\Album\01.flac"),
+            PathBuf::from(r"C:\Temp\comp-preview\front.jpg"),
+            "embedded-track",
+        )];
+        let mut policy = crate::comp_report_policy::policy();
+        assert!(!pause_for_existing_artwork(&policy, &source, true));
+        assert!(pause_for_existing_artwork(&policy, &source, false));
+        assert!(!pause_for_existing_artwork(&policy, &[], false));
 
-        assert!(merge_local_compilation_artworks(
-            &mut sources,
-            &mut release_ids,
-            vec![artwork(false)],
-        ));
-        assert_eq!(sources[0].2, "artist-album-cover-title");
-        assert!(merge_local_compilation_artworks(
-            &mut sources,
-            &mut release_ids,
-            vec![artwork(true)],
-        ));
-        assert_eq!(sources.len(), 1);
-        assert_eq!(sources[0].2, "artist-album-cover");
-        assert_eq!(
-            release_ids.get(&track).map(String::as_str),
-            Some("21588dcc-2b03-4956-afb0-c6014773efef")
-        );
+        policy.existing_artwork.show_before_remote_search = false;
+        assert!(!pause_for_existing_artwork(&policy, &source, false));
     }
 
     #[test]
@@ -4921,6 +4969,7 @@ mod tests {
             release_date: None,
             country: None,
             score: 100,
+            verified_recording_id: false,
             url: "https://musicbrainz.org/release/release-id".to_string(),
         };
         let direct = musicbrainz_preview_pipeline(&image_path, &selected).unwrap();

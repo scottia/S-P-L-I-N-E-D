@@ -166,6 +166,33 @@ pub fn read_album_track_evidence(
         .collect()
 }
 
+pub fn read_scoped_album_release_evidence(
+    album: &AlbumDirectory,
+) -> Result<Vec<LocalTrackEvidence>, String> {
+    let directory = album.path.canonicalize()
+        .map_err(|error| format!("Unable to resolve the selected Album directory: {error}"))?;
+    let stamp = |path: &Path| -> Result<_, String> {
+        let metadata = path.metadata()
+            .map_err(|error| format!("Unable to inspect the selected Album's Track: {error}"))?;
+        let modified = metadata.modified()
+            .map_err(|error| format!("Unable to verify the selected Album's Track timestamp: {error}"))?;
+        Ok((metadata.len(), modified))
+    };
+    album.audio_files.iter().map(|path| {
+        let actual = path.canonicalize()
+            .map_err(|error| format!("Unable to resolve the selected Album's Track: {error}"))?;
+        if !actual.starts_with(&directory) {
+            return Err("The selected Track is outside its indexed Album directory.".to_string());
+        }
+        let before = stamp(path)?;
+        let evidence = read_local_track_evidence(path)?;
+        if before != stamp(path)? || path.canonicalize().ok().as_ref() != Some(&actual) {
+            return Err("A Track changed while its Album Release ID was being verified.".to_string());
+        }
+        Ok(evidence)
+    }).collect()
+}
+
 pub fn read_local_track_evidence_bounded(
     paths: &[PathBuf],
     maximum_readers: usize,

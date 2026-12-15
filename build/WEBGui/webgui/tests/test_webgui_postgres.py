@@ -1962,7 +1962,22 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             and not item["progress"]["prompt"]["context"].get("local_first"),
         )["progress"]["prompt"]
 
+    def stub_comp_remote_cover(self):
+        directory = self.runtime.temporary_cache
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "musicbrainz-release.jpg"
+        Image.new("RGB", (600, 600), "orange").save(path)
+        ref = core.Ref(
+            "coverartarchive", "front", "https://fixtures.invalid/comp-release/front",
+            width=600, height=600,
+        )
+        candidate = core.Candidate(ref, path, 600, 600, "jpeg", 1)
+        self.enterContext(patch(
+            "splined_scan._manual_remote_candidates", return_value=([candidate], []),
+        ))
+
     def drive_comp_candidate(self, row, track):
+        self.stub_comp_remote_cover()
         result = self.queue.enqueue(
             "comp",
             {"album_id": row["album_key"], "track_keys": [track["track_key"]]},
@@ -1988,65 +2003,22 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             result["id"], lambda value: value["state"] in {"done", "failed"}
         )
 
-    def test_comp_existing_title_match_uses_the_postgres_catalog(self):
+    def test_comp_existing_ignores_indexed_folder_covers_without_writing_catalog(self):
         target = SimpleNamespace(
             recording_mbid="55555555-5555-4555-8555-555555555555",
             artist_mbid="22222222-2222-4222-8222-222222222222",
             title="Track 1",
         )
+        self.assertTrue(self.cover.is_file())
         compilation_path = self.root / "music" / "Various Artists" / "Billboard"
-        rows = core.compilation_local_artwork_rows(
-            self.config, self.cfg, target, current_album_path=compilation_path,
-        )
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["album_name"], "Test Album")
-        self.assertFalse(rows[0]["recording_match"])
-        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
-        with closing(self.db.connect()) as db, db:
-            db.execute("UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=''")
+        with closing(self.db.connect()) as db:
             before = db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall()
         rows = core.compilation_local_artwork_rows(
             self.config, self.cfg, target, current_album_path=compilation_path,
         )
-        self.assertEqual([row["musicbrainz_albumid"] for row in rows], [self.row["musicbrainz_albumid"]])
-        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        self.assertEqual(rows, [])
         with closing(self.db.connect()) as db:
             self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
-
-    def test_comp_existing_title_uses_representative_evidence_without_an_owner_mbid(self):
-        for path in self.files:
-            audio = FLAC(path)
-            del audio["musicbrainz_albumartistid"]
-            audio.save()
-        self.services.refresh_index(mode="full")
-        with closing(self.db.connect()) as db:
-            owner = db.execute(
-                "SELECT artists.* FROM albums JOIN artists ON artists.artist_key=albums.artist_key "
-                "WHERE albums.album_key=?",
-                (self.row["album_key"],),
-            ).fetchone()
-            self.assertEqual(owner["artist_key"], "tag:test artist")
-            self.assertFalse(owner["musicbrainz_artistid"])
-        target = SimpleNamespace(
-            recording_mbid="55555555-5555-4555-8555-555555555555",
-            artist_mbid="22222222-2222-4222-8222-222222222222",
-            title="Track 1",
-        )
-        rows = core.compilation_local_artwork_rows(
-            self.config, self.cfg, target,
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
-        )
-        self.assertEqual([row["album_name"] for row in rows], ["Test Album"])
-        self.assertFalse(rows[0]["recording_match"])
-        with closing(self.db.connect()) as db, db:
-            db.execute(
-                "UPDATE artists SET musicbrainz_artistid=? WHERE artist_key=?",
-                ("55555555-5555-4555-8555-555555555555", owner["artist_key"]),
-            )
-        self.assertEqual(core.compilation_local_artwork_rows(
-            self.config, self.cfg, target,
-            current_album_path=self.root / "music" / "Various Artists" / "Billboard",
-        ), [])
 
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())
@@ -2697,6 +2669,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     images.append(ArtistImage.read(f"Fanart {role} {index + 1}", output.getvalue()))
         images.append(ArtistImage.read("iTunes portrait", images[0].data))
         lookup = self.enterContext(patch("webgui.catalog.discover_artist_images", return_value=(images, [])))
+        upload = self.root / "Uploaded Artist.png"
+        Image.new("RGB", (240, 120), "orange").save(upload)
+        original_media = [path.read_bytes() for path in [self.cover, *self.files]]
 
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -2722,8 +2697,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page = browser.new_page(viewport={"width": 1500, "height": 1000})
                     page.goto(f"http://127.0.0.1:{port}")
                     page.locator("#artistList .library-row[data-artist-id]").first.click()
-                    page.locator("#artistArtEntry").click()
-                    page.locator("#searchButton").click()
+                    launch = page.locator("#searchButton")
+                    # Keep the Album job present through every poll and every
+                    # Artist Art action, including upscale and save.
+                    waiting = {"id": "waiting-album", "kind": "scan", "state": "waiting",
+                               "payload": {}, "progress": {}}
+                    page.route("**/api/jobs", lambda route: route.fulfill(json=[waiting])
+                               if route.request.method == "GET" else route.continue_())
+                    page.evaluate("() => pollJobs()")
+                    page.wait_for_function("() => state.jobs.some(job => job.id === 'waiting-album')")
+                    write = page.locator("#writeButton")
+                    expect(write).to_have_text("Artist Art")
+                    write.click()
+                    expect(page.locator("#statusText")).to_contain_text("Artist Art ready")
+                    expect(launch).to_have_text("LAUNCH")
+                    launch.click()
                     controls = page.locator("#candidateResultControls")
                     cards = page.locator("#candidateGrid .candidate-card")
                     expect(cards.filter(has_text="Fanart banner")).to_have_count(10)
@@ -2745,6 +2733,37 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     controls.get_by_role("radio", name="All Sources").check()
                     expect(cards.filter(has_text="Local")).not_to_have_count(0)
                     expect(page.locator("#candidateFilterLock")).to_have_attribute("aria-pressed", "true")
+                    with page.expect_file_chooser() as chooser:
+                        page.locator("#uploadArtwork").click()
+                    chooser.value.set_files(upload)
+                    page.wait_for_function("() => state.selectedPortrait?.kind === 'artist'")
+                    uploaded = cards.filter(has_text="Uploaded Artist")
+                    expect(uploaded).to_have_count(1)
+                    uploaded.locator(".candidate-radio.banner").click()
+                    page.wait_for_function("() => state.radioArtist && state.radioBanner")
+                    page.locator("#themedPackaging").click()
+                    expect(page.locator("#themedPackaging")).to_have_attribute("aria-pressed", "true")
+                    page.locator("#bannerPane img").hover()
+                    page.mouse.wheel(0, -100)
+                    page.wait_for_function("() => state.fit.banner.zoom > 1 && state.fit.banner.fromTheme")
+                    bounds = page.locator("#bannerPane img").bounding_box()
+                    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + 18, y + 10)
+                    page.mouse.up()
+                    page.wait_for_function("() => state.fit.banner.x > 0 && state.fit.banner.y > 0")
+                    page.locator("#upscaleButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Upscale preview")
+                    write.click()
+                    expect(page.locator("#statusText")).to_have_text("Written: artist.png, banner.png")
+                    self.assertTrue(page.evaluate("state.jobs.some(job => job.id === 'waiting-album')"))
+                    reloaded = page.evaluate("({portrait: state.artist.portrait, banner: state.artist.banner})")
+                    self.assertTrue(reloaded["portrait"])
+                    self.assertTrue(reloaded["banner"])
+                    with Image.open(self.artist_portrait.with_name("banner.png")) as saved_banner:
+                        self.assertEqual(saved_banner.height, round(saved_banner.width * 3 / 7))
+                    self.assertEqual([path.read_bytes() for path in [self.cover, *self.files]], original_media)
                     browser.close()
                 lookup.assert_called_once()
             finally:
@@ -4528,12 +4547,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertNotIn(album["id"], remaining)
         self.assertEqual(remaining[comp["id"]]["state"], "staged")
 
-    @patch("splined_scan._manual_remote_candidates", return_value=([], []))
-    def test_comp_decision_writes_one_track_and_records_postgres_completion(
-        self, _remote
-    ):
+    def test_comp_decision_writes_one_track_and_records_postgres_completion(self):
         import shutil
 
+        self.stub_comp_remote_cover()
         suggestion = self.title_suggestion_resolution()
         exact = replace(
             suggestion.candidates[0],
@@ -4603,12 +4620,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             prompt = item["progress"]["prompt"]
             self.assertEqual(prompt["context"]["album_id"], row["album_key"])
             self.assertEqual(prompt["context"]["kind"], "musicbrainz-results")
-            prompt = self.online_comp_prompt(job["id"], prompt)
-            self.queue.action(
-                "decision", job["id"],
-                json.dumps({"action": "use-existing", "number": 1}),
-                prompt["nonce"],
-            )
+            self.assertFalse(prompt["context"]["local_first"])
+            self.assertEqual(item["progress"]["current"]["musicbrainz_existing"]["items"], [])
+            self.queue.action("decision", job["id"], "1", prompt["nonce"])
             item = self.wait_for_job(
                 job["id"],
                 lambda value: value["state"] == "waiting"
@@ -4688,7 +4702,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "compilation_resolve_interactive_identity",
                 return_value=resolution,
             ),
-            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
         ):
             item = self.drive_comp_candidate(row, track)
 
@@ -4757,7 +4770,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "compilation_resolve_interactive_identity",
                 return_value=resolution,
             ),
-            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
         ):
             item = self.drive_comp_candidate(row, track)
 
@@ -5075,7 +5087,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "compilation_resolve_interactive_identity",
                 return_value=resolution,
             ),
-            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
         ):
             item = self.drive_comp_candidate(row, track)
 
@@ -5123,7 +5134,6 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 "compilation_resolve_interactive_identity",
                 return_value=resolution,
             ),
-            patch("splined_scan._manual_remote_candidates", return_value=([], [])),
             patch("webgui.services.embedded_track_artwork_bytes", return_value=None),
         ):
             item = self.drive_comp_candidate(row, track)
@@ -6229,7 +6239,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         except ImportError as error:
             self.skipTest(f"Playwright is unavailable: {error}")
 
-        self.make_comp_track("Local First COMP")
+        _, _, comp_track = self.make_comp_track("Local First COMP")
+        self.set_flac_embedded_cover(comp_track, 300)
         for path in self.files:
             audio = FLAC(path)
             audio["album"] = "Test: Album"
@@ -6261,6 +6272,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             return detect_changes(services, progress, cancelled)
 
         def request_musicbrainz(http, url, **kwargs):
+            if url.startswith("https://coverartarchive.org/"):
+                return SimpleNamespace(status_code=404)
             release_search = url.endswith("/release/")
             self.assertTrue(release_search or url.endswith("/release/" + self.row["musicbrainz_albumid"]))
             if not getattr(http, "fixture_retried", False):
@@ -6399,15 +6412,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#fallbackReport .fallback-launch").click()
                     review = page.locator("#musicbrainzReview")
                     expect(review.get_by_role("button", name="SELECT EXISTING")).to_be_visible()
-                    expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Test Album")
-                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
-                    online.assert_not_called()
-                    review.get_by_role("button", name="Search MusicBrainz", exact=True).click()
+                    expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Local First COMP")
+                    expect(review.get_by_role("button", name="Search MusicBrainz", exact=True)).to_have_count(0)
                     families = review.locator(".musicbrainz-family")
                     expect(families).to_have_count(2)
-                    expect(families.first).to_contain_text("Artist Album Family")
-                    expect(families.first.locator(".musicbrainz-release-row")).to_have_count(2)
-                    expect(families.last).to_contain_text("Soundtrack Family")
+                    expect(families.first).to_contain_text("Soundtrack Family")
+                    expect(families.last).to_contain_text("Artist Album Family")
+                    expect(families.last.locator(".musicbrainz-release-row")).to_have_count(2)
                     online.assert_called_once()
                     review.get_by_role("button", name="Keep Current", exact=True).click()
                     browser.close()
@@ -9802,8 +9813,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "Find Releases Containing This Recording"
                     )
                     local_search = page.locator("#musicbrainzReview").get_by_role("button", name="Search MusicBrainz", exact=True)
-                    expect(local_search).to_be_visible()
-                    local_search.click()
+                    expect(local_search).to_have_count(0)
+                    expect(page.locator("#musicbrainzReview .musicbrainz-existing-card")).to_be_visible()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )
@@ -9829,10 +9840,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         )
                     ).to_have_count(0)
                     page.locator(
-                        '.musicbrainz-authority-fields input[placeholder="Recording MBID"]'
+                        '.musicbrainz-authority-fields input[name="recording_id"]'
                     ).fill("11111111-1111-4111-8111-111111111111")
                     page.locator(
-                        '.musicbrainz-authority-fields input[placeholder="Artist MBID"]'
+                        '.musicbrainz-authority-fields input[name="artist_id"]'
                     ).fill("6c8b9855-ba8b-48f9-ac1d-42167f7f7b18")
                     authority_nonce = page.evaluate(
                         "() => state.queuedDecision?.nonce || ''"
@@ -9840,7 +9851,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     with page.expect_response(
                         lambda response: response.url.endswith("/api/jobs/action")
                         and response.request.method == "POST"
-                        and "manual-authority-query"
+                        and "manual-advanced-search"
                         in (response.request.post_data or ""),
                         timeout=15000,
                     ) as authority_response:
@@ -9859,7 +9870,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         timeout=15000,
                     )
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
-                        "Artist ID · valid · Recording ID · valid",
+                        "Advanced MusicBrainz search",
                         timeout=15000,
                     )
                     self.assertTrue(
@@ -9984,7 +9995,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "Other Performer — Other Song", timeout=15000
                     )
-                    local_search.click()
+                    expect(local_search).to_have_count(0)
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )

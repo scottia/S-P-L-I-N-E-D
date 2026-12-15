@@ -189,16 +189,16 @@ impl FanartTv {
         })?;
         let mut seen = HashSet::new();
         Ok(payload
-            .artistthumb
+            .artistbackground
             .into_iter()
-            .map(|image| ("Artist Thumb", image))
+            .map(|image| ("Artist Background", image))
             .chain(
                 payload
-                    .artistbackground
+                    .artistthumb
                     .into_iter()
-                    .map(|image| ("Artist Background", image)),
+                    .map(|image| ("Artist Thumb", image)),
             )
-            .filter(|(_, image)| !image.url.trim().is_empty() && seen.insert(image.url.clone()))
+            .filter(|(kind, image)| !image.url.trim().is_empty() && seen.insert((*kind, image.url.clone())))
             .map(|(kind, image)| ArtworkReference {
                 source: "fanarttv".to_string(),
                 id: image.id,

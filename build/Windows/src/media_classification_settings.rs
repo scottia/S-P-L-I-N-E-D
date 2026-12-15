@@ -693,7 +693,10 @@ pub fn apply_interface_import(
         preferences.display_scale_percent = scale.clamp(80, 125);
     }
     if let Some(value) = value.workspace_mode {
-        preferences.workspace_mode = value.min(1);
+        // The native workspace IDs are intentionally non-contiguous:
+        // Find=0, Enhancements=2, Embedding=3. Legacy portable settings used
+        // 1 for Enhancements; normalize it instead of restoring an empty page.
+        preferences.workspace_mode = crate::settings::normalize_workspace_mode(value);
     }
     if let Some(value) = value.library_view {
         preferences.library_view = value;
@@ -1087,7 +1090,7 @@ mod tests {
         imported_preferences.settings_backup_directory = "D:/local/backups".into();
         apply_interface_import(&mut imported_preferences, &imported.interface).unwrap();
         assert_eq!(imported_preferences.appearance, "Chalk");
-        assert_eq!(imported_preferences.workspace_mode, 1);
+        assert_eq!(imported_preferences.workspace_mode, 2);
         assert_eq!(imported_preferences.library_view, "albums");
         assert!(imported_preferences.auto_scan_enabled);
         assert_eq!(
