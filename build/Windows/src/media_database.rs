@@ -420,7 +420,7 @@ fn catalog_credit_slots<'a>(
     track_artist_mbids: &str,
     title: &'a str,
     filename: &'a str,
-    owner: &str,
+    owner: (&str, &str),
     separator: &crate::artist_separator::ArtistSeparator,
 ) -> Vec<CatalogCredit> {
     use crate::artist_unicode::casefold;
@@ -457,7 +457,7 @@ fn catalog_credit_slots<'a>(
             return bind(names, true, true);
         }
     }
-    let owner_key = casefold(catalog_credit_trim(owner));
+    let owner_key = casefold(catalog_credit_trim(owner.0));
     // Some local tags retain a joined backslash credit. Treat it as
     // positioned local evidence only when the physical owner anchors the first
     // value and the ordered IDs account for every value. Keep the raw tag intact.
@@ -508,14 +508,20 @@ fn catalog_credit_slots<'a>(
     if let Some(names) = anchored(joined, ids.is_empty()) {
         return bind(names, false, true);
     }
-    // A configured semicolon and the physical owner identify the names, but
-    // incomplete IDs cannot establish their positions.
+    // Windows can expose a multi-value Artist tag as semicolon-delimited text
+    // with an extra leading Album Artist ID. Keep the names, as WebGUI does
+    // for explicit values, without associating any of the mismatched IDs.
     if configured.len() > 1
-        && casefold(configured[0]) == owner_key
         && configured
             .iter()
             .copied()
             .eq(joined.split(';').filter_map(clean))
+        && (casefold(configured[0]) == owner_key
+            || (ids.len() == configured.len() + 1
+                && {
+                    let owner_ids = catalog_ordered_mbids(owner.1);
+                    !owner_ids.is_empty() && owner_ids.iter().all(|id| id == &ids[0])
+                }))
     {
         return bind(configured, false, true);
     }
@@ -565,7 +571,7 @@ fn indexed_track_artist_credits(
         track_artist_mbids,
         title,
         filename,
-        owner,
+        (owner, ""),
         separator,
     )
     .into_iter()
@@ -776,6 +782,18 @@ impl ArtistCatalogInventory {
                 }
             }
         }
+        // Older SQLite publications flattened Album Artist values to a slash
+        // list. Recover the first display label only when the ordered owner
+        // IDs account for all values, while retaining the complete ID evidence.
+        for owner in self.owners.values_mut() {
+            let labels = owner.name.split('/').map(str::trim).collect::<Vec<_>>();
+            if labels.len() > 1
+                && labels.iter().all(|label| !label.is_empty())
+                && labels.len() == catalog_ordered_mbids(&owner.mbid).len()
+            {
+                owner.name = labels[0].to_string();
+            }
+        }
         // Resolve physical Track edges before deriving presentation identities.
         let mut positioned_track_credits = PositionedArtistTracks::new();
         for ArtistTrackInput {
@@ -787,7 +805,7 @@ impl ArtistCatalogInventory {
             original,
         } in self.tracks
         {
-            let Some(owner) = self.owners.get(&album_key).map(|owner| &owner.name) else {
+            let Some(owner) = self.owners.get(&album_key) else {
                 continue;
             };
             let (track_artist, track_artist_mbids, title) = original
@@ -803,7 +821,7 @@ impl ArtistCatalogInventory {
                 &track_artist_mbids,
                 &title,
                 filename,
-                owner,
+                (&owner.name, &owner.mbid),
                 &separator,
             );
             if !credits.is_empty() {
@@ -883,6 +901,15 @@ impl ArtistCatalogInventory {
                         musicbrainz_ids.insert(identity.clone(), candidate.clone());
                     }
                 }
+            }
+        }
+        for (identity, labels) in &credit_labels_by_identity {
+            let preferred = labels.iter().filter_map(|label| {
+                let ids = paired_label_ids.get(label).filter(|ids| ids.len() == 1)?;
+                Some((ids.first()?, crate::artist_unicode::casefold(label), label))
+            }).max();
+            if let Some((_, _, label)) = preferred {
+                names.insert(identity.clone(), label.clone());
             }
         }
         let album_keys = album_keys
@@ -9032,7 +9059,7 @@ mod tests {
                 field("artist_mbids"),
                 field("title"),
                 field("filename"),
-                field("owner"),
+                (field("owner"), ""),
                 &crate::artist_separator::ArtistSeparator::parse(field("separator_regex")).unwrap(),
             );
             let actual = credits
@@ -9041,6 +9068,23 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(Value::Array(actual), case["expected"], "{}", field("id"));
         }
+    }
+
+    #[test]
+    fn flattened_artist_values_keep_names_without_inventing_mbid_bindings() {
+        let owner = "7e9bd05a-117f-4cce-87bc-e011527a8b18";
+        let ids = format!("{owner}; f2722d5c-de0c-4553-816a-09aec7d94e4c; c6ecb060-2a9f-43b4-a657-440150548c6d; 0c93dc90-83ef-483d-91f4-d525386c7ff3");
+        let names = "John Fields; Jon Lind; Owsley";
+        let separator = crate::artist_separator::ArtistSeparator::parse(r"(?i)(?: / | feat\. | feat | ft\. | ft |; )").unwrap();
+        let duplicate_owner_ids = format!("{owner}\0{owner}");
+        let credits = catalog_credit_slots(
+            names, &ids, "7 Things", "", ("Miley Cyrus", &duplicate_owner_ids), &separator,
+        );
+        assert_eq!(credits.iter().map(|credit| credit.name.as_str()).collect::<Vec<_>>(),
+            ["John Fields", "Jon Lind", "Owsley"]);
+        assert!(credits.iter().all(|credit| credit.explicit && credit.mbid.is_none() && credit.position.is_none()));
+        let unanchored = catalog_credit_slots(names, &ids, "7 Things", "", ("Other", ""), &separator);
+        assert_eq!(unanchored[0].name, names);
     }
 
     #[test]

@@ -1105,20 +1105,17 @@ impl LibraryState {
                 .or_default()
                 .extend(ids.iter().cloned());
         }
-        for (identity, labels) in &self.artist_credit_labels {
-            for label in labels {
-                record_selected_name(label, identity);
-            }
-        }
+        let mut owner_identities = HashSet::new();
         for album in &self.albums {
             let (label, mbids) = self.artist_owner_label(album);
             let identity = artist_projection_identity(label);
             if !label.is_empty() && !Self::is_synthetic_album_artist(label) {
+                owner_identities.insert(identity.clone());
                 ids_by_name
-                    .entry(identity)
+                    .entry(identity.clone())
                     .or_default()
                     .extend(catalog_ordered_mbids(mbids));
-                record_selected_name(label, &artist_projection_identity(label));
+                record_selected_name(label, &identity);
             }
         }
         for artist in self.artist_appearance_album_keys.keys() {
@@ -1130,11 +1127,15 @@ impl LibraryState {
                 .unwrap_or_default();
             if !artist.is_empty() && !mbid.is_empty() {
                 ids_by_name
-                    .entry(identity)
+                    .entry(identity.clone())
                     .or_default()
                     .extend(catalog_ordered_mbids(&mbid));
             }
-            record_selected_name(artist, &artist_projection_identity(artist));
+            // The accepted catalog only adds a virtual credit row when the
+            // owner inputs have no row for this normalized name.
+            if !owner_identities.contains(&identity) {
+                record_selected_name(artist, &identity);
+            }
         }
 
         let mut by_mbid = HashMap::<String, Vec<String>>::new();
@@ -7777,6 +7778,32 @@ mod tests {
         assert_eq!(artists.values().next().unwrap().len(), 2);
         assert_eq!(state.albums[0].snapshot.artist_mbid, wrong_artist);
         assert_eq!(state.albums[1].snapshot.artist_mbid, canonical_artist);
+    }
+
+    #[test]
+    fn art004_secondary_credit_spelling_does_not_bridge_distinct_owner_names() {
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: None,
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: r"C:\Music".into(),
+            local_root: r"C:\Music".into(),
+            albums: vec![
+                album("one", "R B", "One", "processed"),
+                album("two", "R And B", "Two", "processed"),
+            ],
+        })
+        .unwrap();
+        state
+            .artist_credit_labels
+            .insert(artist_projection_identity("R&B"), ["R&B".into()].into());
+        state
+            .artist_appearance_album_keys
+            .insert("R&B".into(), ["one".into()].into());
+
+        assert_eq!(state.artists().keys().cloned().collect::<BTreeSet<_>>(),
+            ["R And B".into(), "R B".into()].into());
+        assert_eq!(state.artist_indices("R&B"), vec![0]);
     }
 
     #[test]
