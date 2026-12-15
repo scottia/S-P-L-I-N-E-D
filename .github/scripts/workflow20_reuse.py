@@ -13,7 +13,6 @@ import subprocess
 import tempfile
 
 WF20 = ".github/workflows/20-quick-portable-windows.yml"
-VALIDATE = ".github/workflows/validate.yml"
 ARTIFACTS = {"windows": "splined-quick-portable-windows", "webgui": "splined-webgui-release"}
 CANDIDATE_ARTIFACT = "splined-workflow20-candidate-report"
 CANDIDATE_REPORT = "workflow20-candidate-report.json"
@@ -24,43 +23,15 @@ WEB_SUMS = "SHA256SUMS-WEBGUI-BUILD.txt"
 WIN_MANIFEST = "quick-portable-manifest.json"
 WIN_SUMS = "SHA256SUMS.txt"
 WEB_VALIDATIONS = [
-    "python-postgresql-node", "container-health-database-smoke",
+    "container-health-database-smoke",
     "exact-smoke-tested-image-retained", "python-source-archive",
 ]
-WEB_JOBS = {
-    "Select relevant validation": (
-        "Check validation selection rules", "Select checks for changed files",
-    ),
-    "Canonical policy JSON — review gate": (
-        "Verify protected JSON file integrity using the trusted base",
-        "Validate canonical policy, SQLite DDL and settings contracts",
-    ),
-    "webgui": (
-        "Validate WebGUI without retired writer routines",
-        "Run node --check build/WEBGui/webgui/static/app.js && node --check build/WEBGui/webgui/static/operations.js",
-        "Build and start browser container",
-    ),
-}
-STAMP_FILES = (
-    "build/Windows/Cargo.toml",
-    "build/Windows/Cargo.lock",
-    "build/Windows/gui/app.manifest",
-    "build/Windows/package/Package.appxmanifest",
-    "build/Windows/package/SPLINED.appinstaller.template",
-    "build/WEBGui/webgui/backend/splined.py",
-)
 SHA = re.compile(r"[a-f0-9]{40}")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 def api(path: str) -> dict:
     return json.loads(subprocess.check_output(["gh", "api", path], timeout=30))
-
-
-def git_show(commit: str, path: str) -> bytes:
-    if not SHA.fullmatch(commit):
-        raise ValueError("Invalid Git identity")
-    return subprocess.check_output(["git", "show", f"{commit}:{path}"], timeout=20)
 
 
 def hash_file(path: Path) -> str:
@@ -89,11 +60,11 @@ def source_identity(env: dict[str, str]) -> tuple[str, str, str, str]:
     return source, version, mode, pr
 
 
-def eligible_run(run: dict, env: dict[str, str], path: str, event: str) -> bool:
+def eligible_run(run: dict, env: dict[str, str]) -> bool:
     return (
         positive(run.get("id")) and positive(run.get("run_attempt"))
         and run.get("status") == "completed" and run.get("conclusion") == "success"
-        and run.get("event") == event and run.get("path") == path
+        and run.get("event") == "workflow_dispatch" and run.get("path") == WF20
         and (run.get("repository") or {}).get("full_name") == env["GITHUB_REPOSITORY"]
         and (run.get("head_repository") or {}).get("full_name") == env["GITHUB_REPOSITORY"]
     )
@@ -149,24 +120,12 @@ def verify_bundle(root: Path, kind: str, env: dict[str, str], run_id: int) -> di
             or m.get("candidate_kind") != "workflow20-evaluation"
             or m.get("candidate_run_id") != run_id
             or m.get("validations") != WEB_VALIDATIONS
-            or not isinstance(m.get("source_validation"), dict)
+            or m.get("source_validation") != {"kind": "not-run-in-evaluation"}
             or not SHA.fullmatch(str(m.get("candidate_commit", "")))
             or (m["candidate_commit"] == source) != (mode == "dev")
             or (root / "candidate").exists()
         ):
             raise ValueError("Incompatible WebGUI build identity")
-        evidence = m["source_validation"]
-        if not positive(evidence.get("run_id")) or evidence.get("kind") not in (
-            "executed-in-evaluation", "reused-committed-source-pr-validation",
-        ):
-            raise ValueError("Invalid validation provenance")
-        if evidence["kind"] == "reused-committed-source-pr-validation" and (
-            evidence.get("source_commit") != source
-            or not positive(evidence.get("run_attempt"))
-            or not SHA.fullmatch(str(evidence.get("base_commit", "")))
-            or evidence.get("runner_stamp_verified") is not True
-        ):
-            raise ValueError("Invalid committed-source validation provenance")
         digests = {name: hash_file(root / name) for name in (SOURCE, IMAGE)}
         if any((root / name).stat().st_size <= 0 for name in digests) or m.get("files") != digests:
             raise ValueError("WebGUI artifact hash mismatch")
@@ -181,7 +140,7 @@ def artifact_run_candidates(runs: list[dict], env: dict[str, str]) -> list[dict]
     _, version, mode, pr = source_identity(env)
     title = f"WF20 PR {pr} v{version}" if mode == "pr-evaluation" else "WF20 origin/dev"
     return [
-        r for r in runs if eligible_run(r, env, WF20, "workflow_dispatch")
+        r for r in runs if eligible_run(r, env)
         and r["id"] != int(env["GITHUB_RUN_ID"])
         and r.get("head_sha") == env["GITHUB_SHA"] and r.get("display_title") == title
     ]
@@ -258,141 +217,20 @@ def reuse_artifact(kind: str, root: Path, env: dict[str, str]) -> dict[str, str]
     return {"reused": "false"}
 
 
-def workflow_contract(contents: bytes) -> tuple[str, ...]:
-    text = contents.decode("utf-8").replace("\r\n", "\n")
-    header, _, jobs = text.partition("\njobs:\n")
-    if not jobs:
-        raise ValueError("Validation workflow is missing jobs")
-    blocks = {
-        match.group(1): match.group(0).strip()
-        for match in re.finditer(r"(?ms)^  ([a-z][a-z0-9-]*):\n.*?(?=^  [a-z][a-z0-9-]*:\n|\Z)", jobs)
-    }
-    # The trusted checkout, permissions, scope, policy and WebGUI recipe
-    # must match exactly. Unrelated Windows filters are not WebGUI evidence.
-    return (header.strip(), *(blocks[name] for name in (
-        "scope", "policy-review", "webgui",
-    )))
-
-
-def verify_runner_stamp(source: str, candidate: str, version: str) -> bool:
-    # Import the trusted stamper copied from the workflow definition, never
-    # from the selected product PR. Reuse its exact eight version-field
-    # transformations, including WebGUI USER_AGENT and all Windows manifests.
-    from source_version import stamp_release_version
-
-    if not SHA.fullmatch(source) or not SHA.fullmatch(candidate):
-        return False
-    parent = subprocess.check_output(
-        ["git", "rev-parse", f"{candidate}^"], text=True
-    ).strip()
-    if parent != source:
-        return False
-    changed = subprocess.check_output(
-        ["git", "diff", "--name-only", source, candidate], text=True
-    ).splitlines()
-    if len(changed) != len(STAMP_FILES) or set(changed) != set(STAMP_FILES):
-        return False
-    with tempfile.TemporaryDirectory() as temp:
-        root = Path(temp)
-        for relative in STAMP_FILES:
-            path = root / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(git_show(source, relative))
-        stamp_release_version(root, version)
-        return all(
-            (root / relative).read_bytes() == git_show(candidate, relative)
-            for relative in STAMP_FILES
-        )
-
-
-def matching_pr_run(run: dict, env: dict[str, str], base: str) -> bool:
-    source, _, mode, pr = source_identity(env)
-    if mode != "pr-evaluation" or run.get("head_sha") != source:
-        return False
-    return (
-        (run.get("repository") or {}).get("full_name") == env["GITHUB_REPOSITORY"]
-        and (run.get("head_repository") or {}).get("full_name") == env["GITHUB_REPOSITORY"]
-        and run.get("path") == VALIDATE and run.get("event") == "pull_request"
-        and any(
-            p.get("number") == int(pr)
-            and (p.get("head") or {}).get("sha") == source
-            and (p.get("base") or {}).get("sha") == base
-            and (p.get("base") or {}).get("ref") == "dev"
-            for p in run.get("pull_requests") or []
-        )
-    )
-
-
-def web_jobs_passed(jobs: list[dict], source: str) -> bool:
-    for name, required_steps in WEB_JOBS.items():
-        matches = [j for j in jobs if j.get("name") == name]
-        if len(matches) != 1:
-            return False
-        job = matches[0]
-        if job.get("head_sha") != source or job.get("conclusion") != "success" or job.get("status") != "completed":
-            return False
-        for step_name in required_steps:
-            steps = [s for s in job.get("steps") or [] if s.get("name") == step_name]
-            if len(steps) != 1 or steps[0].get("conclusion") != "success":
-                return False
-    return True
-
-
-def reuse_validation(env: dict[str, str]) -> dict[str, str]:
-    source, version, mode, pr = source_identity(env)
-    if mode != "pr-evaluation":
-        return {"reused": "false"}
-    repo = env["GITHUB_REPOSITORY"]
-    pull = api(f"repos/{repo}/pulls/{pr}")
-    if (
-        pull.get("state") != "open" or pull.get("head", {}).get("sha") != source
-        or pull.get("base", {}).get("ref") != "dev"
-        or (pull.get("head", {}).get("repo") or {}).get("full_name") != repo
-        or (pull.get("base", {}).get("repo") or {}).get("full_name") != repo
-    ):
-        return {"reused": "false"}
-    base = pull["base"]["sha"]
-    trusted = workflow_contract(git_show(env["GITHUB_SHA"], VALIDATE))
-    if any(workflow_contract(git_show(commit, VALIDATE)) != trusted for commit in (source, base)):
-        return {"reused": "false"}
-    if not verify_runner_stamp(source, env["CANDIDATE_COMMIT"], version):
-        return {"reused": "false"}
-    runs = api(
-        f"repos/{repo}/actions/workflows/validate.yml/runs"
-        f"?head_sha={source}&event=pull_request&per_page=50"
-    )["workflow_runs"]
-    matching = [r for r in runs if matching_pr_run(r, env, base)]
-    if not matching:
-        return {"reused": "false"}
-    # A newer failed, cancelled or running validation cannot be bypassed.
-    newest = max(matching, key=lambda r: (r.get("created_at", ""), r.get("id", 0)))
-    if not eligible_run(newest, env, VALIDATE, "pull_request"):
-        return {"reused": "false"}
-    run_id, attempt = newest["id"], newest["run_attempt"]
-    jobs = api(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
-    if jobs.get("total_count", 0) != len(jobs.get("jobs", [])) or not web_jobs_passed(jobs["jobs"], source):
-        return {"reused": "false"}
-    return {"reused": "true", "run_id": str(run_id), "run_attempt": str(attempt), "base_sha": base}
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
     artifact = sub.add_parser("artifact")
     artifact.add_argument("--kind", choices=ARTIFACTS, required=True)
     artifact.add_argument("--root", type=Path, required=True)
-    sub.add_parser("validation")
     args = parser.parse_args()
     env = dict(os.environ)
     result = {"reused": "false"}
     if env.get("FORCE_REBUILD") != "true":
         try:
-            if args.command == "artifact":
-                result = reuse_artifact(args.kind, args.root, env)
-            else:
-                result = reuse_validation(env)
+            result = reuse_artifact(args.kind, args.root, env)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
-            print(f"::warning::Evaluation reuse unavailable ({type(exc).__name__}); executing normal validation/build.")
+            print(f"::warning::Evaluation reuse unavailable ({type(exc).__name__}); building a fresh package.")
     print("Evaluation reuse: " + json.dumps(result, sort_keys=True))
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
         for key, value in result.items():
