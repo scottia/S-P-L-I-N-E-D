@@ -7803,7 +7803,10 @@ mod tests {
 
         assert_eq!(state.artists().keys().cloned().collect::<BTreeSet<_>>(),
             ["R And B".into(), "R B".into()].into());
-        assert_eq!(state.artist_indices("R&B"), vec![0]);
+        let album_keys = state.artist_indices("R&B").into_iter()
+            .map(|index| state.albums[index].snapshot.album_key.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(album_keys, ["one"]);
     }
 
     #[test]
