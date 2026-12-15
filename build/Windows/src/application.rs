@@ -1497,6 +1497,17 @@ impl LibraryState {
         })
     }
 
+    pub fn artist_art_alias_names(&self, artist: &str) -> Vec<String> {
+        let lookups = self.artist_presentation_lookups();
+        let identity = Self::presentation_identity(&lookups.aliases, artist);
+        let mut names = vec![artist.to_string()];
+        if let Some(labels) = lookups.labels.get(&identity) {
+            names.extend(labels.iter().filter(|name| name.as_str() != artist).cloned());
+            names[1..].sort();
+        }
+        names
+    }
+
     pub fn visible_artist_art_albums<'a>(
         &'a self,
         artists: &BTreeSet<String>,
@@ -4535,6 +4546,7 @@ pub struct ApplicationState {
     pub artist_art_search_generation: u64,
     pub artist_art_search_epoch: Option<u64>,
     pub artist_art_search_cancelled: bool,
+    pub artist_art_search_stop: Option<tokio::sync::watch::Sender<bool>>,
     /// In-memory banner framing preview; never a WRITE Artist Art target.
     pub artist_banner_preview_path: String,
     pub artist_banner_source_path: String,
@@ -4868,6 +4880,7 @@ impl ApplicationState {
             artist_art_search_generation: 0,
             artist_art_search_epoch: None,
             artist_art_search_cancelled: false,
+            artist_art_search_stop: None,
             artist_banner_preview_path: String::new(),
             artist_banner_source_path: String::new(),
             artist_banner_preview_candidate_index: None,

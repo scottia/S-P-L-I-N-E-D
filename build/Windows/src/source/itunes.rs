@@ -104,13 +104,11 @@ impl ITunes {
             if profile.scheme() != "https" || profile.host_str() != Some("music.apple.com") {
                 continue;
             }
-            let response = match self.client.get(profile).send().await {
-                Ok(response) if response.status() == StatusCode::OK => response,
-                _ => continue,
-            };
-            let Ok(html) = response.text().await else {
-                continue;
-            };
+            let response = self.client.get(profile).send().await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|error| format!("Unable to read the iTunes Artist profile: {error}"))?;
+            let html = response.text().await
+                .map_err(|error| format!("Unable to read the iTunes Artist profile: {error}"))?;
             if let Some(url) = artist_profile_artwork_url(&html) {
                 references.push(ArtworkReference {
                     source: "itunes".to_string(),
@@ -334,7 +332,8 @@ fn artist_profile_artwork_url(html: &str) -> Option<String> {
     let path = url.path();
     let (prefix, size) = path.rsplit_once('/')?;
     let (_, extension) = size.rsplit_once('.')?;
-    if !["jpg", "jpeg", "png", "webp"].contains(&extension.to_ascii_lowercase().as_str()) {
+    let extension = extension.to_ascii_lowercase();
+    if !["jpg", "jpeg", "png", "webp"].contains(&extension.as_str()) {
         return None;
     }
     url.set_path(&format!("{prefix}/1200x1200bb.{extension}"));

@@ -447,6 +447,17 @@ fn sample_region(
     output
 }
 
+pub fn rgb_fingerprint(image: &DynamicImage) -> Vec<u8> {
+    let rgb = DynamicImage::ImageRgb8(image.to_rgb8()).into_rgba8();
+    let ratio = (
+        f64::from(rgb.width()) / 16.0,
+        f64::from(rgb.height()) / 16.0,
+    );
+    DynamicImage::ImageRgba8(sample_region(&rgb, (0.0, 0.0), ratio, (16.0, 16.0)))
+        .into_rgb8()
+        .into_raw()
+}
+
 pub fn render(
     source: &[u8],
     banner: bool,

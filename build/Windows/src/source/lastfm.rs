@@ -45,13 +45,36 @@ struct ArtistResponse {
 
 #[derive(Debug, Deserialize)]
 struct Artist {
+    #[serde(default)]
     name: String,
     #[serde(default)]
     url: String,
     #[serde(default)]
     bio: Option<ArtistBio>,
+    #[serde(default, deserialize_with = "artist_images")]
+    image: Vec<ArtistImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ArtistImage {
+    #[serde(default, rename = "#text")]
+    url: String,
     #[serde(default)]
-    image: Vec<AlbumImage>,
+    size: String,
+}
+
+fn artist_images<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<ArtistImage>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Images {
+        Multiple(Vec<ArtistImage>),
+        One(ArtistImage),
+    }
+    Ok(match Option::<Images>::deserialize(deserializer)? {
+        Some(Images::Multiple(images)) => images,
+        Some(Images::One(image)) => vec![image],
+        None => Vec::new(),
+    })
 }
 
 #[derive(Debug, Deserialize)]

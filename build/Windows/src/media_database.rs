@@ -404,7 +404,7 @@ pub(crate) struct CatalogCredit {
     pub(crate) explicit: bool,
 }
 
-pub(crate) fn catalog_ordered_mbids(value: &str) -> Vec<String> {
+pub fn catalog_ordered_mbids(value: &str) -> Vec<String> {
     static MBID: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     MBID.get_or_init(|| {
         Regex::new(r"(?i-u:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)")
