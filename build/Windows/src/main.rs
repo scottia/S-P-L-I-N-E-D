@@ -18,7 +18,7 @@ use splined_core::application::{
     LastKnownClassification, SavedArtistName,
     LaunchMode, LibraryRow, LibraryState, LibraryView,
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
-    musicbrainz_artist_album_preferred, musicbrainz_match_section,
+    musicbrainz_artist_album_preferred, musicbrainz_match_section, order_musicbrainz_review_results,
 };
 use splined_core::artist_overview::{self, Overview as SharedOverview, Similar as SharedSimilar, Store as OverviewStore};
 use splined_core::backup::{
@@ -5208,13 +5208,20 @@ struct CoordinatedAlbumArtworkTarget {
     key: String,
     path: PathBuf,
     indexed_cover: String,
+    retry: bool,
+}
+
+#[derive(Default)]
+struct ObservedAlbumCoordination {
+    states: HashMap<String, AlbumWriteState>,
+    thumbnail_retry_at: HashMap<String, Instant>,
 }
 
 fn read_coordinated_album_artwork(
     config: &Config,
     path: &Path,
 ) -> Result<Option<RuntimeArtworkMaterial>, String> {
-    let Some(path) = current_local_album_artwork_file(path, &[config.output.file_name.trim()]) else {
+    let Some(path) = current_local_album_artwork_file(path, &["cover", config.output.file_name.trim()]) else {
         return Ok(None);
     };
     let info = inspect_image(&path)?;
@@ -5245,11 +5252,17 @@ fn coordinated_album_artwork_index(
 fn apply_album_coordination_states(
     state: &Mutex<ApplicationState>,
     states: &HashMap<String, AlbumWriteState>,
-    previous: &mut HashMap<String, AlbumWriteState>,
+    observed: &mut ObservedAlbumCoordination,
     read_artwork: impl Fn(&Config, &Path) -> Result<Option<RuntimeArtworkMaterial>, String>,
 ) -> (bool, Vec<String>) {
     let writers = coordination_writers(states);
-    let (changed, targets, config, inventory_revision) = {
+    let now = Instant::now();
+    observed.thumbnail_retry_at.retain(|key, _| {
+        states.get(key).is_some_and(|event| {
+            event.writer.eq_ignore_ascii_case("webgui") && Some(event) == observed.states.get(key)
+        })
+    });
+    let (mut changed, targets, config, inventory_revision) = {
         let Ok(mut app) = state.lock() else { return (false, Vec::new()) };
         let mut targets = Vec::new();
         let mut dirty = Vec::new();
@@ -5260,33 +5273,44 @@ fn apply_album_coordination_states(
                 album.opposing_override = opposing_override;
                 dirty.push(album.snapshot.path.to_lowercase());
             }
-            if opposing_override && states.get(&key) != previous.get(&key) {
+            let retry = observed.thumbnail_retry_at.get(&key).is_some_and(|deadline| now >= *deadline);
+            if opposing_override && (states.get(&key) != observed.states.get(&key) || retry) {
                 targets.push(CoordinatedAlbumArtworkTarget {
                     key,
                     path: PathBuf::from(&album.snapshot.path),
                     indexed_cover: album.snapshot.cover_path.clone(),
+                    retry,
                 });
             }
         }
         app.library.artist_classification_index.dirty_album_paths.extend(dirty);
-        let changed = app.album_override_writers != writers || !targets.is_empty();
+        let changed = app.album_override_writers != writers;
         app.album_override_writers = writers;
         if changed {
             app.library.note_catalog_evidence_changed();
         }
         (changed, targets, app.config.clone(), app.library.artist_inventory_revision)
     };
-    *previous = states.clone();
+    observed.states.clone_from(states);
 
     let mut invalidated = Vec::new();
     for target in targets {
         // NAS reads and SQLite inventory writes can take minutes on startup.
         // The Slint event loop must be able to acquire state during both.
-        let Ok(material) = read_artwork(&config, &target.path) else { continue };
+        observed.thumbnail_retry_at.remove(&target.key);
+        let Ok(Some(material)) = read_artwork(&config, &target.path) else {
+            // A write notification can arrive before the NAS exposes the
+            // new cover. Keep the last readable image and try once more
+            // on the existing coordination worker after the share settles.
+            if !target.retry {
+                observed.thumbnail_retry_at.insert(target.key, now + Duration::from_secs(3));
+            }
+            continue;
+        };
         if !state.lock().is_ok_and(|app| coordinated_album_artwork_index(&app, &target, inventory_revision).is_some()) {
             continue;
         }
-        let persisted = persist_opposing_album_artwork(&config, &target.key, &target.path, material.as_ref());
+        let persisted = persist_opposing_album_artwork(&config, &target.key, &target.path, Some(&material));
         let Ok(mut app) = state.lock() else { break };
         let Some(index) = coordinated_album_artwork_index(&app, &target, inventory_revision) else {
             continue;
@@ -5305,29 +5329,21 @@ fn apply_album_coordination_states(
             invalidated.push(target.indexed_cover.clone());
         }
         let snapshot = &mut app.library.albums[index].snapshot;
-        snapshot.has_local_artwork = material.is_some();
-        let cover = if let Some(material) = material {
-            let value = material.path.to_string_lossy().into_owned();
-            snapshot.cover_path.clone_from(&value);
-            snapshot.cover_name = material.path.file_name().and_then(|name| name.to_str()).unwrap_or_default().into();
-            snapshot.cover_format = material.format;
-            snapshot.cover_width = i64::from(material.width);
-            snapshot.cover_height = i64::from(material.height);
-            invalidated.push(value.clone());
-            app.library.album_artwork_paths.insert(target.key.clone(), value.clone());
-            value
-        } else {
-            snapshot.cover_path.clear();
-            snapshot.cover_name.clear();
-            snapshot.cover_format.clear();
-            snapshot.cover_width = 0;
-            snapshot.cover_height = 0;
-            String::new()
-        };
+        snapshot.has_local_artwork = true;
+        let cover = material.path.to_string_lossy().into_owned();
+        snapshot.cover_path.clone_from(&cover);
+        snapshot.cover_name = material.path.file_name().and_then(|name| name.to_str()).unwrap_or_default().into();
+        snapshot.cover_format = material.format;
+        snapshot.cover_width = i64::from(material.width);
+        snapshot.cover_height = i64::from(material.height);
+        invalidated.push(cover.clone());
+        app.library.album_artwork_paths.insert(target.key.clone(), cover.clone());
         if app.library.focused_album_key.as_deref().is_some_and(|key| key.eq_ignore_ascii_case(&target.key)) {
             app.current_cover_path = cover;
         }
         app.library.mark_album_classification_evidence(index);
+        app.library.note_catalog_evidence_changed();
+        changed = true;
         drop(app);
         invalidate_album_embedded_check(&target.path);
         invalidate_selected_artwork_album(&target.path);
@@ -6158,7 +6174,7 @@ fn start_album_coordination_worker(
                 }
             }
         }
-        let mut known_states = HashMap::new();
+        let mut known_states = ObservedAlbumCoordination::default();
         let mut known_track_states = HashMap::new();
         let mut observed_track_states = HashMap::new();
         let mut observed_inventory_revision = None;
@@ -26023,43 +26039,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_candidate_policy_filter_rows(model(candidate_policy_filters));
     ui.set_candidate_range_filter_rows(model(candidate_range_filters));
 
-    let mut visible_musicbrainz = musicbrainz_visible_deduplicated_results(&state);
-    let preferred_families = visible_musicbrainz
-        .iter()
-        .filter(|item| musicbrainz_artist_album_preferred(item))
-        .map(|item| musicbrainz_group_key(item))
-        .collect::<HashSet<_>>();
-    let mut family_scores = HashMap::<String, u16>::new();
-    for item in &visible_musicbrainz {
-        let score = family_scores
-            .entry(musicbrainz_group_key(item))
-            .or_default();
-        *score = (*score).max(item.score);
-    }
-    // Filtering an Existing edition can change its family's highest visible
-    // percentage. Re-rank the displayed families so the section and order
-    // still agree with the percentages the user can actually see.
-    visible_musicbrainz.sort_by(|left, right| {
-        let left_group = musicbrainz_group_key(left);
-        let right_group = musicbrainz_group_key(right);
-        let left_score = family_scores[&left_group];
-        let right_score = family_scores[&right_group];
-        musicbrainz_match_section(left_score, preferred_families.contains(&left_group))
-            .cmp(&musicbrainz_match_section(
-                right_score,
-                preferred_families.contains(&right_group),
-            ))
-            .then_with(|| right_score.cmp(&left_score))
-            .then_with(|| left_group.cmp(&right_group))
-            .then_with(|| right.score.cmp(&left.score))
-            .then_with(|| left.release_mbid.cmp(&right.release_mbid))
-    });
-    let mut previous_musicbrainz_group = String::new();
+    let visible_musicbrainz = musicbrainz_visible_deduplicated_results(&state);
     let mut previous_match_section = None;
-    let musicbrainz = visible_musicbrainz
+    let musicbrainz = order_musicbrainz_review_results(visible_musicbrainz)
         .into_iter()
-        .map(|item| {
-            let group_key = musicbrainz_group_key(item);
+        .map(|row| {
+            let item = row.result;
             let group = musicbrainz_group_label(item);
             let linked_artwork = item.is_linked_artwork();
             let group = if linked_artwork || state.musicbrainz_advanced_artist.is_empty() {
@@ -26067,13 +26052,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             } else {
                 format!("{} · {group}", state.musicbrainz_advanced_artist)
             };
-            let group_start = group_key != previous_musicbrainz_group;
-            let artist_priority = preferred_families.contains(&group_key);
-            let section_kind = musicbrainz_match_section(
-                family_scores.get(&group_key).copied().unwrap_or_default(),
-                artist_priority,
-            );
-            let section = if section_kind == 0 && !state.musicbrainz_existing_artworks.is_empty() {
+            let section_kind = row.section;
+            let section = if section_kind == 0 && !state.fallback_active && !state.musicbrainz_existing_artworks.is_empty() {
                 ""
             } else if previous_match_section != Some(section_kind) {
                 match section_kind {
@@ -26085,7 +26065,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 ""
             };
             previous_match_section = Some(section_kind);
-            previous_musicbrainz_group = group_key;
             let recording_detail = if !item.recording_artist.is_empty()
                 && (!item.recording_artist.eq_ignore_ascii_case(&state.musicbrainz_friendly_artist)
                     || !item.recording_title.eq_ignore_ascii_case(&state.musicbrainz_friendly_title))
@@ -26115,7 +26094,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 )),
                 group: SharedString::from(group),
                 section: SharedString::from(section),
-                group_start,
+                group_start: row.group_start,
                 linked_artwork,
                 verified_recording: SharedString::from(verified_recording),
                 current: item.current,
@@ -37918,13 +37897,14 @@ mod tests {
         app.library.focused_album_key = Some("release-id".to_string());
         app.library.focused_artist = Some("Artist".into());
         app.library.view = LibraryView::Artists;
+        app.config.media_classification.sharing_enabled = true;
         app.current_cover_path = stale.to_string_lossy().into_owned();
         let app = Mutex::new(app);
         let read_artwork = |config: &Config, path: &std::path::Path| {
             assert!(app.try_lock().is_ok(), "Album artwork I/O occupied the UI state lock");
             super::read_coordinated_album_artwork(config, path)
         };
-        let mut previous = HashMap::new();
+        let mut previous = super::ObservedAlbumCoordination::default();
         let mut states = HashMap::from([(
             "release-id".to_string(),
             AlbumWriteState {
@@ -37975,34 +37955,46 @@ mod tests {
         super::reload_coordinated_album_thumbnails(&app, &invalidated);
         super::invalidate_rendered_image_paths(&invalidated);
         assert_eq!(card_cover().as_slice()[0].r, 180);
-        app.lock().unwrap().library.focused_album_key = Some("release-id".into());
-
         fs::remove_file(&stale).unwrap();
         fs::write(&current, b"corrupt artwork").unwrap();
         let state = states.get_mut("release-id").unwrap();
         state.event_id = "webgui-3".to_string();
         state.revision = 3;
         let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
+        assert!(!changed);
+        assert!(invalidated.is_empty());
+        assert_eq!(card_cover().as_slice()[0].r, 180);
+        assert_eq!(app.lock().unwrap().library.albums[0].snapshot.cover_path, current.to_string_lossy());
+        assert!(previous.thumbnail_retry_at.contains_key("release-id"));
+
+        // The same WebGUI event can precede visibility of its published cover.
+        // Recheck without a newer revision or a selected Album.
+        let replacement = album_dir.join("cover.jpeg");
+        image::RgbImage::from_pixel(24, 24, image::Rgb([200, 80, 40]))
+            .save_with_format(&replacement, image::ImageFormat::Jpeg)
+            .unwrap();
+        previous.thumbnail_retry_at.insert("release-id".into(), Instant::now());
+        let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
         assert!(changed);
-        assert!(
-            invalidated
-                .iter()
-                .any(|path| path == current.to_str().unwrap())
-        );
-        {
-            let app = app.lock().unwrap();
-            assert!(app.library.albums[0].snapshot.cover_path.is_empty());
-            assert!(app.current_cover_path.is_empty());
-            assert!(!app.library.album_artwork_paths.contains_key("release-id"));
-        }
+        assert!(!previous.thumbnail_retry_at.contains_key("release-id"));
+        assert!(invalidated.contains(&replacement.to_string_lossy().into_owned()));
+        super::reload_coordinated_album_thumbnails(&app, &invalidated);
+        super::invalidate_rendered_image_paths(&invalidated);
+        let cards = super::artist_overview_ui_model(&app.lock().unwrap());
+        let card = cards.row_data(0).unwrap();
+        assert!(card.has_artwork);
+        let pixels = card.artwork.to_rgba8().unwrap();
+        assert_eq!(pixels.as_slice()[0].r, pixels.as_slice()[0].g);
+        assert_eq!(pixels.as_slice()[0].g, pixels.as_slice()[0].b);
+        assert_ne!(pixels.as_slice()[0].r, 180, "the previous thumbnail was retained after retry");
 
         let state = states.get_mut("release-id").unwrap();
         state.event_id = "webgui-4".into();
         state.revision = 4;
-        apply_album_coordination_states(&app, &states, &mut previous, |_, _| {
+        apply_album_coordination_states(&app, &states, &mut previous, |config, path| {
             // Model a newer local cover arriving while the worker is reading.
             app.lock().unwrap().library.albums[0].snapshot.cover_path = "newer-cover.png".into();
-            Ok(None)
+            read_artwork(config, path)
         });
         assert_eq!(app.lock().unwrap().library.albums[0].snapshot.cover_path, "newer-cover.png");
     }

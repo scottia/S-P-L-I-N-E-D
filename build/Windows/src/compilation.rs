@@ -11,7 +11,9 @@ use crate::comp_report_policy::{
 };
 use crate::config::Config;
 use crate::media_database::{RecordingReleaseCacheRow, cache_recording_releases};
-use crate::musicbrainz::{MusicBrainzClient, RecordingRelease, WorkRecording};
+use crate::musicbrainz::{
+    MusicBrainzClient, RecordingLookup, RecordingRelease, RecordingSearchHit, WorkRecording,
+};
 use crate::scan_musicbrainz::LocalTrackEvidence;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -77,6 +79,7 @@ pub struct MusicBrainzMatch {
 pub struct MusicBrainzResolution {
     pub matches: Vec<MusicBrainzMatch>,
     pub warnings: Vec<String>,
+    pub lookup_incomplete: bool,
     pub identity_status: String,
     pub identity_message: String,
     pub recording_status: String,
@@ -137,6 +140,7 @@ impl MusicBrainzResolution {
         Self {
             matches: Vec::new(),
             warnings: vec![message.clone()],
+            lookup_incomplete: false,
             identity_status: "failed".to_string(),
             identity_message: message,
             recording_status: recording_status.to_string(),
@@ -147,6 +151,16 @@ impl MusicBrainzResolution {
             focused_artist_mbid: None,
         }
     }
+
+    fn can_cache(&self) -> bool {
+        !self.lookup_incomplete && !self.matches.is_empty() && self.artist_status == "valid"
+    }
+}
+
+#[derive(Default)]
+struct TitleReleaseMatches {
+    matches: Vec<MusicBrainzMatch>,
+    lookup_error: Option<String>,
 }
 
 pub struct CompilationMatchCache {
@@ -234,8 +248,7 @@ impl CompilationMatchCache {
                 title,
             )
             .await;
-        if !resolution.matches.is_empty()
-            && resolution.artist_status == "valid"
+        if resolution.can_cache()
             && let Ok(mut cache) = INTERACTIVE_RESOLUTION_CACHE
                 .get_or_init(|| Mutex::new(HashMap::new()))
                 .lock()
@@ -379,7 +392,7 @@ impl CompilationMatchCache {
                     // by this artist. Keep the exact result authoritative, but
                     // offer those title matches as visibly lower-score choices.
                     // This never broadens the Artist MBID constraint.
-                    let mut supplemental_warning = None;
+                    let mut supplemental_warnings = Vec::new();
                     let needs_artist_album = !has_focused_artist_album(&matches, &friendly_artist);
                     if release_family_count(&matches) <= 1 || needs_artist_album {
                         match self.artist_title_suggestions(
@@ -395,7 +408,7 @@ impl CompilationMatchCache {
                             Ok(mut alternatives) => {
                                 // 100 denotes the exact tagged Recording; a
                                 // different Recording must not look identical.
-                                for alternative in &mut alternatives {
+                                for alternative in &mut alternatives.matches {
                                     if !alternative
                                         .recording_mbid
                                         .eq_ignore_ascii_case(recording_mbid)
@@ -405,13 +418,14 @@ impl CompilationMatchCache {
                                             .min(policy.recording_search.maximum_non_exact_score);
                                     }
                                 }
-                                matches.extend(alternatives);
+                                matches.extend(alternatives.matches);
+                                supplemental_warnings.extend(alternatives.lookup_error.map(|error| {
+                                    format!("Some artist/title suggestions were unavailable: {error}")
+                                }));
                             }
-                            Err(error) => {
-                                supplemental_warning = Some(format!(
-                                    "Additional artist/title suggestions were unavailable: {error}"
-                                ))
-                            }
+                            Err(error) => supplemental_warnings.push(format!(
+                                "Additional artist/title suggestions were unavailable: {error}"
+                            )),
                         }
                     }
                     if needs_artist_album {
@@ -424,12 +438,15 @@ impl CompilationMatchCache {
                         )
                         .await
                         {
-                            Ok(alternatives) => matches.extend(alternatives),
-                            Err(error) => {
-                                supplemental_warning = Some(format!(
-                                    "Additional artist-album suggestions were unavailable: {error}"
-                                ))
+                            Ok(alternatives) => {
+                                matches.extend(alternatives.matches);
+                                supplemental_warnings.extend(alternatives.lookup_error.map(|error| {
+                                    format!("Some artist-album suggestions were unavailable: {error}")
+                                }));
                             }
+                            Err(error) => supplemental_warnings.push(format!(
+                                "Additional artist-album suggestions were unavailable: {error}"
+                            )),
                         }
                     }
                     finalize_interactive_matches(&mut matches);
@@ -441,9 +458,10 @@ impl CompilationMatchCache {
                         .unwrap_or_else(|| title.to_string());
                     return MusicBrainzResolution {
                         matches,
+                        lookup_incomplete: !supplemental_warnings.is_empty(),
                         warnings: artist_recovery_warning
                             .into_iter()
-                            .chain(supplemental_warning)
+                            .chain(supplemental_warnings)
                             .collect(),
                         identity_status: "valid".to_string(),
                         identity_message: if has_alternatives {
@@ -478,6 +496,7 @@ impl CompilationMatchCache {
                         finalize_interactive_matches(&mut matches);
                         return MusicBrainzResolution {
                             matches,
+                            lookup_incomplete: false,
                             warnings: vec!["No release met the automatic COMP policy; official releases containing the verified Recording are available for manual artwork review.".to_string()],
                             identity_status: "valid".to_string(),
                             identity_message: format!(
@@ -509,15 +528,17 @@ impl CompilationMatchCache {
         )
         .await
         {
-            Ok(mut matches) if !matches.is_empty() => {
+            Ok(TitleReleaseMatches { mut matches, lookup_error }) if !matches.is_empty() => {
                 finalize_interactive_matches(&mut matches);
                 let warning = exact_error.clone();
                 MusicBrainzResolution {
                     matches,
+                    lookup_incomplete: lookup_error.is_some(),
                     warnings: artist_recovery_warning
                         .clone()
                         .into_iter()
                         .chain(std::iter::once(warning.clone()))
+                        .chain(lookup_error)
                         .collect(),
                     identity_status: if verified_recording_without_release {
                         "valid"
@@ -547,7 +568,7 @@ impl CompilationMatchCache {
                     focused_artist_mbid: Some(focused_artist_mbid),
                 }
             }
-            Ok(_) => {
+            Ok(outcome) => {
                 let mut result = MusicBrainzResolution::failed(
                     exact_error,
                     if verified_recording_without_release {
@@ -562,6 +583,8 @@ impl CompilationMatchCache {
                 if let Some(warning) = artist_recovery_warning.clone() {
                     result.warnings.insert(0, warning);
                 }
+                result.lookup_incomplete = outcome.lookup_error.is_some();
+                result.warnings.extend(outcome.lookup_error);
                 if verified_recording_without_release {
                     result.identity_status = "valid".to_string();
                 }
@@ -583,6 +606,7 @@ impl CompilationMatchCache {
                     friendly_artist,
                     title,
                 );
+                result.lookup_incomplete = true;
                 if let Some(warning) = artist_recovery_warning.clone() {
                     result.warnings.insert(0, warning);
                 }
@@ -851,6 +875,7 @@ impl CompilationMatchCache {
             return Ok(MusicBrainzResolution {
                 matches,
                 warnings: Vec::new(),
+                lookup_incomplete: false,
                 identity_status: "pending".into(),
                 identity_message: "MusicBrainz link selected as the artwork source".into(),
                 recording_status: "pending".into(),
@@ -884,13 +909,15 @@ impl CompilationMatchCache {
                 .iter().all(|field| field.trim().is_empty())
         {
             let track = input.track.trim();
-            let mut matches = fuzzy_artist_title_matches(
+            let outcome = fuzzy_artist_title_matches(
                 client, artist_id, current_artist, track, &self.policy_snapshot.policy, true, true,
             ).await?;
+            let mut matches = outcome.matches;
             limit_advanced_matches(&mut matches);
             return Ok(MusicBrainzResolution {
                 matches,
-                warnings: Vec::new(),
+                warnings: outcome.lookup_error.into_iter().collect(),
+                lookup_incomplete: false,
                 identity_status: "pending".into(),
                 identity_message: "Advanced MusicBrainz search · review the matching release families".into(),
                 recording_status: "pending".into(),
@@ -1039,6 +1066,7 @@ impl CompilationMatchCache {
             friendly_artist: name,
             friendly_title: title.into(),
             warnings: Vec::new(),
+            lookup_incomplete: false,
             matches,
             used_fuzzy_search: true,
             focused_artist_mbid: focused.map(str::to_owned),
@@ -1053,19 +1081,21 @@ impl CompilationMatchCache {
         title: &str,
         allow_lazy_retry: bool,
         allow_typos: bool,
-    ) -> Result<Vec<MusicBrainzMatch>, String> {
+    ) -> Result<TitleReleaseMatches, String> {
         let key = format!("title|{artist_mbid}|{}|{allow_lazy_retry}|{allow_typos}", title.trim().to_lowercase());
         if let Some(cached) = self.browser.get(&key) {
-            return Ok(cached.clone());
+            return Ok(TitleReleaseMatches { matches: cached.clone(), lookup_error: None });
         }
-        let matches = fuzzy_artist_title_matches(
+        let outcome = fuzzy_artist_title_matches(
             client, artist_mbid, artist_name, title, &self.policy_snapshot.policy,
             allow_lazy_retry, allow_typos,
         ).await?;
-        if !matches.is_empty() && self.browser.len() < MAX_INTERACTIVE_RESOLUTION_CACHE {
-            self.browser.insert(key, matches.clone());
+        if outcome.lookup_error.is_none() && !outcome.matches.is_empty()
+            && self.browser.len() < MAX_INTERACTIVE_RESOLUTION_CACHE
+        {
+            self.browser.insert(key, outcome.matches.clone());
         }
-        Ok(matches)
+        Ok(outcome)
     }
 }
 
@@ -1149,50 +1179,75 @@ async fn fuzzy_artist_title_matches(
     policy: &CompReportPolicy,
     allow_lazy_retry: bool,
     advanced: bool,
-) -> Result<Vec<MusicBrainzMatch>, String> {
+) -> Result<TitleReleaseMatches, String> {
     let title = title.trim();
     if title.is_empty() {
-        return Ok(Vec::new());
+        return Ok(TitleReleaseMatches::default());
     }
     let query = format!("{} AND arid:{artist_mbid}", recording_title_clause(title));
     let retry = allow_lazy_retry.then(|| lazy_recording_clause(title, advanced))
         .flatten().map(|clause| format!("{clause} AND arid:{artist_mbid}"));
-    let mut matches = Vec::new();
-    let mut detailed_lookups = 0usize;
-    let artist_ids = [artist_mbid.to_string()];
+    let mut outcome = TitleReleaseMatches::default();
+    let mut remaining_details = policy.recording_search.detail_lookup_limit;
     for query in std::iter::once(query).chain(retry) {
         let hits = client.search_recordings(&query, policy.recording_search.limit).await?;
         let had_hits = !hits.is_empty();
-        for hit in hits.into_iter()
-            .filter(|hit| hit.score >= policy.recording_search.minimum_score)
-            .filter(|hit| ids_subset(&artist_ids, &hit.artist_mbids))
-        {
-            let score = if advanced { hit.score.min(100) }
-                else { hit.score.min(policy.recording_search.maximum_non_exact_score) };
-            let (id, title, credit, credits, releases) = if hit.releases.is_empty() {
-                if detailed_lookups >= policy.recording_search.detail_lookup_limit {
-                    continue;
-                }
-                detailed_lookups += 1;
-                let lookup = client.lookup_recording_releases(&hit.id).await?;
-                if !ids_subset(&artist_ids, &lookup.artist_mbids) {
-                    continue;
-                }
-                (lookup.id, lookup.title, lookup.artist_credit, lookup.artist_mbids, lookup.releases)
-            } else {
-                (hit.id, hit.title, hit.artist_credit, hit.artist_mbids, hit.releases)
-            };
-            matches.extend(project_releases(
-                &id, &title, if credit.trim().is_empty() { artist_name } else { &credit },
-                &credits, releases, score, false,
-            ));
+        let result = title_search_release_matches(
+            hits, artist_mbid, artist_name, policy, advanced, &mut remaining_details,
+            async |id| client.lookup_recording_releases(&id).await,
+        ).await;
+        outcome.matches.extend(result.matches);
+        if result.lookup_error.is_some() {
+            outcome.lookup_error = result.lookup_error;
         }
-        if !matches.is_empty() || (had_hits && !advanced) {
+        if !outcome.matches.is_empty() || (had_hits && !advanced) {
             break;
         }
     }
-    finalize_interactive_matches(&mut matches);
-    Ok(matches)
+    finalize_interactive_matches(&mut outcome.matches);
+    Ok(outcome)
+}
+
+async fn title_search_release_matches(
+    hits: Vec<RecordingSearchHit>,
+    artist_mbid: &str,
+    artist_name: &str,
+    policy: &CompReportPolicy,
+    advanced: bool,
+    remaining_details: &mut usize,
+    mut lookup_recording: impl AsyncFnMut(String) -> Result<RecordingLookup, String>,
+) -> TitleReleaseMatches {
+    let mut outcome = TitleReleaseMatches::default();
+    let artist_ids = [artist_mbid.to_string()];
+    for hit in hits.into_iter()
+        .filter(|hit| hit.score >= policy.recording_search.minimum_score)
+        .filter(|hit| ids_subset(&artist_ids, &hit.artist_mbids))
+    {
+        let score = if advanced { hit.score.min(100) }
+            else { hit.score.min(policy.recording_search.maximum_non_exact_score) };
+        let (id, title, credit, credits, releases) = if hit.releases.is_empty() {
+            if *remaining_details == 0 {
+                continue;
+            }
+            *remaining_details -= 1;
+            let lookup = match lookup_recording(hit.id).await {
+                Ok(lookup) if ids_subset(&artist_ids, &lookup.artist_mbids) => lookup,
+                Ok(_) => continue,
+                Err(error) => {
+                    outcome.lookup_error = Some(error);
+                    continue;
+                }
+            };
+            (lookup.id, lookup.title, lookup.artist_credit, lookup.artist_mbids, lookup.releases)
+        } else {
+            (hit.id, hit.title, hit.artist_credit, hit.artist_mbids, hit.releases)
+        };
+        outcome.matches.extend(project_releases(
+            &id, &title, if credit.trim().is_empty() { artist_name } else { &credit },
+            &credits, releases, score, false,
+        ));
+    }
+    outcome
 }
 
 fn lazy_recording_clause(title: &str, allow_typos: bool) -> Option<String> {
@@ -1225,7 +1280,7 @@ async fn same_title_artist_album_matches(
     artist_name: &str,
     title: &str,
     policy: &CompReportPolicy,
-) -> Result<Vec<MusicBrainzMatch>, String> {
+) -> Result<TitleReleaseMatches, String> {
     let query = format!(
         "{} AND arid:{} AND release:\"{}\"",
         recording_title_clause(title),
@@ -1233,16 +1288,22 @@ async fn same_title_artist_album_matches(
         escape_lucene_phrase(title)
     );
     let hits = client.search_recordings(&query, 25).await?;
-    let mut matches = Vec::new();
+    let mut outcome = TitleReleaseMatches::default();
     for hit in hits
         .into_iter()
         .filter(|hit| hit.score >= policy.recording_search.minimum_score)
         .filter(|hit| ids_subset(&[artist_mbid.to_string()], &hit.artist_mbids))
         .take(4)
     {
-        let releases = client
-            .browse_recording_releases(&hit.id, MAX_INTERACTIVE_RECORDING_RELEASES)
-            .await?;
+        let releases = match client.browse_recording_releases(
+            &hit.id, MAX_INTERACTIVE_RECORDING_RELEASES,
+        ).await {
+            Ok(releases) => releases,
+            Err(error) => {
+                outcome.lookup_error = Some(error);
+                continue;
+            }
+        };
         let releases = releases
             .into_iter()
             .filter(|release| {
@@ -1253,7 +1314,7 @@ async fn same_title_artist_album_matches(
                     && ids_subset(&[artist_mbid.to_string()], &release.artist_mbids)
             })
             .collect();
-        matches.extend(
+        outcome.matches.extend(
             project_releases(
                 &hit.id,
                 &hit.title,
@@ -1273,8 +1334,8 @@ async fn same_title_artist_album_matches(
             }),
         );
     }
-    finalize_interactive_matches(&mut matches);
-    Ok(matches)
+    finalize_interactive_matches(&mut outcome.matches);
+    Ok(outcome)
 }
 
 fn has_focused_artist_album(matches: &[MusicBrainzMatch], artist_name: &str) -> bool {
@@ -1662,6 +1723,81 @@ fn recording_cache_identity_matches(requested: &str, resolved: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn failed_recording_detail_keeps_other_same_artist_editions_and_allows_a_retry() {
+        let artist = "609e7afd-3552-4102-9501-7611858ea320";
+        let edition = |id: &str, title: &str| RecordingRelease {
+            id: id.into(),
+            title: title.into(),
+            artist_credit: "Big Pun".into(),
+            status: Some("Official".into()),
+            date: None,
+            country: None,
+            artist_mbids: vec![artist.into()],
+            release_group_id: Some(id.into()),
+            release_group_title: Some(title.into()),
+            release_group_primary_type: Some("Album".into()),
+            release_group_secondary_types: Vec::new(),
+        };
+        let hit = |id: &str, releases| RecordingSearchHit {
+            id: id.into(),
+            score: 100,
+            title: "Still Not a Player".into(),
+            artist_credit: "Big Pun featuring Joe".into(),
+            artist_mbids: vec![artist.into(), "joe".into()],
+            video: false,
+            disambiguation: None,
+            releases,
+        };
+        let exact = edition("rap-essentials", "Rap Essentials: The Rebirth");
+        let hits = vec![
+            hit("tagged-recording", vec![exact.clone()]),
+            hit("unavailable-recording", Vec::new()),
+            hit("album-recording", Vec::new()),
+            hit("other-recording", vec![edition("essential-rnb", "Essential R&B: 90s Anthems")]),
+        ];
+        let policy = crate::comp_report_policy::policy();
+        for fail_detail in [true, false] {
+            let mut budget = policy.recording_search.detail_lookup_limit;
+            let partial = title_search_release_matches(
+                hits.clone(), artist, "Big Pun", &policy, false, &mut budget,
+                async |id| {
+                    if fail_detail && id == "unavailable-recording" {
+                        return Err("fixture recording lookup returned HTTP 503".into());
+                    }
+                    Ok(RecordingLookup {
+                        id: id.clone(),
+                        title: "Still Not a Player".into(),
+                        artist_credit: "Big Pun featuring Joe".into(),
+                        artist_mbids: vec![artist.into(), "joe".into()],
+                        work_mbids: Vec::new(),
+                        video: false,
+                        disambiguation: None,
+                        releases: vec![edition(&id, "The Legacy: The Best of Big Pun")],
+                    })
+                },
+            ).await;
+
+            let mut matches = project_releases(
+                "tagged-recording", "Still Not a Player", "Big Pun", &[artist.into()],
+                vec![exact.clone()], 100, true,
+            );
+            matches.extend(partial.matches);
+            finalize_interactive_matches(&mut matches);
+            assert_eq!(release_family_count(&matches), if fail_detail { 3 } else { 4 });
+            assert_eq!(matches[0].release_mbid, "rap-essentials");
+            assert_eq!(matches[0].score, 100);
+            assert!(matches[1..].iter().all(|item| item.score == 94));
+            assert_eq!(budget, policy.recording_search.detail_lookup_limit - 2);
+
+            let mut resolution = MusicBrainzResolution::failed("", "valid", "valid", "Big Pun", "Still Not a Player");
+            resolution.matches = matches;
+            resolution.lookup_incomplete = partial.lookup_error.is_some();
+            assert_eq!(resolution.lookup_incomplete, fail_detail);
+            assert_eq!(resolution.can_cache(), !fail_detail);
+        }
+    }
 
     #[test]
     fn advanced_caps_a_large_search_and_keeps_lower_scoring_release_families() {

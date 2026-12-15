@@ -3024,6 +3024,7 @@ async fn run_compilation_album(
         let mut focused_artist_mbid = None::<String>;
         let mut verified_artist_name = None::<String>;
         let mut advanced_search = false;
+        let mut lookup_incomplete = false;
         // The same Recording and Artist IDs may offer verified embedded art
         // immediately. MusicBrainz remains available if the operator wants a
         // different release; folder-level cover.* is never borrowed here.
@@ -3045,6 +3046,7 @@ async fn run_compilation_album(
                     )
                     .await;
                 matches = resolution.matches;
+                lookup_incomplete = resolution.lookup_incomplete;
                 identity_status = resolution.identity_status;
                 identity_message = resolution.identity_message;
                 recording_status = resolution.recording_status;
@@ -3084,6 +3086,7 @@ async fn run_compilation_album(
                         friendly_artist: &friendly_artist,
                         friendly_title: &friendly_title,
                         advanced_search,
+                        lookup_incomplete,
                         used_fuzzy_search,
                         focused_artist_mbid: focused_artist_mbid.as_deref(),
                         focused_artist: &search_artist,
@@ -3105,6 +3108,7 @@ async fn run_compilation_album(
                         {
                             Ok(result) => {
                                 advanced_search = true;
+                                lookup_incomplete = false;
                                 identity_message = result.identity_message;
                                 matches = result.matches;
                                 friendly_artist = result.friendly_artist;
@@ -3202,6 +3206,7 @@ async fn run_compilation_album(
                             continue 'match_selection;
                         }
                         identity_status = edited.identity_status;
+                        lookup_incomplete = false;
                         identity_message = edited.identity_message;
                         recording_status = edited.recording_status;
                         artist_status = edited.artist_status;
@@ -3756,6 +3761,7 @@ struct MusicBrainzIdentityDisplay<'a> {
     friendly_artist: &'a str,
     friendly_title: &'a str,
     advanced_search: bool,
+    lookup_incomplete: bool,
     used_fuzzy_search: bool,
     focused_artist_mbid: Option<&'a str>,
     focused_artist: &'a str,
@@ -3789,6 +3795,7 @@ fn emit_musicbrainz_matches(
         json!({ "event": "musicbrainz_matches", "track_path": track.path,
         "artist": track.artist, "title": track.title, "searched": searched,
         "local_first": local_first,
+        "lookup_incomplete": identity.lookup_incomplete,
         "focused_artist": identity.focused_artist,
         "album_artist": track.album_artist.as_deref().unwrap_or(&track.artist),
         "album": track.album.as_deref().unwrap_or(""),

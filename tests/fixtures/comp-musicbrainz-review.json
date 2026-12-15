@@ -1,0 +1,26 @@
+{
+  "editions": [
+    {"id": "b-us", "family_id": "b", "family_title": "Alpha", "score": 94, "release_class": "Album", "release_artist": "Big Pun", "recording_artist": "Big Pun", "country": "US"},
+    {"id": "a-eu", "family_id": "a", "family_title": "Zulu", "score": 93, "release_class": "Compilation", "release_artist": "Various Artists", "recording_artist": "Big Pun featuring Joe", "country": "XE"},
+    {"id": "other", "family_id": "", "family_title": "Other", "score": 87, "release_class": "Soundtrack", "release_artist": "Various Artists", "recording_artist": "Big Pun"},
+    {"id": "exact", "family_id": "exact-family", "family_title": "Rap Essentials: The Rebirth", "score": 100, "release_class": "Compilation", "release_artist": "Various Artists", "recording_artist": "Big Punisher feat. Joe"},
+    {"id": "b-ca", "family_id": "b", "family_title": "Alpha", "score": 94, "release_class": "Album", "release_artist": "Big Pun", "recording_artist": "Big Pun", "country": "CA"},
+    {"id": "a-us", "family_id": "a", "family_title": "Zulu", "score": 94, "release_class": "Compilation", "release_artist": "Various Artists", "recording_artist": "Big Pun featuring Joe", "country": "US"},
+    {"id": "low-album", "family_id": "low-artist", "family_title": "Artist Releases", "score": 80, "release_class": "Album", "release_artist": "The Fixture & Friends", "recording_artist": "Fixture and Friends"}
+  ],
+  "ordered": [
+    [0, "exact-family", "exact"],
+    [0, "a", "a-us"],
+    [0, "a", "a-eu"],
+    [0, "b", "b-ca"],
+    [0, "b", "b-us"],
+    [1, "low-artist", "low-album"],
+    [2, "other", "other"]
+  ],
+  "various_artists": [
+    [0, "exact-family", "exact"],
+    [0, "a", "a-us"],
+    [0, "a", "a-eu"],
+    [2, "other", "other"]
+  ]
+}

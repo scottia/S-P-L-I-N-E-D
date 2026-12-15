@@ -3436,6 +3436,19 @@ test("MusicBrainz result decisions ignore stale image candidates and preserve re
   assert.match(appSource, /originalIndex[\s\S]*previewMusicBrainzResult\(decision, resultIndex, true\)/);
 });
 
+test("COMP review matches the shared family and edition order and Artist filter", () => {
+  const fixture = JSON.parse(readFileSync(
+    new URL("../../../../tests/fixtures/comp-musicbrainz-review.json", import.meta.url), "utf8",
+  ));
+  const renderer = load(renderMusicBrainzFunction, {});
+  const decision = {jobKind: "comp"};
+  const rows = editions => Array.from(renderer.musicBrainzFamilies(editions, "Big Pun", true))
+    .flatMap(family => Array.from(family.options, ({option}) => [family.section, family.key, option.id]));
+  assert.deepEqual(rows(fixture.editions), fixture.ordered);
+  assert.deepEqual(rows(fixture.editions.filter(option =>
+    renderer.musicBrainzFilterArtist(decision, option) === "Various Artists")), fixture.various_artists);
+});
+
 test("MusicBrainz zero-result prompts open the authority workspace", async () => {
   let presented;
   const job = {id: "job-empty", kind: "comp", state: "waiting", payload: {}, error: "", progress: {

@@ -6399,10 +6399,13 @@ impl ApplicationState {
     }
 
     pub fn musicbrainz_search_decision(&mut self) -> Result<Value, String> {
-        if self.phase != RunPhase::AwaitingMusicBrainz || !self.musicbrainz_local_first {
+        if self.phase != RunPhase::AwaitingMusicBrainz || self.operation_busy
+            || !(self.musicbrainz_local_first || self.musicbrainz_retry_available)
+        {
             return Err("MusicBrainz search is not available for this review.".to_string());
         }
         self.musicbrainz_local_first = false;
+        self.musicbrainz_retry_available = false;
         self.operation_busy = true;
         self.operation_status = "Searching MusicBrainz for matching releases…".to_string();
         self.operation_tone = "violet".to_string();
@@ -6775,6 +6778,7 @@ impl ApplicationState {
     fn apply_musicbrainz_matches(&mut self, event: &Value) {
         self.musicbrainz_uploaded_cover_path.clear();
         self.musicbrainz_local_first = bool_field(event, "local_first");
+        self.musicbrainz_retry_available = bool_field(event, "lookup_incomplete");
         self.musicbrainz_existing_artwork_path = string_field(event, "existing_artwork_path");
         self.musicbrainz_existing_artwork_kind = string_field(event, "existing_artwork_kind");
         self.musicbrainz_existing_artwork_title = string_field(event, "existing_artwork_title");
@@ -6979,6 +6983,11 @@ impl ApplicationState {
                     self.musicbrainz_identity_message.as_str()
                 }
             )
+        } else if self.musicbrainz_retry_available {
+            format!(
+                "MusicBrainz lookup incomplete · {} editions available · use Retry MusicBrainz",
+                self.musicbrainz_results.len(),
+            )
         } else if self.musicbrainz_used_fuzzy_search && self.musicbrainz_identity_status == "valid"
         {
             format!(
@@ -7024,6 +7033,8 @@ impl ApplicationState {
         };
         self.operation_tone = if self.musicbrainz_local_first {
             "green".to_string()
+        } else if self.musicbrainz_retry_available {
+            "orange".to_string()
         } else {
             match self.musicbrainz_identity_status.as_str() {
                 "valid" => "green",
@@ -7205,6 +7216,47 @@ pub fn musicbrainz_match_section(score: u16, artist_priority: bool) -> u8 {
     } else {
         2
     }
+}
+
+pub struct MusicBrainzReviewRow<'a> {
+    pub result: &'a MusicBrainzResult,
+    pub section: u8,
+    pub group_start: bool,
+}
+
+/// Order the visible edition rows by section, best family score, family ID,
+/// edition score, and release ID. The browser COMP review uses this order too.
+pub fn order_musicbrainz_review_results(
+    mut results: Vec<&MusicBrainzResult>,
+) -> Vec<MusicBrainzReviewRow<'_>> {
+    let mut families = HashMap::<String, (u16, bool)>::new();
+    for item in &results {
+        let family = families.entry(musicbrainz_release_family_id(item)).or_default();
+        family.0 = family.0.max(item.score);
+        family.1 |= musicbrainz_artist_album_preferred(item);
+    }
+    results.sort_by(|left, right| {
+        let left_group = musicbrainz_release_family_id(left);
+        let right_group = musicbrainz_release_family_id(right);
+        let (left_score, left_preferred) = families[&left_group];
+        let (right_score, right_preferred) = families[&right_group];
+        musicbrainz_match_section(left_score, left_preferred)
+            .cmp(&musicbrainz_match_section(right_score, right_preferred))
+            .then_with(|| right_score.cmp(&left_score))
+            .then_with(|| left_group.cmp(&right_group))
+            .then_with(|| right.score.cmp(&left.score))
+            .then_with(|| left.release_mbid.cmp(&right.release_mbid))
+    });
+    let mut previous_group = None;
+    results.into_iter().map(|result| {
+        let group = musicbrainz_release_family_id(result);
+        let (score, preferred) = families[&group];
+        let group_start = previous_group.as_ref() != Some(&group);
+        previous_group = Some(group);
+        MusicBrainzReviewRow {
+            result, section: musicbrainz_match_section(score, preferred), group_start,
+        }
+    }).collect()
 }
 
 fn musicbrainz_release_family_id(item: &MusicBrainzResult) -> String {
@@ -9176,6 +9228,73 @@ mod tests {
         assert!(!state.musicbrainz_local_first);
         assert!(state.operation_busy);
         assert!(state.musicbrainz_search_decision().is_err());
+    }
+
+    #[test]
+    fn comp_review_matches_the_shared_family_edition_order_and_artist_filter() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/comp-musicbrainz-review.json"
+        )).unwrap();
+        let items = fixture["editions"].as_array().unwrap().iter().enumerate()
+            .map(|(index, edition)| {
+                let mut item = edition.clone();
+                item["index"] = json!(index + 1);
+                item["release_mbid"] = item["id"].clone();
+                item["release_group_mbid"] = item["family_id"].clone();
+                item["release_group_title"] = item["family_title"].clone();
+                item
+            }).collect::<Vec<_>>();
+        let mut state = application_state();
+        state.apply_runtime_event(&json!({
+            "event": "musicbrainz_matches", "compilation_track": true, "items": items,
+        }));
+        for (artist, expected) in [("All", "ordered"), ("Various Artists", "various_artists")] {
+            state.set_musicbrainz_artist_filter(artist);
+            let ordered = order_musicbrainz_review_results(state.visible_musicbrainz_results());
+            let rows = ordered.iter().map(|row| json!([
+                row.section, musicbrainz_release_family_id(row.result), row.result.release_mbid,
+            ])).collect::<Vec<_>>();
+            assert_eq!(json!(rows), fixture[expected]);
+            for row in ordered {
+                assert_eq!(items[row.result.index - 1]["id"], row.result.release_mbid);
+            }
+        }
+    }
+
+    #[test]
+    fn partial_comp_results_stay_visible_and_can_retry_without_choosing_existing() {
+        let mut state = application_state();
+        let mut event = json!({
+            "event": "musicbrainz_matches",
+            "compilation_track": true,
+            "identity_status": "valid",
+            "recording_status": "valid",
+            "lookup_incomplete": true,
+            "existing_artwork_path": "embedded-front.jpg",
+            "existing_artwork_kind": "embedded-track",
+            "items": [{
+                "release_mbid": "exact", "release_group_mbid": "exact-family",
+                "release_title": "Exact edition", "score": 100, "index": 1
+            }]
+        });
+        state.apply_runtime_event(&event);
+        assert!(!state.musicbrainz_local_first);
+        assert_eq!(state.musicbrainz_results.len(), 1);
+        assert_eq!(state.musicbrainz_existing_artworks.len(), 1);
+        assert!(state.operation_status.contains("lookup incomplete"));
+        assert_eq!(state.operation_tone, "orange");
+        assert_eq!(state.musicbrainz_search_decision().unwrap()["action"], "search_musicbrainz");
+        assert!(state.musicbrainz_search_decision().is_err());
+
+        event["lookup_incomplete"] = json!(false);
+        event["items"].as_array_mut().unwrap().push(json!({
+            "release_mbid": "alternative", "release_group_mbid": "another-family",
+            "release_title": "Another edition", "score": 94, "index": 2
+        }));
+        state.apply_runtime_event(&event);
+        assert_eq!(state.musicbrainz_results.len(), 2);
+        assert!(!state.musicbrainz_retry_available);
+        assert!(!state.operation_busy);
     }
 
     #[test]

@@ -3042,33 +3042,46 @@ function musicBrainzSameArtist(option, selectedArtist) {
   const artist = key(selectedArtist || option.query_artist || option.recording_artist || option.artist);
   return !!artist && key(option.release_artist || option.artist) === artist;
 }
+function compReviewSameArtistAlbum(option) {
+  const artistKey = value => Array.from(String(value || "").replaceAll("&", "and"),
+    char => char.toLowerCase()).join("").replace(/[^\p{Alphabetic}\p{Number}]/gu, "").replace(/^the/, "");
+  return ["album", "compilation"].includes(String(option.release_class || "").toLowerCase())
+    && !!String(option.release_artist || "").trim()
+    && artistKey(option.release_artist) === artistKey(option.recording_artist);
+}
 function musicBrainzFamilySection(options, selectedArtist, comp) {
   const score = Math.max(0, ...options.map(musicBrainzScore));
-  const artistAlbum = options.some(option => (!comp || option.recording_artist)
-    && musicBrainzSameArtist(option, comp ? option.recording_artist : selectedArtist)
+  if (comp) return score >= 90 ? 0 : options.some(compReviewSameArtistAlbum) ? 1 : 2;
+  const artistAlbum = options.some(option => musicBrainzSameArtist(option, selectedArtist)
     && ["album", "compilation"].includes(String(option.release_class || "").toLowerCase()));
-  if (comp) return score >= 90 ? 0 : artistAlbum ? 1 : 2;
   return artistAlbum ? 0 : score >= 90 ? 1 : 2;
 }
 function musicBrainzFamilies(options, selectedArtist, comp = true) {
+  const compareId = (left, right) => left < right ? -1 : left > right ? 1 : 0;
   const families = new Map();
   options.forEach((option, index) => {
     const key = musicBrainzFamilyKey(option) || `release-${index}`;
     const family = families.get(key) || {key, title: musicBrainzFamilyTitle(option), options: []};
     family.options.push({option, index}); families.set(key, family);
   });
-  return [...families.values()].map(family => ({
-    ...family,
-    options: comp ? family.options.sort((a, b) => musicBrainzScore(b.option) - musicBrainzScore(a.option)
-      || String(a.option.id || "").localeCompare(String(b.option.id || ""))) : family.options,
-    score: Math.max(0, ...family.options.map(({option}) => musicBrainzScore(option))),
-    section: musicBrainzFamilySection(family.options.map(({option}) => option), selectedArtist, comp),
-  })).sort((left, right) => left.section - right.section || right.score - left.score
-    || (comp ? 0 : left.title.localeCompare(right.title)) || left.key.localeCompare(right.key));
+  return [...families.values()].map(family => {
+    if (comp) {
+      family.options.sort((a, b) => musicBrainzScore(b.option) - musicBrainzScore(a.option)
+        || compareId(String(a.option.id || ""), String(b.option.id || "")));
+      family.title = musicBrainzFamilyTitle(family.options[0].option);
+    }
+    const editions = family.options.map(({option}) => option);
+    return {...family, score: Math.max(0, ...editions.map(musicBrainzScore)),
+      section: musicBrainzFamilySection(editions, selectedArtist, comp)};
+  }).sort((left, right) => left.section - right.section || right.score - left.score
+    || (comp ? compareId(left.key, right.key) : left.title.localeCompare(right.title) || left.key.localeCompare(right.key)));
+}
+function musicBrainzFilterArtist(decision, option) {
+  return decision.jobKind === "comp" ? option.release_artist || "" : option.recording_artist || option.artist || "";
 }
 function appendMusicBrainzFilters(host, decision) {
   const controls = node("div", "musicbrainz-filters");
-  const artists = [...new Set((decision.options || []).map(option => option.recording_artist || option.artist || "").filter(Boolean))];
+  const artists = [...new Set((decision.options || []).map(option => musicBrainzFilterArtist(decision, option)).filter(Boolean))];
   const types = [...new Set((decision.options || []).map(option => option.release_class || "").filter(Boolean))];
   const select = (label, values, key) => {
     const owner = node("label", "musicbrainz-filter", label), input = node("select");
@@ -3208,9 +3221,9 @@ function renderMusicBrainzWorkspace() {
     section.append(cards); host.append(section);
   }
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
-    (!decision.artistFilter || String(option.recording_artist || option.artist || "").toLowerCase() === decision.artistFilter.toLowerCase())
+    (!decision.artistFilter || musicBrainzFilterArtist(decision, option).toLowerCase() === decision.artistFilter.toLowerCase())
     && (!decision.releaseTypeFilter || String(option.release_class || "").toLowerCase() === decision.releaseTypeFilter.toLowerCase()));
-  const labels = directAlbum ? ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"] : ["BEST MATCH · 90–100%", "ARTIST ALBUM RELEASE FAMILIES"];
+  const labels = directAlbum ? ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"] : ["BEST MATCH · 90–100%", "ARTIST RELEASES · Same-artist albums below 90%"];
   labels.push("OTHER MATCHING RELEASES · SOUNDTRACKS, COMPILATIONS & APPEARANCES");
   const families = musicBrainzFamilies(visible, trackArtist, !directAlbum);
   labels.forEach((label, sectionIndex) => {
