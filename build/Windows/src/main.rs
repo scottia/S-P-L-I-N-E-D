@@ -89,9 +89,9 @@ use splined_core::media_state_policy::{
 };
 use splined_core::musicbrainz::{ArtistLookup, ArtistSearchHit, MusicBrainzClient};
 use splined_core::override_coordination::{
-    AlbumWriteState, TrackWriteState, connect_pool, coordination_database_url,
-    effective_track_write_states, effective_write_states_for_catalog, save_comp_report_swaps,
-    synchronize, synchronize_tracks,
+    AlbumWriteState, SharedAlbumCategory, TrackWriteState, connect_pool, coordination_database_url,
+    effective_track_write_states, effective_write_states_for_catalog, read_shared_album_categories,
+    save_comp_report_swaps, save_shared_album_category, synchronize, synchronize_tracks,
 };
 use splined_core::range::Range;
 use splined_core::safe_write::{
@@ -6268,6 +6268,120 @@ fn shared_comp_album_scope(
     }).collect()
 }
 
+static ALBUM_CATEGORY_SYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static ALBUM_CATEGORY_SAVE_PENDING: AtomicBool = AtomicBool::new(false);
+
+fn same_category_catalog(app: &ApplicationState, config: &Config) -> bool {
+    app.config.scan.postgres_coordination
+        && app.config.scan.cache_dir == config.scan.cache_dir
+        && app.config.library.music_library == config.library.music_library
+}
+
+async fn sync_shared_album_categories(
+    pool: &sqlx::PgPool,
+    state: &Arc<Mutex<ApplicationState>>,
+    config: &Config,
+    known: &mut Option<(u64, Vec<SharedAlbumCategory>)>,
+) -> Result<bool, String> {
+    let _sync = ALBUM_CATEGORY_SYNC.lock().await;
+    let revision = state.lock().ok().and_then(|app| {
+        let indexing = matches!(
+            app.media_refresh_phase.as_str(),
+            "starting" | "enumerating" | "staging" | "validating" | "publishing"
+        );
+        (same_category_catalog(&app, config) && !indexing)
+            .then_some(app.library.artist_inventory_revision)
+    });
+    let Some(revision) = revision else {
+        return Ok(false);
+    };
+    let remote = tokio::time::timeout(Duration::from_secs(5), read_shared_album_categories(pool))
+        .await
+        .map_err(|_| "Reading the shared Album categories timed out.".to_string())??;
+    if known
+        .as_ref()
+        .is_some_and(|(prior, rows)| *prior == revision && rows == &remote)
+    {
+        return Ok(false);
+    }
+    let applied = splined_core::media_database::sync_album_category_overrides(config, &remote)?;
+    let changed = state.lock().ok().is_some_and(|mut app| {
+        if !same_category_catalog(&app, config) || revision != app.library.artist_inventory_revision {
+            return false;
+        }
+        let changed = app.library.apply_shared_album_categories(applied);
+        *known = Some((app.library.artist_inventory_revision, remote));
+        changed
+    });
+    Ok(changed)
+}
+
+fn start_shared_album_category_save(
+    weak: slint::Weak<AppWindow>,
+    state: Arc<Mutex<ApplicationState>>,
+    config: Config,
+    root: String,
+    album: MediaAlbumSnapshot,
+    category: String,
+) -> Result<(), String> {
+    if ALBUM_CATEGORY_SAVE_PENDING.swap(true, Ordering::AcqRel) {
+        return Err("An Album category is already being saved.".into());
+    }
+    std::thread::spawn(move || {
+        let result = (|| {
+            let url = coordination_database_url(&config)?
+                .ok_or_else(|| "Set the PostgreSQL coordination connection to share Album categories.".to_string())?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("Unable to start Album category sync: {error}"))?;
+            runtime.block_on(async {
+                let pool = connect_pool(&url).await?;
+                save_shared_album_category(&pool, &root, &album, &category).await?;
+                Ok(sync_shared_album_categories(&pool, &state, &config, &mut None).await)
+            })
+        })();
+        if slint::invoke_from_event_loop(move || {
+            ALBUM_CATEGORY_SAVE_PENDING.store(false, Ordering::Release);
+            match result {
+                Ok(local) => {
+                    if let Ok(mut app) = state.lock() {
+                        if !same_category_catalog(&app, &config) {
+                            return;
+                        }
+                        app.operation_status = if local.is_ok() {
+                            format!(
+                                "{} shared category saved · {}",
+                                album.title,
+                                album_category_label(&category),
+                            )
+                        } else {
+                            format!(
+                                "{} shared category saved. Windows will retry applying it.",
+                                album.title,
+                            )
+                        };
+                        app.operation_tone = "green".to_string();
+                        app.push_log(format!(
+                            "Album category override · {} · {}",
+                            album.title,
+                            album_category_label(&category),
+                        ));
+                        if let Err(error) = local {
+                            app.push_log(error);
+                        }
+                    }
+                }
+                Err(error) => record_action_result(&state, Err(error)),
+            }
+            refresh_weak(&weak, &state);
+        }).is_err() {
+            ALBUM_CATEGORY_SAVE_PENDING.store(false, Ordering::Release);
+        }
+    });
+    Ok(())
+}
+
 fn start_album_coordination_worker(
     ui: &AppWindow,
     state: Arc<Mutex<ApplicationState>>,
@@ -6336,6 +6450,8 @@ fn start_album_coordination_worker(
             let mut pool = None;
             let mut connection_warning = false;
             let mut consecutive_failures = 0_u32;
+            let mut known_categories = None;
+            let mut next_category_sync = Instant::now();
             while !worker_stop.load(Ordering::Relaxed) {
                 let mut remote_failed = false;
                 let mut remote_succeeded = false;
@@ -6385,6 +6501,18 @@ fn start_album_coordination_worker(
                     }
                 }
                 if let Some(connected) = pool.as_ref() {
+                    if Instant::now() >= next_category_sync {
+                        next_category_sync = Instant::now() + Duration::from_secs(10);
+                        if sync_shared_album_categories(connected, &worker_state, &config, &mut known_categories)
+                            .await.unwrap_or(false)
+                        {
+                            let target_weak = weak.clone();
+                            let refresh_state = Arc::clone(&worker_state);
+                            let _ = slint::invoke_from_event_loop(move || {
+                                refresh_weak(&target_weak, &refresh_state)
+                            });
+                        }
+                    }
                     // Album and COMP-track coordination are separate
                     // contracts. Always run both lanes so an unrelated Album
                     // row cannot suppress a verified track-scoped override.
@@ -16128,6 +16256,19 @@ fn bind_callbacks(
                     .album_category_dialog(key.as_str())
                     .map(|(title, _)| title)
                     .ok_or_else(|| "Album not found in the current library.".to_string())?;
+                if app.config.scan.postgres_coordination {
+                    let album = app.library.albums.iter()
+                        .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key.as_str()))
+                        .map(|album| album.snapshot.clone())
+                        .ok_or_else(|| "Album not found in the current library.".to_string())?;
+                    start_shared_album_category_save(
+                        weak.clone(), Arc::clone(&state), app.config.clone(),
+                        app.library.local_root.clone(), album, category.to_string(),
+                    )?;
+                    app.operation_status = format!("Saving the shared category for {title}…");
+                    app.operation_tone = "busy".to_string();
+                    return Ok(());
+                }
                 save_album_category_override(&app.config, key.as_str(), category)?;
                 let label = app
                     .library

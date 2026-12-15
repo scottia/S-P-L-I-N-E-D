@@ -1364,7 +1364,10 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     def library_index_status():
         # Bypass the media-processing mutex so progress remains responsive.
         services = context.require()
-        return indexer.status(services.runtime.database)
+        return {
+            **indexer.status(services.runtime.database),
+            "album_category_overrides": services.catalog.reload_category_overrides(),
+        }
 
     @app.get("/api/artist")
     def artist(id: str):

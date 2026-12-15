@@ -896,7 +896,7 @@ class Catalog:
         if db is not None and isinstance(self.database, Database):
             categories = (
                 (str(row["album_key"]), str(row["category"]))
-                for row in db.execute("SELECT album_key,category FROM album_category_overrides").fetchall()
+                for row in db.execute("SELECT album_key,category FROM album_category_overrides WHERE category<>''").fetchall()
             )
         grouping = json.dumps(
             {
@@ -1092,11 +1092,13 @@ class Catalog:
         return self.album_library_group(row) in FALLBACK_LIBRARY_GROUPS
 
     def reload_category_overrides(self) -> dict[str, str]:
-        """Load the small operator exception map once, outside Album list loops."""
+        """Read the effective preferences, including updates from Windows."""
+        with self.lock:
+            previous = self.category_overrides
         try:
             with closing(self.connect()) as db:
                 rows = db.execute(
-                    "SELECT album_key,category FROM album_category_overrides"
+                    "SELECT album_key,category FROM album_category_overrides WHERE category<>''"
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
             rows = []
@@ -1105,6 +1107,8 @@ class Catalog:
             for row in rows
         }
         with self.lock:
+            if self.category_overrides is not previous or previous == loaded:
+                return dict(self.category_overrides)
             self.category_overrides = loaded
         # The persisted token includes the complete override map, so startup
         # can reuse a projection built from the same published generation and
@@ -1134,7 +1138,15 @@ class Catalog:
             ).fetchone()
             if row is None:
                 raise KeyError("Album not found")
-            if category:
+            if isinstance(self.database, Database):
+                db.execute(
+                    "INSERT INTO album_category_overrides(album_key,category,updated_at,updated_by) "
+                    "VALUES(?,?,clock_timestamp(),'webgui') "
+                    "ON CONFLICT(album_key) DO UPDATE SET "
+                    "category=excluded.category,updated_at=clock_timestamp(),updated_by=excluded.updated_by",
+                    (album_id, category),
+                )
+            elif category:
                 db.execute(
                     "INSERT INTO album_category_overrides(album_key,category,updated_at) "
                     "VALUES(?,?,CURRENT_TIMESTAMP) "
@@ -1148,10 +1160,12 @@ class Catalog:
                     (album_id,),
                 )
         with self.lock:
+            overrides = dict(self.category_overrides)
             if category:
-                self.category_overrides[album_id] = category
+                overrides[album_id] = category
             else:
-                self.category_overrides.pop(album_id, None)
+                overrides.pop(album_id, None)
+            self.category_overrides = overrides
         self.invalidate_artist_projection(discard_persisted=False)
         return {
             "id": album_id,
@@ -3868,6 +3882,8 @@ class Catalog:
         return result
 
     def albums(self, query: str, view: str | bool = "va-ost") -> list[dict[str, object]]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         requested_view = (
             "fallback" if view is True else "legacy-albums" if view is False else str(view)
         )
@@ -4114,6 +4130,8 @@ class Catalog:
 
     def artist(self, artist_id: str, *, require_eligible: bool = False,
                materialize=False, refresh_card=False, observe_classification=False) -> dict[str, object]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         observe_classification = (materialize or observe_classification) and isinstance(self.database, Database)
         materialize = materialize and self.storage is not None
         seen = time.time_ns()
@@ -4421,6 +4439,8 @@ class Catalog:
         return releases.pop()
 
     def album(self, album_id: str) -> dict[str, object]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         with closing(self.connect()) as db:
             row = db.execute(
                 "SELECT albums.*, artists.artist_name FROM albums "
@@ -4621,6 +4641,8 @@ class Catalog:
 
     def artist_comp_albums(self, artist_id: str, *, overview=False) -> list[dict[str, object]]:
         """Return indexed COMP cards without touching every track on disk."""
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         album_ids = self.artist_comp_album_ids(artist_id, overview=overview)
         return self._artist_comp_groups(
             artist_id, verify_tracks=False, album_ids=album_ids, overview=overview

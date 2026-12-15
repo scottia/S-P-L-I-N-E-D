@@ -2356,13 +2356,17 @@ class SQLiteReconciler:
     @staticmethod
     def _restore_retired_category(raw, album_key):
         row = raw.execute(
-            "SELECT payload_json::jsonb -> 'category' ->> 'category' AS category FROM cache_history "
+            "SELECT payload_json::jsonb -> 'category' AS choice FROM cache_history "
             "WHERE album_key=%s AND cache_type='catalog-retirement' AND action='archive' "
             "ORDER BY history_id DESC LIMIT 1", (album_key,),
         ).fetchone()
-        if row and row["category"]:
-            raw.execute("INSERT INTO album_category_overrides(album_key,category) VALUES(%s,%s) "
-                        "ON CONFLICT(album_key) DO NOTHING", (album_key, row["category"]))
+        choice = row["choice"] if row else None
+        if isinstance(choice, dict) and isinstance(choice.get("category"), str):
+            raw.execute(
+                "INSERT INTO album_category_overrides(album_key,category,updated_at,updated_by) "
+                "VALUES(%s,%s,COALESCE(%s::timestamptz,now()),%s) ON CONFLICT(album_key) DO NOTHING",
+                (album_key, choice["category"], choice.get("updated_at"), choice.get("updated_by")),
+            )
 
     def apply(self, run_id: Any, *, library_job="", retirements=(), changed_checks=(), library_paths=None, ignored=(),
               live_catalog=None, empty_catalog_import=False) -> dict[str, Any]:

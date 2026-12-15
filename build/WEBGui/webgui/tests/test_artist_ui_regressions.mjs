@@ -2323,6 +2323,32 @@ test("idle Album coordination only refreshes an Artist workspace it affects", as
   }
 });
 
+test("shared category moves and Automatic resets quietly refresh the library", async () => {
+  let categories = {album: "soundtracks"};
+  let listClears = 0;
+  const refreshes = [];
+  const context = load(sharedStatePollFunctions, {
+    state: {libraryReady: true, jobs: [], compTrackOverrides: new Map()},
+    api: async path => path === "/api/library/index-status"
+      ? {album_category_overrides: categories} : [],
+    renderIndexProgress() {},
+    applyAlbumCoordination: () => [],
+    applyCompTrackCoordination: () => [],
+    libraryListRequests: {clear() { listClears++; }},
+    refreshLibraryAfterReconciliation: async options => { refreshes.push(options.announce); },
+    auditEvent() {},
+  });
+  await context.pollSharedState();
+  vm.runInContext("sharedStateNextPollAt = 0", context);
+  await context.pollSharedState();
+  assert.deepEqual(refreshes, [false]);
+  categories = {};
+  vm.runInContext("sharedStateNextPollAt = 0", context);
+  await context.pollSharedState();
+  assert.deepEqual(refreshes, [false, false]);
+  assert.equal(listClears, 2);
+});
+
 test("a failed index-status read preserves its last snapshot and applies other coordination", async () => {
   const lastIndexStatus = {generation: {id: "generation-9", state: "completed"}};
   const state = {
