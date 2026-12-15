@@ -137,12 +137,74 @@ fn blur_rgb(image: &mut RgbaImage, radius: f32, strength: f32) {
         let [red, green, blue, _] = image.get_pixel(x, y).0;
         image::Rgb([red, green, blue])
     });
-    let blurred = imageops::blur(&rgb, radius);
+    let blurred = gaussian_rgb(rgb, radius);
     for (pixel, softened) in image.pixels_mut().zip(blurred.pixels()) {
         for (channel, target) in pixel.0[..3].iter_mut().zip(softened.0) {
             *channel = blend(*channel, target, strength);
         }
     }
+}
+
+// The browser renderer uses three extended box passes on each axis. The
+// fractional edge weights preserve the slider response below one pixel.
+fn gaussian_rgb(mut image: RgbImage, radius: f32) -> RgbImage {
+    let variance = f64::from(radius).powi(2) / 3.0;
+    let whole = (((12.0 * variance + 1.0).sqrt() - 1.0) / 2.0).floor();
+    let fraction = (2.0 * whole + 1.0) * (whole * (whole + 1.0) - 3.0 * variance)
+        / (6.0 * (variance - (whole + 1.0).powi(2)));
+    let whole = whole as i32;
+    const UNIT: u32 = 1 << 24;
+    let inner = (f64::from(UNIT) / (2.0 * (f64::from(whole) + fraction) + 1.0)) as u32;
+    let edge = (UNIT - (2 * whole + 1) as u32 * inner) / 2;
+    for vertical in [false, true] {
+        let (lines, length) = if vertical {
+            image.dimensions()
+        } else {
+            (image.height(), image.width())
+        };
+        for _ in 0..3 {
+            let mut next = RgbImage::new(image.width(), image.height());
+            for line in 0..lines {
+                let sample = |position: i32| {
+                    let position = position.clamp(0, length as i32 - 1) as u32;
+                    let (x, y) = if vertical {
+                        (line, position)
+                    } else {
+                        (position, line)
+                    };
+                    image.get_pixel(x, y).0.map(u32::from)
+                };
+                let mut sum = [0; 3];
+                for offset in -whole..=whole {
+                    for (sum, value) in sum.iter_mut().zip(sample(offset)) {
+                        *sum += value;
+                    }
+                }
+                for cursor in 0..length as i32 {
+                    let leading = sample(cursor - whole - 1);
+                    let trailing = sample(cursor + whole + 1);
+                    let pixel = std::array::from_fn(|channel| {
+                        ((sum[channel] * inner
+                            + (leading[channel] + trailing[channel]) * edge
+                            + UNIT / 2)
+                            >> 24) as u8
+                    });
+                    let (x, y) = if vertical {
+                        (line, cursor as u32)
+                    } else {
+                        (cursor as u32, line)
+                    };
+                    next.put_pixel(x, y, image::Rgb(pixel));
+                    let outgoing = sample(cursor - whole);
+                    for channel in 0..3 {
+                        sum[channel] = sum[channel] + trailing[channel] - outgoing[channel];
+                    }
+                }
+            }
+            image = next;
+        }
+    }
+    image
 }
 
 fn sharpness(image: &mut RgbaImage, factor: f32) {
@@ -319,7 +381,7 @@ fn banner_weights(length: u32, offset: f64, step: f64, count: u32) -> Vec<(u32, 
         .collect()
 }
 
-fn sample_banner(
+fn sample_region(
     image: &RgbaImage,
     offset: (f64, f64),
     step: (f64, f64),
@@ -327,6 +389,10 @@ fn sample_banner(
 ) -> RgbaImage {
     let width = size.0 as u32;
     let height = size.1 as u32;
+    if step == (1.0, 1.0) && offset.0.fract() == 0.0 && offset.1.fract() == 0.0 {
+        return imageops::crop_imm(image, offset.0 as u32, offset.1 as u32, width, height)
+            .to_image();
+    }
     let horizontal = banner_weights(image.width(), offset.0, step.0, width);
     let vertical = banner_weights(image.height(), offset.1, step.1, height);
     let convolve = |weights: &[i32], sample: &mut dyn FnMut(u32) -> [u8; 4]| {
@@ -443,32 +509,29 @@ pub fn render(
         ((height as f64 - rh) / 2.0 + height as f64 * y as f64).round_ties_even(),
     );
     let mut canvas = RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 0]));
-    if banner {
-        let (left, top, right, bottom) = (
-            dx.max(0.0),
-            dy.max(0.0),
-            (dx + rw).min(width as f64),
-            (dy + rh).min(height as f64),
+    let (left, top, right, bottom) = (
+        dx.max(0.0),
+        dy.max(0.0),
+        (dx + rw).min(width as f64),
+        (dy + rh).min(height as f64),
+    );
+    if right > left && bottom > top {
+        let fitted = sample_region(
+            &image,
+            (left - dx, top - dy),
+            (sw / rw, sh / rh),
+            (right - left, bottom - top),
         );
-        if right > left && bottom > top {
-            let fitted = sample_banner(
-                &image,
-                (left - dx, top - dy),
-                (sw / rw, sh / rh),
-                (right - left, bottom - top),
-            );
-            imageops::replace(&mut canvas, &fitted, left as i64, top as i64);
-        }
-    } else {
-        let fitted = imageops::resize(&image, rw as u32, rh as u32, imageops::FilterType::Lanczos3);
-        imageops::replace(&mut canvas, &fitted, dx as i64, dy as i64);
+        imageops::replace(&mut canvas, &fitted, left as i64, top as i64);
     }
     canvas = adjusted(canvas, package);
     if !banner && upscale {
         enhancement_defaults(&mut canvas, defaults);
         let target = width.max(1800.min(width.saturating_mul(2)));
         if target != width {
-            canvas = imageops::resize(&canvas, target, target, imageops::FilterType::Lanczos3);
+            let scale = f64::from(width) / f64::from(target);
+            let size = f64::from(target);
+            canvas = sample_region(&canvas, (0.0, 0.0), (scale, scale), (size, size));
         }
     }
     let mut body = Cursor::new(Vec::new());
@@ -496,6 +559,22 @@ mod tests {
     }
 
     #[test]
+    fn artist_v351_blur_matches_the_reference_pixels() {
+        let image = RgbImage::from_fn(11, 9, |x, y| {
+            image::Rgb([
+                if x >= 5 { 237 } else { 12 },
+                if y >= 4 { 146 } else { 29 },
+                if (x + y) % 3 == 0 { 42 } else { 251 },
+            ])
+        });
+        let blurred = gaussian_rgb(image, 1.75);
+        assert_eq!(blurred.get_pixel(0, 0).0, [13, 31, 172]);
+        assert_eq!(blurred.get_pixel(3, 3).0, [57, 75, 182]);
+        assert_eq!(blurred.get_pixel(5, 4).0, [149, 100, 182]);
+        assert_eq!(blurred.get_pixel(10, 8).0, [237, 146, 172]);
+    }
+
+    #[test]
     fn artist_v351_fractional_banner_fit_samples_the_reference_pixels() {
         let image = RgbaImage::from_fn(12, 9, |x, y| {
             Rgba([
@@ -505,7 +584,7 @@ mod tests {
                 255,
             ])
         });
-        let fitted = sample_banner(&image, (1.5, 1.0), (1.2, 1.5), (7.0, 5.0));
+        let fitted = sample_region(&image, (1.5, 1.0), (1.2, 1.5), (7.0, 5.0));
         assert_eq!(fitted.get_pixel(0, 0).0, [33, 47, 55, 255]);
         assert_eq!(fitted.get_pixel(2, 2).0, [73, 128, 136, 255]);
         assert_eq!(fitted.get_pixel(6, 4).0, [154, 209, 235, 255]);

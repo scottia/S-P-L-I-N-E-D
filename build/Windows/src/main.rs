@@ -14540,8 +14540,7 @@ fn bind_callbacks(
         let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_upload_artwork(move |replace_comp_track| {
             let scope = state.lock().ok().and_then(|app| {
-                let artist = (weak.upgrade().is_some_and(|ui| ui.get_workspace_mode() == 2))
-                    .then(|| artist_artwork_upload_scope(&app)).flatten();
+                let artist = artist_artwork_upload_scope(&app);
                 ((artist.is_some() || !app.operation_busy && !app.current_album_path.is_empty())
                     && (!replace_comp_track || (artist.is_none() && app.phase == RunPhase::AwaitingMusicBrainz
                         && compilation_artwork_context(&app)
@@ -14573,7 +14572,6 @@ fn bind_callbacks(
                         .and_then(|mut app| {
                             let current = if let Some(artist) = &artist {
                                 artist_artwork_upload_scope(&app).as_ref() == Some(artist)
-                                    && weak.upgrade().is_some_and(|ui| ui.get_workspace_mode() == 2)
                             } else {
                                 !app.artist_artwork_mode && artwork_upload_scope(&app) == target
                             };
@@ -26001,6 +25999,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let can_quick_filter = state.artist_artwork_mode || (!report_visible && !state.compilation_report_preview_mode
         && !state.operation_busy && state.phase != RunPhase::AwaitingMusicBrainz);
     let mut result_sources = BTreeSet::new();
+    let mut artist_source_order = Vec::new();
     if can_quick_filter {
         let all_candidates = if state.artist_artwork_mode {
             state.artist_art_candidates.as_slice()
@@ -26010,7 +26009,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             local_artist_cards
         };
         for candidate in all_candidates {
-            result_sources.extend(candidate_result_sources(candidate).filter(|source| !source.is_empty()));
+            for source in candidate_result_sources(candidate).filter(|source| !source.is_empty()) {
+                if result_sources.insert(source) && state.artist_artwork_mode {
+                    artist_source_order.push(source);
+                }
+            }
         }
     }
     let quick_source = if state.artist_artwork_mode {
@@ -26026,7 +26029,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .or(state.candidate_source_filter.as_deref()).unwrap_or("")
     };
     ui.set_quick_candidate_source(displayed_source.into());
-    ui.set_candidate_result_sources(model(result_sources.into_iter().map(|source| UiCandidateResultSource {
+    let result_source_order = if state.artist_artwork_mode {
+        artist_source_order
+    } else {
+        result_sources.into_iter().collect()
+    };
+    ui.set_candidate_result_sources(model(result_source_order.into_iter().map(|source| UiCandidateResultSource {
         key: source.into(),
         label: source_display_name(source).into(),
     }).collect::<Vec<_>>()));
@@ -26905,7 +26913,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_selected_artwork_embedded_size(embedded_size.into());
     ui.set_selected_artwork_embedded_dimensions_color(embedded_color);
     if artist_artwork_mode {
-        let paired = state.artist_current_radio_active || package_active;
+        let paired = (state.artist_current_radio_active && ui.get_workspace_mode() == 2) || package_active;
         let has_candidate = if state.artist_banner_radio_active && !paired {
             state.artist_banner_preview_candidate_index.is_some()
         } else {

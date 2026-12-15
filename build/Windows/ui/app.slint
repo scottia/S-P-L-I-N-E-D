@@ -2235,6 +2235,8 @@ export component AppWindow inherits Window {
     in property <bool> artist-has-candidate;
     in property <bool> artist-upscale-ready;
     in property <bool> artist-has-results;
+    private property <bool> artist-show-current-package: root.artist-current-radio-active && root.workspace-mode == 2;
+    private property <bool> artist-art-entry: root.artist-artwork-mode && root.workspace-mode == 0 && !root.artist-has-candidate;
     callback artist-candidate-query-changed(string);
     callback artist-effect-changed(string,int);
     in property <bool> selected-artwork-artist-overview: false;
@@ -3948,8 +3950,8 @@ export component AppWindow inherits Window {
                                         text: "🎵"; color: AppTheme.secondary-foreground; font-size: (58px * AppTheme.ui-scale) * AppTheme.font-scale;
                                         horizontal-alignment: center; vertical-alignment: center;
                                     }
-                                    if root.artist-artwork-mode && (root.artist-banner-radio-active || root.artist-current-radio-active): Rectangle {
-                                        property <bool> in-package: root.artist-current-radio-active || root.artist-package-preview-active;
+                                    if root.artist-artwork-mode && (root.artist-banner-radio-active || root.artist-show-current-package): Rectangle {
+                                        property <bool> in-package: root.artist-show-current-package || root.artist-package-preview-active;
                                         width: self.in-package ? parent.artist-package-width : parent.width;
                                         height: self.in-package ? self.width * 3 / 7 : parent.height;
                                         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
@@ -3970,7 +3972,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if root.artist-artwork-mode && (root.artist-portrait-radio-active || root.artist-current-radio-active) && root.artist-selected-portrait-preview.width > 0: Rectangle {
-                                        property <bool> in-package: root.artist-package-preview-active || root.artist-current-radio-active;
+                                        property <bool> in-package: root.artist-package-preview-active || root.artist-show-current-package;
                                         width: self.in-package ? parent.artist-package-width * 3 / 7 * 0.58 : min(parent.width, parent.height) * 0.95;
                                         height: self.width; x: self.in-package ? (parent.width - parent.artist-package-width) / 2 + parent.artist-package-width * 0.04 : (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
@@ -4028,17 +4030,21 @@ export component AppWindow inherits Window {
                                     NeonAction {
                                         label: "Upscale Preview"; width: (parent.width - (12px * AppTheme.ui-scale)) / 3; height: (34px * AppTheme.ui-scale); label-font-size: (parent.width < (340px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (13px * AppTheme.ui-scale)) * AppTheme.font-scale; tone: "active"; emphasized: true;
                                         enabled: !root.intro-active && (root.artist-artwork-mode
-                                            ? root.workspace-mode == 2 && root.artist-upscale-ready
+                                            ? root.artist-upscale-ready
                                             : !root.operation-busy && !root.selected-artwork-queue-locked && (root.compilation-report-preview-mode ? root.selected-artwork-has-track-preview : root.current-path != ""));
-                                        clicked => root.set-upscale-preview(true);
+                                        clicked => {
+                                            if (root.artist-artwork-mode) { root.workspace-mode = 2; }
+                                            root.set-upscale-preview(true);
+                                        }
                                     }
                                     NeonAction {
-                                        label: root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback" ? "Artist Art" : root.selected-artwork-write-label; width: (parent.width - (12px * AppTheme.ui-scale)) / 3; height: (34px * AppTheme.ui-scale); label-font-size: (parent.width < (340px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (13px * AppTheme.ui-scale)) * AppTheme.font-scale; tone: root.selected-artwork-comp ? "embed" : (root.selected-artwork-existing ? "green" : "orange");
+                                        label: root.artist-art-entry ? "Artist Art" : root.artist-art-write-pending && root.artist-artwork-mode ? "WRITING…" : root.selected-artwork-artist-overview && !root.artist-artwork-mode && root.overview-mode != "Fallback" ? "Artist Art" : root.selected-artwork-write-label; width: (parent.width - (12px * AppTheme.ui-scale)) / 3; height: (34px * AppTheme.ui-scale); label-font-size: (parent.width < (340px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (13px * AppTheme.ui-scale)) * AppTheme.font-scale; tone: root.selected-artwork-comp ? "embed" : (root.selected-artwork-existing ? "green" : "orange");
                                         enabled: !root.intro-active && (root.artist-artwork-mode
-                                            ? root.workspace-mode == 2 && !root.artist-art-write-pending && root.selected-artwork-write-ready
+                                            ? !root.artist-art-write-pending && (root.artist-art-entry || root.selected-artwork-write-ready)
                                             : ((!root.operation-busy && root.selected-artwork-write-ready) || (!root.compilation-report-preview-mode && root.selected-artwork-artist-overview && root.overview-mode != "Fallback")));
                                         clicked => {
-                                            if (root.artist-artwork-mode) { root.write-artist-artwork(); }
+                                            if (root.artist-art-entry) { root.enter-artist-artwork(); root.workspace-mode = 2; }
+                                            else if (root.artist-artwork-mode) { root.write-artist-artwork(); }
                                             else if (root.compilation-report-preview-mode) { root.edit-existing-cover(true); }
                                             else if (root.selected-artwork-artist-overview && root.overview-mode != "Fallback") { root.enter-artist-artwork(); root.workspace-mode = 2; }
                                             else if (root.selected-artwork-is-sample) {
@@ -4140,7 +4146,7 @@ export component AppWindow inherits Window {
                                 }
                                 Rectangle { width: (24px * AppTheme.ui-scale); background: transparent; }
                                 if !root.artist-artwork-mode: NeonAction { label: "MusicBrainz"; width: (92px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: !root.intro-active && (!root.compilation-report-preview-mode || (!root.operation-busy && root.compilation-report-preview-track-path != "")); clicked => root.candidate-action(root.musicbrainz-back-available ? "back_to_musicbrainz" : "retry_musicbrainz"); }
-                                NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: (root.artist-artwork-mode ? root.artist-compare-ready : root.candidate-rows.length > 0) && (!root.artist-artwork-mode || root.workspace-mode == 2) && !root.operation-busy && !root.compilation-report-preview-mode; clicked => root.open-candidate-compare(); }
+                                NeonAction { label: "Compare"; width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; enabled: (root.artist-artwork-mode ? root.artist-compare-ready : root.candidate-rows.length > 0) && (root.artist-artwork-mode || !root.operation-busy && !root.compilation-report-preview-mode); clicked => root.open-candidate-compare(); }
                                 if !root.artist-artwork-mode && root.current-album-bypassed: NeonAction {
                                     label: "Remove Bypass";
                                     width: (75px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;
@@ -4148,7 +4154,7 @@ export component AppWindow inherits Window {
                                     enabled: !root.operation-busy && !root.compilation-report-preview-mode;
                                     clicked => { root.confirm-clear-bypass = true; }
                                 }
-                                if (root.artist-artwork-mode && root.workspace-mode == 2) || root.current-path != "": NeonAction {
+                                if root.artist-artwork-mode || root.current-path != "": NeonAction {
                                     label: "Upload Art"; width: (86px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); label-font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale;
                                     enabled: !root.intro-active && (root.artist-artwork-mode || !root.operation-busy);
                                     clicked => root.upload-artwork(false);
@@ -4227,7 +4233,7 @@ export component AppWindow inherits Window {
                                 TouchArea { width: candidate-artwork-scroll.content-width; height: candidate-artwork-scroll.visible-height; scroll-event(event) => { candidate-artwork-scroll.content-x = max(candidate-artwork-scroll.visible-width - candidate-artwork-scroll.content-width, min((0px * AppTheme.ui-scale), candidate-artwork-scroll.content-x + event.delta-y)); accept } }
                                 HorizontalLayout { spacing: (8px * AppTheme.ui-scale);
                                     for candidate in root.candidate-rows: CandidateCard {
-                                        visible: !root.artist-artwork-mode || root.workspace-mode == 2;
+                                        visible: true;
                                         width: self.visible ? (150px * AppTheme.ui-scale) : (0px * AppTheme.ui-scale);
                                         height: (128px * AppTheme.ui-scale); candidate: candidate; artist-mode: root.artist-artwork-mode;
                                         chosen(index) => root.candidate-selected(index);
@@ -4237,9 +4243,9 @@ export component AppWindow inherits Window {
                                         hovered(index, active) => root.candidate-hover(index, active);
                                         wheel-scrolled(delta) => { candidate-artwork-scroll.content-x = max(candidate-artwork-scroll.visible-width - candidate-artwork-scroll.content-width, min((0px * AppTheme.ui-scale), candidate-artwork-scroll.content-x + delta)); }
                                     }
-                                    if root.candidate-rows.length == 0 || (root.artist-artwork-mode && root.workspace-mode == 0): Rectangle {
+                                    if root.candidate-rows.length == 0: Rectangle {
                                         width: (250px * AppTheme.ui-scale); background: transparent;
-                                        Text { text: root.artist-artwork-mode && root.workspace-mode == 0 ? "Artist Art preview is paused. Return to Artists Art Enhancements to continue." : root.artist-artwork-mode ? (root.artist-has-results ? "No candidates match the filter." : "Press LAUNCH to search artist art, or select an album to inspect folder art.") : "No candidate artwork is loaded for the current album."; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; }
+                                        Text { text: root.artist-artwork-mode ? (root.artist-has-results ? "No candidates match the filter." : "Press LAUNCH to search artist art, or select an album to inspect folder art.") : "No candidate artwork is loaded for the current album."; color: AppTheme.secondary-foreground; vertical-alignment: center; horizontal-alignment: center; wrap: word-wrap; }
                                     }
                                 }
                             }
