@@ -16922,7 +16922,6 @@ fn bind_callbacks(
                 let mut repairable = Vec::new();
                 let mut missing = 0usize;
                 let mut blue = 0usize;
-                let mut unrecorded = 0usize;
                 let mut unconfirmed = 0usize;
                 for track in &report {
                     if !track.completed {
@@ -16930,7 +16929,6 @@ fn bind_callbacks(
                             cached_embedded_front_metadata(&track.path);
                             match comp_track_visual_status(&track.path, "Blue") {
                                 "Blue" => blue += 1,
-                                "Unrecorded" => unrecorded += 1,
                                 "Error" => missing += 1,
                                 _ => unconfirmed += 1,
                             }
@@ -16950,7 +16948,7 @@ fn bind_callbacks(
                 let purple = repairable.len();
                 plan.targets = repairable;
                 plan.missing = missing;
-                let green = report.len().saturating_sub(blue + purple + missing + unrecorded + unconfirmed);
+                let green = report.len().saturating_sub(blue + purple + missing + unconfirmed);
                 let _ = slint::invoke_from_event_loop(move || {
                     let still_selected = if let Ok(mut app) = state.lock() {
                         let same = artist_compilation_report_request_is_current(
@@ -16964,10 +16962,10 @@ fn bind_callbacks(
                                 albums.row_data(index).is_some_and(|album| !album.fully_complete)
                             });
                             app.compilation_report_auto_close_armed = unfinished_album
-                                || purple > 0 || blue > 0 || missing > 0 || unrecorded > 0 || unconfirmed > 0;
+                                || purple > 0 || blue > 0 || missing > 0 || unconfirmed > 0;
                             app.compilation_report_close_pending = false;
                             app.compilation_report_summary = format!(
-                                "{} album{} · {} tracks: {green} green, {purple} repairable, {blue} need artwork, {unrecorded} unrecorded, {missing} unreadable, {unconfirmed} awaiting catalog status{}",
+                                "{} album{} · {} tracks: {green} green, {purple} repairable, {blue} pending completion, {missing} unreadable, {unconfirmed} awaiting catalog status{}",
                                 plan.album_paths.len(),
                                 if plan.album_paths.len() == 1 { "" } else { "s" },
                                 report.len(),
@@ -16975,7 +16973,7 @@ fn bind_callbacks(
                                     format!(" · {inventory_errors} album inventories unavailable")
                                 } else { String::new() },
                             );
-                            let recorded = report.len().saturating_sub(blue);
+                            let recorded = report.iter().filter(|track| track.completed).count();
                             app.operation_status = if report.is_empty() && inventory_errors == 0 {
                                 format!("No matching COMP tracks found for {}.", plan.artist)
                             } else { format!(
@@ -17285,7 +17283,7 @@ fn bind_callbacks(
                                 app.operation_tone = if purple > 0 { "violet" } else { "orange" }.into();
                             }
                             app.compilation_report_summary = format!(
-                                "{} albums · {} tracks: {green} green, {purple} thumb check, {blue} need artwork",
+                                "{} albums · {} tracks: {green} green, {purple} thumb check, {blue} pending completion",
                                 plan.album_paths.len(), rows.len()
                             );
                         }
@@ -25954,7 +25952,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let needs_save = pending_compilation_report_swap(&state).is_some();
     ui.set_compilation_report_needs_save(needs_save);
     ui.set_compilation_report_existing_can_save(report_tracks.iter().any(|row| {
-        matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave") && existing_comp_thumbnail_fingerprint(
+        row.status == "Blue" && existing_comp_thumbnail_fingerprint(
             Path::new(row.path.as_str()), state.config.output.embedded_thumbnail_size,
         ).is_some()
     }));
@@ -25973,7 +25971,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     ui.set_compilation_report_launchable(report_tracks.iter().any(|row| {
         !compilation_report_track_is_excluded(row, &state)
-            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue" | "Unrecorded" | "ReadyToSave"))
+            && (row.overridden || matches!(row.status.as_str(), "Green" | "Purple" | "Blue"))
     }));
     for row in ui.get_status_filter_rows().iter() {
         legend_counts.insert(row.key.to_string(), row.count);
@@ -25992,7 +25990,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     };
     let fallback_report_summary = if fallback_report_visible {
         format!(
-            "{} tracks · {} green · {} thumb check · {} need artwork",
+            "{} tracks · {} green · {} thumb check · {} pending completion",
             report_tracks.len(),
             report_tracks
                 .iter()
@@ -29496,7 +29494,7 @@ fn compilation_track_ui_rows(state: &ApplicationState) -> Vec<UiCompilationTrack
             let error = comp_report_thumbnail_error(path);
             let overridden = status == "green" && comp_track_is_presented_as_override(state, &track.path);
             let classification = comp_track_presentation_key(state, &status, error, overridden);
-            let key_indicator = comp_key_indicator(state, &status, error, overridden);
+            let key_indicator = comp_key_indicator(state, path, &status, error, overridden);
             UiCompilationTrackRow {
                 album_key: SharedString::from(track.album_key),
                 path: SharedString::from(track.path),
@@ -29524,10 +29522,18 @@ fn artist_state_overview_model(state: &ApplicationState) -> Option<ModelRc<UiArt
     }
 }
 
-fn comp_key_indicator(state: &ApplicationState, status: &str, error: bool, overridden: bool) -> String {
+fn comp_key_indicator(
+    state: &ApplicationState,
+    path: &Path,
+    status: &str,
+    error: bool,
+    overridden: bool,
+) -> String {
+    let missing_art =
+        status.eq_ignore_ascii_case("Blue") && comp_track_artwork_present(path) == Some(false);
     state.config.media_classification.name_choice("COMP", [
-        status.eq_ignore_ascii_case("Blue").then_some("album_name_comp_pending"),
-        status.eq_ignore_ascii_case("Blue").then_some("album_name_missing_art"),
+        missing_art.then_some("album_name_comp_pending"),
+        missing_art.then_some("album_name_missing_art"),
         status.eq_ignore_ascii_case("Purple").then_some("album_name_mismatched"),
         status.eq_ignore_ascii_case("Green").then_some("artist_complete"),
         overridden.then_some("album_name_override"),
@@ -29615,7 +29621,7 @@ fn artist_state_summary(state: &ApplicationState) -> MediaFilterProjection {
             let status = comp_report_visual_status(state, &track.path, track.completed, status);
             let overridden = status == "Green" && comp_track_is_presented_as_override(state, &track.path.to_string_lossy());
             let error = comp_report_thumbnail_error(&track.path);
-            increment_classification_count(&mut counts, &comp_key_indicator(state, status, error, overridden));
+            increment_classification_count(&mut counts, &comp_key_indicator(state, &track.path, status, error, overridden));
             increment_classification_count(&mut comp_report_counts,
                 &comp_track_presentation_key(state, status, error, overridden));
 
@@ -30709,10 +30715,10 @@ fn comp_track_presentation_key(
     overridden: bool,
 ) -> String {
     let default_rule = match status {
-        "Green" | "green" | "ReadyToSave" => "comp_complete",
+        "Green" | "green" => "comp_complete",
         "Purple" | "purple" => "comp_mismatched",
         "Error" | "error" => "comp_error",
-        "Checking" | "checking" | "Unrecorded" => "",
+        "Checking" | "checking" => "",
         _ => "comp_default",
     };
     let applicable = [
@@ -31123,7 +31129,7 @@ fn existing_comp_report_targets(app: &ApplicationState) -> Vec<(ArtistCompReport
     let side = app.config.output.embedded_thumbnail_size;
     tracks.into_iter().filter_map(|track| {
         let status = presented_comp_track_status(app, &track.path, track.completed, true, side);
-        if comp_track_visual_status(&track.path, status) != "Unrecorded" {
+        if comp_track_visual_status(&track.path, status) != "Blue" {
             return None;
         }
         let fingerprint = existing_comp_thumbnail_fingerprint(&track.path, side)?;
@@ -31319,8 +31325,7 @@ fn comp_track_visual_status<'a>(path: &Path, status: &'a str) -> &'a str {
         return "Error";
     }
     match comp_track_artwork_present(path) {
-        Some(false) => "Blue",
-        Some(true) => "Unrecorded",
+        Some(_) => "Blue",
         None => "Checking",
     }
 }
@@ -31337,13 +31342,7 @@ fn comp_report_visual_status(
     } else {
         status
     };
-    let status = comp_track_visual_status(path, status);
-    if status == "Unrecorded" && app.config.output.skip_save_comp_identity_verification
-        && existing_comp_thumbnail_fingerprint(path, app.config.output.embedded_thumbnail_size).is_some()
-    {
-        return "ReadyToSave";
-    }
-    status
+    comp_track_visual_status(path, status)
 }
 
 fn presented_comp_track_status(
@@ -31469,7 +31468,6 @@ fn group_compilation_report_rows(
             .iter()
             .filter(|row| row.status.as_str() == "Checking")
             .count();
-        let unrecorded = group.iter().filter(|row| matches!(row.status.as_str(), "Unrecorded" | "ReadyToSave")).count();
         let errors = group
             .iter()
             .filter(|row| row.status.as_str() == "Error")
@@ -31480,7 +31478,7 @@ fn group_compilation_report_rows(
             album_title: group[0].album_title.clone(),
             path: SharedString::default(),
             file_name: format!(
-                "{} track{} · {} recorded, {} need artwork{}{}{}{}",
+                "{} track{} · {} recorded, {} pending completion{}{}{}",
                 group.len(),
                 if group.len() == 1 { "" } else { "s" },
                 group.iter().filter(|row| row.recorded).count(),
@@ -31492,11 +31490,6 @@ fn group_compilation_report_rows(
                 },
                 if checking > 0 {
                     format!(", {checking} checking")
-                } else {
-                    String::new()
-                },
-                if unrecorded > 0 {
-                    format!(", {unrecorded} unrecorded")
                 } else {
                     String::new()
                 },
@@ -31514,8 +31507,6 @@ fn group_compilation_report_rows(
                 "Checking"
             } else if blue > 0 {
                 "Blue"
-            } else if unrecorded > 0 {
-                "Unrecorded"
             } else {
                 "Green"
             }
@@ -31548,8 +31539,11 @@ fn group_compilation_report_rows(
                         "Green" => "COMP status · complete",
                         "Purple" => "COMP status · thumbnail repair",
                         "Checking" => "COMP status · checking thumbnail",
-                        "Unrecorded" => "COMP status · artwork present · completion unrecorded",
-                        "ReadyToSave" => "COMP status · ready to save existing artwork",
+                        "Blue"
+                            if comp_track_artwork_present(Path::new(track.path.as_str())) == Some(true) =>
+                        {
+                            "COMP status · pending completion"
+                        }
                         "Error" => "COMP status · validation error",
                         _ => "COMP status · needs artwork",
                     }
@@ -35718,7 +35712,7 @@ mod tests {
         assert!(open[0].album_header && open[0].expanded);
         assert_eq!(
             open[0].file_name.as_str(),
-            "2 tracks · 2 recorded, 0 need artwork, 1 thumb check"
+            "2 tracks · 2 recorded, 0 pending completion, 1 thumb check"
         );
         assert!(!open[1].album_header && !open[2].album_header);
         assert_eq!(open[3].album_title.as_str(), "Second Album");
@@ -35755,7 +35749,7 @@ mod tests {
         let rows = group_compilation_report_rows(&tracks, &HashSet::new());
         assert_eq!(
             rows[0].file_name.as_str(),
-            "1 track · 1 recorded, 0 need artwork, 1 checking"
+            "1 track · 1 recorded, 0 pending completion, 1 checking"
         );
         assert_eq!(rows[0].status.as_str(), "Checking");
         assert_eq!(rows[1].status.as_str(), "Checking");
@@ -36959,17 +36953,23 @@ mod tests {
         assert!(pending_card.has_artwork);
         assert_ne!(pending_card.frame_condition.as_str(), "frame_comp_pending");
         assert!(!pending_card.fully_complete);
-        let unrecorded = super::fallback_album_report_track_ui_rows(&app);
-        assert_eq!(unrecorded.last().unwrap().status.as_str(), "Unrecorded");
+        let pending_path = Path::new(&track_set.last().unwrap().path);
         let savable = super::existing_comp_report_targets(&app);
         assert_eq!(savable.len(), 1);
-        assert_eq!(savable[0].0.path, PathBuf::from(&track_set.last().unwrap().path));
-        app.config.output.skip_save_comp_identity_verification = true;
-        let ready = super::fallback_album_report_track_ui_rows(&app);
-        assert_eq!(ready.last().unwrap().status.as_str(), "ReadyToSave");
-        assert!(!ready.last().unwrap().recorded);
+        assert_eq!(savable[0].0.path, pending_path);
+        for skip_identity_verification in [false, true] {
+            app.config.output.skip_save_comp_identity_verification = skip_identity_verification;
+            let report = super::fallback_album_report_track_ui_rows(&app);
+            let pending = report.last().unwrap();
+            assert_eq!(pending.status.as_str(), "Blue");
+            assert_eq!(pending.name_color, super::theme_swatch_color("#FB46EC"));
+            assert!(!pending.recorded);
+            assert!(super::comp_key_indicator(&app, pending_path, "Blue", false, false).is_empty());
+            let filtered = super::pending_compilation_report_rows(&report, &HashSet::new());
+            assert_eq!(filtered.len(), 2);
+            assert_eq!(filtered[1].file_name.as_str(), "COMP status · pending completion");
+        }
         app.config.output.skip_save_comp_identity_verification = false;
-        assert!(super::pending_compilation_report_rows(&unrecorded, &HashSet::new()).is_empty());
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert(track_set.last().unwrap().path.clone(), (1, 1, None));
         let pending_card = super::artist_overview_ui_model_with_show_all(&app, false, true)
@@ -36978,7 +36978,7 @@ mod tests {
         assert_eq!(pending_card.frame_condition.as_str(), "frame_comp_pending");
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_missing_art");
-        assert_eq!(super::comp_key_indicator(&app, "Blue", false, false), "album_name_comp_pending");
+        assert_eq!(super::comp_key_indicator(&app, pending_path, "Blue", false, false), "album_name_comp_pending");
         app.config.media_classification.types.insert("album_name_comp_pending".into(), "ALBUM".into());
         app.config.media_classification.move_rank("album_name_comp_pending", 1).unwrap();
         super::apply_library_row_statuses(&app, &mut rows[2..]);

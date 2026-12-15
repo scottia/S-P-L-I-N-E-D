@@ -1324,7 +1324,7 @@ test("Artist selection verifies recorded COMP frames with the report closed", as
   assert.deepEqual(statuses, []);
 });
 
-test("opening an Artist COMP report checks unrecorded tracks during an overview probe", async () => {
+test("opening an Artist COMP report checks pending tracks during an overview probe", async () => {
   let release;
   const overviewReply = new Promise(resolve => { release = resolve; });
   const requested = [];
@@ -2440,21 +2440,23 @@ test("Artist COMP renders all album groups and previews only the selected curren
   assert.match(saveExisting.title, /Record 1 existing COMP thumbnail/);
   state.server.skip_save_comp_identity_verification = true;
   context.renderArtistCompReport();
-  const ready = report.children.filter(row => row.className.startsWith("fallback-track")).at(-1);
-  assert.ok(ready.classList.values.includes("complete"));
-  assert.match(ready.children[2].text, /Ready to save existing artwork/);
+  const pending = report.children.filter(row => row.className.startsWith("fallback-track")).at(-1);
+  assert.ok(pending.classList.values.includes("pending"));
+  assert.equal(pending.children[2].text, "COMP status · Pending completion");
   assert.equal(existing.completed, false);
   await saveExisting.listeners.click();
   assert.deepEqual(savedRequests, [["/api/fallback/save-existing-artwork", {
     artist_id: "artist-1", tracks: [{album_id: "comp-3", track_key: "three", sha256: "a".repeat(64)}],
   }]]);
   assert.equal(existing.status, "green");
+  const saved = report.children.filter(row => row.className.startsWith("fallback-track")).at(-1);
+  assert.ok(saved.classList.values.includes("complete"));
   assert.ok(!report.children[0].children.some(button => button.text === "SAVE COMP"));
   assert.equal(actions[1].className, "fallback-swap");
   assert.equal(actions[2].className, "fallback-launch");
   assert.deepEqual(albumRows.map(row => row.dataset.compAlbumId), ["comp-1", "comp-2", "comp-3"]);
   assert.ok(albumRows.every(row => row.children[0].className === "fallback-report-toggle"));
-  assert.equal(albumRows[0].children[2].text, "1 track · 1 recorded, 0 need artwork");
+  assert.equal(albumRows[0].children[2].text, "1 track · 1 recorded, 0 pending completion");
   assert.equal(trackRows.length, 3);
   assert.equal(counts.children.find(item => item.className === "comp-count-override").text, "0 overridden");
   assert.ok(trackRows.every(row => typeof row.listeners.click === "function"));
@@ -2698,7 +2700,7 @@ test("COMP repair keeps full-Fallback and Artist membership validation independe
 test("COMP report colors only validated artwork as complete or repairable", () => {
   assert.match(appSource, /applyCompTrackPalette\(row, track\)/);
   const context = load(compTrackStatusFunction, {});
-  assert.equal(context.compTrackStatusLabel({status: "blue", image: "/verified-front"}), "Artwork present · completion unrecorded");
+  assert.equal(context.compTrackStatusLabel({status: "blue", image: "/verified-front"}), "Pending completion");
   assert.equal(context.compTrackStatusLabel({status: "blue", artwork_present: false}), "Pending artwork");
   assert.equal(context.compTrackStatusLabel({status: "green"}), "Artwork complete");
   assert.equal(context.compTrackStatusLabel({status: "purple"}), "Embedded thumbnail needs attention");
@@ -4813,7 +4815,7 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   local.artwork_present = true;
   assert.equal(card().frame, "transparent", "embedded art without a record does not get a missing-art frame");
   assert.equal(card().fullyComplete, false);
-  assert.equal(context.compTrackStatusLabel(local), "Artwork present · completion unrecorded");
+  assert.equal(context.compTrackStatusLabel(local), "Pending completion");
   local.status = "green";
   local.status = "purple";
   assert.equal(card().frameRule.condition, "frame_mismatched");
@@ -5618,7 +5620,7 @@ test("V/A OST and Fallback file list use natural album and track numbers", () =>
     ["1-02 Track", "1-10 Track", "1-11 Track", "1-100 Track"]);
 });
 
-test("the COMP pending filter displays the counted pending track and restores all rows", () => {
+test("the COMP pending filter includes tracks with and without embedded artwork", () => {
   let focused = false;
   const report = {
     children: [], append(...items) { this.children.push(...items); },
@@ -5645,29 +5647,31 @@ test("the COMP pending filter displays the counted pending track and restores al
     const tracks = [...local.map((track, index) => ({...track, opposing: index < opposing})),
       {file: pendingFile, status: "blue", artwork_present: false}];
     tracks[98] = {...tracks[98], status: "blue", artwork_present: true};
-    const {green, missing, unrecorded, overridden} = context.compTrackStatusCounts(tracks);
-    assert.deepEqual([green, missing, unrecorded, overridden], [98 - opposing, 1, 1, opposing]);
+    const {green, pending, overridden} = context.compTrackStatusCounts(tracks);
+    assert.deepEqual([green, pending, overridden], [98 - opposing, 2, opposing]);
     context.state.server.media_classification.enabled.comp_cover_present = false;
     const render = () => {
       report.children.length = 0;
-      report.append(context.compPendingCount(report, missing, render));
+      report.append(context.compPendingCount(report, pending, render));
       context.appendCompReportGroups(report, [{id: "comp", name: "Billboard", tracks}], {
         isCollapsed: () => false, toggle() {}, activate() {},
       });
     };
     render();
-    const row = report.children.find(item => item.classes.has("pending"));
-    assert.equal(row.children[1].text, pendingFile);
-    assert.match(row.children[2].text, /pending artwork/i);
+    const pendingRows = report.children.filter(item => item.classes.has("pending"));
+    assert.deepEqual(pendingRows.map(row => row.children[1].text), [pendingFile, "99.mp3"]);
+    assert.match(pendingRows[0].children[2].text, /pending artwork/i);
+    assert.match(pendingRows[1].children[2].text, /pending completion/i);
+    assert.ok(pendingRows.every(row => row.colors.get("--comp-track-name-color") === "#FB46EC"));
     const complete = report.children.find(item => item.classes.has("complete"));
-    assert.notEqual(row.colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
-    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1");
+    assert.notEqual(pendingRows[0].colors.get("--comp-track-name-color"), complete.colors.get("--comp-track-name-color"));
+    assert.equal(report.querySelector(".comp-pending-count").text, "Pending completion: 2");
     report.querySelector(".comp-pending-count").click();
     assert.equal(focused, true);
     assert.equal(report.querySelector(".comp-pending-count").getAttribute("aria-pressed"), "true");
-    assert.equal(report.querySelector(".comp-pending-count").text, "Needs artwork: 1 · Show all tracks");
+    assert.equal(report.querySelector(".comp-pending-count").text, "Pending completion: 2 · Show all tracks");
     assert.deepEqual(report.children.filter(item => item.className === "fallback-track")
-      .map(item => item.children[1].text), [pendingFile]);
+      .map(item => item.children[1].text), [pendingFile, "99.mp3"]);
     report.querySelector(".comp-pending-count").click();
     assert.equal(report.children.filter(item => item.className === "fallback-track").length, 100);
   }
@@ -5677,7 +5681,7 @@ test("Fallback file-list tracks use the same COMP status palette as report track
   const context = load(compTrackStatusFunction, {});
   assert.equal(context.compTrackStatusClass({status: "green"}), "complete");
   assert.equal(context.compTrackStatusClass({status: "blue"}), "checking");
-  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: true}), "");
+  assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: true}), "pending");
   assert.equal(context.compTrackStatusClass({status: "blue", artwork_present: false}), "pending");
   assert.equal(context.compTrackStatusClass({status: "purple"}), "purple");
   assert.equal(context.compTrackStatusClass({status: "checking"}), "checking");

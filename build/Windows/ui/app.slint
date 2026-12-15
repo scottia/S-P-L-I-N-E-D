@@ -3652,14 +3652,14 @@ export component AppWindow inherits Window {
                                                                 Text { text: root.compilation-report-album-count + " Albums"; color: AppTheme.foreground; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
                                                                 Text { text: "Completed: " + root.compilation-report-green-count; color: AppTheme.green; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 Text { text: "Needs thumbnail repair: " + root.compilation-report-purple-count; color: AppTheme.violet; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
-                                                                if root.compilation-report-blue-count == 0 && !root.compilation-report-pending-only: Text { text: "Needs artwork: 0"; color: AppTheme.blue; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
+                                                                if root.compilation-report-blue-count == 0 && !root.compilation-report-pending-only: Text { text: "Pending completion: 0"; color: AppTheme.blue; font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; }
                                                                 if root.compilation-report-blue-count > 0 || root.compilation-report-pending-only: NeonAction {
-                                                                    label: "Needs artwork: " + root.compilation-report-blue-count + (root.compilation-report-pending-only ? " · Show all tracks" : "");
+                                                                    label: "Pending completion: " + root.compilation-report-blue-count + (root.compilation-report-pending-only ? " · Show all tracks" : "");
                                                                     accessible-role: button;
                                                                     accessible-label: self.label;
-                                                                    width: (root.compilation-report-pending-only ? 214px : 118px) * AppTheme.ui-scale * AppTheme.font-scale;
+                                                                    width: (root.compilation-report-pending-only ? 230px : 145px) * AppTheme.ui-scale * AppTheme.font-scale;
                                                                     height: (18px * AppTheme.ui-scale); label-font-size: (11px * AppTheme.ui-scale) * AppTheme.font-scale; tone: "cyan";
-                                                                    accessible-description: root.compilation-report-pending-only ? "Show all COMP tracks" : "Show only tracks that need artwork";
+                                                                    accessible-description: root.compilation-report-pending-only ? "Show all COMP tracks" : "Show only tracks pending completion";
                                                                     forward-focus: pending-filter-keys;
                                                                     pending-filter-keys := FocusScope {
                                                                         key-pressed(event) => {
