@@ -5194,6 +5194,14 @@ pub fn save_album_category_override(
     if !exists {
         return Err("Album not found in the current SQLite catalog.".to_string());
     }
+    write_album_category_override(&connection, album_key, &category)
+}
+
+fn write_album_category_override(
+    connection: &Connection,
+    album_key: &str,
+    category: &str,
+) -> Result<(), String> {
     if category.is_empty() {
         connection
             .execute(
@@ -5202,7 +5210,7 @@ pub fn save_album_category_override(
             )
             .map_err(db_error("restore automatic Album category"))?;
     } else {
-        let now = sqlite_now(&connection)?;
+        let now = sqlite_now(connection)?;
         connection
             .execute(
                 "INSERT INTO album_category_overrides(album_key,category,updated_at,splined_version)
@@ -5216,6 +5224,65 @@ pub fn save_album_category_override(
             .map_err(db_error("save Album category override"))?;
     }
     Ok(())
+}
+
+pub fn sync_album_category_overrides(
+    config: &Config,
+    categories: &[crate::override_coordination::SharedAlbumCategory],
+) -> Result<Vec<(String, String)>, String> {
+    if categories.is_empty() {
+        return Ok(Vec::new());
+    }
+    use crate::override_coordination::{matches_category_album, relative_category_folder};
+
+    let (mut db, mapper) = runtime_connection_and_mapper(config)?;
+    let tx = db.connection.transaction().map_err(db_error("start Album category sync"))?;
+    let mut statement = tx.prepare(
+        "SELECT a.album_key,a.path,COALESCE(a.musicbrainz_albumid,''),COALESCE(c.category,'')
+         FROM albums a LEFT JOIN album_category_overrides c ON c.album_key=a.album_key",
+    ).map_err(db_error("prepare the local Album category inventory"))?;
+    let local = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?, row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?, row.get::<_, String>(3)?,
+        ))
+    }).map_err(db_error("read the local Album category inventory"))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error("decode the local Album category inventory"))?;
+    drop(statement);
+    let mut by_folder = HashMap::new();
+    let mut by_key = HashMap::new();
+    for row in &local {
+        by_key.insert(row.0.as_str(), row);
+        if let Some(folder) = relative_category_folder(mapper.canonical_root(), &row.1) {
+            by_folder.entry(folder.to_ascii_lowercase())
+                .and_modify(|entry| *entry = None).or_insert(Some(row));
+        }
+    }
+    let mut applied = Vec::new();
+    for entry in categories {
+        let matched = if entry.library_root.is_empty() {
+            by_key.get(entry.album_key.as_str()).copied()
+        } else {
+            relative_category_folder(&entry.library_root, &entry.path).and_then(|folder| {
+                by_folder.get(&folder.to_ascii_lowercase()).copied().flatten()
+            })
+        };
+        let Some((album_key, path, mbid, current)) = matched else {
+            continue;
+        };
+        if !matches_category_album(
+            mapper.canonical_root(), path, mbid, &entry.library_root, &entry.path, &entry.release_mbid,
+        ) {
+            continue;
+        }
+        if current != &entry.category {
+            write_album_category_override(&tx, album_key, &entry.category)?;
+        }
+        applied.push((album_key.clone(), entry.category.clone()));
+    }
+    tx.commit().map_err(db_error("commit Album category sync"))?;
+    Ok(applied)
 }
 
 fn has_artist_art_schema(connection: &Connection) -> Result<bool, String> {
@@ -9684,6 +9751,86 @@ mod tests {
                 .is_empty()
         );
         assert!(save_album_category_override(&config, "gold", "invalid").is_err());
+    }
+
+    #[test]
+    fn shared_album_category_and_automatic_are_saved_in_the_windows_catalog() {
+        use crate::override_coordination::SharedAlbumCategory;
+
+        let root = tempfile::tempdir().unwrap();
+        let library = root.path().join("music");
+        let folder = library.join("Artist").join("Album");
+        fs::create_dir_all(&folder).unwrap();
+        File::create(folder.join("01.mp3")).unwrap();
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = root.path().join("cache").to_string_lossy().into_owned();
+        let snapshot = media_snapshot(&config, false).unwrap();
+        let key = &snapshot.albums[0].album_key;
+        let mut choice = SharedAlbumCategory {
+            album_key: "webgui-album-key".into(),
+            path: "/music/Artist/Album".into(),
+            library_root: "/music".into(),
+            release_mbid: String::new(),
+            category: "soundtracks".into(),
+        };
+        assert_eq!(
+            sync_album_category_overrides(&config, std::slice::from_ref(&choice)).unwrap(),
+            vec![(key.clone(), "soundtracks".into())],
+        );
+        assert_eq!(load_album_category_overrides(&snapshot.database_path).unwrap()[key], "soundtracks");
+        choice.category.clear();
+        choice.path = "/music/Other Artist/Album".into();
+        assert!(sync_album_category_overrides(&config, std::slice::from_ref(&choice)).unwrap().is_empty());
+        assert_eq!(load_album_category_overrides(&snapshot.database_path).unwrap()[key], "soundtracks");
+        choice.path = "/music/Artist/Album".into();
+        assert_eq!(sync_album_category_overrides(&config, &[choice]).unwrap(), vec![(key.clone(), String::new())]);
+        assert!(load_album_category_overrides(&snapshot.database_path).unwrap().is_empty());
+
+        let Ok(url) = std::env::var("SPLINED_TEST_DATABASE_URL") else {
+            return;
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            use crate::override_coordination::{read_shared_album_categories, save_shared_album_category};
+            // A single disposable connection keeps these fixture tables isolated.
+            let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1).connect(&url).await.unwrap();
+            sqlx::raw_sql(
+                "CREATE TEMP TABLE albums(album_key TEXT PRIMARY KEY,path TEXT,musicbrainz_albumid TEXT);
+                 CREATE TEMP TABLE catalog_index_state(singleton BOOLEAN,active_generation_id TEXT);
+                 CREATE TEMP TABLE catalog_generations(generation_id TEXT,library_root TEXT);
+                 CREATE TEMP TABLE sqlite_reconciliation_settings(singleton BOOLEAN,target_root TEXT);
+                 INSERT INTO sqlite_reconciliation_settings VALUES(TRUE,'/music');
+                 CREATE TEMP TABLE album_category_overrides(
+                     album_key TEXT PRIMARY KEY,category TEXT NOT NULL CHECK(category IN ('fallback')),
+                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                 )",
+            ).execute(&pool).await.unwrap();
+            sqlx::raw_sql(include_str!("../../WEBGui/webgui/migrations/030_shared_album_categories.sql"))
+                .execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO albums(album_key,path) VALUES($1,'/music/Artist/Album')")
+                .bind("webgui-album-key").execute(&pool).await.unwrap();
+            let album = &snapshot.albums[0];
+            let current_root = &config.library.music_library;
+            let mut other = album.clone();
+            other.path = folder.with_file_name("Unrelated").to_string_lossy().into_owned();
+            assert!(save_shared_album_category(&pool, current_root, &other, "fallback").await.is_err());
+            assert!(read_shared_album_categories(&pool).await.unwrap().is_empty());
+            save_shared_album_category(&pool, current_root, album, "fallback").await.unwrap();
+            let shared = read_shared_album_categories(&pool).await.unwrap();
+            assert_eq!(shared[0].category, "fallback");
+            assert_eq!(shared[0].album_key, "webgui-album-key");
+            assert_eq!(sync_album_category_overrides(&config, &shared).unwrap()[0].1, "fallback");
+            save_shared_album_category(&pool, current_root, album, "").await.unwrap();
+            let reset = read_shared_album_categories(&pool).await.unwrap();
+            assert_eq!(reset[0].category, "");
+            sync_album_category_overrides(&config, &reset).unwrap();
+            assert!(load_album_category_overrides(&snapshot.database_path).unwrap().is_empty());
+            sqlx::query("INSERT INTO albums(album_key,path) VALUES('duplicate','/music/Artist/Album')")
+                .execute(&pool).await.unwrap();
+            assert!(save_shared_album_category(&pool, current_root, album, "fallback").await.is_err());
+            assert!(read_shared_album_categories(&pool).await.unwrap().is_empty());
+        });
     }
 
     #[test]

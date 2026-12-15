@@ -4191,8 +4191,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 29)
-            self.assertTrue(status.json()["database_migration"]["automatic"])
+            migration = status.json()["database_migration"]
+            self.assertEqual(migration["current"], migration["target"])
+            self.assertTrue(migration["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(
                 restarted_app.state.context.services.catalog.image_source(
@@ -7105,6 +7106,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
         self.assertEqual(library_reviews(reconciler, []), [])
 
+    def test_shared_album_category_and_automatic_are_visible_in_webgui(self):
+        catalog = self.services.catalog
+        album = self.row["album_key"]
+        self.assertEqual(catalog.set_album_category(album, "soundtracks")["library_group"], "soundtracks")
+
+        def choice():
+            with closing(self.db.connect()) as db:
+                row = db.execute(
+                    "SELECT category,updated_by FROM album_category_overrides WHERE album_key=?", (album,),
+                ).fetchone()
+                return row["category"], row["updated_by"]
+
+        self.assertEqual(choice(), ("soundtracks", "webgui"))
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE album_category_overrides SET category='fallback',updated_by='windows' "
+                       "WHERE album_key=?", (album,))
+        self.assertEqual(catalog.album(album)["category_override"], "fallback")
+        self.assertEqual(catalog.reload_category_overrides(), {album: "fallback"})
+        self.assertEqual(catalog.set_album_category(album, "")["library_group"], "artist")
+        self.assertEqual(choice(), ("", "webgui"))
+
+        catalog.set_album_category(album, "misc-curated")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE album_category_overrides SET category='',updated_by='windows' "
+                       "WHERE album_key=?", (album,))
+        self.assertEqual(catalog.album(album)["category_override"], "")
+        self.assertEqual(catalog.album(album)["library_group"], "artist")
+        self.assertEqual(catalog.reload_category_overrides(), {})
+        self.assertEqual(choice(), ("", "windows"))
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,event_at) "
+                "SELECT 'catalog-retirement:'||album_key,'catalog-retirement',album_key,'archive',"
+                "jsonb_build_object('category',to_jsonb(album_category_overrides))::text,now() "
+                "FROM album_category_overrides WHERE album_key=?",
+                (album,),
+            )
+            db.execute("DELETE FROM album_category_overrides WHERE album_key=?", (album,))
+            SQLiteReconciler._restore_retired_category(db.raw, album)
+        self.assertEqual(choice(), ("", "windows"))
+
     def test_library_changes_reject_stale_published_track_membership(self):
         root, anchor, _, _, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
         old_track = self.files[1]
@@ -9601,6 +9643,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#artistName")).to_have_text(
                         "10,000 Maniacs", timeout=15000
                     )
+                    expect(page.locator("#fallbackReport")).to_be_hidden()
+                    pending_card = page.locator('#albumGrid [data-comp-album="true"]')
+                    expect(pending_card).to_have_css("border-top-color", "rgb(251, 70, 236)")
                     compiled_cover = '#albumGrid [data-comp-album="true"] .album-card-picture img'
                     page.wait_for_function(
                         "selector => document.querySelector(selector)?.naturalWidth > 0",
@@ -10289,15 +10334,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
                         header_rail = fresh.locator("#status .status-rail")
                         expect(header_rail).to_be_visible()
+                        # Startup publishes its own status after the saved preferences appear.
+                        fresh.wait_for_function("() => state.libraryReady && state.artist && !jobsPolling")
                         fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
                         header_sweep = header_rail.locator(".status-progress")
                         expect(header_sweep).to_be_visible()
                         expect(header_sweep).to_have_css("height", "5px")
                         expect(header_sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                        expect(header_sweep).to_have_css("animation-name", "progress")
                         start = header_sweep.evaluate("(element) => getComputedStyle(element).backgroundPositionX")
                         fresh.wait_for_function(
-                            """start => getComputedStyle(document.querySelector("#status .status-progress"))
-                                .backgroundPositionX !== start""",
+                            """start => {
+                                const style = getComputedStyle(document.querySelector("#status .status-progress"));
+                                return style.animationName === "progress" && style.backgroundPositionX !== start;
+                            }""",
                             arg=start,
                         )
                         fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")
