@@ -10,6 +10,7 @@ from unittest.mock import patch
 from source_version import current_source_version, stamp_release_version
 
 from workflow20_reuse import (
+    CANDIDATE_ARTIFACT, CANDIDATE_REPORT,
     IMAGE, SOURCE, VALIDATE, WEB_JOBS, WEB_MANIFEST, WEB_SUMS, WEB_VALIDATIONS,
     WF20, WIN_MANIFEST, WIN_SUMS, STAMP_FILES, artifact_run_candidates, eligible_run,
     matching_pr_run, verify_bundle, verify_runner_stamp, web_jobs_passed,
@@ -164,25 +165,43 @@ class ReuseTests(unittest.TestCase):
         target = package / "new-evaluation"
         env = dict(ENV, RUNNER_TEMP=self.tmp.name)
         run = self.run_metadata()
+        artifacts = {"artifacts": [
+            {"name": CANDIDATE_ARTIFACT, "expired": False},
+            {"name": "splined-quick-portable-windows", "expired": False},
+        ]}
+        report = dict(
+            self.common_manifest(), schema="splined-workflow20-candidate-report-v1",
+            repository=ENV["GITHUB_REPOSITORY"], workflow_run_attempt=1,
+            evaluation_version=ENV["SOURCE_VERSION"], evaluation_pr=356, reference_only=True,
+        )
+        downloads = []
+
         def download(args, **kw):
             destination = Path(args[args.index("--dir") + 1])
             destination.mkdir()
-            for name in ("splined.exe", WIN_MANIFEST, WIN_SUMS):
-                shutil.copyfile(package / name, destination / name)
+            artifact = args[args.index("--name") + 1]
+            downloads.append(artifact)
+            if artifact == CANDIDATE_ARTIFACT:
+                (destination / CANDIDATE_REPORT).write_text(json.dumps(report), encoding="utf-8")
+            else:
+                for name in ("splined.exe", WIN_MANIFEST, WIN_SUMS):
+                    shutil.copyfile(package / name, destination / name)
+
         with patch("workflow20_reuse.api", side_effect=[
-            {"workflow_runs": [run]},
-            {"artifacts": [{"name": "splined-quick-portable-windows", "expired": False}]},
+            {"workflow_runs": [run]}, artifacts,
         ]), patch("workflow20_reuse.subprocess.run", side_effect=download):
             result = reuse_artifact("windows", target, env)
         self.assertEqual(result, {"reused": "true", "run_id": "200"})
         self.assertTrue((target / "splined.exe").is_file())
+        self.assertEqual(downloads, [CANDIDATE_ARTIFACT, "splined-quick-portable-windows"])
         shutil.rmtree(target)
+        downloads.clear()
         with patch("workflow20_reuse.api", side_effect=[
-            {"workflow_runs": [run]},
-            {"artifacts": [{"name": "splined-quick-portable-windows", "expired": False}]},
+            {"workflow_runs": [run]}, artifacts,
         ]), patch("workflow20_reuse.subprocess.run", side_effect=download):
-            with self.assertRaises(ValueError):
-                reuse_artifact("windows", target, dict(env, SOURCE_COMMIT="d" * 40))
+            result = reuse_artifact("windows", target, dict(env, SOURCE_COMMIT="d" * 40))
+        self.assertEqual(result, {"reused": "false"})
+        self.assertEqual(downloads, [CANDIDATE_ARTIFACT])
         self.assertFalse(target.exists())
 
     def test_reuse_validation_rejects_newer_failure_and_missing_step(self):
@@ -218,6 +237,12 @@ class ReuseTests(unittest.TestCase):
         original = workflow_contract(workflow)
         self.assertEqual(original, workflow_contract(workflow.replace(b"continue-on-error: true", b"continue-on-error: false")))
         self.assertNotEqual(original, workflow_contract(workflow.replace(b"Validate WebGUI without retired writer routines", b"Skip WebGUI validation")))
+        for (job, steps), block in zip(WEB_JOBS.items(), original[1:], strict=True):
+            recipe = {line.strip() for line in block.splitlines()}
+            for step in steps:
+                with self.subTest(job=job, step=step):
+                    expected = f"- run: {step[4:]}" if step.startswith("Run ") else f"- name: {step}"
+                    self.assertIn(expected, recipe)
 
     def test_windows_build_and_audit_prefer_same_lockfile_before_cross_lockfile_restore(self):
         workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
@@ -250,16 +275,19 @@ class ReuseTests(unittest.TestCase):
             workflow,
             r"(?m)^      - name: Expose GitHub Actions cache runtime for Buildx\n"
             r"        if: [^\n]+\n"
+            r"        continue-on-error: true\n"
             r"        uses: actions/github-script@[0-9a-fA-F]{40}(?:[ \t]+#[^\n]*)?[ \t]*$",
         )
         self.assertNotIn("crazy-max/ghaction-github-runtime", workflow)
         self.assertIn('core.exportVariable("ACTIONS_RUNTIME_TOKEN", token)', workflow)
+        self.assertNotIn("ACTIONS_CACHE_URL", workflow)
+        self.assertIn('if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ] && [ -n "${ACTIONS_RESULTS_URL:-}" ]; then', workflow)
         self.assertIn(
-            "--cache-to type=gha,mode=max,ignore-error=true,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}",
+            '--cache-to "type=gha,version=2,mode=max,ignore-error=true,timeout=1m,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}"',
             workflow,
         )
-        self.assertIn("--cache-from type=gha,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}", workflow)
-        self.assertIn("--cache-from type=gha,scope=splined-official-release-webgui", workflow)
+        self.assertIn('--cache-from "type=gha,version=2,timeout=1m,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}"', workflow)
+        self.assertIn("--cache-from type=gha,version=2,timeout=1m,scope=splined-official-release-webgui", workflow)
         self.assertIn('CANDIDATE_ID="${OFFICIAL_RELEASE_VERSION}-rc.${GITHUB_RUN_NUMBER}"', workflow)
         self.assertIn("splined-workflow20-candidate-report", workflow)
         self.assertIn("retention-days: 90", workflow)
