@@ -30,6 +30,12 @@ VALIDATION_GATE_PATHS = {
     ".github/scripts/validation_scope.py",
 }
 
+WORKFLOW20_EVALUATION_PATHS = {
+    ".github/workflows/20-quick-portable-windows.yml",
+    ".github/scripts/workflow20_reuse.py",
+    ".github/scripts/test_workflow20_reuse.py",
+}
+
 VERSION_MUTATION_PATTERNS = (
     (re.compile(
         r'USER_AGENT = "SPLINED/(?P<version>\d+\.\d+\.\d+) '
@@ -93,7 +99,7 @@ def select_checks(paths, *, release_metadata_only=False):
         if path in SHARED_POLICY_PATHS or path in VALIDATION_GATE_PATHS:
             checks["webgui"] = True
             continue
-        if path.endswith(".md"):
+        if path in WORKFLOW20_EVALUATION_PATHS or path.endswith(".md"):
             continue
         if path in {".gitattributes", ".dockerignore", ".github/CODEOWNERS", ".github/dependabot.yml"}:
             checks["webgui"] = True

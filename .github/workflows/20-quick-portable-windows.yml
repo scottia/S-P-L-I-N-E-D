@@ -120,10 +120,9 @@ jobs:
             fi
             exit 1
           fi
-          git fetch --force origin \
-            main:refs/remotes/origin/main \
-            dev:refs/remotes/origin/dev
-          git fetch --force --tags origin
+          git fetch --force --tags origin \
+            refs/heads/main:refs/remotes/origin/main \
+            refs/heads/dev:refs/remotes/origin/dev
           MAIN_SHA=$(git rev-parse origin/main)
           SELECTOR="$RUNNER_TEMP/quick_portable_evaluation.py"
           SOURCE_VERSION_TOOL="$RUNNER_TEMP/source_version.py"
@@ -234,15 +233,10 @@ jobs:
     needs: resolve-source
     if: ${{ needs.resolve-source.outputs.target_windows == 'true' && needs.resolve-source.outputs.report_only == 'true' }}
     runs-on: windows-latest
-    outputs:
-      dependency_hit: ${{ steps.dependencies.outputs.cache-hit }}
-      compiled_hit: ${{ steps.compiled.outputs.cache-hit }}
-      dependency_hash: ${{ steps.cache-key.outputs.hash }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-source.outputs.source_sha }}
-          fetch-depth: 0
 
       - name: Calculate compatible Windows cache identity
         id: cache-key
@@ -313,7 +307,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
       - name: Retain reuse verifier from workflow definition
         shell: pwsh
         run: Copy-Item .github/scripts/workflow20_reuse.py "$env:RUNNER_TEMP/workflow20_reuse.py"
@@ -321,7 +314,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-source.outputs.source_sha }}
-          fetch-depth: 0
 
       - name: Stamp isolated PR evaluation source
         if: ${{ needs.resolve-source.outputs.source_mode == 'pr-evaluation' }}
@@ -528,7 +520,6 @@ jobs:
           - Executable size: ``${{ steps.validate.outputs.size_bytes }} bytes``
           - SHA-256: ``${{ steps.validate.outputs.sha256 }}``
           - Artifact ID: ``${{ steps.upload.outputs.artifact-id }}``
-          - Rust/Slint strict suite: ``disabled``
           - Native smoke: ``passed``
           - Release eligibility: ``false``
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
@@ -654,20 +645,19 @@ jobs:
           echo "seconds=$(($(date +%s) - started))" >> "$GITHUB_OUTPUT"
       - name: Expose GitHub Actions cache runtime for Buildx
         if: ${{ steps.reuse.outputs.reused != 'true' }}
+        continue-on-error: true
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const token = process.env.ACTIONS_RUNTIME_TOKEN;
-            const cacheUrl = process.env.ACTIONS_CACHE_URL;
             const resultsUrl = process.env.ACTIONS_RESULTS_URL;
-            if (!token || (!cacheUrl && !resultsUrl)) {
-              core.setFailed("GitHub Actions cache runtime variables are unavailable.");
+            if (!token || !resultsUrl) {
+              core.notice("GitHub Actions cache is unavailable; Docker will build without it.");
               return;
             }
             core.setSecret(token);
             core.exportVariable("ACTIONS_RUNTIME_TOKEN", token);
-            if (cacheUrl) core.exportVariable("ACTIONS_CACHE_URL", cacheUrl);
-            if (resultsUrl) core.exportVariable("ACTIONS_RESULTS_URL", resultsUrl);
+            core.exportVariable("ACTIONS_RESULTS_URL", resultsUrl);
       - name: Build and smoke-test exact WebGUI image
         if: ${{ steps.reuse.outputs.reused != 'true' }}
         id: container
@@ -681,70 +671,68 @@ jobs:
           started=$(date +%s)
           builder="splined-workflow20-${GITHUB_RUN_ID}"
           docker buildx create --driver docker-container --name "$builder" --use
-          cache_args=(--cache-to type=gha,mode=max,ignore-error=true,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}
-                      --cache-from type=gha,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}
-                      --cache-from type=gha,scope=splined-workflow20-webgui
-                      --cache-from type=gha,scope=splined-official-release-webgui)
-          set +e
+          cache_args=()
+          if [ -n "${ACTIONS_RUNTIME_TOKEN:-}" ] && [ -n "${ACTIONS_RESULTS_URL:-}" ]; then
+            cache_args=(--cache-to "type=gha,version=2,mode=max,ignore-error=true,timeout=1m,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}"
+                        --cache-from "type=gha,version=2,timeout=1m,scope=splined-workflow20-webgui-${CACHE_SOURCE_SHA}"
+                        --cache-from type=gha,version=2,timeout=1m,scope=splined-workflow20-webgui
+                        --cache-from type=gha,version=2,timeout=1m,scope=splined-official-release-webgui)
+          fi
           docker buildx build --progress=plain "${cache_args[@]}" --load \
             --build-arg SPLINED_BUILD_CHANNEL=dev \
             --label "org.opencontainers.image.source=https://github.com/scottia/S-P-L-I-N-E-D" \
             --label "org.opencontainers.image.version=$RELEASE_VERSION" \
             --label "org.opencontainers.image.revision=$RELEASE_COMMIT" \
-            --file build/WEBGui/Dockerfile --tag splined-webgui:evaluation-test . 2>&1 | tee /tmp/splined-buildkit.log
-          status=${PIPESTATUS[0]}
-          set -e
-          test "$status" -eq 0
-          cached_steps=$(grep -c ' CACHED$' /tmp/splined-buildkit.log || true)
+            --file build/WEBGui/Dockerfile --tag splined-webgui:evaluation-test .
           docker run -d --name splined-webgui-evaluation-test --network host \
             -e PGHOST=127.0.0.1 -e PGUSER=splined_test -e PGPASSWORD=splined_ci_only \
             -e PGDATABASE=splined_test -e SPLINED_WEB_TOKEN=ci-browser-only \
             splined-webgui:evaluation-test
           ready=false
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:8080/api/status > /tmp/splined-status.json; then ready=true; break; fi
+          for _ in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8080/api/status |
+              python3 -c '
+          import json
+          import sys
+          status = json.load(sys.stdin)
+          ready = (
+              status.get("database") == "PostgreSQL"
+              and status.get("database_ready") is True
+              and status.get("auth_required") is True
+          )
+          sys.exit(not ready)
+          ' 2>/dev/null; then
+              ready=true
+              break
+            fi
             sleep 1
           done
-          if [ "$ready" != true ]; then docker logs splined-webgui-evaluation-test; exit 1; fi
-          python - <<'PY'
-          import json
-          status = json.load(open('/tmp/splined-status.json', encoding='utf-8'))
-          assert status['database'] == 'PostgreSQL'
-          assert status['database_ready'] is True
-          assert status['auth_required'] is True
-          PY
+          if [ "$ready" != true ]; then
+            echo "::error::WebGUI did not become ready with PostgreSQL and authentication enabled."
+            exit 1
+          fi
           docker exec splined-webgui-evaluation-test grep -Fxq -- "VERSION = \"$RELEASE_VERSION\"" /app/webgui/backend/splined.py
           mkdir -p webgui-evaluation/release-assets
           docker save splined-webgui:evaluation-test | gzip -9 > webgui-evaluation/release-assets/splined-webgui-container-image.tar.gz
-          image_id=$(docker image inspect -f '{{.Id}}' splined-webgui:evaluation-test)
-          image_size=$(docker image inspect -f '{{.Size}}' splined-webgui:evaluation-test)
-          archive_size=$(stat -c %s webgui-evaluation/release-assets/splined-webgui-container-image.tar.gz)
-          {
-            echo "seconds=$(($(date +%s) - started))"
-            echo "cached_steps=$cached_steps"
-            echo "image_id=$image_id"
-            echo "image_size=$image_size"
-            echo "archive_size=$archive_size"
-          } >> "$GITHUB_OUTPUT"
-      - name: Report container logs
-        if: ${{ always() && steps.reuse.outputs.reused != 'true' }}
-        run: docker logs splined-webgui-evaluation-test || true
-      - name: Package Python / WebGUI evaluation source
-        if: ${{ steps.reuse.outputs.reused != 'true' }}
-        id: package
+          echo "seconds=$(($(date +%s) - started))" >> "$GITHUB_OUTPUT"
+      - name: Report WebGUI smoke failure logs
+        if: ${{ failure() && steps.container.outcome == 'failure' }}
         shell: bash
         run: |
+          if docker container inspect splined-webgui-evaluation-test >/dev/null 2>&1; then
+            docker logs splined-webgui-evaluation-test || true
+          fi
+      - name: Package Python / WebGUI evaluation source
+        if: ${{ steps.reuse.outputs.reused != 'true' }}
+        shell: bash
+        env:
+          CANDIDATE_COMMIT: ${{ steps.evaluation-source.outputs.candidate_commit }}
+        run: |
           set -euo pipefail
-          started=$(date +%s)
-          mkdir -p webgui-evaluation/release-package/build webgui-evaluation/release-assets
-          cp -R build/WEBGui webgui-evaluation/release-package/build/
-          cp -R schema docs webgui-evaluation/release-package/
-          cp .dockerignore webgui-evaluation/release-package/
-          cp README.md LICENSE PRIVACY.md SECURITY.md SUPPORT.md webgui-evaluation/release-package/
-          tar -czf webgui-evaluation/release-assets/splined-webgui-python.tar.gz -C webgui-evaluation/release-package .
-          echo "seconds=$(($(date +%s) - started))" >> "$GITHUB_OUTPUT"
-          echo "source_size=$(stat -c %s webgui-evaluation/release-assets/splined-webgui-python.tar.gz)" >> "$GITHUB_OUTPUT"
-          rm -rf webgui-evaluation/release-package
+          mkdir -p webgui-evaluation/release-assets
+          git archive --format=tar "$CANDIDATE_COMMIT" -- \
+            build/WEBGui schema docs .dockerignore README.md LICENSE PRIVACY.md SECURITY.md SUPPORT.md |
+            gzip -n > webgui-evaluation/release-assets/splined-webgui-python.tar.gz
       - name: Create non-publishable WebGUI evaluation provenance
         if: ${{ steps.reuse.outputs.reused != 'true' }}
         shell: bash
@@ -817,7 +805,6 @@ jobs:
           REPORT_ONLY: ${{ needs.resolve-source.outputs.report_only }}
           WINDOWS: ${{ needs.resolve-source.outputs.target_windows }}
           WEBGUI: ${{ needs.resolve-source.outputs.target_webgui }}
-          STARTED_EPOCH: ${{ needs.resolve-source.outputs.started_epoch }}
         run: |
           set -euo pipefail
           {
@@ -844,25 +831,11 @@ jobs:
           else
             test "$WEBGUI_RESULT" = skipped
           fi
-          {
-            echo "## Workflow 20 complete"
-            if [ "$REPORT_ONLY" = true ]; then
-              echo "Report-only audit complete; no compilation or packaging ran."
-            else
-              echo "- Candidate ID: ${{ needs.resolve-source.outputs.candidate_id }}"
-              if [ "$WINDOWS" = true ]; then echo "Windows test build: validated and retained as splined-quick-portable-windows."; fi
-              if [ "$WEBGUI" = true ]; then echo "WebGUI test build: validated and retained as splined-webgui-release."; fi
-            fi
-            echo "- Total elapsed time: $(($(date +%s) - STARTED_EPOCH)) seconds"
-            echo "MSIX, Store, committed version advancement, notes, tags and publication were not performed."
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Checkout Workflow 20 candidate-report tools
         if: ${{ needs.resolve-source.outputs.report_only != 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
 
       - name: Retain candidate-report tools from workflow definition
         if: ${{ needs.resolve-source.outputs.report_only != 'true' }}
@@ -876,7 +849,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.resolve-source.outputs.source_sha }}
-          fetch-depth: 0
 
       - name: Create reference-only Workflow 20 Candidate Report
         if: ${{ needs.resolve-source.outputs.report_only != 'true' }}
@@ -906,3 +878,20 @@ jobs:
           path: workflow20-candidate-report.json
           if-no-files-found: error
           retention-days: 90
+
+      - name: Report evaluation completion
+        shell: bash
+        env:
+          CANDIDATE_ID: ${{ needs.resolve-source.outputs.candidate_id }}
+          REPORT_ONLY: ${{ needs.resolve-source.outputs.report_only }}
+          STARTED_EPOCH: ${{ needs.resolve-source.outputs.started_epoch }}
+        run: |
+          {
+            echo "## Workflow 20 complete"
+            if [ "$REPORT_ONLY" = true ]; then
+              echo "Report-only audit complete. No compilation or packaging ran."
+            else
+              echo "- Candidate report retained for $CANDIDATE_ID"
+            fi
+            echo "- Total elapsed time: $(($(date +%s) - STARTED_EPOCH)) seconds"
+          } >> "$GITHUB_STEP_SUMMARY"
