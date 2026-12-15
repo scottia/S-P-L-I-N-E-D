@@ -158,6 +158,7 @@ pub struct Release {
 pub struct ArtistLookup {
     pub id: String,
     pub name: String,
+    pub aliases: Vec<String>,
     pub disambiguation: Option<String>,
 }
 
@@ -166,6 +167,7 @@ pub struct ArtistSearchHit {
     pub id: String,
     pub score: u16,
     pub name: String,
+    pub aliases: Vec<String>,
     pub disambiguation: Option<String>,
 }
 
@@ -233,6 +235,19 @@ struct ApiRelease {
     release_group: Option<ApiReleaseGroup>,
     #[serde(default)]
     relations: Vec<ApiUrlRelation>,
+    #[serde(default)]
+    media: Vec<ApiReleaseMedium>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiReleaseMedium {
+    #[serde(default)]
+    tracks: Vec<ApiReleaseTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiReleaseTrack {
+    recording: Option<ApiRecording>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -267,6 +282,14 @@ struct ApiArtist {
     name: String,
     #[serde(default)]
     disambiguation: String,
+    #[serde(default)]
+    aliases: Vec<ApiArtistAlias>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApiArtistAlias {
+    #[serde(default)]
+    name: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -377,6 +400,7 @@ pub struct MusicBrainzClient {
     token_path: Option<PathBuf>,
     credential: Mutex<Option<OAuthCredential>>,
     last_request: Mutex<Option<Instant>>,
+    report_review_progress: bool,
 }
 
 impl MusicBrainzClient {
@@ -460,6 +484,7 @@ impl MusicBrainzClient {
                 token_path: Some(token_path),
                 credential: Mutex::new(Some(credential)),
                 last_request: Mutex::new(None),
+                report_review_progress: false,
             })
         } else {
             let mode = if effective_config.enabled {
@@ -474,12 +499,27 @@ impl MusicBrainzClient {
                 token_path: None,
                 credential: Mutex::new(None),
                 last_request: Mutex::new(None),
+                report_review_progress: false,
             })
         }
     }
 
     pub fn request_mode(&self) -> &RequestMode {
         &self.mode
+    }
+
+    pub(crate) fn with_review_progress(mut self) -> Self {
+        self.report_review_progress = true;
+        self
+    }
+
+    fn report_retry(&self, next_attempt: u8, attempts: u8, reason: &str) {
+        if self.report_review_progress {
+            crate::gui_events::emit(serde_json::json!({
+                "event": "activity",
+                "message": format!("MusicBrainz · {reason} · retry {next_attempt}/{attempts}")
+            }));
+        }
     }
 
     pub fn token_path(&self) -> Option<&Path> {
@@ -616,7 +656,7 @@ impl MusicBrainzClient {
                 .client
                 .get(&url)
                 .timeout(self.recording_timeout())
-                .query(&[("fmt", "json")]);
+                .query(&[("inc", "aliases"), ("fmt", "json")]);
             if let Some(token) = access_token.as_deref() {
                 request = request.bearer_auth(token);
             }
@@ -659,6 +699,7 @@ impl MusicBrainzClient {
             return Ok(ArtistLookup {
                 id: artist.id.to_ascii_lowercase(),
                 name: artist.name,
+                aliases: artist.aliases.into_iter().map(|alias| alias.name).collect(),
                 disambiguation: nonempty(artist.disambiguation),
             });
         }
@@ -740,6 +781,43 @@ impl MusicBrainzClient {
     }
 
     pub async fn lookup_release(&self, release_mbid: &str) -> Result<Release, String> {
+        let release = self
+            .lookup_release_entity(release_mbid, "artist-credits+release-groups+url-rels")
+            .await?;
+        Ok(Release {
+            id: release.id,
+            title: release.title,
+            artist_credit: render_artist_credit(&release.artist_credit),
+            release_group_id: release.release_group.as_ref().map(|group| group.id.clone()),
+            release_group_title: release.release_group.map(|group| group.title),
+            external_urls: release.relations.into_iter().filter_map(|relation| relation.url)
+                .map(|url| url.resource).filter(|url| !url.trim().is_empty()).collect(),
+        })
+    }
+
+    pub async fn lookup_artwork_release(&self, release_mbid: &str) -> Result<RecordingRelease, String> {
+        self.lookup_release_entity(release_mbid, "artist-credits+release-groups")
+            .await
+            .map(recording_release_from_api)
+    }
+
+    pub async fn lookup_release_recordings(&self, release_mbid: &str) -> Result<Vec<RecordingSearchHit>, String> {
+        let mut release = self
+            .lookup_release_entity(release_mbid, "recordings+artist-credits+release-groups")
+            .await?;
+        let media = std::mem::take(&mut release.media);
+        let release = recording_release_from_api(release);
+        Ok(media.into_iter().flat_map(|medium| medium.tracks)
+            .filter_map(|track| track.recording)
+            .map(|recording| {
+                let mut hit = recording_search_hit_from_api(recording);
+                hit.score = 100;
+                hit.releases = vec![release.clone()];
+                hit
+            }).collect())
+    }
+
+    async fn lookup_release_entity(&self, release_mbid: &str, include: &str) -> Result<ApiRelease, String> {
         self.ensure_enabled()?;
         validate_mbid(release_mbid)?;
         let url = format!("{API_BASE_URL}/release/{release_mbid}");
@@ -754,7 +832,7 @@ impl MusicBrainzClient {
             self.wait_for_rate_limit().await;
             let mut request = self.client.get(&url).query(&[
                 ("fmt", "json"),
-                ("inc", "artist-credits+release-groups+url-rels"),
+                ("inc", include),
             ]);
             if let Some(token) = access_token.as_deref() {
                 request = request.bearer_auth(token);
@@ -763,7 +841,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -784,6 +862,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -805,20 +884,7 @@ impl MusicBrainzClient {
                 )
             })?;
 
-            return Ok(Release {
-                id: release.id,
-                title: release.title,
-                artist_credit: render_artist_credit(&release.artist_credit),
-                release_group_id: release.release_group.as_ref().map(|group| group.id.clone()),
-                release_group_title: release.release_group.map(|group| group.title),
-                external_urls: release
-                    .relations
-                    .into_iter()
-                    .filter_map(|relation| relation.url)
-                    .map(|url| url.resource)
-                    .filter(|url| !url.trim().is_empty())
-                    .collect(),
-            });
+            return Ok(release);
         }
 
         unreachable!("MusicBrainz retry loop always performs at least one attempt")
@@ -868,7 +934,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -889,6 +955,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -1077,7 +1144,7 @@ impl MusicBrainzClient {
         }
 
         let limit = limit.clamp(1, 100);
-        let url = format!("{API_BASE_URL}/recording");
+        let url = format!("{API_BASE_URL}/recording/");
         let access_token = if self.config.oauth {
             Some(self.valid_access_token().await?)
         } else {
@@ -1104,7 +1171,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -1122,6 +1189,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -1154,6 +1222,14 @@ impl MusicBrainzClient {
     }
 
     pub async fn search_release_ids(&self, query: &str, limit: u8) -> Result<Vec<String>, String> {
+        let mut ids = self.search_releases(query, limit).await?
+            .into_iter().map(|release| release.id.to_ascii_lowercase()).collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
+        Ok(ids)
+    }
+
+    pub async fn search_releases(&self, query: &str, limit: u8) -> Result<Vec<RecordingRelease>, String> {
         self.ensure_enabled()?;
         let query = query.trim();
         if query.is_empty() {
@@ -1188,7 +1264,7 @@ impl MusicBrainzClient {
             let response = match request.send().await {
                 Ok(response) => response,
                 Err(error) if attempt + 1 < attempts => {
-                    let _ = error;
+                    self.report_retry(attempt + 2, attempts, if error.is_timeout() { "timed out" } else { "connection failed" });
                     continue;
                 }
                 Err(error) => {
@@ -1206,6 +1282,7 @@ impl MusicBrainzClient {
                     return Err("MusicBrainz OAuth authentication was rejected.".to_string());
                 }
                 status if is_retryable_status(status) && attempt + 1 < attempts => {
+                    self.report_retry(attempt + 2, attempts, &format!("HTTP {}", status.as_u16()));
                     continue;
                 }
                 status => {
@@ -1227,14 +1304,7 @@ impl MusicBrainzClient {
                 )
             })?;
 
-            let mut ids = search
-                .releases
-                .into_iter()
-                .map(|release| release.id.to_ascii_lowercase())
-                .collect::<Vec<_>>();
-            ids.sort();
-            ids.dedup();
-            return Ok(ids);
+            return Ok(search.releases.into_iter().map(recording_release_from_api).collect());
         }
 
         unreachable!("MusicBrainz retry loop always performs at least one attempt")
@@ -1378,6 +1448,7 @@ fn artist_search_hit_from_api(artist: ApiArtist) -> ArtistSearchHit {
         id: artist.id.to_ascii_lowercase(),
         score: artist.score.min(100),
         name: artist.name,
+        aliases: artist.aliases.into_iter().map(|alias| alias.name).collect(),
         disambiguation: nonempty(artist.disambiguation),
     }
 }

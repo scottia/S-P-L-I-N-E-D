@@ -10,6 +10,22 @@ import splined_scan as scan
 
 
 class ManualCompilationDecisionTests(unittest.TestCase):
+    def test_comp_upload_from_empty_results_carries_only_the_uploaded_cover(self) -> None:
+        payload = {
+            "action": "webgui-embed-upload",
+            "artwork": {"image": "/api/image/disposable-cover"},
+        }
+        with mock.patch.object(scan.core, "read_input", return_value=json.dumps(payload)):
+            action, candidate, changes = scan._manual_choose_release(
+                [], current_release_id="", inspected_resolutions={},
+                authority={}, friendly={},
+            )
+        self.assertEqual(action, "uploaded")
+        self.assertEqual(candidate.source, "local-files")
+        self.assertEqual(changes["webgui_artwork"]["image"], payload["artwork"]["image"])
+        self.assertNotIn("recording_id", changes)
+        self.assertNotIn("artist_id", changes)
+
     def test_coverless_selected_release_keeps_alternate_results_available(self) -> None:
         selected = SimpleNamespace(release_mbid="selected")
         alternate = SimpleNamespace(release_mbid="alternate")
@@ -135,6 +151,8 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             existing_rows=[],
             can_back=False,
             local_first=False,
+            advanced_search=False,
+            verified_recording_id=track.recording_mbid,
         )
         remote.assert_not_called()
 
@@ -341,7 +359,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertIs(selected, existing)
         self.assertEqual(changes["webgui_artwork"], payload["artwork"])
 
-    def test_webgui_existing_embed_reaches_verified_write_without_provider_search(self) -> None:
+    def test_webgui_comp_launch_keeps_existing_embed_available_without_artwork_provider_search(self) -> None:
         track = SimpleNamespace(
             path=Path("Good for Me.flac"),
             artist="Amy Grant",
@@ -355,15 +373,16 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         existing = {
             "album_name": "Heart in Motion",
             "musicbrainz_albumid": release_id,
-            "cover_path": "Heart in Motion/cover.jpg",
+            "cover_path": "embedded-previews/front.jpg",
+            "embedded_track": True,
         }
         release = scan.core.Release(release_id, "Heart in Motion", "Amy Grant", None, None)
         candidate = SimpleNamespace(
             source="local-library", path=Path(existing["cover_path"]), width=1200, height=1200,
         )
         identity = SimpleNamespace(
-            candidates=(), warnings=(), error="", identity_status="valid",
-            recording_status="valid", artist_status="valid",
+            candidates=(), warnings=(), error="", identity_status="unresolved",
+            recording_status="missing", artist_status="valid",
         )
         summary = SimpleNamespace(unresolved=0, installed=0, failed=0, selected=0, resolved=0)
         request = {
@@ -410,9 +429,9 @@ class ManualCompilationDecisionTests(unittest.TestCase):
 
         self.assertTrue(continued)
         local.assert_called_once_with([existing])
-        discover.assert_not_called()
+        discover.assert_called_once()
         remote.assert_not_called()
-        self.assertTrue(read.call_args.kwargs["local_first"])
+        self.assertFalse(read.call_args.kwargs["local_first"])
         self.assertEqual(policy.call_args.args[0], [candidate])
         prepare.assert_called_once_with(request)
         write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
@@ -457,6 +476,17 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertEqual(changes["webgui_artwork"], payload["artwork"] | {
             "prepared_id": "", "prepared_sha256": "",
         })
+
+        refinement = {"action": "manual-advanced-search", "artist": "Aaliyah"}
+        for initial in ([], [release]):
+            with self.subTest(initial_results=len(initial)), mock.patch.object(
+                scan.core, "read_input", return_value=json.dumps(refinement),
+            ) as prompt:
+                decision, selected, changes = scan._manual_choose_release(initial)
+                self.assertEqual(decision, "advanced-search")
+                self.assertIsNone(selected)
+                self.assertEqual(changes, refinement)
+                self.assertEqual(len(prompt.call_args.kwargs["options"]), len(initial))
 
     def test_selected_artist_result_completes_without_second_release_lookup(self) -> None:
         selected_artist = "f98711e5-06f7-43ed-8239-da0f61a9c460"

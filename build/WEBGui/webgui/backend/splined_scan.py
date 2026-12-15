@@ -383,25 +383,25 @@ def inspect_candidate_file(path: Path, source: str, priority: int) -> core.Candi
     )
 
 
-def _front_picture(items: list[Any]) -> Any | None:
+def _front_picture(items: list[Any], *, front_only: bool = False) -> Any | None:
     if not items:
         return None
     for item in items:
         if int(getattr(item, "type", 0) or 0) == 3:
             return item
-    return items[0]
+    return None if front_only else items[0]
 
 
-def embedded_candidate(audio_path: Path, cache: Path) -> core.Candidate | None:
+def embedded_candidate(audio_path: Path, cache: Path, *, front_only: bool = False) -> core.Candidate | None:
     data: bytes | None = None
     try:
         suffix = audio_path.suffix.lower()
         if suffix == ".mp3":
-            picture = _front_picture(list(ID3(audio_path).getall("APIC")))
+            picture = _front_picture(list(ID3(audio_path).getall("APIC")), front_only=front_only)
             if picture is not None:
                 data = bytes(picture.data)
         elif suffix == ".flac":
-            picture = _front_picture(list(FLAC(audio_path).pictures))
+            picture = _front_picture(list(FLAC(audio_path).pictures), front_only=front_only)
             if picture is not None:
                 data = bytes(picture.data)
         elif suffix in {".m4a", ".mp4"}:
@@ -430,7 +430,7 @@ def embedded_candidate(audio_path: Path, cache: Path) -> core.Candidate | None:
         )
         return None
 
-    digest = hashlib.sha256(str(audio_path).encode("utf-8", "surrogateescape") + data[:4096]).hexdigest()[:24]
+    digest = hashlib.sha256(data).hexdigest()
     path = cache / f"splined-local-embedded-{digest}.{core.EXTENSIONS[fmt]}"
     path.write_bytes(data)
     return core.Candidate(
@@ -972,24 +972,27 @@ def _manual_emit_existing_artwork(
     rows: list[dict[str, Any]],
     cache: Path,
 ) -> list[dict[str, Any]]:
-    """Expose authorized local Album matches beside native-style MB results."""
+    """Expose embedded front art beside MusicBrainz results."""
     items: list[dict[str, Any]] = []
     eligible_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
-        cover = Path(str(row.get("cover_path") or ""))
-        if row.get("embedded_track"):
-            candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache)
-            if candidate is None:
-                continue
-            cover = candidate.path
-            row = dict(
-                row,
-                cover_path=str(cover),
-                cover_format=str(candidate.format),
-                cover_width=int(candidate.width),
-                cover_height=int(candidate.height),
-            )
+        if not row.get("embedded_track"):
+            continue
+        candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache, front_only=True)
+        if candidate is None:
+            continue
+        cover = candidate.path
+        digest = str(row.get("artwork_sha256") or "")
+        if digest and cover.stem != f"splined-local-embedded-{digest.casefold()}":
+            continue
+        row = dict(
+            row,
+            cover_path=str(cover),
+            cover_format=str(candidate.format),
+            cover_width=int(candidate.width),
+            cover_height=int(candidate.height),
+        )
         identity = str(cover).casefold()
         if not identity or identity in seen or not cover.is_file():
             continue
@@ -1004,13 +1007,7 @@ def _manual_emit_existing_artwork(
                 "release_group_id": str(
                     row.get("musicbrainz_releasegroupid") or ""
                 ),
-                "kind": (
-                    "embedded-track"
-                    if row.get("embedded_track")
-                    else "recording-match"
-                    if row.get("recording_match")
-                    else "artist-title-match"
-                ),
+                "kind": "embedded-track",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,
@@ -1113,6 +1110,7 @@ def _manual_discovery_options(
                     "exact-recording": "Tagged Recording ID",
                     "related-work": "Related Work · validated Artist",
                     "same-artist-title": "Same-Artist title suggestion",
+                    "linked-artwork": "Selected with a MusicBrainz link",
                 }.get(
                     str(getattr(item, "match_basis", "")),
                     "MusicBrainz match",
@@ -1139,6 +1137,28 @@ def _selected_release_has_no_artwork(
     )
 
 
+def _uploaded_comp_choice(payload: Any):
+    if not isinstance(payload, dict) or payload.get("action") != "webgui-embed-upload":
+        return None
+    artwork = payload.get("artwork")
+    if not isinstance(artwork, dict) or not str(artwork.get("image") or "").startswith("/api/image/"):
+        return None
+    image = artwork["image"]
+    candidate = core.Candidate(
+        core.Ref("local-files", "uploaded-cover", image, browser_url=image),
+        Path(), 0, 0, "jpeg", 0,
+    )
+    return candidate, {
+        "webgui_artwork": {
+            "image": image,
+            "adjustments": artwork.get("adjustments") or {},
+            "upscale": bool(artwork.get("upscale")),
+            "prepared_id": str(artwork.get("prepared_id") or ""),
+            "prepared_sha256": str(artwork.get("prepared_sha256") or ""),
+        }
+    }
+
+
 def _manual_choose_release(
     items: list[Any],
     *,
@@ -1151,6 +1171,8 @@ def _manual_choose_release(
     existing_rows: list[dict[str, Any]] | None = None,
     can_back: bool = False,
     local_first: bool = False,
+    advanced_search: bool = False,
+    verified_recording_id: str = "",
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1160,10 +1182,11 @@ def _manual_choose_release(
     print()
     print(f"  {core.cyan('MusicBrainz matches')}")
     for number, option in enumerate(options, 1):
+        score_label = "Linked artwork" if option["match_basis"] == "linked-artwork" else option["score"] + "%"
         print(
             f"    {core.magenta(str(number).rjust(2))}  "
             f"{core.white(option['artist'])} · "
-            f"{core.green(option['score'] + '%')} · "
+            f"{core.green(score_label)} · "
             f"{core.orange(option['track'])} · "
             f"{core.cyan(option['release_class'])} · "
             f"{core.white(option['date'] or 'Unknown year')} · "
@@ -1173,6 +1196,7 @@ def _manual_choose_release(
         raw_answer = core.read_input(
             "Review existing library artwork" if local_first else "    MusicBrainz release #: ",
             kind="musicbrainz-results",
+            advanced_search=advanced_search,
             options=options,
             authority={
                 "artist": str((friendly or {}).get("artist", "")),
@@ -1187,6 +1211,7 @@ def _manual_choose_release(
                 "recording_status": str(
                     getattr(identity, "recording_status", "pending")
                 ),
+                "verified_recording_id": verified_recording_id,
                 "artist_status": str(
                     getattr(identity, "artist_status", "pending")
                 ),
@@ -1220,6 +1245,10 @@ def _manual_choose_release(
             payload = core.json.loads(raw_answer)
         except (TypeError, ValueError):
             payload = None
+        if uploaded := _uploaded_comp_choice(payload):
+            return "uploaded", uploaded[0], uploaded[1]
+        if isinstance(payload, dict) and payload.get("action") == "manual-advanced-search":
+            return "advanced-search", None, payload
         if (
             isinstance(payload, dict)
             and payload.get("action") == "manual-authority-query"
@@ -1274,6 +1303,7 @@ def _manual_choose_release(
                     return "selected-embed", selected, {
                         "webgui_artwork": {
                             "image": str(artwork.get("image") or ""),
+                            **({"uploaded": True} if artwork.get("uploaded") is True else {}),
                             "fallback_image": str(artwork.get("fallback_image") or ""),
                             "adjustments": artwork.get("adjustments") or {},
                             "upscale": bool(artwork.get("upscale")),
@@ -1347,6 +1377,8 @@ def _manual_choose_candidate(
             payload = core.json.loads(raw_answer)
         except (TypeError, ValueError):
             payload = None
+        if uploaded := _uploaded_comp_choice(payload):
+            return "selected", uploaded[0], uploaded[1]
         if (
             isinstance(payload, dict)
             and payload.get("action") == "webgui-embed-track"
@@ -1622,6 +1654,9 @@ def run_manual_compilation_album(
         )
         discovery_results: list[Any] = []
         discovery_identity: Any | None = None
+        advanced_search: dict[str, Any] | None = None
+        advanced_artist_id = ""
+        advanced_artist_name = ""
         discovery_existing_rows: list[dict[str, Any]] = []
         remote_search_requested = False
         selected_release_item: Any | None = None
@@ -1658,7 +1693,7 @@ def run_manual_compilation_album(
                 discovery_cache = state.setdefault("mb_discovery_results", {})
                 identity_cache = state.setdefault("mb_discovery_identity", {})
                 used_discovery_cache = False
-                if not discovery_results and cache_key in discovery_cache:
+                if advanced_search is None and not discovery_results and cache_key in discovery_cache:
                     discovery_results = list(discovery_cache[cache_key])
                     discovery_identity = identity_cache.get(cache_key)
                     used_discovery_cache = True
@@ -1679,12 +1714,25 @@ def run_manual_compilation_album(
                     discovery_existing_rows,
                     cache,
                 )
+                # A queued COMP launch pins its tracks and explicitly requests
+                # release discovery. Existing art is published above and can
+                # still be chosen in the same review.
                 local_first = (
                     musicbrainz_results_first and not remote_search_requested
+                    and target_track_paths is None
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
-                if not local_first and not discovery_results and options is not None:
+                if advanced_search is not None and options is not None:
+                    if discovery_identity is None:
+                        discovery_identity = core.compilation_resolve_advanced_interactive(
+                            http, config_file, cfg, authority_track, options, advanced_search,
+                            focused_artist_id=advanced_artist_id,
+                            verified_artist_name=advanced_artist_name,
+                        )
+                        discovery_results = list(discovery_identity.candidates)
+                    search_error = discovery_identity.error
+                elif not local_first and not discovery_results and options is not None:
                     if musicbrainz_results_first:
                         discovery_track = _manual_track_authority(
                             authority_track,
@@ -1722,7 +1770,7 @@ def run_manual_compilation_album(
                         state.get("mb_options_error")
                         or "Invalid MusicBrainz options"
                     )
-                if not discovery_existing_rows and discovery_results and discovery_identity:
+                if advanced_search is None and not discovery_existing_rows and discovery_results and discovery_identity:
                     resolved_artist = discovery_identity.focused_artist_mbid
                     best = discovery_results[0]
                     if resolved_artist and (
@@ -1782,7 +1830,7 @@ def run_manual_compilation_album(
                         )
                     ],
                 )
-                if discovery_results or musicbrainz_results_first:
+                if discovery_results or musicbrainz_results_first or advanced_search is not None:
                     if (
                         authority_edit_pending
                         and getattr(discovery_identity, "identity_status", "")
@@ -1825,10 +1873,25 @@ def run_manual_compilation_album(
                             or authority["release_id"]
                         ),
                         local_first=local_first,
+                        advanced_search=advanced_search is not None,
+                        verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
                     )
                     if decision == "search-musicbrainz":
                         remote_search_requested = True
                         continue
+                    if decision == "advanced-search":
+                        if getattr(discovery_identity, "artist_status", "") == "valid":
+                            advanced_artist_id = discovery_identity.focused_artist_mbid or ""
+                            advanced_artist_name = discovery_identity.friendly_artist or ""
+                        advanced_search = changes
+                        discovery_identity = None
+                        discovery_results = []
+                        remote_search_requested = True
+                        continue
+                    if decision == "uploaded":
+                        selected = discovered_item
+                        selected_artwork_request = changes["webgui_artwork"]
+                        break
                     if decision == "exit-album":
                         if mode == "write":
                             _manual_progress(
@@ -1866,6 +1929,7 @@ def run_manual_compilation_album(
                         leave_track_unchanged = True
                         break
                     if decision == "requery":
+                        advanced_search = None
                         remote_search_requested = True
                         new_values = {
                             key: changes.get(key, authority[key])
@@ -1948,17 +2012,22 @@ def run_manual_compilation_album(
                     focused_artist_id = authority["artist_id"]
                     if discovery_identity and discovery_identity.focused_artist_mbid:
                         focused_artist_id = discovery_identity.focused_artist_mbid
-                    authority.update(
-                        artist_id=(
-                            focused_artist_id
-                            if focused_artist_id in artist_ids
-                            else artist_ids[0] if artist_ids else ""
-                        ),
-                        recording_id=discovered_item.recording_mbid,
-                        release_id=discovered_item.release_mbid,
+                    artwork_only = advanced_search is not None or (
+                        authority_completion_validated
+                        and discovered_item.recording_mbid != authority["recording_id"]
                     )
+                    authority["release_id"] = discovered_item.release_mbid
+                    if not artwork_only:
+                        authority.update(
+                            artist_id=(
+                                focused_artist_id
+                                if focused_artist_id in artist_ids
+                                else artist_ids[0] if artist_ids else ""
+                            ),
+                            recording_id=discovered_item.recording_mbid,
+                        )
                     artist_discovery_ids = ""
-                    authority_edit_pending = True
+                    authority_edit_pending = not artwork_only
                     candidate_recording_ids = core.compilation_mbids(
                         discovered_item.recording_mbid
                     )
@@ -1966,7 +2035,8 @@ def run_manual_compilation_album(
                         discovered_item.release_mbid
                     )
                     if (
-                        selected_artist_authority
+                        authority_edit_pending
+                        and selected_artist_authority
                         and selected_artist_authority in artist_ids
                         and len(candidate_recording_ids) == 1
                         and len(candidate_release_ids) == 1
@@ -2026,17 +2096,7 @@ def run_manual_compilation_album(
                 if force_musicbrainz or selected_release_item is not None
                 else ""
             )
-            local_rows = (
-                [selected_local_row]
-                if selected_local_row is not None
-                else core.compilation_local_artwork_rows(
-                    config_file,
-                    cfg,
-                    authority_track,
-                    current_album_path=album.path,
-                    release_mbid=exact_release,
-                )
-            )
+            local_rows = [selected_local_row] if selected_local_row is not None else []
             local_match = local_rows[0] if local_rows else {}
             local_candidates: list[core.Candidate] = []
             remote: list[core.Candidate] = []
@@ -2199,7 +2259,7 @@ def run_manual_compilation_album(
                 )
                 selected = core.Candidate(
                     core.Ref(
-                        "musicbrainz",
+                        "local-files" if (selected_artwork_request or {}).get("uploaded") else "musicbrainz",
                         str(release.mbid or authority["release_id"]),
                         artwork_url,
                         browser_url=artwork_url,

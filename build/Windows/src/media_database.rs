@@ -9,11 +9,11 @@ use crate::catalog_index_coordinator::{
     begin_publication, claim_generation, heartbeat, mark_terminal, reusable_checkpoints,
     stage_albums, status as catalog_index_status, touch_reusable_checkpoints,
 };
+use crate::candidate::StaticFormat;
 use crate::config::{Config, resolve_sources};
 use crate::database_audit;
 use crate::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
-    replace_embedded_front_with_finalizer,
+    embedded_front_sha256s, front_artwork_at_size, replace_embedded_front_with_finalizer,
 };
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::index_batch_policy::{AdaptiveBatchController, checkpoint_payload_bytes};
@@ -404,7 +404,7 @@ pub(crate) struct CatalogCredit {
     pub(crate) explicit: bool,
 }
 
-pub(crate) fn catalog_ordered_mbids(value: &str) -> Vec<String> {
+pub fn catalog_ordered_mbids(value: &str) -> Vec<String> {
     static MBID: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     MBID.get_or_init(|| {
         Regex::new(r"(?i-u:\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b)")
@@ -1607,6 +1607,7 @@ struct ExistingAlbum {
 
 #[derive(Debug, Clone)]
 struct ExistingTrack {
+    key: String,
     title: String,
     artist_name: String,
     recording_mbid: String,
@@ -1665,6 +1666,8 @@ struct AlbumRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TrackRow {
+    #[serde(default)]
+    indexed_key: Option<String>,
     album_key: String,
     path: String,
     title: String,
@@ -3673,8 +3676,8 @@ pub fn find_local_compilation_artworks(
              COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), COALESCE(ar.musicbrainz_artistid,'') \
              FROM tracks t JOIN albums al ON al.album_key=t.album_key JOIN artists ar ON ar.artist_key=al.artist_key \
              WHERE lower(t.musicbrainz_recordingid)=lower(?) \
-             AND lower(al.path)<>lower(?) AND al.cover_found=1 AND trim(al.cover_path)<>'' \
-             AND trim(al.musicbrainz_albumid)<>'' AND lower(ar.artist_name)<>'various artists' \
+             AND lower(al.path)<>lower(?) AND trim(al.musicbrainz_albumid)<>'' \
+             AND lower(ar.artist_name)<>'various artists' \
              AND (?='' OR lower(al.musicbrainz_albumid)=lower(?)) \
              ORDER BY al.release_year ASC, al.album_name COLLATE NOCASE",
         ).map_err(db_error("prepare cached Artist Album cover lookup"))?;
@@ -3697,14 +3700,29 @@ pub fn find_local_compilation_artworks(
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error("read cached Artist Album cover lookup"))?;
     drop(cached_statement);
-    for (item, album_artist_mbid) in cached {
-        if !local_compilation_files_exist(&item)
-            || !is_cover_file(&item.cover_path)
+    for (mut item, album_artist_mbid) in cached {
+        if !item.track_path.is_file()
             || (!album_artist_mbid.trim().is_empty()
                 && !artist_ids_overlap(&artist_set, &album_artist_mbid))
         {
             continue;
         }
+        let Some((cover_path, cover_format, cover_width, cover_height)) =
+            current_compilation_cover(
+                &item.album_path,
+                &item.cover_path,
+                &item.cover_format,
+                item.cover_width,
+                item.cover_height,
+                &config.output.file_name,
+            )
+        else {
+            continue;
+        };
+        item.cover_path = cover_path;
+        item.cover_format = cover_format;
+        item.cover_width = cover_width;
+        item.cover_height = cover_height;
         let Ok(evidence) = read_local_track_evidence(&item.track_path) else {
             continue;
         };
@@ -3731,7 +3749,7 @@ pub fn find_local_compilation_artworks(
              COALESCE(al.musicbrainz_albumid,''), COALESCE(al.musicbrainz_releasegroupid,''), \
              COALESCE(al.cover_path,''), COALESCE(al.cover_format,''), COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), al.compilation \
              FROM albums al JOIN artists ar ON ar.artist_key=al.artist_key \
-             WHERE al.cover_found=1 AND trim(al.cover_path)<>'' AND trim(al.musicbrainz_albumid)<>'' AND lower(ar.artist_name)<>'various artists' \
+             WHERE lower(ar.artist_name)<>'various artists' \
              AND lower(al.path)<>lower(?) ORDER BY al.compilation ASC, al.release_year ASC, al.album_name COLLATE NOCASE",
         )
         .map_err(db_error("prepare lazy compilation local lookup"))?;
@@ -3779,14 +3797,24 @@ pub fn find_local_compilation_artworks(
         {
             continue;
         }
-        if release_mbid.is_some_and(|wanted| !album_mbid.eq_ignore_ascii_case(wanted)) {
-            continue;
-        }
         let album_path = PathBuf::from(mapper.to_local(&canonical_album)?);
-        let cover_path = PathBuf::from(mapper.to_local(&canonical_cover)?);
-        if !album_path.is_dir() || !cover_path.is_file() || !is_cover_file(&cover_path) {
+        let indexed_cover = if canonical_cover.trim().is_empty() {
+            PathBuf::new()
+        } else {
+            PathBuf::from(mapper.to_local(&canonical_cover)?)
+        };
+        let Some((cover_path, cover_format, cover_width, cover_height)) =
+            current_compilation_cover(
+                &album_path,
+                &indexed_cover,
+                &cover_format,
+                u32::try_from(cover_width).unwrap_or(0),
+                u32::try_from(cover_height).unwrap_or(0),
+                &config.output.file_name,
+            )
+        else {
             continue;
-        }
+        };
         let mut audio_files = fs::read_dir(&album_path)
             .map_err(|error| {
                 format!(
@@ -3810,6 +3838,21 @@ pub fn find_local_compilation_artworks(
                 .trim();
             let cached_artists = evidence.musicbrainz_artist_id.as_deref().unwrap_or("");
             if !artist_ids_overlap(&artist_set, cached_artists) {
+                continue;
+            }
+            let effective_album_mbid = if canonical_mbid(&album_mbid).is_some() {
+                album_mbid.clone()
+            } else {
+                evidence
+                    .musicbrainz_album_id
+                    .as_deref()
+                    .and_then(canonical_mbid)
+                    .unwrap_or_default()
+            };
+            if effective_album_mbid.is_empty()
+                || release_mbid
+                    .is_some_and(|wanted| !effective_album_mbid.eq_ignore_ascii_case(wanted))
+            {
                 continue;
             }
             let recording_match = cached_recording.eq_ignore_ascii_case(recording_mbid);
@@ -3850,12 +3893,19 @@ pub fn find_local_compilation_artworks(
                 album_path,
                 album_title,
                 album_artist,
-                release_mbid: album_mbid,
-                release_group_mbid,
+                release_mbid: effective_album_mbid,
+                release_group_mbid: canonical_mbid(&release_group_mbid)
+                    .or_else(|| {
+                        evidence
+                            .release_group_mbid
+                            .as_deref()
+                            .and_then(canonical_mbid)
+                    })
+                    .unwrap_or_default(),
                 cover_path,
                 cover_format,
-                cover_width: u32::try_from(cover_width).unwrap_or(0),
-                cover_height: u32::try_from(cover_height).unwrap_or(0),
+                cover_width,
+                cover_height,
                 recording_match,
             };
             if recording_match {
@@ -3884,10 +3934,97 @@ pub fn compilation_reuse_title_allowed(title: &str) -> bool {
             .any(|word| matches!(word, "live" | "remix"))
 }
 
-fn is_cover_file(path: &Path) -> bool {
-    path.file_stem()
-        .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("cover"))
+fn canonical_mbid(value: &str) -> Option<String> {
+    let value = value.trim();
+    let bytes = value.as_bytes();
+    (bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        }))
+    .then(|| value.to_ascii_lowercase())
+}
+
+fn current_compilation_cover(
+    album_path: &Path,
+    indexed_cover: &Path,
+    indexed_format: &str,
+    indexed_width: u32,
+    indexed_height: u32,
+    configured_name: &str,
+) -> Option<(PathBuf, String, u32, u32)> {
+    let indexed_is_current = indexed_cover.parent() == Some(album_path)
+        && fs::symlink_metadata(indexed_cover)
+            .is_ok_and(|metadata| metadata.file_type().is_file());
+    if indexed_is_current {
+        return Some((
+            indexed_cover.to_path_buf(),
+            indexed_format.to_string(),
+            indexed_width,
+            indexed_height,
+        ));
+    }
+    if !album_path.is_dir() {
+        return None;
+    }
+    let prefix = if configured_name.trim().is_empty() {
+        "cover"
+    } else {
+        configured_name.trim()
+    }
+    .to_ascii_lowercase();
+    let mut covers = fs::read_dir(album_path)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_type()
+                .is_ok_and(|file_type| file_type.is_file() && !file_type.is_symlink())
+        })
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|extension| {
+                    matches!(extension.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp")
+                })
+                && path
+                    .file_stem()
+                    .and_then(|value| value.to_str())
+                    .is_some_and(|stem| stem.to_ascii_lowercase().starts_with(&prefix))
+        })
+        .collect::<Vec<_>>();
+    covers.sort_by_key(|path| {
+        let stem = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        (
+            stem != prefix,
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+        )
+    });
+    covers.into_iter().find_map(|path| {
+        let inspected = inspect_image(&path).ok()?;
+        let format = match inspected.format {
+            StaticFormat::Jpeg => "JPEG",
+            StaticFormat::Png => "PNG",
+            StaticFormat::Webp => "WEBP",
+        };
+        Some((
+            path,
+            format.to_string(),
+            inspected.width,
+            inspected.height,
+        ))
+    })
 }
 
 /// Reuse only a previously completed track with the same tagged Recording
@@ -4506,13 +4643,14 @@ pub fn embed_compilation_report_artwork(
     let album_path = PathBuf::from(mapper.to_local(&album)?);
     let actual = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let folder = fs::canonicalize(&album_path).map_err(|error| error.to_string())?;
-    if !actual.starts_with(folder) || !embedded_front_matches(path, original)? {
+    let original_digest = hex_bytes(&Sha256::digest(original));
+    if !actual.starts_with(folder) || embedded_front_sha256s(path)?.first() != Some(&original_digest) {
         return Err("The selected COMP track or its embedded artwork changed. Preview it again.".into());
     }
     let verified = transaction.query_row(
         "SELECT recording_mbid,artist_mbid FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
          AND outcome IN ('embedded-existing','embedded-replaced') AND artwork_sha256=?2",
-        params![track, hex_bytes(&Sha256::digest(original))],
+        params![track, original_digest],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     ).optional().map_err(db_error("read prior COMP identity"))?;
     let confirmed = verified.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str()))
@@ -4676,17 +4814,14 @@ pub fn apply_compilation_thumbnail_repair(
     })
 }
 
-fn install_verified_compilation_thumbnail(
+pub(crate) fn install_verified_compilation_thumbnail(
     path: &Path,
     artwork: &[u8],
     side: u32,
     commit: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     replace_embedded_front_with_finalizer(path, artwork, &mut |_, _| {}, || {
-        if !embedded_front_matches(path, artwork)?
-            || !embedded_front_metadata(path)?
-                .is_some_and(|(width, height, _)| width == side && height == side)
-        {
+        if front_artwork_at_size(path, side, false)? != artwork {
             return Err(format!(
                 "The embedded art could not be verified for {}",
                 path.display()
@@ -4806,16 +4941,16 @@ fn local_artwork_from_row(
         album_artist: row.get(3)?,
         release_mbid: row.get(4)?,
         release_group_mbid: row.get(5)?,
-        cover_path: PathBuf::from(mapper.to_local(&cover).unwrap_or(cover)),
+        cover_path: if cover.trim().is_empty() {
+            PathBuf::new()
+        } else {
+            PathBuf::from(mapper.to_local(&cover).unwrap_or(cover))
+        },
         cover_format: row.get(7)?,
         cover_width: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
         cover_height: u32::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
         recording_match: true,
     })
-}
-
-fn local_compilation_files_exist(item: &CompilationLocalArtwork) -> bool {
-    item.track_path.is_file() && item.cover_path.is_file()
 }
 
 fn normalized_artist_key(values: &[String]) -> String {
@@ -5983,7 +6118,14 @@ fn rebuild_index_generation(
             let prior_fallback = prior
                 .as_ref()
                 .is_some_and(|value| value.album_mbid.trim().is_empty());
-            if incremental_refresh
+            let history =
+                album_history_status(&completion_history, &album, config, &sources, unix_now());
+            let exact_published_evidence =
+                published_inventory_signature.as_ref() == Some(&inventory_signature);
+            let full_can_reuse = exact_published_evidence
+                && history.state == AlbumHistoryState::New
+                && prior.as_ref().is_some_and(|value| value.status == retained_album_status(value));
+            if (incremental_refresh || full_can_reuse)
                 && !refresh_track_credits
                 && prior.as_ref().is_some_and(|value| {
                     value.track_count == album.audio_files.len() as i64
@@ -6110,9 +6252,7 @@ fn rebuild_index_generation(
             );
             let base_key = album_key(&artist_key, &album_name, &tags);
             let mut logical_key = prior_key
-                .filter(|value| {
-                    value == &base_key || value.starts_with(&(base_key.clone() + ":copy:"))
-                })
+                .filter(|value| reuse || value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
                 .unwrap_or(base_key.clone());
             let staged_path = staged_batch
                 .iter()
@@ -6146,8 +6286,6 @@ fn rebuild_index_generation(
                 mapper,
                 tags.musicbrainz_album_id.trim().is_empty(),
             )?;
-            let history =
-                album_history_status(&completion_history, &album, config, &sources, unix_now());
             let (status, processed_at, bypassed, timeout_until) = match history.state {
                 AlbumHistoryState::Bypassed => (
                     "bypassed".to_string(),
@@ -6316,6 +6454,7 @@ fn rebuild_index_generation(
                         (title, track_artist, recording_mbid, track_artist_mbid)
                     };
                 tracks.push(TrackRow {
+                    indexed_key: prior_track.map(|track| track.key.clone()),
                     album_key: logical_key.clone(),
                     path: canonical_track,
                     title,
@@ -6752,7 +6891,7 @@ fn publish_index_generation(
                              musicbrainz_artistid,file_size,file_mtime_ns,updated_at,splined_version
                          ) VALUES(?1,?2,?3,?4,?5,NULLIF(?6,''),NULLIF(?7,''),?8,?9,?10,?11)",
                         params![
-                            short_hash(&track.path),
+                            track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                             track.album_key,
                             track.path,
                             track.title,
@@ -7121,7 +7260,7 @@ fn rebuild_index_legacy(
         );
         let base_key = album_key(&artist_key, &album_name, &tags);
         let mut logical_key = prior_key
-            .filter(|value| value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
+            .filter(|value| reuse || value == &base_key || value.starts_with(&(base_key.clone() + ":copy:")))
             .unwrap_or(base_key.clone());
         if let Some(other_path) = used_keys.get(&logical_key)
             && !other_path.eq_ignore_ascii_case(&canonical_path)
@@ -7257,6 +7396,7 @@ fn rebuild_index_legacy(
                     (title, track_artist, recording_mbid, track_artist_mbid)
                 };
             tracks.push(TrackRow {
+                indexed_key: prior_track.map(|track| track.key.clone()),
                 album_key: logical_key.clone(),
                 path: canonical_track,
                 title,
@@ -7463,7 +7603,7 @@ fn promote_incremental_rows(
             "INSERT INTO tracks(track_key, album_key, path, title, artist_name, musicbrainz_recordingid, musicbrainz_artistid, file_size, file_mtime_ns, updated_at, splined_version) \
              VALUES(?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?)",
             params![
-                short_hash(&track.path),
+                track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                 track.album_key,
                 track.path,
                 track.title,
@@ -7642,7 +7782,7 @@ fn promote_rows(
             "INSERT INTO tracks(track_key, album_key, path, title, artist_name, musicbrainz_recordingid, musicbrainz_artistid, file_size, file_mtime_ns, updated_at, splined_version) \
              VALUES(?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), ?, ?, ?, ?)",
             params![
-                short_hash(&track.path),
+                track.indexed_key.clone().unwrap_or_else(|| short_hash(&track.path)),
                 track.album_key,
                 track.path,
                 track.title,
@@ -8017,7 +8157,7 @@ fn load_existing_tracks(connection: &Connection) -> Result<HashMap<String, Exist
     let mut statement = connection
         .prepare(
             "SELECT path, title, artist_name, COALESCE(musicbrainz_recordingid,''), \
-             COALESCE(musicbrainz_artistid,''), file_size, file_mtime_ns FROM tracks",
+             COALESCE(musicbrainz_artistid,''), file_size, file_mtime_ns, track_key FROM tracks",
         )
         .map_err(db_error("prepare existing track index"))?;
     let values = statement
@@ -8025,6 +8165,7 @@ fn load_existing_tracks(connection: &Connection) -> Result<HashMap<String, Exist
             Ok((
                 row.get::<_, String>(0)?,
                 ExistingTrack {
+                    key: row.get(7)?,
                     title: row.get(1)?,
                     artist_name: row.get(2)?,
                     recording_mbid: row.get(3)?,
@@ -8161,7 +8302,7 @@ fn existing_tracks_for_album(
     let mut statement = connection
         .prepare(
             "SELECT path,title,artist_name,COALESCE(musicbrainz_recordingid,''),
-                    COALESCE(musicbrainz_artistid,''),file_size,file_mtime_ns
+                    COALESCE(musicbrainz_artistid,''),file_size,file_mtime_ns,track_key
              FROM tracks WHERE lower(album_key)=lower(?1)",
         )
         .map_err(db_error("prepare existing Album tracks"))?;
@@ -8170,6 +8311,7 @@ fn existing_tracks_for_album(
             Ok((
                 row.get::<_, String>(0)?,
                 ExistingTrack {
+                    key: row.get(7)?,
                     title: row.get(1)?,
                     artist_name: row.get(2)?,
                     recording_mbid: row.get(3)?,
@@ -10680,6 +10822,49 @@ mod tests {
     }
 
     #[test]
+    fn full_refresh_reuses_verified_inventory_and_retains_opaque_track_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("music");
+        let album = library.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        write_index_test_track(
+            &album.join("01.mp3"), "Track", "Album", "11111111-1111-4111-8111-111111111111",
+        );
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
+        let initial = media_snapshot(&config, true).unwrap();
+        let connection = Connection::open(database_path(&config.scan.cache_dir)).unwrap();
+        let details = || -> Value {
+            let json: String = connection.query_row(
+                "SELECT details_json FROM db_maintenance_state WHERE action_name='media-index-refresh'",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            serde_json::from_str(&json).unwrap()
+        };
+        let cold = details();
+        assert_eq!(cold["album_tag_reads"], 1);
+        connection.execute("UPDATE tracks SET track_key='opaque-windows-track'", []).unwrap();
+        let repeated = media_snapshot(&config, true).unwrap();
+        assert_eq!(repeated.albums[0].album_key, initial.albums[0].album_key);
+        let reused = details();
+        assert_eq!(reused["unchanged_albums"], 1);
+        assert_eq!(reused["album_tag_reads"], 0);
+        assert_eq!(reused["track_tag_reads"], 0);
+        assert_eq!(reused["track_tag_reuses"], 1);
+
+        image::RgbImage::new(30, 30).save(album.join("cover.jpg")).unwrap();
+        let changed = media_snapshot(&config, true).unwrap();
+        assert!(changed.albums[0].has_local_artwork);
+        assert_eq!(changed.albums[0].album_key, initial.albums[0].album_key);
+        let indexed_key: String = connection.query_row(
+            "SELECT track_key FROM tracks", [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(indexed_key, "opaque-windows-track");
+    }
+
+    #[test]
     fn sqlite_refresh_streams_album_checkpoints_before_inventory_completion() {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("music");
@@ -11980,12 +12165,16 @@ mod tests {
             .unwrap();
         let recording = "11111111-1111-4111-8111-111111111111";
         let artist = "22222222-2222-4222-8222-222222222222";
+        let release = "33333333-3333-4333-8333-333333333333";
         let track = artist_album.join("01 - Song.mp3");
         let body = [
             frame("TIT2", "Song"),
             frame("TPE1", "Artist"),
+            frame("TPE2", "Artist"),
+            frame("TALB", "Studio Album"),
             frame("TXXX", &format!("MUSICBRAINZ_TRACKID\0{recording}")),
             frame("TXXX", &format!("MUSICBRAINZ_ARTISTID\0{artist}")),
+            frame("TXXX", &format!("MUSICBRAINZ_ALBUMID\0{release}")),
         ]
         .concat();
         let size = body.len() as u32;
@@ -12022,8 +12211,8 @@ mod tests {
         let now = sqlite_now(&connection).unwrap();
         connection.execute("INSERT INTO artists(artist_key,artist_name,primary_path,musicbrainz_artistid,created_at,updated_at,last_seen_at,splined_version) VALUES('artist','Artist',?,?,?, ?,?,'test')",
             params![artist_album.parent().unwrap().to_string_lossy(), artist, now, now, now]).unwrap();
-        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,representative_file,tag_signature,status,cover_found,cover_path,created_at,updated_at,last_seen_at,splined_version) VALUES('album','artist','Studio Album','33333333-3333-4333-8333-333333333333',?,?,'tags','processed',1,?,?,?,?,'test')",
-            params![artist_album.to_string_lossy(), track.to_string_lossy(), cover.to_string_lossy(), now, now, now]).unwrap();
+        connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,representative_file,tag_signature,status,cover_found,cover_path,created_at,updated_at,last_seen_at,splined_version) VALUES('album','artist','Studio Album',?, ?,?,'tags','processed',1,?,?,?,?,'test')",
+            params![release, artist_album.to_string_lossy(), track.to_string_lossy(), cover.to_string_lossy(), now, now, now]).unwrap();
         connection.execute("INSERT INTO tracks(track_key,album_key,path,title,artist_name,musicbrainz_recordingid,musicbrainz_artistid,file_size,file_mtime_ns,updated_at,splined_version) VALUES('track','album',?,'Song','Artist',?,?,0,0,?,'test')",
             params![track.to_string_lossy(), recording, artist, now]).unwrap();
         connection.execute("INSERT INTO albums(album_key,artist_key,album_name,musicbrainz_albumid,path,representative_file,tag_signature,status,cover_found,cover_path,created_at,updated_at,last_seen_at,splined_version) VALUES('related','artist','The Rarities','55555555-5555-4555-8555-555555555555',?,?,'tags','processed',1,?,?,?,?,'test')",
@@ -12083,6 +12272,39 @@ mod tests {
         .unwrap();
         assert_eq!(live_exact.len(), 1);
         assert!(live_exact[0].recording_match);
+
+        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        connection
+            .execute(
+                "UPDATE albums SET musicbrainz_albumid=NULL, cover_found=0, cover_path=NULL, cover_format=NULL, cover_width=NULL, cover_height=NULL WHERE album_key='album'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let rediscovered = find_local_compilation_artworks(
+            &config,
+            recording,
+            &artists,
+            &comp_album,
+            "Artist",
+            "Song",
+            Some(release),
+        )
+        .unwrap();
+        assert_eq!(rediscovered.len(), 1);
+        assert_eq!(rediscovered[0].cover_path, cover);
+        assert_eq!(rediscovered[0].cover_width, 64);
+        assert_eq!(rediscovered[0].cover_height, 64);
+        assert_eq!(rediscovered[0].release_mbid, release);
+        let connection = open_database(&database_path(&config.scan.cache_dir), false).unwrap();
+        let album_authority: (Option<String>, i64, Option<String>) = connection
+            .query_row(
+                "SELECT musicbrainz_albumid, cover_found, cover_path FROM albums WHERE album_key='album'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(album_authority, (None, 0, None));
     }
 
     #[test]

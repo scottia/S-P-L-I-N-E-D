@@ -96,8 +96,7 @@ impl ITunes {
         for result in found
             .results
             .into_iter()
-            .filter(|result| result.artist_id != 0 && same_text(&result.artist_name, artist))
-            .take(3)
+            .filter(|result| super::same_artist_art_name(&result.artist_name, artist))
         {
             let Ok(profile) = Url::parse(&result.artist_link_url) else {
                 continue;
@@ -105,13 +104,11 @@ impl ITunes {
             if profile.scheme() != "https" || profile.host_str() != Some("music.apple.com") {
                 continue;
             }
-            let response = match self.client.get(profile).send().await {
-                Ok(response) if response.status() == StatusCode::OK => response,
-                _ => continue,
-            };
-            let Ok(html) = response.text().await else {
-                continue;
-            };
+            let response = self.client.get(profile).send().await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|error| format!("Unable to read the iTunes Artist profile: {error}"))?;
+            let html = response.text().await
+                .map_err(|error| format!("Unable to read the iTunes Artist profile: {error}"))?;
             if let Some(url) = artist_profile_artwork_url(&html) {
                 references.push(ArtworkReference {
                     source: "itunes".to_string(),
@@ -121,6 +118,7 @@ impl ITunes {
                     approved: true,
                     types: vec!["ArtistImage".to_string()],
                 });
+                if references.len() >= 3 { break; }
             }
         }
         Ok(references)
@@ -322,11 +320,9 @@ fn high_resolution_artwork_url(url: &str, size: u32) -> String {
 }
 
 fn artist_profile_artwork_url(html: &str) -> Option<String> {
-    let tag = html
-        .split("<meta")
-        .find(|tag| tag.contains("property=\"og:image\""))?;
-    let value = tag.split("content=\"").nth(1)?.split('"').next()?;
-    let mut url = Url::parse(value).ok()?;
+    let meta = regex::Regex::new(r#"(?i)<meta\s+[^>]*property=["']og:image["'][^>]*content=["']([^"']+)"#).ok()?;
+    let value = meta.captures(html)?.get(1)?.as_str().replace("&amp;", "&");
+    let mut url = Url::parse(&value).ok()?;
     if url.scheme() != "https"
         || !url.host_str()?.ends_with(".mzstatic.com")
         || !url.path().starts_with("/image/thumb/")
@@ -336,7 +332,8 @@ fn artist_profile_artwork_url(html: &str) -> Option<String> {
     let path = url.path();
     let (prefix, size) = path.rsplit_once('/')?;
     let (_, extension) = size.rsplit_once('.')?;
-    if !["jpg", "jpeg", "png", "webp"].contains(&extension.to_ascii_lowercase().as_str()) {
+    let extension = extension.to_ascii_lowercase();
+    if !["jpg", "jpeg", "png", "webp"].contains(&extension.as_str()) {
         return None;
     }
     url.set_path(&format!("{prefix}/1200x1200bb.{extension}"));

@@ -45,13 +45,36 @@ struct ArtistResponse {
 
 #[derive(Debug, Deserialize)]
 struct Artist {
+    #[serde(default)]
     name: String,
     #[serde(default)]
     url: String,
     #[serde(default)]
     bio: Option<ArtistBio>,
+    #[serde(default, deserialize_with = "artist_images")]
+    image: Vec<ArtistImage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ArtistImage {
+    #[serde(default, rename = "#text")]
+    url: String,
     #[serde(default)]
-    image: Vec<AlbumImage>,
+    size: String,
+}
+
+fn artist_images<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<ArtistImage>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Images {
+        Multiple(Vec<ArtistImage>),
+        One(ArtistImage),
+    }
+    Ok(match Option::<Images>::deserialize(deserializer)? {
+        Some(Images::Multiple(images)) => images,
+        Some(Images::One(image)) => vec![image],
+        None => Vec::new(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -457,6 +480,9 @@ impl LastFm {
         let Some(found) = self.request_artist(artist, "").await? else {
             return Ok(Vec::new());
         };
+        if !found.name.is_empty() && !super::same_artist_art_name(&found.name, artist) {
+            return Ok(Vec::new());
+        }
         let mut seen = HashSet::new();
         Ok(found
             .image
@@ -467,6 +493,7 @@ impl LastFm {
                     && !url.contains("2a96cbd8b46e442fc41c2b86b821562f")
                     && seen.insert(url.to_string())
             })
+            .take(8)
             .map(|image| ArtworkReference {
                 source: "lastfm".to_string(),
                 id: format!("{}:{}", found.name, image.size),
