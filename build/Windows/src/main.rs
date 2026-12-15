@@ -5946,10 +5946,34 @@ fn apply_track_coordination_states(
     changed
 }
 
-fn invalidate_cached_image_paths(paths: &[String]) {
+fn reload_coordinated_album_thumbnails(state: &Mutex<ApplicationState>, paths: &[String]) {
     if paths.is_empty() {
         return;
     }
+    let changed_paths = paths.iter().map(String::as_str).collect::<HashSet<_>>();
+    let visible = state.lock().ok().map(|app| {
+        let mut covers = BTreeSet::new();
+        if app.library.view == LibraryView::Artists
+            && !app.library.show_tracks
+            && app.library.focused_artist.is_some()
+        {
+            for index in app.library.artist_overview_album_indices(
+                &app.artist_overview_album_keys, app.artist_overview_show_all,
+            ) {
+                let path = app.library.album_thumbnail_path(&app.library.albums[index]);
+                if changed_paths.contains(path) {
+                    covers.insert(path.to_owned());
+                }
+            }
+        }
+        if let Some(album) = focused_album_entry(&app) {
+            let path = app.library.album_thumbnail_path(album);
+            if changed_paths.contains(path) {
+                covers.insert(path.to_owned());
+            }
+        }
+        covers
+    }).unwrap_or_default();
     if let Ok(mut cache) = raw_image_cache().lock() {
         cache.retain(|key, _| {
             !paths
@@ -5957,12 +5981,38 @@ fn invalidate_cached_image_paths(paths: &[String]) {
                 .any(|path| key == path || key.starts_with(&format!("{path}\u{1f}")))
         });
     }
+    // Coordination already runs off the UI thread. Reopen just the affected
+    // gallery covers after invalidation so the cache-only Slint rows can
+    // render the updated artwork on the next repaint.
+    for path in visible {
+        preload_artist_album_artwork(&path);
+    }
+}
+
+fn invalidate_rendered_image_paths(paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
     IMAGE_CACHE.with(|cache| {
         cache.borrow_mut().retain(|key, _| {
             !paths
                 .iter()
                 .any(|path| key == path || key.starts_with(&format!("{path}\u{1f}")))
         });
+    });
+}
+
+fn publish_album_coordination_change(
+    weak: &slint::Weak<AppWindow>,
+    state: &Arc<Mutex<ApplicationState>>,
+    invalidated: Vec<String>,
+) {
+    reload_coordinated_album_thumbnails(state, &invalidated);
+    let weak = weak.clone();
+    let state = Arc::clone(state);
+    let _ = slint::invoke_from_event_loop(move || {
+        invalidate_rendered_image_paths(&invalidated);
+        refresh_weak(&weak, &state);
     });
 }
 
@@ -6134,12 +6184,7 @@ fn start_album_coordination_worker(
                         &worker_state, &states, &mut known_states, read_coordinated_album_artwork,
                     );
                     if changed {
-                        let target_weak = weak.clone();
-                        let refresh_state = Arc::clone(&worker_state);
-                        let _ = slint::invoke_from_event_loop(move || {
-                            invalidate_cached_image_paths(&invalidated);
-                            refresh_weak(&target_weak, &refresh_state)
-                        });
+                        publish_album_coordination_change(&weak, &worker_state, invalidated);
                     }
                 }
                 if let Ok(states) = effective_track_write_states(&database) {
@@ -6196,12 +6241,7 @@ fn start_album_coordination_worker(
                             })
                             .unwrap_or_default();
                         if changed {
-                            let target_weak = weak.clone();
-                            let refresh_state = Arc::clone(&worker_state);
-                            let _ = slint::invoke_from_event_loop(move || {
-                                invalidate_cached_image_paths(&invalidated);
-                                refresh_weak(&target_weak, &refresh_state)
-                            });
+                            publish_album_coordination_change(&weak, &worker_state, invalidated);
                         }
                     }
                     if track_synchronization.is_ok() {
@@ -37876,6 +37916,8 @@ mod tests {
         };
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.library.focused_album_key = Some("release-id".to_string());
+        app.library.focused_artist = Some("Artist".into());
+        app.library.view = LibraryView::Artists;
         app.current_cover_path = stale.to_string_lossy().into_owned();
         let app = Mutex::new(app);
         let read_artwork = |config: &Config, path: &std::path::Path| {
@@ -37904,7 +37946,22 @@ mod tests {
             current.to_string_lossy()
         );
         assert_eq!(app.lock().unwrap().current_cover_path, current.to_string_lossy());
+        super::reload_coordinated_album_thumbnails(&app, &invalidated);
+        super::invalidate_rendered_image_paths(&invalidated);
+        let card_cover = || {
+            super::cached_album_thumbnail(current.to_str().unwrap(), super::ALBUM_CARD_ARTWORK_SIZE, false, true)
+                .to_rgba8().unwrap()
+        };
+        let initial_gray = card_cover().as_slice()[0];
+        assert_eq!(initial_gray.r, initial_gray.g);
+        assert_eq!(initial_gray.g, initial_gray.b);
 
+        // An artist-only overview must refresh a replaced cover even when
+        // the Album is not selected or expanded in the side list.
+        app.lock().unwrap().library.focused_album_key = None;
+        image::RgbaImage::from_pixel(24, 24, image::Rgba([180, 180, 180, 255]))
+            .save_with_format(&current, image::ImageFormat::Png)
+            .unwrap();
         let state = states.get_mut("release-id").unwrap();
         state.event_id = "webgui-2".to_string();
         state.revision = 2;
@@ -37915,6 +37972,10 @@ mod tests {
                 .iter()
                 .any(|path| path == current.to_str().unwrap())
         );
+        super::reload_coordinated_album_thumbnails(&app, &invalidated);
+        super::invalidate_rendered_image_paths(&invalidated);
+        assert_eq!(card_cover().as_slice()[0].r, 180);
+        app.lock().unwrap().library.focused_album_key = Some("release-id".into());
 
         fs::remove_file(&stale).unwrap();
         fs::write(&current, b"corrupt artwork").unwrap();
