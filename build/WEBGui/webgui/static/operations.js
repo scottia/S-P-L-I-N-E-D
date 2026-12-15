@@ -328,6 +328,7 @@ async function initialize() {
   }
   document.body.className = "authenticated";
   if (status.setup_required) { await openSettings(); setStatus("Complete WebGUI setup"); return; }
+  sharedAlbumCategorySnapshot = status.album_category_revision ?? null;
   const settings = await api("/api/settings");
   applyGraphicalEnhancement(settings.config.webgui_ui?.enhancement);
   applyStatusBarPreferences(settings.config.webgui_ui?.status_bar);
@@ -2009,6 +2010,7 @@ async function queueCompletedAlbumRefresh(albums) {
 let sharedStatePolling = null;
 let sharedStateNextPollAt = 0;
 let sharedStateFailures = 0;
+let sharedAlbumCategorySnapshot = null;
 const SHARED_STATE_QUIET_MS = 30 * 1000;
 const SHARED_STATE_MAX_BACKOFF_MS = 5 * 60 * 1000;
 function completedEmbedStatusMessage(job) {
@@ -2078,6 +2080,15 @@ async function pollSharedState() {
       }
       if (changedTrackOverrides.length)
         await refreshOpenCompReportAfterCoordination(changedTrackOverrides);
+      const categoryRevision = results[2].status === "fulfilled" && state.indexStatus?.album_category_revision;
+      if (typeof categoryRevision === "string" && state.libraryReady
+          && !state.pendingArtistSelection && !sharedStateInteractiveWorkActive()) {
+        if (sharedAlbumCategorySnapshot !== null && categoryRevision !== sharedAlbumCategorySnapshot) {
+          libraryListRequests.clear();
+          await refreshLibraryAfterReconciliation({announce: false});
+        }
+        sharedAlbumCategorySnapshot = categoryRevision;
+      }
       if (typeof refreshNextFallbackName === "function") await refreshNextFallbackName();
       if (rejected.length) throw rejected[0].reason;
     } catch (error) {
