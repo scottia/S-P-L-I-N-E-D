@@ -26,7 +26,7 @@ use crate::media_database::{
     cached_artist_musicbrainz_identity, cached_track_musicbrainz_identity,
     clear_album_bypass_from_runtime, compilation_resume_track, completed_compilation_track_paths,
     find_existing_compilation_artworks, find_local_compilation_artwork,
-    persist_track_musicbrainz_identity,
+    install_verified_compilation_thumbnail, persist_track_musicbrainz_identity,
     record_album_outcome_from_runtime, record_compilation_artwork_application,
     record_compilation_progress, record_compilation_resume_track,
 };
@@ -3540,24 +3540,17 @@ async fn run_compilation_album(
             // MusicBrainz tags remain strictly read-only.
             let track_recording = authority.recording_mbid.clone().unwrap_or_default();
             let track_artists = authority.artist_mbids.join(",");
+            let side = embedding_output.embedded_thumbnail_size;
             let already_has_artwork = effective_mode == Mode::Write
-                && embedded_front_matches(&track.path, &embedded_bytes).unwrap_or(false);
+                && front_artwork_at_size(&track.path, side, false)
+                    .is_ok_and(|front| front == embedded_bytes);
             let mut batch_state = &comp_policy.batch.completion_states[0];
             let mut saved_preview = None;
             if effective_mode == Mode::Write {
                 if !already_has_artwork {
-                    replace_embedded_front(&track.path, &embedded_bytes)?;
+                    install_verified_compilation_thumbnail(&track.path, &embedded_bytes, side, || Ok(()))?;
                 }
-                let verified = front_artwork_at_size(
-                    &track.path, embedding_output.embedded_thumbnail_size, false,
-                )?;
-                if verified != embedded_bytes {
-                    return Err(format!(
-                        "The embedded artwork in {} differs from the selected image after writing.",
-                        track.path.display()
-                    ));
-                }
-                saved_preview = cache_embedded_front_artwork(&verified, &embedded_preview_cache)
+                saved_preview = cache_embedded_front_artwork(&embedded_bytes, &embedded_preview_cache)
                     .ok()
                     .map(|candidate| candidate.path().to_path_buf());
                 let has_authoritative_identity =

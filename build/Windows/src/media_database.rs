@@ -13,7 +13,7 @@ use crate::candidate::StaticFormat;
 use crate::config::{Config, resolve_sources};
 use crate::database_audit;
 use crate::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s,
+    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s, front_artwork_at_size,
     replace_embedded_front_with_finalizer,
 };
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
@@ -4644,13 +4644,14 @@ pub fn embed_compilation_report_artwork(
     let album_path = PathBuf::from(mapper.to_local(&album)?);
     let actual = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let folder = fs::canonicalize(&album_path).map_err(|error| error.to_string())?;
-    if !actual.starts_with(folder) || !embedded_front_matches(path, original)? {
+    let original_digest = hex_bytes(&Sha256::digest(original));
+    if !actual.starts_with(folder) || embedded_front_sha256s(path)?.first() != Some(&original_digest) {
         return Err("The selected COMP track or its embedded artwork changed. Preview it again.".into());
     }
     let verified = transaction.query_row(
         "SELECT recording_mbid,artist_mbid FROM compilation_track_artwork WHERE lower(track_path)=lower(?1) \
          AND outcome IN ('embedded-existing','embedded-replaced') AND artwork_sha256=?2",
-        params![track, hex_bytes(&Sha256::digest(original))],
+        params![track, original_digest],
         |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
     ).optional().map_err(db_error("read prior COMP identity"))?;
     let confirmed = verified.as_ref().map(|(recording, artists)| (recording.as_str(), artists.as_str()))
@@ -4814,17 +4815,14 @@ pub fn apply_compilation_thumbnail_repair(
     })
 }
 
-fn install_verified_compilation_thumbnail(
+pub(crate) fn install_verified_compilation_thumbnail(
     path: &Path,
     artwork: &[u8],
     side: u32,
     commit: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
     replace_embedded_front_with_finalizer(path, artwork, &mut |_, _| {}, || {
-        if !embedded_front_matches(path, artwork)?
-            || !embedded_front_metadata(path)?
-                .is_some_and(|(width, height, _)| width == side && height == side)
-        {
+        if front_artwork_at_size(path, side, false)? != artwork {
             return Err(format!(
                 "The embedded art could not be verified for {}",
                 path.display()
