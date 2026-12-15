@@ -68,6 +68,7 @@ const state = {
   libraryMode: "artists", libraryCategory: "", editorMode: "artist", workspace: "find",
   libraryAlbumQueries: {artists: "", albums: "", fallback: ""},
   candidates: [], selectedPortrait: null, selectedBanner: null, selectedCover: null, reviewCleared: false,
+  artistArtSearch: null, artistArtWritePending: false,
   upscalePreview: null, renderedPreview: {}, artistUpscaleSources: {}, compThumbnailPreview: null, pendingCompWrite: null,
   fallbackTracks: [], fallbackTrack: null, fallbackPreviewOnly: false, fallbackRun: false, fallbackTrackRequest: 0, fallbackStatusRequest: 0,
   compPendingOnly: false,
@@ -378,6 +379,8 @@ function updateSourceCounts(kind, candidates) {
   state.sourceCounts[kind] = counts;
 }
 function clearFocusCandidates() {
+  state.artistArtSearch?.abort();
+  state.artistArtSearch = null;
   state.queuedDecision = null; state.reviewJobId = null;
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
   state.candidates = [];
@@ -814,7 +817,11 @@ function musicBrainzArtworkSource(option) {
   const source = String(option?.artwork_preview_url || "");
   return source.startsWith("/api/image/") ? source : "";
 }
+function artistArtworkActive() {
+  return state.editorMode === "artist" && state.workspace === "enhance" && !state.compReportVisible;
+}
 function activeArtworkDecision() {
+  if (artistArtworkActive()) return null;
   const decision = state.queuedDecision;
   if (!decision) return null;
   const selected = currentCompSelectionScope();
@@ -3458,6 +3465,14 @@ function activeLaunchJobs() {
     && ["queued", "running", "waiting"].includes(job.state));
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
+  if (artistArtworkActive()) {
+    const searching = Boolean(state.artistArtSearch);
+    const button = $("searchButton");
+    button.textContent = searching ? "STOP PROCESS" : "LAUNCH";
+    button.title = searching ? "Click to stop the active processing run" : "";
+    button.disabled = false;
+    return;
+  }
   const advancingAlbum = state.queuedDecisionPending && state.jobs.some(job =>
     job.id === state.reviewJobId && job.kind === "scan");
   const skipping = advancingAlbum || decision?.jobKind === "scan"
@@ -3476,7 +3491,7 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
 }
 function renderCandidates() {
   const decision = activeArtworkDecision();
-  const staleDecision = !!state.queuedDecision && !decision;
+  const staleDecision = !artistArtworkActive() && !!state.queuedDecision && !decision;
   const musicBrainzResults = decision?.kind === "musicbrainz-results";
   const artistCompLaunch = !decision && state.editorMode === "artist" && state.compReportVisible;
   renderCandidateLaunchControl(decision);
@@ -3506,7 +3521,7 @@ function renderCandidates() {
   $("candidateHint").textContent = decision ? "Select a candidate to preview; save from Selected Artwork"
     : artistCompLaunch ? "Select one report track for immediate review; LAUNCH COMP reviews this Artist's full pending queue"
     : state.editorMode === "fallback" ? "Select one report track for immediate review; LAUNCH COMP reviews the full pending album"
-    : state.editorMode === "album" ? "Select a cover candidate to preview" : "";
+    : state.editorMode === "album" ? "Select a cover candidate to preview" : "Blue: artist · pink: banner · wheel to browse";
   renderCandidateTypeChips();
   if (!visible.length) { grid.append(node("p", "empty-copy", artistCompLaunch ? "Use LAUNCH COMP to review this Artist's pending and Windows-overridden compilation tracks."
     : state.editorMode === "fallback" ? "Select a COMP track above to inspect its embedded artwork. Use LAUNCH COMP to review track artwork in queued work."
@@ -3566,7 +3581,7 @@ function selectCandidate(candidate, target) {
       : "Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }
-  if (target === "album" || state.editorMode === "album") state.selectedCover = candidate;
+  if (state.editorMode === "album") state.selectedCover = candidate;
   else if (target === "banner") {
     state.selectedBanner = candidate; state.radioCurrent = false; state.radioBanner = true;
     delete state.artistUpscaleSources.banner;
@@ -3579,7 +3594,7 @@ function selectCandidate(candidate, target) {
     artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
-  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + target + " preview");
+  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
 }
 
 function packageFrame(frame, banner, portrait) {
@@ -4499,7 +4514,7 @@ async function searchArtist(signal = null) {
   setStatus("Searching configured artist-image sources for " + state.artist.name + "…", "busy");
   try {
     const result = await api("/api/search/artist", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id}), signal});
-    if (request !== state.searchRequest || state.artist?.id !== id || state.editorMode !== "artist") return;
+    if (request !== state.searchRequest || state.artist?.id !== id || !artistArtworkActive()) return;
     state.candidates = [...(state.artist.local_candidates || []), ...result.candidates]; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
     state.artistArtPage = {
       limits: result.page_sizes || {artist: 10, banner: 10},
@@ -4511,7 +4526,7 @@ async function searchArtist(signal = null) {
     setStatus(result.candidates.length + " online candidates found" + (result.warnings.length ? " · " + result.warnings.length + " source warnings" : ""));
   } catch (error) {
     if (error?.name === "AbortError") return;
-    if (request !== state.searchRequest) return;
+    if (request !== state.searchRequest || !artistArtworkActive()) return;
     state.candidates = state.artist?.local_candidates || []; state.artistArtPage = null; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates();

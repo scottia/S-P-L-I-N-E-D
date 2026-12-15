@@ -2669,6 +2669,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     images.append(ArtistImage.read(f"Fanart {role} {index + 1}", output.getvalue()))
         images.append(ArtistImage.read("iTunes portrait", images[0].data))
         lookup = self.enterContext(patch("webgui.catalog.discover_artist_images", return_value=(images, [])))
+        upload = self.root / "Uploaded Artist.png"
+        Image.new("RGB", (240, 120), "orange").save(upload)
+        original_media = [path.read_bytes() for path in [self.cover, *self.files]]
 
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -2695,7 +2698,14 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.goto(f"http://127.0.0.1:{port}")
                     page.locator("#artistList .library-row[data-artist-id]").first.click()
                     page.locator("#artistArtEntry").click()
-                    page.locator("#searchButton").click()
+                    launch = page.locator("#searchButton")
+                    # A waiting Album job must not turn Artist Art LAUNCH into STOP.
+                    page.evaluate("""() => {
+                        state.jobs = [{id: "waiting-album", kind: "scan", state: "waiting"}];
+                        renderCandidateLaunchControl();
+                    }""")
+                    expect(launch).to_have_text("LAUNCH")
+                    launch.click()
                     controls = page.locator("#candidateResultControls")
                     cards = page.locator("#candidateGrid .candidate-card")
                     expect(cards.filter(has_text="Fanart banner")).to_have_count(10)
@@ -2717,6 +2727,29 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     controls.get_by_role("radio", name="All Sources").check()
                     expect(cards.filter(has_text="Local")).not_to_have_count(0)
                     expect(page.locator("#candidateFilterLock")).to_have_attribute("aria-pressed", "true")
+                    with page.expect_file_chooser() as chooser:
+                        page.locator("#uploadArtwork").click()
+                    chooser.value.set_files(upload)
+                    page.wait_for_function("() => state.selectedPortrait?.kind === 'artist'")
+                    uploaded = cards.filter(has_text="Uploaded Artist")
+                    expect(uploaded).to_have_count(1)
+                    uploaded.locator(".candidate-radio.banner").click()
+                    page.wait_for_function("() => state.radioArtist && state.radioBanner")
+                    page.locator("#themedPackaging").click()
+                    expect(page.locator("#themedPackaging")).to_have_attribute("aria-pressed", "true")
+                    page.locator("#bannerPane img").hover()
+                    page.mouse.wheel(0, -100)
+                    page.wait_for_function("() => state.fit.banner.zoom > 1 && state.fit.banner.fromTheme")
+                    page.locator("#upscaleButton").click()
+                    expect(page.locator("#statusText")).to_contain_text("Upscale preview")
+                    page.locator("#writeButton").click()
+                    expect(page.locator("#statusText")).to_have_text("Written: artist.png, banner.png")
+                    reloaded = page.evaluate("({portrait: state.artist.portrait, banner: state.artist.banner})")
+                    self.assertTrue(reloaded["portrait"])
+                    self.assertTrue(reloaded["banner"])
+                    with Image.open(self.artist_portrait.with_name("banner.png")) as saved_banner:
+                        self.assertEqual(saved_banner.height, round(saved_banner.width * 3 / 7))
+                    self.assertEqual([path.read_bytes() for path in [self.cover, *self.files]], original_media)
                     browser.close()
                 lookup.assert_called_once()
             finally:

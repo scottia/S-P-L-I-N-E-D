@@ -491,6 +491,7 @@ function load(source, values) {
     + between(appSource, "function fallbackAlbumNameEvidence", "function albumFileListName")
     + between(appSource, "function compTrackStatusCounts", "function renderFallbackOverview"), context,
   );
+  vm.runInContext(between(appSource, "function artistArtworkActive", "function activeArtworkDecision"), context);
   Object.assign(context, {
     compReportTrackIsOverridden: () => false, compTrackOverride: () => null,
     refreshDefaultArtistBatchSelection: () => false, renderCandidateLaunchControl() {},
@@ -1157,6 +1158,31 @@ test("uploaded Artist Art starts blue while retaining explicit pink role choice"
   assert.equal(renders, 1);
   assert.match(appSource, /Every Artist Art candidate can be[\s\S]*candidate-radio artist[\s\S]*candidate-radio banner/);
   assert.doesNotMatch(appSource, /function candidateBanner\(/);
+});
+
+test("Artist Art LAUNCH and STOP own only Artist provider discovery", async () => {
+  const source = between(operationsSource, "async function activateCandidateWork", "async function activateCompTrackWork");
+  const state = {
+    editorMode: "artist", workspace: "enhance", compReportVisible: false, searchRequest: 1,
+    albumSearchActive: true, queuedDecisionPending: true, launchActive: true,
+  };
+  let searchSignal;
+  const context = load(source, {
+    state, AbortController, setStatus() {},
+    searchArtist(signal) {
+      searchSignal = signal;
+      return new Promise(resolve => signal.addEventListener("abort", resolve, {once: true}));
+    },
+    stopCandidateWork() { throw new Error("Artist Art stopped Album or COMP work"); },
+  });
+  const launch = context.activateCandidateWork();
+  assert.equal(searchSignal.aborted, false);
+  await context.activateCandidateWork();
+  await launch;
+  assert.equal(searchSignal.aborted, true);
+  assert.equal(state.artistArtSearch, null);
+  assert.equal(state.launchActive, true);
+  assert.equal(state.queuedDecisionPending, true);
 });
 
 test("Artist metadata rerenders retain the visible portrait element", () => {

@@ -75,6 +75,7 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
+  if (artistArtworkActive() && ["searchButton", "writeButton", "upscaleButton"].includes(control.id)) return false;
   if (control.textContent === "STOP PROCESS") return false;
   // Opening a report row can automatically launch another COMP track.
   // Saved-art preview is still available while the worker is awaiting input.
@@ -599,6 +600,7 @@ function compThumbnailOwner() {
   });
 }
 function activeCompPrepared() {
+  if (artistArtworkActive()) return null;
   if (state.pendingCompWrite?.preview && (!activeArtworkDecision() || state.pendingCompWrite.owner === compThumbnailOwner())) return state.pendingCompWrite.preview;
   return state.compThumbnailPreview?.owner === compThumbnailOwner() ? state.compThumbnailPreview : null;
 }
@@ -631,7 +633,7 @@ function coverPayload() {
     {album_id: state.album.id, upscale: !!state.upscalePreview});
 }
 async function writeArtwork() {
-  if (state.pendingCompWrite?.jobId) return;
+  if (!artistArtworkActive() && state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
     if (decision.selected?.uploaded) {
@@ -786,19 +788,20 @@ async function writeArtwork() {
   refreshLibraryArtistRow(state.artist.id); renderHero(); renderPanes(); renderReview(); setStatus("Written: " + result.written.join(", "));
 }
 async function writeArtworkOnce() {
-  if (state.writePending) {
+  const pending = artistArtworkActive() ? "artistArtWritePending" : "writePending";
+  if (state[pending]) {
     setStatus("Artwork write is already in progress", "busy");
     return;
   }
-  state.writePending = true;
+  state[pending] = true;
   renderReview();
   try { await writeArtwork(); }
   catch (error) {
-    if (state.pendingCompWrite?.jobId || state.pendingCompWrite?.preview)
+    if (pending === "writePending" && (state.pendingCompWrite?.jobId || state.pendingCompWrite?.preview))
       clearCompDerivedPreview();
     throw error;
   }
-  finally { state.writePending = false; renderReview(); }
+  finally { state[pending] = false; renderReview(); }
 }
 const previewReview = renderReview;
 renderReview = function () {
@@ -809,12 +812,14 @@ renderReview = function () {
     && !!(state.selectedPortrait?.image || state.selectedBanner?.image || state.artist?.portrait || state.artist?.banner);
   const writeUnavailable = entry ? !state.artist : !writable || (state.editorMode === "album" ? !editableArtworkSource()
     : state.editorMode === "fallback" ? !editableArtworkSource() : state.compReportVisible ? !editableArtworkSource() : !(currentPackage || (state.radioArtist && (state.selectedPortrait || state.artist?.portrait)) || (state.radioBanner && (state.selectedBanner || state.artist?.banner))));
-  const compWritePending = !!state.pendingCompWrite?.jobId;
-  $("writeButton").disabled = state.writePending || compWritePending || writeUnavailable;
+  const artistArtwork = artistArtworkActive();
+  const compWritePending = !artistArtwork && !!state.pendingCompWrite?.jobId;
+  const writePending = artistArtwork ? state.artistArtWritePending : state.writePending;
+  $("writeButton").disabled = writePending || compWritePending || writeUnavailable;
   const compContext = compContextActive();
   const staged = state.editorMode === "album" && albumEmbedIsStaged(state.album?.id);
   $("writeButton").textContent = compContext ? "EMBED Comp" : $("writeButton").textContent;
-  if (state.writePending || compWritePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
+  if (writePending || compWritePending) $("writeButton").textContent = compContext ? "EMBEDDING…" : "WRITING…";
   $("embedBatchButton").textContent = "EMBED Batch";
   $("embedBatchButton").classList.add("action-purple");
   $("embedBatchButton").classList.remove("action-cyan");
@@ -1094,6 +1099,27 @@ async function stopCandidateWork() {
   setStatus("Processing stopped");
 }
 async function activateCandidateWork() {
+  if (artistArtworkActive()) {
+    if (state.artistArtSearch) {
+      ++state.searchRequest;
+      state.artistArtSearch.abort();
+      state.artistArtSearch = null;
+      renderCandidateLaunchControl();
+      setStatus("Processing stopped");
+      return;
+    }
+    const controller = new AbortController();
+    state.artistArtSearch = controller;
+    renderCandidateLaunchControl();
+    try { await searchArtist(controller.signal); }
+    finally {
+      if (state.artistArtSearch === controller) {
+        state.artistArtSearch = null;
+        renderCandidateLaunchControl();
+      }
+    }
+    return;
+  }
   if (state.queuedDecisionPending) return;
   const decision = activeArtworkDecision();
   if (decision?.jobKind === "scan") return skipQueuedAlbum();
@@ -2259,12 +2285,13 @@ async function performJobsPoll() {
     if (finishedIndex) reportIndexOutcome(finishedIndex);
     const waitingEmbedStatus = renderQueue();
     const decision = state.queuedDecision;
-    if (decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
+    const artistArtwork = artistArtworkActive();
+    if (!artistArtwork && decision?.jobKind === "scan" && !jobs.some(job => job.id === decision.jobId
         && ["queued", "running", "waiting"].includes(job.state))) {
       clearQueuedDecision();
     }
     const activeEmbed = jobs.find(job => job.kind === "embed-album" && job.state === "running");
-    if (activeEmbed) {
+    if (activeEmbed && !artistArtwork) {
       const completed = Number(activeEmbed.progress?.completed || 0);
       const total = Number(activeEmbed.progress?.total || activeEmbed.payload?.tracks || 0);
       const album = activeEmbed.payload?.name || "Album";
@@ -2296,7 +2323,7 @@ async function performJobsPoll() {
       await refreshLibraryAfterReconciliation();
       void checkLibraryChanges().catch(libraryChangeProbeFailed);
     }
-    if (completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
+    if (!artistArtwork && completedEmbedJobs.length && !activeEmbed && !waitingEmbedStatus) {
       const completedJob = completedEmbedJobs.at(-1);
       setStatus(completedEmbedStatusMessage(completedJob), "ready");
     } else if (state.workspace === "embed" && !activeEmbed && !waitingEmbedStatus) {
@@ -2385,6 +2412,7 @@ function indexReconciliationStatus(job) {
   return ["Library reconciliation completed successfully", "ready"];
 }
 async function renderJob(job) {
+  if (artistArtworkActive() && ["scan", "comp"].includes(job.kind)) return;
   const prompt = job.progress.prompt;
   const context = prompt?.context || {}, kind = context.kind;
   const contextualOptions = prompt ? context.options || [] : [];
@@ -4376,7 +4404,15 @@ function uploadedCompArtwork() {
 function useUploadedArtwork(candidate) {
   const decision = activeArtworkDecision();
   const comp = compContextActive();
-  candidate.kind = !decision && !comp && state.editorMode === "artist" ? "artist" : "cover";
+  if (!decision && !comp && state.editorMode === "artist") {
+    // Start in the blue portrait role. The pink radio can also use this image.
+    candidate.kind = "artist";
+    state.candidates.unshift(candidate);
+    renderCandidates();
+    selectCandidate(candidate, "artist");
+    return;
+  }
+  candidate.kind = "cover";
   candidate.uploaded = true;
   if (decision) {
     if (decision.kind !== "musicbrainz-results")
@@ -4400,6 +4436,8 @@ function useUploadedArtwork(candidate) {
 }
 function chooseArtworkUpload({replaceCompTrack = false} = {}) {
   const scope = () => {
+    if (artistArtworkActive() || state.editorMode === "artist" && !state.compReportVisible && !activeArtworkDecision())
+      return JSON.stringify([state.selectionRequest, "artist", state.artist?.id]);
     const decision = activeArtworkDecision();
     return JSON.stringify([state.selectionRequest, state.editorMode, state.album?.id,
       state.artist?.id, currentCompSelectionScope(), decision?.jobId, decision?.nonce, decision?.selectedResult]);
