@@ -10121,17 +10121,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.set_viewport_size({"width": 1600, "height": 1000})
                     nav.get_by_role("button", name="Library & Files").click()
                     saved_error = "SQLite schema v4 is incompatible; reconciliation supports v2 or v3"
-                    page.route("**/api/reconciliation", lambda route: route.fulfill(json={
+                    page.route(re.compile(r"/api/reconciliation\?run_id=&limit=1$"), lambda route: route.fulfill(json={
                         "last_run": {"run_id": "fixture-failed-snap", "status": "failed",
                                      "differences": 0, "applied": 0, "conflicts": 0,
                                      "failures": 1, "error": saved_error},
                         "pending_safe": 0, "differences": [], "settings": {},
                     }), times=1)
                     nav.get_by_role("button", name=re.compile("^Advanced OFF")).click()
+                    expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_hidden()
+                    page.get_by_text("Storage and database details", exact=True).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_visible()
-                    reconciliation = page.locator(".sqlite-reconciliation")
-                    expect(reconciliation.locator(".runtime-summary")).to_contain_text(saved_error)
-                    expect(reconciliation.get_by_role("button", name="Apply Safe Differences")).to_be_disabled()
+                    reconciliation = page.locator(".windows-catalog-settings")
+                    expect(reconciliation.get_by_role("heading", name="Last comparison")).to_be_hidden()
+                    reconciliation.locator(":scope > summary").click()
+                    expect(reconciliation.locator(".snapshot-report-state")).to_contain_text(saved_error)
+                    expect(reconciliation.get_by_role("button", name="Apply eligible changes")).to_be_disabled()
                     nav.get_by_role("button", name=re.compile("^Advanced ON")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_have_count(0)
                     page.get_by_role("button", name="Browse Music Library", exact=True).click()

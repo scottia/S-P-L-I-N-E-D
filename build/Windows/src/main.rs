@@ -21348,6 +21348,12 @@ fn bind_service_callbacks(
                   database,
                   interface,
                   diagnostics| {
+                let creating_snapshot = action == "create-snapshot";
+                if creating_snapshot
+                    && weak.upgrade().is_none_or(|ui| ui.get_snapshot_publishing())
+                {
+                    return;
+                }
                 if restore_pending.load(Ordering::SeqCst) {
                     if let Some(ui) = weak.upgrade() {
                         ui.set_service_status("Restart SPLINED to finish restoring Interface Settings before another backup or restore.".into());
@@ -21366,6 +21372,9 @@ fn bind_service_callbacks(
                     && let Err(error) = splined_core::config::validate_local_directory(path.as_str(), "Backup Directory")
                 {
                     if let Some(ui) = weak.upgrade() {
+                        if creating_snapshot {
+                            ui.set_snapshot_publish_message(error.clone().into());
+                        }
                         ui.set_service_status(error.into());
                     }
                     return;
@@ -21443,6 +21452,10 @@ fn bind_service_callbacks(
                 let restore_pending = Arc::clone(&restore_pending);
                 let retention_preferences =
                     splined_core::settings::load_ui_preferences().unwrap_or_default();
+                if creating_snapshot && let Some(ui) = weak.upgrade() {
+                    ui.set_snapshot_publish_message(SharedString::default());
+                    ui.set_snapshot_publishing(true);
+                }
                 std::thread::spawn(move || {
                     let result: Result<(String, Option<(Config, ApplicationState)>), String> =
                         match (action.as_str(), config) {
@@ -21587,7 +21600,19 @@ fn bind_service_callbacks(
                         }
                         _ => Err("Unsupported backup action.".to_string()),
                     };
+                    let snapshot_message = if creating_snapshot {
+                        match &result {
+                            Ok(_) => Some("Snapshot created and verified. Select it in WebGUI to compare.".to_string()),
+                            Err(error) => Some(format!("Snapshot could not be created. {error}")),
+                        }
+                    } else {
+                        None
+                    };
                     let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(message) = snapshot_message && let Some(ui) = weak.upgrade() {
+                            ui.set_snapshot_publish_message(message.into());
+                            ui.set_snapshot_publishing(false);
+                        }
                         match result {
                             Ok((message, Some((config, mut replacement)))) => {
                                 replacement.service_status = message;
