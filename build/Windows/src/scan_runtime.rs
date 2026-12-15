@@ -2891,7 +2891,6 @@ async fn run_compilation_album(
     // Returning to MusicBrainz Matches must not repeat provider discovery or
     // downloads, and ranking is restored from the original deterministic run.
     let mut source_results_cache = std::collections::HashMap::<String, CachedPipelineResult>::new();
-    let comp_report_policy = crate::comp_report_policy::policy();
 
     for (track_index, track) in tracks.iter().enumerate().skip(resume_index) {
         if gui_events::cancelled() {
@@ -2991,9 +2990,12 @@ async fn run_compilation_album(
             emit_compilation_existing_artwork(track, source);
         }
         let mut use_existing = false;
-        let mut lookup_pending = gui_events::musicbrainz_requested() || !show_existing_before_remote_search(
-            &comp_report_policy,
+        // Report launches pin a track and explicitly request replacement-artwork
+        // discovery. Existing art has already been published for that track.
+        let mut lookup_pending = !pause_for_existing_artwork(
+            &comp_policy,
             &existing_sources,
+            targeted_edit || gui_events::musicbrainz_requested(),
         );
         let search_artist = focused_track_artist(&track.artist);
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
@@ -3042,6 +3044,7 @@ async fn run_compilation_album(
                         &track.title,
                     )
                     .await;
+                matches = resolution.matches;
                 identity_status = resolution.identity_status;
                 identity_message = resolution.identity_message;
                 recording_status = resolution.recording_status;
@@ -3822,11 +3825,14 @@ fn emit_musicbrainz_matches(
     );
 }
 
-fn show_existing_before_remote_search(
+fn pause_for_existing_artwork(
     policy: &crate::comp_report_policy::CompReportPolicy,
     existing_sources: &[(PathBuf, PathBuf, &'static str)],
+    explicit_search: bool,
 ) -> bool {
-    policy.existing_artwork.show_before_remote_search && !existing_sources.is_empty()
+    !explicit_search
+        && policy.existing_artwork.show_before_remote_search
+        && !existing_sources.is_empty()
 }
 
 struct FinalizationOptions<'a> {
@@ -4843,18 +4849,19 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn verified_local_compilation_artwork_precedes_remote_search_only_when_enabled() {
+    fn explicit_comp_report_search_continues_after_existing_artwork_is_published() {
         let source = vec![(
             PathBuf::from(r"C:\Music\Artist\Album\01.flac"),
             PathBuf::from(r"C:\Temp\comp-preview\front.jpg"),
             "embedded-track",
         )];
         let mut policy = crate::comp_report_policy::policy();
-        assert!(show_existing_before_remote_search(&policy, &source));
-        assert!(!show_existing_before_remote_search(&policy, &[]));
+        assert!(!pause_for_existing_artwork(&policy, &source, true));
+        assert!(pause_for_existing_artwork(&policy, &source, false));
+        assert!(!pause_for_existing_artwork(&policy, &[], false));
 
         policy.existing_artwork.show_before_remote_search = false;
-        assert!(!show_existing_before_remote_search(&policy, &source));
+        assert!(!pause_for_existing_artwork(&policy, &source, false));
     }
 
     #[test]

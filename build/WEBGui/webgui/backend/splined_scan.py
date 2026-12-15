@@ -1714,8 +1714,12 @@ def run_manual_compilation_album(
                     discovery_existing_rows,
                     cache,
                 )
+                # A queued COMP launch pins its tracks and explicitly requests
+                # release discovery. Existing art is published above and can
+                # still be chosen in the same review.
                 local_first = (
                     musicbrainz_results_first and not remote_search_requested
+                    and target_track_paths is None
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )

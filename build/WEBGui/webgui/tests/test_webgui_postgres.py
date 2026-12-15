@@ -6366,9 +6366,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     review = page.locator("#musicbrainzReview")
                     expect(review.get_by_role("button", name="SELECT EXISTING")).to_be_visible()
                     expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Local First COMP")
-                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
-                    online.assert_not_called()
-                    review.get_by_role("button", name="Search MusicBrainz", exact=True).click()
+                    expect(review.get_by_role("button", name="Search MusicBrainz", exact=True)).to_have_count(0)
                     families = review.locator(".musicbrainz-family")
                     expect(families).to_have_count(2)
                     expect(families.first).to_contain_text("Soundtrack Family")
@@ -9768,8 +9766,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "Find Releases Containing This Recording"
                     )
                     local_search = page.locator("#musicbrainzReview").get_by_role("button", name="Search MusicBrainz", exact=True)
-                    expect(local_search).to_be_visible()
-                    local_search.click()
+                    expect(local_search).to_have_count(0)
+                    expect(page.locator("#musicbrainzReview .musicbrainz-existing-card")).to_be_visible()
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "100% match · Release Family"
                     )

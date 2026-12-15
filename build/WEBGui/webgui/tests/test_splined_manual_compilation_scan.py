@@ -359,7 +359,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertIs(selected, existing)
         self.assertEqual(changes["webgui_artwork"], payload["artwork"])
 
-    def test_webgui_existing_embed_reaches_verified_write_without_provider_search(self) -> None:
+    def test_webgui_comp_launch_keeps_existing_embed_available_without_artwork_provider_search(self) -> None:
         track = SimpleNamespace(
             path=Path("Good for Me.flac"),
             artist="Amy Grant",
@@ -373,15 +373,16 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         existing = {
             "album_name": "Heart in Motion",
             "musicbrainz_albumid": release_id,
-            "cover_path": "Heart in Motion/cover.jpg",
+            "cover_path": "embedded-previews/front.jpg",
+            "embedded_track": True,
         }
         release = scan.core.Release(release_id, "Heart in Motion", "Amy Grant", None, None)
         candidate = SimpleNamespace(
             source="local-library", path=Path(existing["cover_path"]), width=1200, height=1200,
         )
         identity = SimpleNamespace(
-            candidates=(), warnings=(), error="", identity_status="valid",
-            recording_status="valid", artist_status="valid",
+            candidates=(), warnings=(), error="", identity_status="unresolved",
+            recording_status="missing", artist_status="valid",
         )
         summary = SimpleNamespace(unresolved=0, installed=0, failed=0, selected=0, resolved=0)
         request = {
@@ -428,9 +429,9 @@ class ManualCompilationDecisionTests(unittest.TestCase):
 
         self.assertTrue(continued)
         local.assert_called_once_with([existing])
-        discover.assert_not_called()
+        discover.assert_called_once()
         remote.assert_not_called()
-        self.assertTrue(read.call_args.kwargs["local_first"])
+        self.assertFalse(read.call_args.kwargs["local_first"])
         self.assertEqual(policy.call_args.args[0], [candidate])
         prepare.assert_called_once_with(request)
         write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
