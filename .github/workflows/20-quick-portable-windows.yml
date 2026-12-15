@@ -35,7 +35,7 @@ on:
         type: string
 
       force_rebuild:
-        description: "FRESH TEST BUILD: ignore reusable evaluation artifacts and prior WebGUI validation. Compatible compiler caches remain enabled."
+        description: "FRESH TEST BUILD: rebuild the selected packages without reusing evaluation artifacts. Compatible build caches remain enabled."
         default: false
         type: boolean
 
@@ -220,9 +220,9 @@ jobs:
             echo "- Candidate ID: ${CANDIDATE_ID:-not applicable to report-only audit}"
             echo "- Outcome: $OUTCOME"
             if [ "$FORCE_REBUILD" = true ]; then
-              echo "- Reuse policy: fresh test build; compatible compiler caches only"
+              echo "- Reuse policy: fresh test build; compatible build caches only"
             else
-              echo "- Reuse policy: exact retained artifacts and verified committed-source evidence only"
+              echo "- Reuse policy: exact retained evaluation artifacts and their package smoke results"
             fi
             echo "- Release eligibility: false (evaluation only)"
             echo "- MSIX, Store, committed version advancement, notes, tags and publication: \`excluded\`"
@@ -525,7 +525,7 @@ jobs:
           "@ | Add-Content -Encoding utf8 $env:GITHUB_STEP_SUMMARY
 
   build-webgui:
-    name: Validate and package WebGUI pre-release source
+    name: Package and smoke-test WebGUI pre-release source
     needs: resolve-source
     if: ${{ needs.resolve-source.outputs.report_only != 'true' && needs.resolve-source.outputs.target_webgui == 'true' }}
     runs-on: ubuntu-latest
@@ -540,9 +540,6 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U splined_test -d splined_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
-    env:
-      SPLINED_TEST_DATABASE_URL: postgresql://splined_test:splined_ci_only@127.0.0.1:5432/splined_test
-      PYTHONPATH: .:build/WEBGui:build/WEBGui/webgui/backend
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -569,7 +566,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
           if [ "$SOURCE_MODE" = pr-evaluation ]; then
-            python3 .github/scripts/source_version.py stamp-release "$SOURCE_VERSION"
+            python3 "$RUNNER_TEMP/source_version.py" --root . stamp-release "$SOURCE_VERSION"
             allowed=(
               build/Windows/Cargo.toml
               build/Windows/Cargo.lock
@@ -583,7 +580,7 @@ jobs:
             git -c user.name="SPLINED evaluation" -c user.email="evaluation@users.noreply.github.com" commit -m "Temporary evaluation version $SOURCE_VERSION"
             test "$(git rev-parse HEAD^)" = "$SOURCE_COMMIT"
           fi
-          test "$(python3 .github/scripts/source_version.py current)" = "$SOURCE_VERSION"
+          test "$(python3 "$RUNNER_TEMP/source_version.py" --root . current)" = "$SOURCE_VERSION"
           echo "candidate_commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Find and verify reusable WebGUI evaluation artifact
         id: reuse
@@ -598,51 +595,6 @@ jobs:
           OFFICIAL_RELEASE_VERSION: ${{ needs.resolve-source.outputs.official_release_version }}
           FORCE_REBUILD: ${{ inputs.force_rebuild }}
         run: python3 "$RUNNER_TEMP/workflow20_reuse.py" artifact --kind webgui --root webgui-evaluation
-      - name: Resolve exact committed-source WebGUI validation evidence
-        id: prior-validation
-        if: ${{ steps.reuse.outputs.reused != 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_sha }}
-          SOURCE_VERSION: ${{ needs.resolve-source.outputs.source_version }}
-          SOURCE_MODE: ${{ needs.resolve-source.outputs.source_mode }}
-          EVALUATION_PR: ${{ needs.resolve-source.outputs.evaluation_pr }}
-          FORCE_REBUILD: ${{ inputs.force_rebuild }}
-          CANDIDATE_COMMIT: ${{ steps.evaluation-source.outputs.candidate_commit }}
-        run: python3 "$RUNNER_TEMP/workflow20_reuse.py" validation
-      - name: Set up Python 3.12
-        if: ${{ steps.reuse.outputs.reused != 'true' && steps.prior-validation.outputs.reused != 'true' }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Set up Node.js 22
-        if: ${{ steps.reuse.outputs.reused != 'true' && steps.prior-validation.outputs.reused != 'true' }}
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-      - name: Install WebGUI test dependencies
-        if: ${{ steps.reuse.outputs.reused != 'true' && steps.prior-validation.outputs.reused != 'true' }}
-        run: pip install -r build/WEBGui/webgui/requirements-test.txt
-      - name: Validate Python, PostgreSQL and browser JavaScript
-        if: ${{ steps.reuse.outputs.reused != 'true' && steps.prior-validation.outputs.reused != 'true' }}
-        id: tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          started=$(date +%s)
-          for test_path in build/WEBGui/webgui/tests/test_*.py; do
-            test_name="$(basename "$test_path")"
-            case "$test_name" in
-              test_splined_compilation_authority_policy.py|test_audio_integrity.py|test_comp_job_scope.py|test_cross_format_cover_overwrite.py)
-                continue
-                ;;
-            esac
-            python -m unittest "$test_path" -v
-          done
-          node --check build/WEBGui/webgui/static/app.js
-          node --check build/WEBGui/webgui/static/operations.js
-          echo "seconds=$(($(date +%s) - started))" >> "$GITHUB_OUTPUT"
       - name: Expose GitHub Actions cache runtime for Buildx
         if: ${{ steps.reuse.outputs.reused != 'true' }}
         continue-on-error: true
@@ -744,9 +696,6 @@ jobs:
           OFFICIAL_RELEASE_VERSION: ${{ needs.resolve-source.outputs.official_release_version }}
           SOURCE_MODE: ${{ needs.resolve-source.outputs.source_mode }}
           EVALUATION_PR: ${{ needs.resolve-source.outputs.evaluation_pr }}
-          SOURCE_VALIDATION_RUN_ID: ${{ steps.prior-validation.outputs.run_id }}
-          SOURCE_VALIDATION_RUN_ATTEMPT: ${{ steps.prior-validation.outputs.run_attempt }}
-          SOURCE_VALIDATION_BASE_SHA: ${{ steps.prior-validation.outputs.base_sha }}
         run: |
           set -euo pipefail
           python3 "$RUNNER_TEMP/webgui_evaluation_artifact.py" --root webgui-evaluation
@@ -764,25 +713,17 @@ jobs:
           SOURCE_COMMIT: ${{ needs.resolve-source.outputs.source_sha }}
           SOURCE_VERSION: ${{ needs.resolve-source.outputs.source_version }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-          TEST_SECONDS: ${{ steps.tests.outputs.seconds }}
           REUSED_ARTIFACT_RUN: ${{ steps.reuse.outputs.run_id }}
-          REUSED_VALIDATION_RUN: ${{ steps.prior-validation.outputs.run_id }}
           CONTAINER_SECONDS: ${{ steps.container.outputs.seconds }}
         run: |
           {
             echo "## Workflow 20 WebGUI pre-release build"
             echo "- Candidate ID: ${{ needs.resolve-source.outputs.candidate_id }}"
             echo "- Source commit/version: $SOURCE_COMMIT / $SOURCE_VERSION"
+            echo "- Source test suites: handled by the separate PR validation workflow."
             if [ -n "$REUSED_ARTIFACT_RUN" ]; then
               echo "- Exact package and original smoke evidence reused from run: $REUSED_ARTIFACT_RUN"
-              echo "- No repeated WebGUI test or Docker build."
             else
-              if [ -n "$REUSED_VALIDATION_RUN" ]; then
-                echo "- Committed-source Python/PostgreSQL/Node validation reused from run: $REUSED_VALIDATION_RUN"
-                echo "- Runner-only version stamp verified separately."
-              else
-                echo "- Python/PostgreSQL/Node validation: $TEST_SECONDS seconds"
-              fi
               echo "- Docker build and health smoke: $CONTAINER_SECONDS seconds"
             fi
             echo "- Artifact ID: $ARTIFACT_ID"
