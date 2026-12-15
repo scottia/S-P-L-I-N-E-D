@@ -48,6 +48,23 @@ class ValidationScopeTests(unittest.TestCase):
             {"webgui": False},
         )
 
+    def test_workflow20_only_changes_skip_webgui_runtime_validation(self):
+        workflow20_paths = [
+            ".github/workflows/20-quick-portable-windows.yml",
+            ".github/scripts/workflow20_reuse.py",
+            ".github/scripts/test_workflow20_reuse.py",
+        ]
+        self.assertEqual(select_checks(workflow20_paths), {"webgui": False})
+        for path in (
+            "build/WEBGui/webgui/catalog.py",
+            "build/Windows/src/main.rs",
+            "schema/media.sql",
+            ".github/scripts/validation_scope.py",
+            ".github/workflows/01-build-all-release.yml",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(select_checks([*workflow20_paths, path]), {"webgui": True})
+
     def test_unknown_diff_fails_open_to_full_webgui_validation(self):
         self.assertEqual(
             select_checks(["__all__"]),
