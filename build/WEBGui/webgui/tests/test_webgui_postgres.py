@@ -10240,15 +10240,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
                         header_rail = fresh.locator("#status .status-rail")
                         expect(header_rail).to_be_visible()
+                        # Startup publishes its own status after the saved preferences appear.
+                        fresh.wait_for_function("() => state.libraryReady && state.artist && !jobsPolling")
                         fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
                         header_sweep = header_rail.locator(".status-progress")
                         expect(header_sweep).to_be_visible()
                         expect(header_sweep).to_have_css("height", "5px")
                         expect(header_sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                        expect(header_sweep).to_have_css("animation-name", "progress")
                         start = header_sweep.evaluate("(element) => getComputedStyle(element).backgroundPositionX")
                         fresh.wait_for_function(
-                            """start => getComputedStyle(document.querySelector("#status .status-progress"))
-                                .backgroundPositionX !== start""",
+                            """start => {
+                                const style = getComputedStyle(document.querySelector("#status .status-progress"));
+                                return style.animationName === "progress" && style.backgroundPositionX !== start;
+                            }""",
                             arg=start,
                         )
                         fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")
