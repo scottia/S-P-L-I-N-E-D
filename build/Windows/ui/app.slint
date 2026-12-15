@@ -2580,7 +2580,8 @@ export component AppWindow inherits Window {
     pure callback layout-artist-biography(string, float, float, bool) -> [UiBiographyLine];
     callback refresh-artist-info(); callback open-artist-musicbrainz();
     callback unknown-artist(); callback replace-unknown-biography();
-    callback enter-artist-artwork(); callback browse-artist-artwork(); callback upload-artwork(bool); callback write-artist-artwork(); callback approve-banner();
+    in property <bool> artist-artwork-searching;
+    callback enter-artist-artwork(); callback browse-artist-artwork(); callback stop-artist-artwork-search(); callback upload-artwork(bool); callback write-artist-artwork(); callback approve-banner();
     callback prepare-artist-embed(); callback confirm-artist-embed-action(bool);
     callback queue-artist-albums();
     callback prepare-compilation-repair(string); callback confirm-compilation-repair-action(bool);
@@ -4046,15 +4047,18 @@ export component AppWindow inherits Window {
                                 Text { text: "⌘"; width: (22px * AppTheme.ui-scale); color: AppTheme.magenta; font-size: (22px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                 LaunchAction {
                                     width: (126px * AppTheme.ui-scale);
-                                    label: root.running ? "SKIP ALBUM" : (root.compilation-report-visible ? "LAUNCH COMP" : "LAUNCH");
+                                    label: root.artist-artwork-mode && root.workspace-mode == 2 && root.artist-artwork-searching ? "STOP PROCESS" : (root.running ? "SKIP ALBUM" : (root.compilation-report-visible ? "LAUNCH COMP" : "LAUNCH"));
                                     enabled: !root.intro-active && !root.compilation-report-preview-mode
                                         && (root.running ? ((root.awaiting-candidate || root.awaiting-musicbrainz) && !root.operation-busy)
                                             : (root.compilation-report-visible ? root.compilation-report-launchable && !root.operation-busy
-                                                : (root.artist-artwork-mode && root.workspace-mode == 2 ? root.artist-artwork-launch-ready
+                                                : (root.artist-artwork-mode && root.workspace-mode == 2 ? root.artist-artwork-launch-ready || root.artist-artwork-searching
                                                     : (root.workspace-mode == 0 ? !root.operation-busy && !root.media-refresh-running : root.can-launch))));
                                     clicked => {
                                         if (root.running) { if (root.awaiting-candidate || root.awaiting-musicbrainz) { root.candidate-action("skip_album"); } }
-                                        else if (root.artist-artwork-mode && root.workspace-mode == 2) { root.browse-artist-artwork(); }
+                                        else if (root.artist-artwork-mode && root.workspace-mode == 2) {
+                                            if (root.artist-artwork-searching) { root.stop-artist-artwork-search(); }
+                                            else { root.browse-artist-artwork(); }
+                                        }
                                         else if (root.compilation-report-artist-album) { root.compilation-album-launch(root.overview-album-key, root.include-bypassed); }
                                         else { root.launch(); }
                                     }

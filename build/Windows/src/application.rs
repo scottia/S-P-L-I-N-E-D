@@ -4511,6 +4511,8 @@ pub struct ApplicationState {
     pub artist_theme_adjustments: AdjustmentState,
     pub artist_current_adjustments: AdjustmentState,
     pub artist_current_filter_levels: [i32; 14],
+    pub artist_art_search_epoch: Option<u64>,
+    pub artist_art_search_cancelled: bool,
     /// In-memory banner framing preview; never a WRITE Artist Art target.
     pub artist_banner_preview_path: String,
     pub artist_banner_source_path: String,
@@ -4830,6 +4832,8 @@ impl ApplicationState {
             artist_theme_adjustments: adjustments.clone(),
             artist_current_adjustments: adjustments.clone(),
             artist_current_filter_levels: [0; 14],
+            artist_art_search_epoch: None,
+            artist_art_search_cancelled: false,
             artist_banner_preview_path: String::new(),
             artist_banner_source_path: String::new(),
             artist_banner_preview_candidate_index: None,

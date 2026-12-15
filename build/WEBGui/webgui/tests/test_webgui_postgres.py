@@ -2740,6 +2740,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#bannerPane img").hover()
                     page.mouse.wheel(0, -100)
                     page.wait_for_function("() => state.fit.banner.zoom > 1 && state.fit.banner.fromTheme")
+                    bounds = page.locator("#bannerPane img").bounding_box()
+                    x, y = bounds["x"] + bounds["width"] / 2, bounds["y"] + bounds["height"] / 2
+                    page.mouse.move(x, y)
+                    page.mouse.down()
+                    page.mouse.move(x + 18, y + 10)
+                    page.mouse.up()
+                    page.wait_for_function("() => state.fit.banner.x > 0 && state.fit.banner.y > 0")
                     page.locator("#upscaleButton").click()
                     expect(page.locator("#statusText")).to_contain_text("Upscale preview")
                     page.locator("#writeButton").click()

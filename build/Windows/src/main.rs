@@ -9455,6 +9455,7 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "Select an artist before opening Artists Art Enhancements.".to_string())?;
     app.artist_artwork_mode = true;
+    app.artist_art_search_cancelled = app.artist_art_search_epoch.is_some();
     app.candidates.clear();
     app.quick_candidate_source = None;
     app.selected_candidate = None;
@@ -9714,7 +9715,6 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
     let index = add_uploaded_candidate(app, path, "ArtistImage")?;
     let source_path = path.to_string_lossy().into_owned();
     app.artist_current_radio_active = false;
-    app.artist_theme_art_enabled = false;
     app.artist_theme_portrait_preview_path.clear();
     app.artist_theme_banner_preview_path.clear();
     app.artist_portrait_preview_candidate_index = Some(index);
@@ -9723,6 +9723,7 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
     app.artist_portrait_zoom = 1.0;
     app.artist_portrait_horizontal = 0.0;
     app.artist_portrait_vertical = 0.0;
+    app.artist_portrait_upscale_source.clear();
     app.artist_portrait_radio_active = true;
     update_artist_preview_activation(app, "portrait");
     if let Some(source) = app
@@ -9789,7 +9790,6 @@ fn add_uploaded_candidate(
         recommended: false,
         selected: false,
     });
-    app.select_candidate(index);
     Ok(index)
 }
 
@@ -9804,7 +9804,8 @@ fn select_uploaded_cover(app: &mut ApplicationState, path: &Path) -> Result<(), 
         app.hovered_musicbrainz_result = None;
         app.edit_preview_path.clear();
     } else {
-        add_uploaded_candidate(app, path, "UploadedCover")?;
+        let index = add_uploaded_candidate(app, path, "UploadedCover")?;
+        app.select_candidate(index);
         app.edit_preview_path.clear();
     }
     app.operation_status = "Uploaded cover selected · ready for artwork review".into();
@@ -14453,6 +14454,8 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
+        let revision = Arc::clone(&adjustment_preview_revision);
+        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_upload_artwork(move |replace_comp_track| {
             let scope = state.lock().ok().and_then(|app| {
                 let artist = (weak.upgrade().is_some_and(|ui| ui.get_workspace_mode() == 2))
@@ -14473,6 +14476,8 @@ fn bind_callbacks(
             };
             let state = Arc::clone(&state);
             let weak = weak.clone();
+            let revision = Arc::clone(&revision);
+            let gate = Arc::clone(&gate);
             std::thread::spawn(move || {
                 let selected = browse_for_artist_artwork_file();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -14503,8 +14508,13 @@ fn bind_callbacks(
                             }
                         });
                     let replace = result.is_ok() && replace_comp_track;
+                    let render_package = result.is_ok() && artist.is_some()
+                        && state.lock().is_ok_and(|app| app.artist_theme_art_enabled);
                     record_action_result(&state, result);
                     refresh_weak(&weak, &state);
+                    if render_package {
+                        schedule_adjustment_preview(Arc::clone(&state), weak.clone(), revision, gate);
+                    }
                     if replace && let Some(ui) = weak.upgrade() {
                         ui.invoke_candidate_action("write_musicbrainz".into());
                     }
@@ -16149,7 +16159,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_browse_artist_artwork(move || {
             let prepared = state.lock().ok().and_then(|mut app| {
-                if app.operation_busy {
+                if app.operation_busy || app.artist_art_search_epoch.is_some() {
                     return None;
                 }
                 let artist = overview_artist_name(&app)
@@ -16195,7 +16205,8 @@ fn bind_callbacks(
                         source.status = "Needs Artist ID".to_string();
                     }
                 }
-                app.operation_busy = true;
+                app.artist_art_search_epoch = Some(app.library.selection_epoch);
+                app.artist_art_search_cancelled = false;
                 app.operation_status = format!(
                     "Searching Artist Art for {artist}: {}…",
                     if queried_sources.is_empty() {
@@ -16278,14 +16289,16 @@ fn bind_callbacks(
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())
                         .and_then(|mut app| {
-                            if app.library.selection_epoch != selection_epoch
+                            let cancelled = app.artist_art_search_cancelled;
+                            app.artist_art_search_epoch = None;
+                            app.artist_art_search_cancelled = false;
+                            if cancelled || app.library.selection_epoch != selection_epoch
                                 || !app.artist_artwork_mode
                                 || !overview_artist_name(&app).is_some_and(|focused| {
                                 focused.trim().eq_ignore_ascii_case(artist.trim())
                             }) {
                                 return Ok(());
                             }
-                            app.operation_busy = false;
                             let (remote_candidates, failed_sources) = match remote {
                                 Ok(result) => {
                                     for warning in result.warnings {
@@ -16324,6 +16337,18 @@ fn bind_callbacks(
                     refresh_weak(&weak, &state);
                 });
             });
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_stop_artist_artwork_search(move || {
+            if let Ok(mut app) = state.lock() && app.artist_art_search_epoch.is_some() {
+                app.artist_art_search_cancelled = true;
+                app.operation_status = "Processing stopped".to_string();
+                app.operation_tone = "cyan".to_string();
+            }
+            refresh_weak(&weak, &state);
         });
     }
     {
@@ -25385,10 +25410,16 @@ fn focused_album_entry(app: &ApplicationState) -> Option<&AlbumEntry> {
 
 fn artist_artwork_launch_ready(state: &ApplicationState) -> bool {
     state.artist_artwork_mode
+        && state.artist_art_search_epoch.is_none()
         && !state.operation_busy
         && overview_artist_name(state)
             .or(state.library.focused_artist.as_deref())
             .is_some_and(|artist| !artist.trim().is_empty())
+}
+
+fn artist_artwork_searching(state: &ApplicationState) -> bool {
+    state.artist_artwork_mode && !state.artist_art_search_cancelled
+        && state.artist_art_search_epoch == Some(state.library.selection_epoch)
 }
 
 /// Paint high-frequency progress without rebuilding the virtual library,
@@ -25421,6 +25452,7 @@ fn sync_operation_status_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>
     ui.set_run_completed(state.run_completed as i32);
     ui.set_run_failed(state.run_failed as i32);
     ui.set_artist_artwork_launch_ready(artist_artwork_launch_ready(&state));
+    ui.set_artist_artwork_searching(artist_artwork_searching(&state));
 }
 
 fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
@@ -26903,6 +26935,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_intro_active(intro_active);
     ui.set_confirmation_messages_disabled(state.disable_confirmation_messages);
     ui.set_artist_artwork_launch_ready(artist_artwork_launch_ready(&state));
+    ui.set_artist_artwork_searching(artist_artwork_searching(&state));
     ui.set_can_launch(
         !ui.get_setup_required()
             && !intro_active
@@ -33009,6 +33042,16 @@ mod tests {
         app.phase = RunPhase::Idle;
         assert!(app.launch_targets().is_empty());
         assert!(super::artist_artwork_launch_ready(&app));
+        app.phase = RunPhase::AwaitingMusicBrainz;
+        assert!(super::artist_artwork_launch_ready(&app));
+        app.artist_art_search_epoch = Some(app.library.selection_epoch);
+        assert!(super::artist_artwork_searching(&app));
+        assert!(!super::artist_artwork_launch_ready(&app));
+        app.artist_art_search_cancelled = true;
+        assert!(!super::artist_artwork_searching(&app));
+        assert_eq!(app.phase, RunPhase::AwaitingMusicBrainz);
+        app.artist_art_search_epoch = None;
+        app.phase = RunPhase::Idle;
 
         app.operation_busy = true;
         assert!(!super::artist_artwork_launch_ready(&app));
