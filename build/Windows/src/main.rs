@@ -16,7 +16,7 @@ use splined_core::application::{
     AdjustmentState, AlbumEmbeddedCheck, AlbumEntry, AlbumLibraryGroup, AlbumState,
     ApplicationState,
     ArtistClassificationIndex, ArtistNameEvidence, ArtistOverviewCacheEntry, CandidateState,
-    LastKnownClassification, SavedArtistName, SharedArtistCompletion,
+    LastKnownClassification, SavedArtistName,
     LaunchMode, LibraryRow, LibraryState, LibraryView,
     MusicBrainzResult, PostgresCompCompletion, RunPhase, ScanScope, SelectionResult, StatusFilter,
     musicbrainz_artist_album_preferred, musicbrainz_match_section, order_musicbrainz_review_results,
@@ -6268,192 +6268,6 @@ fn shared_comp_album_scope(
     }).collect()
 }
 
-/// Read WebGUI's verified artwork evidence for Artist NAME.
-async fn refresh_shared_artist_completion(
-    state: &Mutex<ApplicationState>,
-    pool: &sqlx::PgPool,
-) -> Result<bool, sqlx::Error> {
-    let Some((revision, side, candidates, comp_folders, previous_tracks)) = state.lock().ok().and_then(|app| {
-        if !app.config.media_classification.sharing_enabled {
-            return None;
-        }
-        let library = &app.library;
-        let root = library.local_root.replace('\\', "/").to_lowercase();
-        let prefix = format!("{}/", root.trim_end_matches('/'));
-        let mut candidates = HashMap::<(String, i64), Vec<(String, String)>>::new();
-        let mut comp_folders = HashMap::<String, Vec<(String, String)>>::new();
-        for album in &library.albums {
-            let snapshot = &album.snapshot;
-            let path = snapshot.path.replace('\\', "/").to_lowercase();
-            let Some(relative) = path.strip_prefix(&prefix).filter(|path| !path.is_empty())
-            else {
-                continue;
-            };
-            if library.is_curated_fallback(album) {
-                let folder = relative.rsplit('/').next().unwrap_or(relative);
-                comp_folders.entry(folder.to_string())
-                    .or_default().push((relative.to_string(), snapshot.path.clone()));
-            } else if let Some(fingerprint) =
-                library.artist_classification_album_fingerprint(&snapshot.album_key)
-            {
-                candidates.entry((fingerprint.to_string(), snapshot.track_count))
-                    .or_default().push((relative.to_string(), snapshot.path.to_lowercase()));
-            }
-        }
-        let side = app.config.output.embedded_thumbnail_size;
-        let previous = &library.artist_classification_index.shared_completion;
-        let previous_tracks = if previous.side == side {
-            previous.comp_tracks.clone()
-        } else {
-            HashMap::new()
-        };
-        Some((library.artist_inventory_revision, side, candidates, comp_folders, previous_tracks))
-    }) else {
-        return Ok(false);
-    };
-    let mut read = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .execute(&mut *read).await?;
-    sqlx::query("SET LOCAL statement_timeout = '4s'").execute(&mut *read).await?;
-    let albums = sqlx::query_as::<_, (String, String, i64, String, bool, i64, bool, Option<String>, Option<String>)>(
-        "SELECT a.path, a.inventory_fingerprint, a.track_count::bigint,
-                COALESCE(a.cover_path,''), COALESCE(a.cover_found,0)<>0,
-                COALESCE(a.embedded_tracks,0)::bigint,
-                COALESCE(a.embedded_validation_status,'')='verified',
-                embedded.payload_json, cover.payload_json
-         FROM albums a
-         LEFT JOIN cache_entries embedded
-           ON embedded.cache_key='webgui-album-classification-v1:'||a.album_key
-          AND embedded.cache_type='webgui-album-classification-v1'
-         LEFT JOIN cache_entries cover
-           ON cover.cache_key='webgui-album-cover-classification-v1:'||a.album_key
-          AND cover.cache_type='webgui-album-cover-classification-v1'
-         WHERE COALESCE(a.inventory_fingerprint,'')<>'' AND a.track_count>0
-           AND a.status NOT IN ('bypassed','timeout','partial','error')
-           AND (a.embedded_validation_status='verified' OR embedded.cache_key IS NOT NULL)",
-    ).fetch_all(&mut *read).await?;
-    let comp = sqlx::query_as::<_, (String, String, i64, i64, String)>(
-        "SELECT a.path, t.path, t.file_size::bigint, t.file_mtime_ns::bigint, e.payload_json
-         FROM cache_entries e
-         JOIN tracks t ON e.cache_key='webgui-comp-classification-v1:'||t.track_key
-                      AND e.album_key=t.album_key
-         JOIN albums a ON a.album_key=t.album_key
-         JOIN compilation_track_artwork w ON w.track_path=t.path
-         WHERE e.cache_type='webgui-comp-classification-v1'
-           AND w.outcome IN ('embedded-replaced','embedded-existing')",
-    ).fetch_all(&mut *read).await?;
-    read.commit().await?;
-    let matched_album_path = |path: &str, fingerprint: String, tracks: i64| {
-        let matches = candidates.get(&(fingerprint, tracks))?;
-        let path = path.replace('\\', "/").to_lowercase();
-        let mut matched = matches.iter()
-            .filter(|(relative, _)| path == *relative
-                || path.strip_suffix(relative.as_str()).is_some_and(|root| root.ends_with('/')));
-        let (_, local_path) = matched.next()?;
-        matched.next().is_none().then_some(local_path)
-    };
-    let mut complete = SharedArtistCompletion { side, ..Default::default() };
-    for (path, fingerprint, tracks, cover, cover_found, embedded, verified, saved_embed, saved_cover) in albums {
-        let saved_embed = saved_embed.as_deref()
-            .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
-            .filter(|value| value["inventory"].as_str() == Some(fingerprint.as_str()));
-        let embedding_is_complete = if verified {
-            embedded >= tracks && saved_embed.as_ref()
-                .is_none_or(|value| value["side"].as_u64() == Some(side.into()))
-        } else {
-            saved_embed.is_some_and(|value|
-                value["tracks"].as_i64() == Some(tracks)
-                && value["embedded"].as_i64() == Some(tracks)
-                && value["side"].as_u64() == Some(side.into()))
-        };
-        let indexed_static_cover = cover_found && !cover.is_empty()
-            && !cover.to_ascii_lowercase().ends_with(".webp");
-        let static_cover = saved_cover.as_deref()
-            .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
-            .and_then(|value| {
-                let basis = value["basis"].as_array()?;
-                if basis.len() == 4 && basis[0].as_str() == Some(path.as_str())
-                    && basis[1].as_str() == Some(cover.as_str())
-                    && basis[2].as_bool() == Some(cover_found)
-                {
-                    value["present"].as_bool()
-                } else {
-                    None
-                }
-            }).unwrap_or(indexed_static_cover);
-        if embedding_is_complete && static_cover
-            && let Some(local_path) = matched_album_path(&path, fingerprint, tracks)
-        {
-            complete.albums.insert(local_path.clone());
-        }
-    }
-    // COMP is track-scoped. An unrelated track can change the Album's
-    // fingerprint, so bind each shared verification to the actual track file.
-    complete.comp_tracks = tokio::task::spawn_blocking(move || {
-        comp.into_iter().filter_map(|(album_path, track_path, size, mtime, payload)| {
-            let evidence = serde_json::from_str::<serde_json::Value>(&payload).ok()?;
-            if evidence["path"].as_str() != Some(track_path.as_str())
-                || evidence["file_size"].as_i64() != Some(size)
-                || evidence["file_mtime_ns"].as_i64() != Some(mtime)
-                || evidence["side"].as_u64() != Some(side.into())
-                || evidence["status"].as_str() != Some("green")
-            {
-                return None;
-            }
-            let album_path = album_path.trim_end_matches('/');
-            let relative_track = track_path.strip_prefix(album_path)?.strip_prefix('/')?;
-            if relative_track.split('/').any(|part| {
-                matches!(part, "" | "." | "..") || part.contains(['\\', ':'])
-            }) {
-                return None;
-            }
-            let folded = album_path.to_lowercase();
-            let folder = folded.rsplit('/').next()?;
-            let mut matches = comp_folders.get(folder)?.iter().filter(|(relative, _)| {
-                folded == *relative
-                    || folded.strip_suffix(relative.as_str()).is_some_and(|root| root.ends_with('/'))
-            });
-            let (_, native_path) = matches.next()?;
-            if matches.next().is_some() {
-                return None;
-            }
-            let path = Path::new(native_path).join(relative_track.replace('/', "\\"));
-            let key = path.to_string_lossy().to_lowercase();
-            let facts = (size, mtime);
-            if previous_tracks.get(&key) == Some(&facts) {
-                return Some((key, facts));
-            }
-            let metadata = fs::metadata(&path).ok()?;
-            let current_mtime = metadata.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
-            (i64::try_from(metadata.len()).ok()? == size
-                && i64::try_from(current_mtime.as_nanos()).ok()? == mtime)
-                .then_some((key, facts))
-        }).collect()
-    }).await.unwrap_or_default();
-    let Ok(mut app) = state.lock() else { return Ok(false) };
-    if app.library.artist_inventory_revision != revision
-        || !app.config.media_classification.sharing_enabled
-        || app.config.output.embedded_thumbnail_size != side
-    {
-        return Ok(false);
-    }
-    let index = &mut app.library.artist_classification_index;
-    let previous = &index.shared_completion;
-    if *previous == complete {
-        return Ok(false);
-    }
-    index.dirty_album_paths.extend(
-        previous.albums.symmetric_difference(&complete.albums).cloned()
-    );
-    index.dirty_album_paths.extend(
-        previous.comp_tracks.keys().chain(complete.comp_tracks.keys())
-            .filter(|key| previous.comp_tracks.get(*key) != complete.comp_tracks.get(*key))
-            .cloned()
-    );
-    index.shared_completion = complete;
-    Ok(true)
-}
-
 fn start_album_coordination_worker(
     ui: &AppWindow,
     state: Arc<Mutex<ApplicationState>>,
@@ -6512,8 +6326,6 @@ fn start_album_coordination_worker(
         let mut observed_inventory_revision = None;
         let mut pending_comp_albums = HashMap::new();
         let mut next_comp_refresh = Instant::now();
-        let mut next_artist_completion_refresh = Instant::now();
-        let mut artist_completion_refresh: Option<tokio::task::JoinHandle<()>> = None;
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -6573,21 +6385,6 @@ fn start_album_coordination_worker(
                     }
                 }
                 if let Some(connected) = pool.as_ref() {
-                    if Instant::now() >= next_artist_completion_refresh
-                        && artist_completion_refresh.as_ref().is_none_or(|task| task.is_finished())
-                    {
-                        next_artist_completion_refresh = Instant::now() + Duration::from_secs(15);
-                        let target_weak = weak.clone();
-                        let refresh_state = Arc::clone(&worker_state);
-                        let evidence_pool = connected.clone();
-                        artist_completion_refresh = Some(tokio::spawn(async move {
-                            if matches!(refresh_shared_artist_completion(&refresh_state, &evidence_pool).await, Ok(true)) {
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    refresh_weak(&target_weak, &refresh_state)
-                                });
-                            }
-                        }));
-                    }
                     // Album and COMP-track coordination are separate
                     // contracts. Always run both lanes so an unrelated Album
                     // row cannot suppress a verified track-scoped override.
@@ -28242,12 +28039,11 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     let revision = state.library.artist_inventory_revision;
     let side = state.config.output.embedded_thumbnail_size;
     let coordinated = state.config.scan.postgres_coordination;
-    let sharing = state.config.media_classification.sharing_enabled;
     let mut presentation = DefaultHasher::new();
     state.config.media_classification.types.hash(&mut presentation);
     state.config.media_classification.ranks.hash(&mut presentation);
     state.config.media_classification.enabled.hash(&mut presentation);
-    sharing.hash(&mut presentation);
+    state.config.media_classification.sharing_enabled.hash(&mut presentation);
     let context = (media_state_policy_generation(), side, coordinated, presentation.finish());
     let mut index = std::mem::take(&mut state.library.artist_classification_index);
 
@@ -28299,8 +28095,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     // A shared Album's indexed facts are prepared once per publication.
     let mut album_evidence = HashMap::new();
     let mut classified = 0;
-    let shared = (coordinated && sharing && index.shared_completion.side == side)
-        .then_some(&index.shared_completion);
     for identity in index.dirty_artists.drain() {
         let Some((artist, albums)) = index.albums_by_artist.get(&identity) else {
             continue;
@@ -28309,7 +28103,6 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         let art_present = state.library.artist_art_presence.get(&identity).copied();
         let mut verified = art_present.is_some() && !albums.is_empty();
         let mut unresolved_write = false;
-        let mut used_shared_completion = false;
         let evidence = artist_name_evidence(
             art_present,
             albums,
@@ -28321,7 +28114,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         let (ordinary_check, comp_checks, comp_progress) = if fallback {
                             (
                                 None,
-                                fallback_embedded_checks_by_artist(album, side, state, shared),
+                                fallback_embedded_checks_by_artist(album, side, state),
                                 if album.snapshot.album_mbid.trim().is_empty() {
                                     state
                                         .library
@@ -28345,7 +28138,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         };
                         (
                             fallback,
-                            sharing && album_has_opposing_override(state, album),
+                            album_has_opposing_override(state, album),
                             ordinary_check,
                             comp_checks,
                             comp_progress,
@@ -28353,23 +28146,13 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     });
                 let progress = comp_progress.get(&group_identity).copied();
                 let embedded_check = if *fallback {
-                    comp_checks.get(&group_identity).and_then(|&(check, from_shared)| {
-                        let applicable = check.needs_attention()
-                            || progress.is_some_and(|(_, total)| check.tracks == total);
-                        used_shared_completion |= applicable && from_shared;
-                        applicable.then_some(check)
+                    comp_checks.get(&group_identity).copied().filter(|check| {
+                        check.needs_attention()
+                            || progress.is_some_and(|(_, total)| check.tracks == total)
                     })
                 } else {
                     *ordinary_check
                 };
-                if !*fallback
-                    && embedded_check.is_none_or(|check| !check.needs_attention())
-                    && !matches!(album.state, AlbumState::Bypassed | AlbumState::TimeoutActive)
-                    && shared.is_some_and(|evidence| evidence.albums.contains(&album.snapshot.path.to_lowercase()))
-                {
-                    used_shared_completion = true;
-                    return vec!["tracks_complete"];
-                }
                 unresolved_write |= *fallback && album.snapshot.compilation_tracks.iter().any(|track| {
                     !track.embedded_artwork_recorded
                         && state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase())
@@ -28403,19 +28186,15 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             .collect::<Vec<_>>();
         members.sort_unstable();
         let scope = splined_core::storage::sha256_hex(
-            format!("{side}:{}:{}", coordinated && sharing, members.join("\n")).as_bytes());
+            format!("{side}:{coordinated}:{}", members.join("\n")).as_bytes());
         let saved = &mut state.last_known_classification.artist_names;
         let published = if verified || evidence.missing_artist_art || evidence.complete
             || evidence.embedding_issues || unresolved_write
         {
-            // Shared evidence is generation-bound in the existing index.
-            // Do not turn it into a locally verified saved classification.
-            if !used_shared_completion {
-                let current = SavedArtistName { scope, evidence };
-                if saved.get(&identity) != Some(&current) {
-                    saved.insert(identity.clone(), current);
-                    saved_changed = true;
-                }
+            let current = SavedArtistName { scope, evidence };
+            if saved.get(&identity) != Some(&current) {
+                saved.insert(identity.clone(), current);
+                saved_changed = true;
             }
             evidence
         } else {
@@ -31996,8 +31775,7 @@ fn fallback_embedded_checks_by_artist(
     album: &AlbumEntry,
     side: u32,
     state: &ApplicationState,
-    shared: Option<&SharedArtistCompletion>,
-) -> HashMap<String, (AlbumEmbeddedCheck, bool)> {
+) -> HashMap<String, AlbumEmbeddedCheck> {
     let Ok(cache) = EMBEDDED_METADATA_CACHE
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
@@ -32008,26 +31786,17 @@ fn fallback_embedded_checks_by_artist(
         .snapshot
         .compilation_tracks
         .iter()
+        .filter(|track| track.embedded_artwork_recorded || remembered_shared_comp_track(state, &track.path))
         .filter_map(|track| {
-            let key = track.path.to_lowercase();
-            let local = (track.embedded_artwork_recorded || remembered_shared_comp_track(state, &track.path))
-                .then(|| saved_or_checked_comp_dimensions(&cache, &state.last_known_classification, &track.path))
-                .flatten();
-            if let Some(dimensions) = local {
-                return Some((track, dimensions, false));
-            }
-            let remote = shared.is_some_and(|evidence| evidence.comp_tracks.contains_key(&key))
-                && state.comp_track_postgres_completion.get(&track.path.to_ascii_lowercase())
-                    != Some(&PostgresCompCompletion::UnresolvedWrite);
-            remote.then_some((track, Some((side, side)), true))
+            let dimensions = saved_or_checked_comp_dimensions(&cache, &state.last_known_classification, &track.path)?;
+            Some((track, dimensions))
         })
         .collect();
     drop(cache);
-    let mut results: HashMap<String, (AlbumEmbeddedCheck, bool)> = HashMap::new();
-    for (track, dimensions, from_shared) in checked_tracks {
+    let mut results: HashMap<String, AlbumEmbeddedCheck> = HashMap::new();
+    for (track, dimensions) in checked_tracks {
         for identity in state.library.artist_classification_track_identities(album, track) {
-            let (result, used_shared) = results.entry(identity).or_default();
-            *used_shared |= from_shared;
+            let result = results.entry(identity).or_default();
             result.tracks += 1;
             match dimensions {
                 None => result.missing += 1,
@@ -37549,48 +37318,6 @@ mod tests {
         unrelated.artist_mbid = "artist-beta".into();
         unrelated.album_mbid = "album-beta".into();
         snapshot.albums.push(unrelated);
-        let mut shared_snapshot = snapshot.clone();
-        let mut comp = shared_snapshot.albums[0].clone();
-        let comp_root = directory.path().join("Curated");
-        let comp_folder = comp_root.join("Compilation");
-        let track = comp_folder.join("01 - The Alpha - Song.flac");
-        comp.album_key = "shared-compilation".into();
-        comp.album_mbid.clear();
-        comp.artist = "The Alpha".into();
-        comp.tagged_artist = "The Alpha".into();
-        comp.path = comp_folder.to_string_lossy().into_owned();
-        comp.compilation = true;
-        comp.compilation_track_art_eligible = true;
-        comp.compilation_tracks.push(splined_core::media_database::MediaTrackSnapshot {
-            path: track.to_string_lossy().into_owned(),
-            title: "Song".into(),
-            artist: "Alpha\0The Alpha".into(),
-            embedded_artwork_recorded: false,
-        });
-        shared_snapshot.albums.push(comp);
-        let mut shared_config = Config::default();
-        shared_config.scan.postgres_coordination = true;
-        shared_config.library.curated_compilations_path = comp_root.to_string_lossy().into_owned();
-        shared_config.media_classification.sharing_enabled = true;
-        let mut shared = ApplicationState::new(shared_config, shared_snapshot).unwrap();
-        let artist = shared.library.artist_state_album_index_map().into_keys()
-            .find(|name| shared.library.artist_classification_identity(name) == "alpha").unwrap();
-        let identity = super::artist_projection_identity(&artist);
-        shared.library.set_artist_art_presence(&artist, true);
-        let shared_index = &mut shared.library.artist_classification_index;
-        shared_index.shared_completion.side = shared.config.output.embedded_thumbnail_size;
-        shared_index.shared_completion.albums.insert(album_path.to_string_lossy().to_lowercase());
-        shared_index.shared_completion.comp_tracks.insert(track.to_string_lossy().to_lowercase(), (1, 1));
-        let progress = shared.library.fallback_track_progress_by_identity(2);
-        assert_eq!(progress.get("alpha"), Some(&(0, 1)));
-        super::refresh_artist_classification_statuses(&mut shared);
-        assert_eq!(shared.artist_indicator_keys[&identity], "artist_complete");
-        assert!(!shared.library.albums[0].opposing_override);
-        assert!(!shared.library.albums[2].snapshot.compilation_tracks[0].embedded_artwork_recorded);
-        assert!(!shared.last_known_classification.artist_names.contains_key(&identity));
-        shared.config.media_classification.sharing_enabled = false;
-        super::refresh_artist_classification_statuses(&mut shared);
-        assert!(shared.artist_indicator_keys[&identity].is_empty());
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.library
             .set_artist_artwork_path("Alpha", &directory.path().join("artist.jpg"));
@@ -39035,9 +38762,9 @@ mod tests {
             .unwrap()
             .insert("wallstreet.mp3".into(), (1, 1, Some((side, side, 1))));
         let scoped = super::fallback_embedded_checks_by_artist(
-            &app.library.albums[0], side, &app, None,
+            &app.library.albums[0], side, &app,
         );
-        let (artist, _) = &scoped[&super::artist_projection_identity("10cc")];
+        let artist = &scoped[&super::artist_projection_identity("10cc")];
         assert_eq!(artist.tracks, 1);
         assert!(!artist.needs_attention());
 

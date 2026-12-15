@@ -286,7 +286,6 @@ pub(crate) struct ArtistOwnerLabel {
     pub(crate) key: String,
     pub(crate) name: String,
     pub(crate) mbid: String,
-    pub(crate) inventory_fingerprint: String,
     representative: String,
 }
 
@@ -696,8 +695,7 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
     let owners = snapshot
         .prepare(
             "SELECT albums.album_key,albums.artist_key,artists.artist_name,\
-            COALESCE(artists.musicbrainz_artistid,''),albums.representative_file,\
-            COALESCE(albums.inventory_fingerprint,'') \
+            COALESCE(artists.musicbrainz_artistid,''),albums.representative_file \
          FROM albums JOIN artists ON artists.artist_key=albums.artist_key",
         )
         .map_err(db_error("prepare physical Album owners"))?
@@ -709,7 +707,6 @@ fn read_artist_catalog_inventory(snapshot: &Connection) -> Result<ArtistCatalogI
                     name: row.get(2)?,
                     mbid: row.get(3)?,
                     representative: row.get(4)?,
-                    inventory_fingerprint: row.get(5)?,
                 },
             ))
         })

@@ -330,15 +330,6 @@ pub struct ArtistClassificationIndex {
     pub artists_by_album_path: HashMap<String, Vec<String>>,
     pub dirty_artists: HashSet<String>,
     pub dirty_album_paths: HashSet<String>,
-    pub shared_completion: SharedArtistCompletion,
-}
-
-/// Verified opposing evidence for this inventory generation and artwork size.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SharedArtistCompletion {
-    pub side: u32,
-    pub albums: HashSet<String>,
-    pub comp_tracks: HashMap<String, (i64, i64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1553,12 +1544,6 @@ impl LibraryState {
 
     pub fn artist_classification_identity(&self, artist: &str) -> String {
         Self::presentation_identity(&self.artist_presentation_lookups().aliases, artist)
-    }
-
-    pub fn artist_classification_album_fingerprint(&self, album_key: &str) -> Option<&str> {
-        self.artist_owner_labels.get(album_key)
-            .map(|owner| owner.inventory_fingerprint.as_str())
-            .filter(|fingerprint| !fingerprint.is_empty())
     }
 
     /// Similar Artist status comes from the current eligible catalog projection.
@@ -7832,6 +7817,48 @@ mod tests {
         assert_eq!(artists.values().next().unwrap().len(), 2);
         assert_eq!(state.albums[0].snapshot.artist_mbid, wrong_artist);
         assert_eq!(state.albums[1].snapshot.artist_mbid, canonical_artist);
+    }
+
+    #[test]
+    fn artist_classification_uses_one_group_for_both_leading_article_credits() {
+        let mut comp = album("comp", "Various Artists", "Compilation", "processed");
+        comp.compilation_tracks.push(MediaTrackSnapshot {
+            path: r"C:\Music\Compilation\01.flac".into(),
+            title: "Time".into(),
+            artist: "The Alan Parsons Project".into(),
+            embedded_artwork_recorded: true,
+        });
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: None,
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: r"C:\Music".into(),
+            local_root: r"C:\Music".into(),
+            albums: vec![
+                album("one", "Alan Parsons Project", "One", "processed"),
+                album("two", "The Alan Parsons Project", "Two", "processed"),
+                comp,
+            ],
+        })
+        .unwrap();
+        let identity = state.artist_classification_identity("Alan Parsons Project");
+        assert_eq!(identity, state.artist_classification_identity("The Alan Parsons Project"));
+        let path = state.albums[2].snapshot.compilation_tracks[0].path.clone();
+        let credits = ["Alan Parsons Project", "The Alan Parsons Project"]
+            .into_iter()
+            .enumerate()
+            .map(|(position, name)| crate::media_database::CatalogCredit {
+                name: name.into(),
+                position: Some(position),
+                mbid: None,
+                explicit: true,
+            })
+            .collect();
+        state
+            .artist_positioned_tracks
+            .insert("comp".into(), [(path, credits)].into());
+        let progress = state.fallback_track_progress_by_identity(2);
+        assert_eq!(progress, HashMap::from([(identity, (1, 1))]));
     }
 
     #[test]
