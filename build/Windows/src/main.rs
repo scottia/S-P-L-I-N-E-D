@@ -37973,7 +37973,7 @@ mod tests {
         image::RgbImage::from_pixel(24, 24, image::Rgb([200, 80, 40]))
             .save_with_format(&replacement, image::ImageFormat::Jpeg)
             .unwrap();
-        previous.thumbnail_retry_at.insert("release-id".into(), Instant::now());
+        previous.thumbnail_retry_at.insert("release-id".into(), std::time::Instant::now());
         let (changed, invalidated) = apply_album_coordination_states(&app, &states, &mut previous, read_artwork);
         assert!(changed);
         assert!(!previous.thumbnail_retry_at.contains_key("release-id"));
