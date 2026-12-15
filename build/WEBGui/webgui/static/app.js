@@ -3539,7 +3539,7 @@ function renderCandidates() {
     if (candidate.image) main.append(image(candidate.image, "", candidate.name));
     if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
     main.append(node("span", "candidate-source-label", candidate.source));
-    main.addEventListener("click", () => selectCandidate(candidate, kind === "banner" ? "banner" : "artist")); picture.append(main);
+    main.addEventListener("click", () => selectArtworkCandidate(candidate, kind === "banner" ? "banner" : "artist")); picture.append(main);
     if (state.editorMode === "artist" && !decision) {
       // Provider labels describe where an image came from, not the only role
       // the operator may assign to it. Every Artist Art candidate can be
@@ -3580,8 +3580,7 @@ function selectCandidate(candidate, target) {
   if (decision) {
     decision.selected = candidate;
     renderCandidates(); renderPanes(); renderReview();
-    setStatus(candidate.uploaded ? "Uploaded cover selected · ready to embed"
-      : "Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
+    setStatus("Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }
   if (state.editorMode === "album") state.selectedCover = candidate;
@@ -3598,6 +3597,17 @@ function selectCandidate(candidate, target) {
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
   renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
+}
+
+function selectArtworkCandidate(candidate, target) {
+  const decision = candidate.uploaded ? activeArtworkDecision() : null;
+  if (!decision) return selectCandidate(candidate, target);
+  state.reviewCleared = false;
+  state.upscalePreview = null; state.compThumbnailPreview = null; state.pendingCompWrite = null;
+  state.renderedPreview = {};
+  decision.selected = candidate;
+  renderCandidates(); renderPanes(); renderReview();
+  setStatus("Uploaded cover selected · ready to embed");
 }
 
 function packageFrame(frame, banner, portrait) {
@@ -3691,7 +3701,7 @@ function selectedImage() {
   const frame = $("selectedFrame"); clear(frame);
   let candidate = null, url = null, type = "Current artwork", source = "Local", quality = "Current";
   let packageParts = null;
-  let upscale = state.upscalePreview;
+  let upscale = artistArtworkSelection() ? null : state.upscalePreview;
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
   const queuedComp = decision?.jobKind === "comp";
@@ -3859,7 +3869,8 @@ function renderReview() {
     ? state.compTrack
     : state.editorMode === "fallback" && state.fallbackTrack
       ? state.fallbackTrack : null;
-  const overriding = compTrack ? compReportTrackIsOverridden(compTrack) : albumOverride(state.album)?.writer === "windows";
+  const overriding = compTrack ? compReportTrackIsOverridden(compTrack)
+    : !artistArtworkSelection() && albumOverride(state.album)?.writer === "windows";
   const overrideNotice = $("overrideNotice");
   overrideNotice.hidden = !overriding;
   overrideNotice.textContent = overriding ? "Windows override" : "";
@@ -4517,7 +4528,7 @@ async function searchArtist(signal = null) {
   setStatus("Searching configured artist-image sources for " + state.artist.name + "…", "busy");
   try {
     const result = await api("/api/search/artist", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({id}), signal});
-    if (request !== state.searchRequest || state.artist?.id !== id || !artistArtworkActive()) return;
+    if (request !== state.searchRequest || state.artist?.id !== id || state.editorMode !== "artist") return;
     state.candidates = [...(state.artist.local_candidates || []), ...result.candidates]; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
     state.artistArtPage = {
       limits: result.page_sizes || {artist: 10, banner: 10},
@@ -4529,7 +4540,7 @@ async function searchArtist(signal = null) {
     setStatus(result.candidates.length + " online candidates found" + (result.warnings.length ? " · " + result.warnings.length + " source warnings" : ""));
   } catch (error) {
     if (error?.name === "AbortError") return;
-    if (request !== state.searchRequest || !artistArtworkActive()) return;
+    if (request !== state.searchRequest) return;
     state.candidates = state.artist?.local_candidates || []; state.artistArtPage = null; resetCandidateFilters();
     updateSourceCounts("artist", state.candidates);
     renderSources(); renderCandidates();

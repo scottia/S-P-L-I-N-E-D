@@ -601,7 +601,7 @@ function compThumbnailOwner() {
   });
 }
 function activeCompPrepared() {
-  if (artistArtworkActive()) return null;
+  if (artistArtworkSelection()) return null;
   if (state.pendingCompWrite?.preview && (!activeArtworkDecision() || state.pendingCompWrite.owner === compThumbnailOwner())) return state.pendingCompWrite.preview;
   return state.compThumbnailPreview?.owner === compThumbnailOwner() ? state.compThumbnailPreview : null;
 }
@@ -2339,7 +2339,7 @@ async function performJobsPoll() {
     }
     if (stagedChanged) { renderHero(); renderReview(); }
     void queueCompletedAlbumRefresh(completedAlbums);
-    if (state.reviewJobId) {
+    if (!artistArtwork && state.reviewJobId) {
       const job = state.jobs.find(item => item.id === state.reviewJobId);
       const key = job?.id + ":" + job?.state + ":" + job?.progress.prompt?.nonce
         + ":" + (job?.progress?.message || "");
@@ -4403,16 +4403,16 @@ function uploadedCompArtwork() {
     ? state.compUpload.candidate : null;
 }
 function useUploadedArtwork(candidate) {
+  // An upload is neutral Artist Art. Start it in the blue portrait role and
+  // let the card's pink radio explicitly opt the same image into banner use.
+  candidate.kind = state.editorMode === "artist" ? "artist" : "cover";
+  state.candidates.unshift(candidate);
+  renderCandidates();
+  selectCandidate(candidate, candidate.kind === "cover" ? "album" : "artist");
+}
+function useReviewUploadedArtwork(candidate) {
   const decision = activeArtworkDecision();
   const comp = compContextActive();
-  if (!decision && !comp && state.editorMode === "artist") {
-    // Start in the blue portrait role. The pink radio can also use this image.
-    candidate.kind = "artist";
-    state.candidates.unshift(candidate);
-    renderCandidates();
-    selectCandidate(candidate, "artist");
-    return;
-  }
   candidate.kind = "cover";
   candidate.uploaded = true;
   if (decision) {
@@ -4433,11 +4433,11 @@ function useUploadedArtwork(candidate) {
   }
   state.candidates.unshift(candidate);
   renderCandidates();
-  selectCandidate(candidate, candidate.kind === "cover" ? "album" : "artist");
+  selectArtworkCandidate(candidate, "album");
 }
 function chooseArtworkUpload({replaceCompTrack = false} = {}) {
   const scope = () => {
-    if (artistArtworkActive() || state.editorMode === "artist" && !state.compReportVisible && !activeArtworkDecision())
+    if (artistArtworkSelection())
       return JSON.stringify([state.selectionRequest, "artist", state.artist?.id]);
     const decision = activeArtworkDecision();
     return JSON.stringify([state.selectionRequest, state.editorMode, state.album?.id,
@@ -4461,7 +4461,8 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
       candidate.replaceCompTrack = true;
       clearCompDerivedPreview();
     }
-    useUploadedArtwork(candidate);
+    if (artistArtworkSelection()) useUploadedArtwork(candidate);
+    else useReviewUploadedArtwork(candidate);
     if (replaceCompTrack) await writeArtwork();
   })); input.click();
 }
