@@ -1224,6 +1224,55 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertTrue(listed["has_embedding_issues"])
             self.assertFalse(listed["all_albums_complete_or_overridden"])
 
+    def test_unrelated_catalog_removal_preserves_saved_artist_classification(self):
+        unrelated = self.root / "music" / "Different Artist" / "Different Album"
+        unrelated.mkdir(parents=True)
+        track = unrelated / "01.flac"
+        shutil.copyfile(self.files[0], track)
+        tags = FLAC(track)
+        tags["albumartist"] = tags["artist"] = "Different Artist"
+        tags["album"] = "Different Album"
+        for key in ("musicbrainz_albumid", "musicbrainz_albumartistid", "musicbrainz_artistid"):
+            del tags[key]
+        tags.save()
+        self.services.refresh_index()
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        album_id = self.row["album_key"]
+        classification = {
+            "missing_artist_art": False,
+            "all_albums_complete_or_overridden": True,
+            "has_missing_album_art": False,
+            "has_albums_remaining": False,
+            "has_embedding_issues": False,
+        }
+        detail = catalog.artist(artist_id, observe_classification=True)
+        self.assertTrue(catalog.remember_artist_presentation({
+            "id": artist_id,
+            "observation": detail["classification_observation"],
+            "classification": classification,
+            "revision": 1,
+        }))
+
+        def list_artist():
+            return next(row for row in catalog.artists("") if row["id"] == artist_id)
+
+        self.assertEqual(list_artist()["last_known_classification"], classification)
+        with closing(self.db.connect()) as db, db:
+            db.execute("DELETE FROM albums WHERE album_name=?", ("Different Album",))
+            db.execute("DELETE FROM artists WHERE artist_name=?", ("Different Artist",))
+            db.execute(
+                "INSERT INTO sqlite_reconciliation_runs "
+                "(run_id,source_fingerprint,source_label,trigger,status,applied,finished_at) "
+                "VALUES('test-removal','snapshot','fixture','manual','completed',1,now())"
+            )
+        self.assertEqual(list_artist()["last_known_classification"], classification)
+        self.assertFalse(any(row["name"] == "Different Artist" for row in catalog.artists("")))
+
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET inventory_fingerprint='new-inventory' WHERE album_key=?", (album_id,))
+        self.assertNotIn("last_known_classification", list_artist())
+
     def test_browser_restores_classification_before_reselecting_artist(self):
         try:
             from playwright.sync_api import expect, sync_playwright
@@ -4142,8 +4191,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(status.status_code, 200, status.text)
             self.assertTrue(status.json()["authenticated"])
             self.assertEqual(status.json()["username"], "restart-admin")
-            self.assertEqual(status.json()["database_migration"]["current"], 29)
-            self.assertTrue(status.json()["database_migration"]["automatic"])
+            migration = status.json()["database_migration"]
+            self.assertEqual(migration["current"], migration["target"])
+            self.assertTrue(migration["automatic"])
             self.assertEqual(restarted.get("/api/artists").status_code, 200)
             self.assertEqual(
                 restarted_app.state.context.services.catalog.image_source(
@@ -7056,6 +7106,47 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         self.assertEqual(self.services.index_changes(refresh=False)["outstanding"], 0)
         self.assertEqual(library_reviews(reconciler, []), [])
 
+    def test_shared_album_category_and_automatic_are_visible_in_webgui(self):
+        catalog = self.services.catalog
+        album = self.row["album_key"]
+        self.assertEqual(catalog.set_album_category(album, "soundtracks")["library_group"], "soundtracks")
+
+        def choice():
+            with closing(self.db.connect()) as db:
+                row = db.execute(
+                    "SELECT category,updated_by FROM album_category_overrides WHERE album_key=?", (album,),
+                ).fetchone()
+                return row["category"], row["updated_by"]
+
+        self.assertEqual(choice(), ("soundtracks", "webgui"))
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE album_category_overrides SET category='fallback',updated_by='windows' "
+                       "WHERE album_key=?", (album,))
+        self.assertEqual(catalog.album(album)["category_override"], "fallback")
+        self.assertEqual(catalog.reload_category_overrides(), {album: "fallback"})
+        self.assertEqual(catalog.set_album_category(album, "")["library_group"], "artist")
+        self.assertEqual(choice(), ("", "webgui"))
+
+        catalog.set_album_category(album, "misc-curated")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE album_category_overrides SET category='',updated_by='windows' "
+                       "WHERE album_key=?", (album,))
+        self.assertEqual(catalog.album(album)["category_override"], "")
+        self.assertEqual(catalog.album(album)["library_group"], "artist")
+        self.assertEqual(catalog.reload_category_overrides(), {})
+        self.assertEqual(choice(), ("", "windows"))
+        with closing(self.db.connect()) as db, db:
+            db.execute(
+                "INSERT INTO cache_history(cache_key,cache_type,album_key,action,payload_json,event_at) "
+                "SELECT 'catalog-retirement:'||album_key,'catalog-retirement',album_key,'archive',"
+                "jsonb_build_object('category',to_jsonb(album_category_overrides))::text,now() "
+                "FROM album_category_overrides WHERE album_key=?",
+                (album,),
+            )
+            db.execute("DELETE FROM album_category_overrides WHERE album_key=?", (album,))
+            SQLiteReconciler._restore_retired_category(db.raw, album)
+        self.assertEqual(choice(), ("", "windows"))
+
     def test_library_changes_reject_stale_published_track_membership(self):
         root, anchor, _, _, albums, artists, tracks, snapshots, reconciler = self._library_sync_fixture()
         old_track = self.files[1]
@@ -9552,6 +9643,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#artistName")).to_have_text(
                         "10,000 Maniacs", timeout=15000
                     )
+                    expect(page.locator("#fallbackReport")).to_be_hidden()
+                    pending_card = page.locator('#albumGrid [data-comp-album="true"]')
+                    expect(pending_card).to_have_css("border-top-color", "rgb(251, 70, 236)")
                     compiled_cover = '#albumGrid [data-comp-album="true"] .album-card-picture img'
                     page.wait_for_function(
                         "selector => document.querySelector(selector)?.naturalWidth > 0",
@@ -10121,17 +10215,21 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.set_viewport_size({"width": 1600, "height": 1000})
                     nav.get_by_role("button", name="Library & Files").click()
                     saved_error = "SQLite schema v4 is incompatible; reconciliation supports v2 or v3"
-                    page.route("**/api/reconciliation", lambda route: route.fulfill(json={
+                    page.route(re.compile(r"/api/reconciliation\?run_id=&limit=1$"), lambda route: route.fulfill(json={
                         "last_run": {"run_id": "fixture-failed-snap", "status": "failed",
                                      "differences": 0, "applied": 0, "conflicts": 0,
                                      "failures": 1, "error": saved_error},
                         "pending_safe": 0, "differences": [], "settings": {},
                     }), times=1)
                     nav.get_by_role("button", name=re.compile("^Advanced OFF")).click()
+                    expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_hidden()
+                    page.get_by_text("Storage and database details", exact=True).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_be_visible()
-                    reconciliation = page.locator(".sqlite-reconciliation")
-                    expect(reconciliation.locator(".runtime-summary")).to_contain_text(saved_error)
-                    expect(reconciliation.get_by_role("button", name="Apply Safe Differences")).to_be_disabled()
+                    reconciliation = page.locator(".windows-catalog-settings")
+                    expect(reconciliation.get_by_role("heading", name="Last comparison")).to_be_hidden()
+                    reconciliation.locator(":scope > summary").click()
+                    expect(reconciliation.locator(".snapshot-report-state")).to_contain_text(saved_error)
+                    expect(reconciliation.get_by_role("button", name="Apply eligible changes")).to_be_disabled()
                     nav.get_by_role("button", name=re.compile("^Advanced ON")).click()
                     expect(page.get_by_role("heading", name="Reset PostgreSQL Catalog")).to_have_count(0)
                     page.get_by_role("button", name="Browse Music Library", exact=True).click()
@@ -10240,15 +10338,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         expect(fresh.locator("#status")).to_have_attribute("data-position", "bottom")
                         header_rail = fresh.locator("#status .status-rail")
                         expect(header_rail).to_be_visible()
+                        # Startup publishes its own status after the saved preferences appear.
+                        fresh.wait_for_function("() => state.libraryReady && state.artist && !jobsPolling")
                         fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
                         header_sweep = header_rail.locator(".status-progress")
                         expect(header_sweep).to_be_visible()
                         expect(header_sweep).to_have_css("height", "5px")
                         expect(header_sweep).to_have_css("background-image", re.compile(re.escape(palette["activity"])))
+                        expect(header_sweep).to_have_css("animation-name", "progress")
                         start = header_sweep.evaluate("(element) => getComputedStyle(element).backgroundPositionX")
                         fresh.wait_for_function(
-                            """start => getComputedStyle(document.querySelector("#status .status-progress"))
-                                .backgroundPositionX !== start""",
+                            """start => {
+                                const style = getComputedStyle(document.querySelector("#status .status-progress"));
+                                return style.animationName === "progress" && style.backgroundPositionX !== start;
+                            }""",
                             arg=start,
                         )
                         fresh.evaluate("setStatus('Fixture artwork search complete', 'ready')")

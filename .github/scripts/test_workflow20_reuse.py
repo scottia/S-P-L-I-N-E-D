@@ -1,4 +1,4 @@
-"""Test exact evaluation identity, retained artifact integrity and CI provenance."""
+"""Test exact evaluation identity and retained evaluation artifact integrity."""
 import hashlib
 import json
 from pathlib import Path
@@ -7,14 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from source_version import current_source_version, stamp_release_version
-
 from workflow20_reuse import (
     CANDIDATE_ARTIFACT, CANDIDATE_REPORT,
-    IMAGE, SOURCE, VALIDATE, WEB_JOBS, WEB_MANIFEST, WEB_SUMS, WEB_VALIDATIONS,
-    WF20, WIN_MANIFEST, WIN_SUMS, STAMP_FILES, artifact_run_candidates, eligible_run,
-    matching_pr_run, verify_bundle, verify_runner_stamp, web_jobs_passed,
-    workflow_contract, reuse_artifact, reuse_validation,
+    IMAGE, SOURCE, WEB_MANIFEST, WEB_SUMS, WEB_VALIDATIONS,
+    WF20, WIN_MANIFEST, WIN_SUMS, artifact_run_candidates, reuse_artifact, verify_bundle,
 )
 
 ENV = {
@@ -91,10 +87,15 @@ class ReuseTests(unittest.TestCase):
                  repository=ENV["GITHUB_REPOSITORY"], release_version=ENV["SOURCE_VERSION"],
                  evaluation_pr=356, evaluation_only=True, candidate_kind="workflow20-evaluation",
                  candidate_run_id=200, candidate_commit="c" * 40, validations=WEB_VALIDATIONS,
-                 source_validation={"kind": "executed-in-evaluation", "run_id": 200}, files=files)
+                 source_validation={"kind": "not-run-in-evaluation"}, files=files)
         (self.root / WEB_MANIFEST).write_text(json.dumps(m))
         (self.root / WEB_SUMS).write_text("".join(f"{v}  {k}\n" for k, v in sorted(files.items())))
         self.assertEqual(verify_bundle(self.root, "webgui", ENV, 200), m)
+        old_claim = dict(m, source_validation={"kind": "executed-in-evaluation", "run_id": 200})
+        (self.root / WEB_MANIFEST).write_text(json.dumps(old_claim))
+        with self.assertRaises(ValueError):
+            verify_bundle(self.root, "webgui", ENV, 200)
+        (self.root / WEB_MANIFEST).write_text(json.dumps(m))
         (self.root / "candidate").mkdir()
         with self.assertRaises(ValueError):
             verify_bundle(self.root, "webgui", ENV, 200)
@@ -103,61 +104,11 @@ class ReuseTests(unittest.TestCase):
         run = self.run_metadata()
         self.assertEqual(artifact_run_candidates([run], ENV), [run])
         for change in (
-            {"conclusion": "failure"}, {"status": "in_progress"}, {"path": VALIDATE},
+            {"conclusion": "failure"}, {"status": "in_progress"}, {"path": ".github/workflows/validate.yml"},
             {"head_sha": "c" * 40}, {"display_title": "WF20 PR 356 v3.0.33"},
             {"head_repository": {"full_name": "other/repo"}}, {"id": 300},
         ):
             self.assertEqual(artifact_run_candidates([dict(run, **change)], ENV), [])
-
-    def test_pr_validation_and_all_required_steps(self):
-        base = "d" * 40
-        run = dict(self.run_metadata(), path=VALIDATE, event="pull_request",
-                   head_sha=ENV["SOURCE_COMMIT"],
-                   pull_requests=[{"number": 356, "head": {"sha": ENV["SOURCE_COMMIT"]},
-                                   "base": {"sha": base, "ref": "dev"}}])
-        self.assertTrue(matching_pr_run(run, ENV, base))
-        self.assertTrue(eligible_run(run, ENV, VALIDATE, "pull_request"))
-        self.assertFalse(matching_pr_run(run, ENV, "e" * 40))
-        jobs = [
-            {"name": name, "head_sha": ENV["SOURCE_COMMIT"], "status": "completed",
-             "conclusion": "success",
-             "steps": [{"name": step, "conclusion": "success"} for step in steps]}
-            for name, steps in WEB_JOBS.items()
-        ]
-        self.assertTrue(web_jobs_passed(jobs, ENV["SOURCE_COMMIT"]))
-        self.assertFalse(web_jobs_passed(jobs[1:], ENV["SOURCE_COMMIT"]))
-        jobs[-1]["steps"][-1]["conclusion"] = "skipped"
-        self.assertFalse(web_jobs_passed(jobs, ENV["SOURCE_COMMIT"]))
-
-    def test_exact_six_file_stamp_includes_user_agent_and_rejects_code_changes(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        original, stamped = {}, {}
-        for relative in STAMP_FILES:
-            data = (repo_root / relative).read_bytes()
-            original[relative] = data
-            path = self.root / relative
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        major, minor, patch_number = map(int, current_source_version(self.root).split("."))
-        version = f"{major}.{minor}.{patch_number + 1}"
-        stamp_release_version(self.root, version)
-        for relative in STAMP_FILES:
-            stamped[relative] = (self.root / relative).read_bytes()
-        source, candidate = ENV["SOURCE_COMMIT"], "c" * 40
-        def show(commit, relative):
-            return (original if commit == source else stamped)[relative]
-        with patch("workflow20_reuse.git_show", side_effect=show), patch(
-            "workflow20_reuse.subprocess.check_output",
-            side_effect=lambda args, **kw: source + "\n" if args[1] == "rev-parse" else "\n".join(STAMP_FILES),
-        ):
-            self.assertTrue(verify_runner_stamp(source, candidate, version))
-            # User-agent and VERSION both legitimately changed. Any other
-            # byte, even in a Windows version file, invalidates evidence.
-            for relative in STAMP_FILES:
-                prior = stamped[relative]
-                stamped[relative] += b"\nnot an authorized version change"
-                self.assertFalse(verify_runner_stamp(source, candidate, version))
-                stamped[relative] = prior
 
     def test_exact_retained_windows_artifact_download_and_stale_fallback(self):
         package = self.root
@@ -204,46 +155,6 @@ class ReuseTests(unittest.TestCase):
         self.assertEqual(downloads, [CANDIDATE_ARTIFACT])
         self.assertFalse(target.exists())
 
-    def test_reuse_validation_rejects_newer_failure_and_missing_step(self):
-        source, base = ENV["SOURCE_COMMIT"], "d" * 40
-        env = dict(ENV, CANDIDATE_COMMIT="c" * 40)
-        repo = {"full_name": ENV["GITHUB_REPOSITORY"]}
-        pull = {"state": "open", "head": {"sha": source, "repo": repo},
-                "base": {"ref": "dev", "sha": base, "repo": repo}}
-        run = dict(self.run_metadata(), path=VALIDATE, event="pull_request", head_sha=source,
-                   created_at="2026-01-01T00:00:00Z",
-                   pull_requests=[{"number": 356, "head": {"sha": source},
-                                   "base": {"sha": base, "ref": "dev"}}])
-        jobs = [
-            {"name": name, "head_sha": source, "status": "completed",
-             "conclusion": "success",
-             "steps": [{"name": step, "conclusion": "success"} for step in steps]}
-            for name, steps in WEB_JOBS.items()
-        ]
-        def resolve(runs, steps):
-            with patch("workflow20_reuse.api", side_effect=[
-                pull, {"workflow_runs": runs}, {"total_count": len(steps), "jobs": steps},
-            ]), patch("workflow20_reuse.git_show", return_value=b"trusted"), patch(
-                "workflow20_reuse.workflow_contract", return_value=("trusted",)
-            ), patch("workflow20_reuse.verify_runner_stamp", return_value=True):
-                return reuse_validation(env)
-        self.assertEqual(resolve([run], jobs)["run_id"], "200")
-        self.assertEqual(resolve([run], jobs[1:]), {"reused": "false"})
-        newer = dict(run, id=201, conclusion="failure", created_at="2026-01-02T00:00:00Z")
-        self.assertEqual(resolve([newer, run], jobs), {"reused": "false"})
-
-    def test_workflow_contract_preserves_relevant_validation(self):
-        workflow = (Path(__file__).resolve().parents[1] / "workflows/validate.yml").read_bytes()
-        original = workflow_contract(workflow)
-        self.assertEqual(original, workflow_contract(workflow.replace(b"continue-on-error: true", b"continue-on-error: false")))
-        self.assertNotEqual(original, workflow_contract(workflow.replace(b"Validate WebGUI without retired writer routines", b"Skip WebGUI validation")))
-        for (job, steps), block in zip(WEB_JOBS.items(), original[1:], strict=True):
-            recipe = {line.strip() for line in block.splitlines()}
-            for step in steps:
-                with self.subTest(job=job, step=step):
-                    expected = f"- run: {step[4:]}" if step.startswith("Run ") else f"- name: {step}"
-                    self.assertIn(expected, recipe)
-
     def test_windows_build_and_audit_prefer_same_lockfile_before_cross_lockfile_restore(self):
         workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
         compiled_steps = [step for step in workflow.split("\n      - name: ") if "\n        id: compiled\n" in step]
@@ -268,6 +179,22 @@ class ReuseTests(unittest.TestCase):
         self.assertIn("$buildInfo.commit -ne $env:SOURCE_COMMIT", workflow)
         self.assertIn('"--native-smoke"', workflow)
         self.assertIn("Get-FileHash -Algorithm SHA256", workflow)
+
+    def test_webgui_evaluation_packages_and_smokes_without_pr_source_validation(self):
+        workflow = (Path(__file__).resolve().parents[2] / WF20).read_text(encoding="utf-8")
+        webgui = workflow.split("\n  build-webgui:\n", 1)[1].split("\n  summary:\n", 1)[0]
+        for redundant in (
+            "prior-validation", "workflow20_reuse.py\" validation", "requirements-test.txt",
+            "setup-python@", "setup-node@", "unittest", "node --check", "SPLINED_TEST_DATABASE_URL",
+        ):
+            with self.subTest(redundant=redundant):
+                self.assertNotIn(redundant, webgui)
+        self.assertIn('test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"', webgui)
+        self.assertIn('python3 "$RUNNER_TEMP/source_version.py" --root . stamp-release', webgui)
+        self.assertIn("image: postgres:17", webgui)
+        self.assertIn("docker buildx build", webgui)
+        self.assertIn("http://127.0.0.1:8080/api/status", webgui)
+        self.assertIn("docker save splined-webgui:evaluation-test", webgui)
 
     def test_webgui_build_exposes_runtime_for_shared_gha_cache(self):
         workflow = (Path(__file__).resolve().parents[1] / "workflows/20-quick-portable-windows.yml").read_text(encoding="utf-8")

@@ -344,18 +344,21 @@ body.authenticated .auth-screen{display:none}body.auth-pending>.app-header,body.
 .classification-group{margin-top:12px;padding:8px 10px;border:1px solid var(--line);border-radius:5px}
 .classification-group-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.classification-group-heading h4{margin:0}
 .graphical-layout .classification-section-title{color:var(--cyan);margin:12px 0 0}
-.classification-row{display:grid;grid-template-columns:42px 48px 72px 58px minmax(0,1fr);gap:5px;align-items:center;min-height:28px;padding:3px 0}
-.classification-row:not(.classification-column-header){grid-template-areas:"enable rank color reset label"}
+.classification-row{--classification-controls:42px 48px 72px 58px;display:grid;grid-template-columns:var(--classification-controls) var(--classification-type-width,) minmax(0,320px) var(--classification-webp-width,);gap:5px;align-items:center;min-height:28px;padding:3px 0}
+.classification-row:not(.classification-column-header){grid-template-areas:var(--classification-areas,"enable rank color reset label")}
+.classification-has-type{--classification-type-width:70px;--classification-areas:"enable rank color reset type label"}
+.classification-has-webp{--classification-webp-width:48px;--classification-areas:"enable rank color reset label webp"}
+.classification-has-type.classification-has-webp{--classification-areas:"enable rank color reset type label webp"}
 .classification-column-header{font-size:10px;color:var(--muted);min-height:24px}
 .classification-column-header :is(:nth-child(1),:nth-child(2),:nth-child(4)){text-align:center}
 .classification-row :is(.classification-drag,.classification-fixed){grid-area:rank;text-align:center}
-.classification-enable{grid-area:enable;justify-self:center}.classification-label{grid-area:label;overflow-wrap:anywhere}.classification-colors{grid-area:color;display:flex;gap:3px;align-items:center;flex-wrap:wrap}.classification-row .palette-reset{grid-area:reset}
-.classification-row .graphical-color-input{width:34px;height:24px}.classification-drag{border:0;background:transparent;color:var(--cyan);font-weight:800;cursor:grab}.classification-fixed{color:var(--muted);font-size:10px}.classification-label{font-size:12px}.classification-blink{color:var(--blue);font-size:10px}.classification-webp{display:flex;gap:3px;align-items:center;color:var(--muted);font-size:10px}
+.classification-enable{grid-area:enable;justify-self:center}.classification-label{grid-area:label;overflow-wrap:anywhere}.classification-colors{grid-area:color;display:flex;gap:3px;align-items:center;flex-wrap:wrap}.classification-row .palette-reset{grid-area:reset;display:grid;justify-items:center;gap:1px}
+.classification-row .graphical-color-input{width:34px;height:24px}.classification-drag{border:0;background:transparent;color:var(--cyan);font-weight:800;cursor:grab}.classification-fixed{color:var(--muted);font-size:10px}.classification-label{font-size:12px}.classification-webp{grid-area:webp;justify-self:center;margin:0}.classification-webp-heading{text-align:center}
 .classification-disable-row{border-top:1px solid var(--line)}
 .classification-neutral{display:block;width:34px;height:22px;border-radius:3px;background:#454b52}
 html[data-theme=light] .classification-neutral{background:#5f6670}
 @container(max-width:590px){.classification-banners .palette-row{grid-template-columns:minmax(58px,1fr) repeat(3,minmax(31px,1fr)) 46px;gap:4px}}
-@container(max-width:450px){.classification-banners{grid-template-columns:minmax(0,1fr)}.classification-banners .graphical-preview-column{grid-column:1}.classification-row{grid-template-columns:36px 32px 60px 42px minmax(0,1fr);gap:3px}.classification-row .graphical-color-input{width:28px}}
+@container(max-width:450px){.classification-banners{grid-template-columns:minmax(0,1fr)}.classification-banners .graphical-preview-column{grid-column:1}.classification-row{--classification-controls:30px 30px 56px 39px;gap:3px}.classification-has-type{--classification-type-width:54px}.classification-has-webp{--classification-webp-width:34px}.classification-row .graphical-color-input{width:26px}}
 @media(max-width:760px){.classification-top{padding:5px 8px}.graphical-wheel-column{gap:8px}}
 .classification-disabled .classification-row .graphical-color-input{pointer-events:none;filter:grayscale(1);opacity:.45}
 .palette-row{display:grid;grid-template-columns:minmax(110px,1fr) 76px 62px 62px 70px;gap:6px;align-items:center;min-height:34px}.palette-header{min-height:22px;color:var(--muted);font-size:10px}.palette-row>input[type=text]{min-width:0;padding:5px;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--text)}
@@ -458,7 +461,47 @@ html[data-theme=light] .classification-neutral{background:#5f6670}
 .review.comp-thumbnail-ready .selected-frame{border-color:var(--cyan);box-shadow:inset 0 0 0 1px #2098af}.quality-pill.comp-thumb-ready{color:#85ebff;border-color:#2098af;background:#082f3b}
 .about-card{min-width:min(560px,78vw);padding:20px;border:1px solid var(--cyan);border-radius:7px;background:linear-gradient(145deg,var(--panel),var(--card));box-shadow:0 14px 45px #0008}.about-card h3{margin:0;color:var(--yellow);font-size:25px}.about-tagline{color:var(--cyan)}.about-facts{display:grid;grid-template-columns:120px minmax(0,1fr);gap:7px 14px;margin:18px 0}.about-facts dt{color:var(--muted);font-weight:800}.about-facts dd{margin:0;color:var(--text);overflow-wrap:anywhere}.about-links{display:flex;flex-wrap:wrap;gap:8px}
 .portrait-launch{width:180px;height:126px}.portrait-launch h1{width:180px;min-height:30px;margin:5px 0 0;padding:4px 0;background:transparent;color:var(--yellow);font-size:16px;line-height:1.1;text-align:left;text-shadow:0 1px 3px #000;overflow-wrap:anywhere}.portrait-launch .artist-art-entry{top:76px;bottom:auto}.artist-info-toggle{position:absolute;z-index:5;left:78px;top:12px;width:16px;height:16px;padding:0;border:1px solid var(--cyan);border-radius:3px;background:var(--panel);color:var(--cyan);font-size:9px;line-height:1;cursor:pointer}.artist-info-toggle[aria-expanded=true]{background:var(--cyan);color:var(--window)}.artist-info-toggle:hover,.artist-info-toggle:focus-visible{border-color:var(--pink);color:var(--text)}.artist-info-toggle:disabled{opacity:.45;cursor:default}.artist-info-rows[hidden]{display:none}.hero-details{top:auto;max-height:none}.similar-artists{align-items:flex-start}.similar-avatar{object-fit:cover}.similar-unavailable{margin:0;padding:5px 8px;border-left:2px solid var(--muted);color:var(--muted);font-size:11px}html[data-theme=light] .portrait-launch h1{text-shadow:none}
-.sqlite-reconciliation{margin-top:18px;padding-top:16px;border-top:1px solid var(--cyan)}.sqlite-reconciliation h5{color:var(--cyan)}.sqlite-reconciliation>.setting-field{margin:8px 0}.reconciliation-events{min-height:150px;max-height:300px}.reconciliation-schedule{display:grid;gap:8px;margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:5px}.reconciliation-schedule h6{margin:0;color:var(--yellow);font-size:12px}.reconciliation-schedule .setting-field{max-width:240px}
+.reconciliation-events{max-height:300px}
+.settings-fields-library{max-width:970px}
+.settings-fields-library .catalog-maintenance{margin:20px 0 12px;padding-top:14px}
+.library-settings-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
+.library-settings-actions .operation-button{margin:0;min-height:34px}
+.library-settings-actions .operation-button[aria-pressed="true"],.library-primary-action{
+  background:var(--selected);border-color:var(--cyan);font-weight:700
+}
+.library-settings-actions a.operation-button{display:inline-flex;align-items:center;text-decoration:none}
+.library-settings-actions a.operation-button[hidden]{display:none}
+.library-disclosure{margin:9px 0;border:1px solid var(--line);border-radius:5px}
+.library-disclosure>summary{padding:11px 13px;font-weight:700;cursor:pointer;color:var(--text)}
+.library-disclosure[open]>summary{border-bottom:1px solid var(--line)}
+.library-disclosure-body{padding:9px 13px 12px;min-width:0}
+.library-disclosure-body .setting-field:not(.boolean-setting){
+  grid-template-columns:minmax(130px,210px) minmax(0,1fr);align-items:center
+}
+.library-disclosure-body .setting-field :is(input,select){min-width:0}
+.snapshot-steps{margin:8px 0 12px;padding-left:22px;color:var(--muted)}
+.snapshot-steps li+li{margin-top:4px}
+.snapshot-source{margin-bottom:5px}
+.snapshot-text-action.operation-button{margin:0 0 8px}
+.snapshot-report{margin:14px 0;padding:12px;border:1px solid var(--line);border-radius:5px;background:var(--card)}
+.snapshot-report h5{margin:0;font-size:var(--ui-font-md)}
+.snapshot-report-state{margin:7px 0;color:var(--muted);overflow-wrap:anywhere}
+.snapshot-counts{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0}
+.snapshot-counts>div{display:flex;flex-direction:column-reverse;gap:3px;padding:8px 12px;border:1px solid var(--line);border-radius:4px}
+.snapshot-counts dt{color:var(--muted)}
+.snapshot-counts dd{margin:0;color:var(--text);font-size:1.25em;font-weight:750;font-variant-numeric:tabular-nums}
+.snapshot-table{max-height:310px;overflow:auto}
+.snapshot-table table{width:100%;border-collapse:collapse;text-align:left}
+.snapshot-table :is(th,td){padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.snapshot-table th{position:sticky;top:0;background:var(--panel);color:var(--text)}
+.snapshot-table td:last-child{overflow-wrap:anywhere}
+.library-disclosure .startup-snap-options{display:grid;gap:8px}
+@container (width < 500px){
+  .library-disclosure-body .setting-field:not(.boolean-setting){grid-template-columns:1fr;gap:5px}
+  .library-disclosure-body .setting-field small{grid-column:1;margin-top:0}
+  .library-disclosure-body .storage-row{grid-template-columns:minmax(0,1fr) auto}
+  .library-disclosure-body .storage-path{grid-column:1;grid-row:2}
+}
 .art-metadata.comparison{grid-template-columns:.72fr 1.55fr 1fr .92fr;gap:0;border:1px solid var(--line);border-radius:4px;overflow:hidden;background:var(--card)}.art-metadata.comparison>div{padding:3px 5px;border-right:1px solid color-mix(in srgb,var(--line) 65%,transparent);border-bottom:1px solid color-mix(in srgb,var(--line) 65%,transparent);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}.art-metadata.comparison>div:nth-child(4n){border-right:0}.art-metadata.comparison>div:nth-last-child(-n+4){border-bottom:0}.art-metadata.comparison>div:nth-child(4n+1){font-weight:800}.art-metadata.comparison .meta-before,.art-metadata.comparison .meta-heading{color:var(--muted)}.art-metadata.comparison .meta-heading{font-size:9px;background:color-mix(in srgb,var(--selected) 55%,transparent)}.art-metadata.comparison .meta-after{color:var(--cyan);background:color-mix(in srgb,var(--cyan) 8%,transparent);font-weight:750}
 
 /* Keep the application status visible while Settings is open. The native
@@ -508,8 +551,7 @@ html:not([data-theme=light]) .hero-copy .artist-biography{color:#fff;font-weight
 .art-metadata span.metric-above-ladder{color:var(--violet)}
 .art-metadata span.metric-unavailable{color:var(--muted)}
 
-/* Reconciliation always reads the selected immutable snapshot, never the live
-   Windows database. Keep its capture time visible beside the picker. */
+/* Show the selected snapshot's file timestamp beside the picker. */
 .snapshot-state{margin:2px 0 9px;padding:6px 8px;border-left:2px solid var(--yellow);background:color-mix(in srgb,var(--yellow) 8%,transparent);color:var(--yellow);font-size:11px}
 .snapshot-state.snapshot-stale{border-left-color:var(--danger);color:var(--danger)}
 .startup-snap-options{margin:10px 0;padding:9px;border:1px solid color-mix(in srgb,var(--cyan) 60%,transparent);background:color-mix(in srgb,var(--panel) 80%,transparent)}
@@ -691,8 +733,6 @@ html[data-theme=light] .top-genres,html[data-theme=light] .top-songs-copy{text-s
 
 .classification-top-container summary{cursor:pointer;font-weight:750;margin-bottom:6px}
 .classification-settings-key{position:relative;inset:auto;width:100%;max-height:300px;overflow:auto;margin:0 0 8px;box-shadow:none}
-.classification-has-type .classification-row{grid-template-columns:42px 48px 72px 58px 70px minmax(0,1fr)}
-.classification-has-type .classification-row:not(.classification-column-header){grid-template-areas:"enable rank color reset type label"}
 .classification-type{grid-area:type;min-width:0;width:100%;font-size:11px}
 .classification-neutral,html[data-theme=light] .classification-neutral{background:#fff}
 

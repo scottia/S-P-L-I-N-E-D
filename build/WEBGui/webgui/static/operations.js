@@ -328,6 +328,7 @@ async function initialize() {
   }
   document.body.className = "authenticated";
   if (status.setup_required) { await openSettings(); setStatus("Complete WebGUI setup"); return; }
+  sharedAlbumCategorySnapshot = status.album_category_revision ?? null;
   const settings = await api("/api/settings");
   applyGraphicalEnhancement(settings.config.webgui_ui?.enhancement);
   applyStatusBarPreferences(settings.config.webgui_ui?.status_bar);
@@ -484,13 +485,22 @@ function scheduleLibraryChangeProbe(delay = LIBRARY_CHANGE_HOURLY_MS) {
   }, delay);
 }
 
+let libraryReviewRequest = 0;
 async function showWindowsLibraryChanges(savedOnly = false) {
-  const title = savedOnly ? "Saved Library Reviews" : "Unresolved Library Removals";
+  const request = ++libraryReviewRequest;
+  const title = "Library reviews";
   const body = dialog(title);
+  const actions = node("div", "library-settings-actions");
+  const status = node("p", "settings-subcopy", "Loading library reviews…");
+  status.setAttribute("role", "status");
+  for (const [name, saved] of [["Needs attention", false], ["Saved for later", true]]) {
+    const button = actionButton(name, () => showWindowsLibraryChanges(saved), actions);
+    button.setAttribute("aria-pressed", String(saved === savedOnly));
+  }
+  body.append(actions, status);
   const reviews = (await api("/api/reconciliation/library-review")).filter(item => !!item.review.saved === savedOnly);
-  if (!$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
-  if (savedOnly && !reviews.length) body.append(node("p", "", "No saved library reviews."));
-  if (!savedOnly && !reviews.length) body.append(node("p", "", "No unresolved removals are available for review."));
+  if (request !== libraryReviewRequest || !$("workspaceDialog").open || $("dialogTitle").textContent !== title) return;
+  status.textContent = !reviews.length ? (savedOnly ? "No reviews saved for later." : "No removals need attention.") : "";
   for (const item of reviews) {
     const row = node("section", "operation-box");
     row.append(node("p", "", item.album_name), node("p", "", item.path));
@@ -502,7 +512,9 @@ async function showWindowsLibraryChanges(savedOnly = false) {
         await refreshLibraryAfterReconciliation();
       }
       await checkLibraryChanges();
-      await showWindowsLibraryChanges(savedOnly);
+      if (request === libraryReviewRequest && $("workspaceDialog").open && $("dialogTitle").textContent === title) {
+        await showWindowsLibraryChanges(savedOnly);
+      }
     };
     if (item.review.can_remove) actionButton("Remove", () => act("remove"), row);
     actionButton(savedOnly ? "Resume Review" : "Save for Later", () => act(savedOnly ? "resume" : "save"), row);
@@ -2009,6 +2021,7 @@ async function queueCompletedAlbumRefresh(albums) {
 let sharedStatePolling = null;
 let sharedStateNextPollAt = 0;
 let sharedStateFailures = 0;
+let sharedAlbumCategorySnapshot = null;
 const SHARED_STATE_QUIET_MS = 30 * 1000;
 const SHARED_STATE_MAX_BACKOFF_MS = 5 * 60 * 1000;
 function completedEmbedStatusMessage(job) {
@@ -2078,6 +2091,15 @@ async function pollSharedState() {
       }
       if (changedTrackOverrides.length)
         await refreshOpenCompReportAfterCoordination(changedTrackOverrides);
+      const categoryRevision = results[2].status === "fulfilled" && state.indexStatus?.album_category_revision;
+      if (typeof categoryRevision === "string" && state.libraryReady
+          && !state.pendingArtistSelection && !sharedStateInteractiveWorkActive()) {
+        if (sharedAlbumCategorySnapshot !== null && categoryRevision !== sharedAlbumCategorySnapshot) {
+          libraryListRequests.clear();
+          await refreshLibraryAfterReconciliation({announce: false});
+        }
+        sharedAlbumCategorySnapshot = categoryRevision;
+      }
       if (typeof refreshNextFallbackName === "function") await refreshNextFallbackName();
       if (rejected.length) throw rejected[0].reason;
     } catch (error) {
@@ -2847,7 +2869,11 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
         continue;
       }
       const hasType = group.id === "key_name";
-      const section = node("section", "classification-group" + (hasType ? " classification-has-type" : "")), groupHeading = node("div", "classification-group-heading");
+      const hasWebP = group.rows.some(row => row.webp_key);
+      const section = node("section", "classification-group"
+        + (hasType ? " classification-has-type" : "")
+        + (hasWebP ? " classification-has-webp" : ""));
+      const groupHeading = node("div", "classification-group-heading");
       section.dataset.section = group.id;
       const groupDisabled = () => !!classification.disabled[group.disable_key];
       groupHeading.append(node("h4", "", group.label));
@@ -2855,6 +2881,7 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
       section.append(groupHeading);
       const columnHeader = node("div", "classification-row classification-column-header");
       for (const label of ["Enable", group.rankable ? "Rank" : "Fixed", "Color", "Baseline", ...(hasType ? ["Type"] : []), group.definition_label]) columnHeader.append(node("span", "", label));
+      if (hasWebP) columnHeader.append(node("span", "classification-webp-heading", "WebP"));
       section.append(columnHeader);
       const visible = group.rows.filter(row => !row.sharing_only || classification.sharing_enabled);
       const ordered = group.rankable ? [
@@ -2898,12 +2925,21 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           control.disabled = groupDisabled(); swatches.append(control);
           return control;
         });
-        if (definition.blinking) swatches.append(node("small", "classification-blink", "Blinking"));
         row.append(swatches);
         if (definition.webp_key) {
-          const webp = node("label", "classification-webp"), input = node("input"); input.type = "checkbox"; input.checked = !!classification.webp[definition.webp_key]; input.addEventListener("change", () => classification.webp[definition.webp_key] = input.checked); webp.append(input, node("span", "", "WebP")); label.append(webp);
+          const webp = node("input", "classification-webp");
+          webp.type = "checkbox";
+          webp.checked = !!classification.webp[definition.webp_key];
+          webp.setAttribute("aria-label", `${definition.label} WebP`);
+          webp.addEventListener("change", () => classification.webp[definition.webp_key] = webp.checked);
+          row.append(webp);
         }
-        const reset = node("button", "palette-reset", "↶ Reset"); reset.type = "button"; reset.addEventListener("click", () => {
+        const reset = node("button", "palette-reset"); reset.type = "button";
+        reset.setAttribute("aria-label", `Reset ${definition.label} colors`);
+        const resetIcon = node("span", "", "↶");
+        resetIcon.setAttribute("aria-hidden", "true");
+        reset.append(resetIcon, node("span", "", "Reset"));
+        reset.addEventListener("click", () => {
           for (const [index, color] of mediaContract.defaults.colors[definition.key].entries()) {
             colors[index] = color;
             paintSwatch(colorControls[index], color);
@@ -3206,7 +3242,6 @@ function formatStorageBytes(value) {
   return `${(bytes / (1024 ** index)).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 function renderStorageSettings(host, storageRoot, advanced) {
-  host.append(node("h4", "settings-group-heading", "SPLINED File Storage"));
   const summary = node("div", "storage-summary"); summary.append(node("p", "settings-subcopy", "Loading persistent WebGUI storage…")); host.append(summary);
   void api("/api/storage").then(value => {
     clear(summary);
@@ -3414,197 +3449,444 @@ async function renderCompReportPolicyEditor(host) {
   }));
   try { await loadPolicy(); } catch (error) { status.className = "operation-error"; status.textContent = error.message; }
 }
-  async function renderSqliteReconciliation(host) {
-  const section = node("section", "sqlite-reconciliation");
-  section.append(node("h5", "", "SQLite Reconciliation"), node("p", "settings-subcopy", "Compare an authorized read-only SQLite snapshot with this PostgreSQL catalog. Differences remain reviewable in salite_diff; conflicts are never auto-applied."));
-  const source = node("select"), sourceLabel = node("label", "setting-field"); sourceLabel.append(node("span", "", "Authorized SQLite snapshot"), source);
-  const sourceState = node("p", "snapshot-state", "Choose a snapshot created after the Windows processing you want to reconcile.");
-  const sourceRoot = field(section, "Original library root recorded in snapshot (source)"), targetRoot = field(section, "WebGUI library root (target)"); targetRoot.value = state.server?.music || ""; targetRoot.readOnly = true;
-  section.insertBefore(sourceLabel, sourceRoot.parentElement || sourceRoot);
-  section.insertBefore(sourceState, sourceRoot.parentElement || sourceRoot);
-  const sourceRootHelp = node("p", "settings-subcopy", "Use the media root stored in the SQLite paths (for example /music), not the folder containing the .db file. Leave blank to use picker_inventory when the snapshot records it.");
-  section.insertBefore(sourceRootHelp, targetRoot.parentElement || targetRoot);
-  const summary = node("p", "runtime-summary", "Loading reconciliation status…"), differences = node("pre", "diagnostic-events reconciliation-events", "Loading recorded differences…");
-  const resolution = node("select");
-  for (const [value, label] of [["", "All differences"], ["safe", "Safe pending"], ["conflict", "Conflicts"], ["derived", "Derived"], ["applied", "Applied"], ["skipped", "Failed / skipped"]]) { const option = node("option", "", label); option.value = value; resolution.append(option); }
-  const compare = node("button", "operation-button", "Compare / Dry Run"), savePaths = node("button", "operation-button", "Save Snapshot & Paths"), apply = node("button", "operation-button", "Apply Safe Differences"), refresh = node("button", "operation-button", "Refresh Differences");
-  compare.type = savePaths.type = apply.type = refresh.type = "button"; apply.disabled = true;
-  const actions = node("div", "connection-actions"); actions.append(compare, savePaths, apply, refresh, resolution); section.append(actions, summary, differences);
-  const purgeControls = node("div", "connection-actions");
-  const preview = node("button", "operation-button", "Preview PostgreSQL-Only Records");
-  const purge = node("button", "operation-button danger-action", "Purge Verified Records");
-  const purgeReport = node("pre", "diagnostic-events reconciliation-events");
-  preview.type = purge.type = "button";
-  purge.disabled = true; purgeReport.hidden = true;
-  purgeControls.append(preview, purge);
-  section.append(purgeControls, purgeReport);
-  let reviewedPurge = null;
-  const clearPurge = () => {
-    reviewedPurge = null;
-    purge.disabled = true;
-    purgeReport.hidden = true;
-  };
+function librarySettingsDetails(host, label, className = "") {
+  const details = node("details", "library-disclosure " + className);
+  details.append(node("summary", "", label));
+  const body = node("div", "library-disclosure-body");
+  details.append(body);
+  host.append(details);
+  return {details, body};
+}
+
+function renderSqliteReconciliation(host) {
+  const {details, body: section} = librarySettingsDetails(host, "Windows catalog snapshot", "windows-catalog-settings");
+  section.append(node("p", "settings-subcopy", "Use a Windows catalog snapshot to check what can be brought into the WebGUI catalog. Comparing saves a report. Catalog updates require a separate Apply action."));
+  const handoff = node("ol", "snapshot-steps");
+  for (const step of [
+    "In Windows, open Settings → Library & Files → Windows catalog snapshot and choose Create snapshot.",
+    "Put the snapshot and its companion .snapshot.json in the snapshots folder mounted for WebGUI. The standard Storage Root uses _backups/db_backups/sqlite/snapshots.",
+    "Select the snapshot, compare, then review the results.",
+  ]) handoff.append(node("li", "", step));
+  section.append(handoff);
+
+  const source = node("select"), sourceLabel = node("label", "setting-field snapshot-source");
+  sourceLabel.append(node("span", "", "Windows catalog snapshot"), source);
+  source.disabled = true;
+  const sourceState = node("p", "snapshot-state", "Loading available snapshots…");
+  sourceState.setAttribute("role", "status");
+  section.append(sourceLabel, sourceState);
+  const refreshSources = node("button", "operation-button", "Refresh snapshot list");
+  refreshSources.type = "button";
+  section.append(refreshSources);
+  refreshSources.classList.add("snapshot-text-action");
+
+  const {details: paths, body: pathFields} = librarySettingsDetails(section, "Library path mapping");
+  const sourceRoot = field(pathFields, "Music folder on Windows");
+  const targetRoot = field(pathFields, "Music folder in WebGUI", state.server?.music || "");
+  targetRoot.readOnly = true;
+  pathFields.append(node("p", "settings-subcopy", "Enter the music folder as Windows recorded it, such as N:\\media\\music. Leave it blank to use the folder stored in the snapshot when available."));
   const mapping = () => ({
     source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value,
   });
-  preview.addEventListener("click", () => runAction(async () => {
-    clearPurge();
-    const selected = mapping();
-    const report = await post("/api/reconciliation/postgres-only/preview", selected);
-    const totals = report.summary;
-    const lines = [
-      `${totals.excess_records || 0} excess catalog records · ${totals.orphaned_caches || 0} orphaned track caches`,
-    ];
-    for (const [group, label] of [["verified", "Verified"], ["protected", "Protected"], ["unresolved", "Unresolved"]]) {
-      const records = report[group];
-      lines.push("", `${label} (${totals[group] || 0})`);
-      for (const row of records) {
-        const children = row.dependent_tracks ? ` · ${row.dependent_tracks} dependent Tracks` : "";
-        lines.push(`${row.kind} · ${row.path || row.key} · ${row.reason}${children}`);
-      }
-      if (records.length < (totals[group] || 0)) lines.push(`Showing ${records.length} of ${totals[group]} records`);
-    }
-    purgeReport.textContent = lines.join("\n"); purgeReport.hidden = false;
-    if (JSON.stringify(selected) === JSON.stringify(mapping()) && report.verified.length) {
-      reviewedPurge = {selected, revision: report.revision, count: report.verified.length};
-      purge.disabled = false;
-    }
-  }));
-  purge.addEventListener("click", () => runAction(async () => {
-    if (!reviewedPurge) return;
-    const {selected, revision, count} = reviewedPurge;
-    if (!window.confirm(`Purge the ${count} verified entries listed in this preview and their listed dependent Tracks?`)) return;
-    clearPurge();
-    const result = await post("/api/reconciliation/postgres-only/purge", {
-      ...selected, revision, confirmation: `PURGE ${count} VERIFIED RECORDS`,
-    });
-    await loadLibrary();
-    setStatus(`Purged ${result.purged} verified PostgreSQL entries`);
-  }));
-  source.addEventListener("change", clearPurge);
-  sourceRoot.addEventListener("input", clearPurge);
+
+  const makeButton = (label, className = "") => {
+    const button = node("button", "operation-button " + className, label);
+    button.type = "button";
+    return button;
+  };
+
+  const compare = makeButton("Compare snapshot", "library-primary-action");
+  const compareActions = node("div", "library-settings-actions");
+  compareActions.append(compare);
+  section.append(compareActions);
+
+  const reportSection = node("section", "snapshot-report");
+  const summary = node("p", "snapshot-report-state", "Loading the last comparison…");
+  summary.setAttribute("role", "status");
+  const reportCounts = node("dl", "snapshot-counts");
+  const apply = makeButton("Apply eligible changes"), reloadReport = makeButton("Reload last report");
+  const conflicts = node("a", "operation-button", "Download conflict report");
+  const reportActions = node("div", "library-settings-actions");
+  reportActions.append(apply, conflicts);
+  reportSection.append(node("h5", "", "Last comparison"), summary, reportCounts, reportActions);
+  const {details: reportDetails, body: reportBody} = librarySettingsDetails(reportSection, "Change details and diagnostics");
+  const resolution = node("select"), filter = node("label", "setting-field snapshot-source");
+  for (const [value, label] of [
+    ["", "All recorded changes"], ["safe", "Eligible changes"], ["conflict", "Conflicts"],
+    ["derived", "Derived values"], ["applied", "Applied"], ["skipped", "Failed or skipped"],
+  ]) {
+    const option = node("option", "", label);
+    option.value = value;
+    resolution.append(option);
+  }
+  filter.append(node("span", "", "Show"), resolution);
+  const tableHost = node("div", "snapshot-table");
+  const tableState = node("p", "settings-subcopy");
+  tableState.setAttribute("role", "status");
+  const diagnostics = node("p", "settings-subcopy");
+  const reportTools = node("div", "library-settings-actions");
+  reportTools.append(reloadReport);
+  reportBody.append(filter, tableState, tableHost, diagnostics, reportTools);
+  section.append(reportSection);
+
+  const {body: automation} = librarySettingsDetails(section, "Saved snapshot and automation");
+  automation.append(node("p", "settings-subcopy", "Save the selection and path mapping above for future use. Startup and scheduled comparisons use this saved snapshot. Save again when you want automation to use a newer file."));
   const startup = node("fieldset", "startup-snap-options");
-  startup.append(node("legend", "", "Auto SNAP on start · Advanced"));
+  startup.append(node("legend", "", "When WebGUI starts"));
   const startupRadios = new Map();
-  for (const [value, label] of [["off", "Off (default)"], ["compare", "Compare only"], ["apply-safe", "Compare + Apply safe"]]) {
-    const input = node("input"); input.type = "radio"; input.name = "sqlite-startup-mode"; input.value = value;
-    const option = node("label", "setting-radio"); option.append(input, node("span", "", label));
-    startupRadios.set(value, input); startup.append(option);
+  for (const [value, label] of [["off", "Off"], ["compare", "Compare only"], ["apply-safe", "Compare and apply eligible changes"]]) {
+    const input = node("input");
+    input.type = "radio";
+    input.name = "sqlite-startup-mode";
+    input.value = value;
+    const option = node("label", "setting-radio");
+    option.append(input, node("span", "", label));
+    startupRadios.set(value, input);
+    startup.append(option);
   }
   startupRadios.get("off").checked = true;
-  const saveStartup = node("button", "operation-button", "Save Startup SNAP"); saveStartup.type = "button";
-  startup.append(saveStartup, node("p", "settings-subcopy", "Runs once after WebGUI starts, using this saved snapshot. Compare + Apply safe is opt-in, never imports source-only Artist/Album/track rows, and waits until Album processing is idle."));
-  section.append(startup);
-  const schedule = node("section", "reconciliation-schedule"), enabled = node("input"), autoApply = node("input"), interval = node("input");
-  enabled.type = autoApply.type = "checkbox"; interval.type = "number"; interval.min = "15"; interval.max = "10080"; interval.value = "1440";
-  const enabledLabel = node("label", "setting-checkbox"); enabledLabel.append(enabled, node("span", "", "Enable scheduled comparison"));
-  const autoLabel = node("label", "setting-checkbox"); autoLabel.append(autoApply, node("span", "", "Automatically apply safe differences only"));
-  const intervalLabel = node("label", "setting-field"); intervalLabel.append(node("span", "", "Interval (minutes)"), interval);
-  const saveSchedule = node("button", "operation-button", "Save Safe Schedule"); saveSchedule.type = "button";
-  schedule.append(node("h6", "", "Optional schedule · disabled by default"), enabledLabel, autoLabel, intervalLabel, saveSchedule, node("p", "settings-subcopy", "Scheduled runs use these saved paths and can never apply conflicts or delete PostgreSQL records.")); section.append(schedule); host.append(section);
-  let latestRun = "", savedSettings = {}, sourceItems = new Map();
+  startup.append(node("p", "settings-subcopy", "Startup apply waits until Album processing is idle and skips source-only Artist, Album, and track records."));
+  const schedule = node("fieldset", "startup-snap-options"), enabled = node("input"), autoApply = node("input");
+  schedule.append(node("legend", "", "While WebGUI is running"));
+  enabled.type = autoApply.type = "checkbox";
+  const enabledLabel = node("label", "setting-checkbox"), autoLabel = node("label", "setting-checkbox");
+  enabledLabel.append(enabled, node("span", "", "Run scheduled comparisons"));
+  autoLabel.append(autoApply, node("span", "", "Apply eligible changes after each scheduled comparison"));
+  schedule.append(enabledLabel, autoLabel);
+  const interval = field(schedule, "Interval in minutes", "1440", "number");
+  interval.min = "15";
+  interval.max = "10080";
+  schedule.append(node("p", "settings-subcopy", "Scheduled runs leave conflicts and removals for manual review."));
+  const save = makeButton("Save snapshot and automation");
+  const saveActions = node("div", "library-settings-actions");
+  saveActions.append(save);
+  automation.append(startup, schedule, saveActions);
+
+  const {body: removal} = librarySettingsDetails(section, "Review WebGUI-only records for removal");
+  removal.append(node("p", "settings-subcopy", "Use a recent verified Windows snapshot to preview records present only in WebGUI. The preview shows which records can be removed and which are protected or need more evidence."));
+  const preview = makeButton("Preview WebGUI-only records"), purge = makeButton("Remove verified records", "danger-action");
+  const purgeReport = node("pre", "diagnostic-events reconciliation-events");
+  const purgeActions = node("div", "library-settings-actions");
+  purgeActions.append(preview, purge);
+  purgeReport.hidden = true;
+  removal.append(purgeActions, purgeReport);
+
+  let sourceItems = new Map(), lastRun = null, pending = 0, reviewedPurge = null;
+  let busy = false, settingsLoaded = false, started = false, rowRequest = 0;
+
+  const syncControls = () => {
+    compare.disabled = preview.disabled = busy || !sourceItems.has(source.value);
+    save.disabled = busy || !settingsLoaded;
+    apply.disabled = busy || !pending || !lastRun;
+    purge.disabled = busy || !reviewedPurge;
+    refreshSources.disabled = reloadReport.disabled = busy;
+    source.disabled = sourceRoot.disabled = busy || !started;
+  };
+  const run = action => () => runAction(async () => {
+    if (busy) return;
+    busy = true;
+    syncControls();
+    try {
+      await action();
+    } finally {
+      busy = false;
+      syncControls();
+    }
+  });
+  const clearPurge = () => {
+    reviewedPurge = null;
+    purgeReport.hidden = true;
+    syncControls();
+  };
   const describeSource = () => {
     const item = sourceItems.get(source.value);
-    if (!source.value) {
-      sourceState.textContent = "Choose a snapshot created after the Windows processing you want to reconcile.";
-      sourceState.classList.remove("snapshot-stale");
-      return;
-    }
-    if (!item) {
-      sourceState.textContent = "Saved snapshot is not currently present in the authorized snapshot directory.";
+    sourceState.classList.toggle("snapshot-stale", Boolean(source.value && !item));
+    sourceState.textContent = item
+      ? "File modified " + new Date(item.modified_at).toLocaleString() + " · " + formatStorageBytes(item.bytes)
+      : source.value ? "This saved snapshot is unavailable. Choose another snapshot or refresh the list."
+      : sourceItems.size ? "Choose the snapshot created after the Windows work you want to bring into WebGUI."
+      : "No snapshots found in WebGUI’s authorized snapshot folder.";
+    syncControls();
+  };
+
+  async function loadSources(selected) {
+    try {
+      const items = await api("/api/reconciliation/sources");
+      sourceItems = new Map(items.map(item => [item.path, item]));
+      const blank = node("option", "", items.length ? "Choose a snapshot" : "No snapshots found");
+      blank.value = "";
+      source.replaceChildren(blank);
+      for (const item of [...items].sort((a, b) => new Date(b.modified_at) - new Date(a.modified_at))) {
+        const option = node("option", "", item.label);
+        option.value = item.path;
+        source.append(option);
+      }
+      if (selected && !sourceItems.has(selected)) {
+        const option = node("option", "", selected);
+        option.value = selected;
+        source.append(option);
+      }
+      source.value = selected;
+      describeSource();
+    } catch (error) {
+      sourceState.textContent = error.message;
       sourceState.classList.add("snapshot-stale");
-      return;
     }
-    const modified = new Date(item.modified_at);
-    sourceState.textContent = `Snapshot captured ${modified.toLocaleString()} · ${Math.ceil(item.bytes / 1024)} KiB · comparisons read this file only; they do not read the live Windows database.`;
-    sourceState.classList.remove("snapshot-stale");
-  };
-  const describe = result => {
-    const last = result.last_run, settings = result.settings || {};
-    savedSettings = {...settings};
-    summary.textContent = last ? `Last run ${last.run_id} · ${last.status} · ${last.differences} difference(s) · ${last.applied || 0} applied · ${last.conflicts} conflict(s) · ${last.failures} failure(s)` : "No reconciliation run has been recorded.";
-    const tables = Object.values(last?.table_counts || {});
-    if (tables.some(table => Object.hasOwn(table, "informational"))) {
-      const total = field => tables.reduce((count, table) => count + (table[field] || 0), 0);
-      summary.textContent += ` · ${total("actionable_inserts")} inserts · ${total("semantic_updates")} semantic updates · ${total("informational")} informational · ${total("derived")} derived`;
+  }
+
+  const loadRows = async () => {
+    const request = ++rowRequest;
+    const selectedRun = lastRun?.run_id;
+    tableHost.replaceChildren();
+    tableState.textContent = selectedRun ? "Loading recorded changes…" : "Compare a snapshot to see its changes here.";
+    if (!selectedRun) return;
+    try {
+      const query = new URLSearchParams({run_id: selectedRun, resolution: resolution.value});
+      const result = await api("/api/reconciliation?" + query);
+      if (request !== rowRequest) return;
+      const rows = result.differences || [];
+      tableState.textContent = rows.length === 500
+        ? "Showing the 500 most recent recorded changes for this filter."
+        : rows.length ? rows.length.toLocaleString() + " recorded changes" : "No recorded changes match this filter.";
+      if (!rows.length) return;
+      const recordName = {artists: "Artist", albums: "Album", tracks: "Track", cache_entries: "Track cache"};
+      const changeName = {insert: "Add", update: "Update", derived: "Derived value"};
+      const outcomeName = {safe: "Eligible", conflict: "Conflict", derived: "Derived", applied: "Applied", skipped: "Failed or skipped"};
+      const table = node("table"), head = node("thead"), header = node("tr");
+      for (const label of ["Record", "Change", "Status", "File or record key"]) {
+        const cell = node("th", "", label);
+        cell.scope = "col";
+        header.append(cell);
+      }
+      head.append(header);
+      const body = node("tbody");
+      for (const item of rows) {
+        const row = node("tr");
+        const outcome = item.application_outcome === "failed" ? "Failed"
+          : item.application_outcome === "skipped" ? "Skipped" : outcomeName[item.resolution] || item.resolution;
+        const key = String(item.entity_key || "");
+        row.append(
+          node("td", "", recordName[item.entity_table] || item.entity_table),
+          node("td", "", changeName[item.difference_type] || item.difference_type),
+          node("td", "", outcome),
+          node("td", "", key + (item.error ? " · " + item.error : "")),
+        );
+        body.append(row);
+      }
+      table.append(head, body);
+      tableHost.append(table);
+    } catch (error) {
+      if (request === rowRequest) tableState.textContent = error.message;
     }
-    if (last?.status === "failed" && last.error) summary.textContent += " · " + last.error;
-    summary.classList.toggle("operation-error", Boolean(last?.failures));
-    latestRun = last?.run_id || ""; apply.disabled = !latestRun || !result.pending_safe;
-    differences.textContent = result.differences?.length ? [...result.differences].reverse().map(item => `${String(item.id).padStart(7, "0")}  ${item.entity_table}  ${item.difference_type}  ${item.resolution}  ${item.application_outcome}  ${item.entity_key}${item.error ? "  ERROR=" + item.error : ""}`).join("\n") : "No recorded differences match this filter.";
-    enabled.checked = Boolean(settings.enabled); autoApply.checked = Boolean(settings.auto_apply_safe); interval.value = String(settings.interval_minutes || 1440);
-    (startupRadios.get(settings.startup_mode || "off") || startupRadios.get("off")).checked = true;
-    if (settings.source_root && !sourceRoot.value) sourceRoot.value = settings.source_root;
-    if (settings.source_path && !source.value) source.value = settings.source_path;
   };
-  const load = async () => describe(await api("/api/reconciliation?resolution=" + encodeURIComponent(resolution.value)));
-  try {
-    const [sources, result] = await Promise.all([api("/api/reconciliation/sources"), api("/api/reconciliation")]);
-    const blank = node("option", "", sources.length ? "Choose an authorized snapshot" : "No authorized snapshots found"); blank.value = ""; source.append(blank);
-    sourceItems = new Map(sources.map(item => [item.path, item]));
-    for (const item of sources) { const option = node("option", "", `${item.label} · ${new Date(item.modified_at).toLocaleString()} · ${Math.ceil(item.bytes / 1024)} KiB`); option.value = item.path; source.append(option); }
-    if (result.settings?.source_path && ![...source.options].some(option => option.value === result.settings.source_path)) { const option = node("option", "", result.settings.source_path); option.value = result.settings.source_path; source.append(option); }
-    source.value = result.settings?.source_path || ""; sourceRoot.value = result.settings?.source_root || ""; describeSource(); describe(result);
-  } catch (error) { summary.textContent = error.message; summary.classList.add("operation-error"); }
-  savePaths.addEventListener("click", () => runAction(async () => {
-    if (!source.value) throw new Error("Choose an authorized SQLite snapshot before saving paths");
-    await post("/api/reconciliation/settings", {enabled: Boolean(savedSettings.enabled), auto_apply_safe: Boolean(savedSettings.auto_apply_safe), startup_mode: savedSettings.startup_mode || "off", interval_minutes: Number(savedSettings.interval_minutes || 1440), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value});
-    setStatus("Saved SQLite snapshot and library path mapping"); await load();
+
+  const loadReport = async (runId = "") => {
+    ++rowRequest;
+    lastRun = null;
+    pending = 0;
+    conflicts.hidden = true;
+    reportCounts.replaceChildren();
+    tableHost.replaceChildren();
+    diagnostics.textContent = "";
+    syncControls();
+    summary.classList.remove("operation-error");
+    summary.textContent = "Loading comparison results…";
+    try {
+      const query = new URLSearchParams({run_id: runId, limit: "1"});
+      const result = await api("/api/reconciliation?" + query);
+      lastRun = result.last_run;
+      pending = result.pending_safe || 0;
+      if (lastRun) {
+        const names = {compared: "Comparison complete", applied: "Apply complete", "applied-with-failures": "Apply completed with failures", failed: "Comparison failed", running: "Comparison in progress"};
+        summary.textContent = [
+          names[lastRun.status] || lastRun.status,
+          lastRun.source_label,
+          lastRun.started_at && new Date(lastRun.started_at).toLocaleString(),
+        ].filter(Boolean).join(" · ");
+        if (lastRun.error) summary.textContent += " · " + lastRun.error;
+        summary.classList.toggle("operation-error", Boolean(lastRun.failures));
+        const count = (label, value) => {
+          const stat = node("div");
+          stat.append(node("dt", "", label), node("dd", "", Number(value || 0).toLocaleString()));
+          reportCounts.append(stat);
+        };
+        count("Eligible to apply", pending);
+        count("Conflicts to review", lastRun.conflicts);
+        count("Applied", lastRun.applied);
+        if (lastRun.failures) count("Failures", lastRun.failures);
+        const totals = Object.values(lastRun.table_counts || {});
+        const total = key => totals.reduce((sum, table) => sum + (table[key] || 0), 0);
+        diagnostics.textContent = [
+          "Run " + lastRun.run_id,
+          total("informational").toLocaleString() + " informational",
+          total("derived").toLocaleString() + " derived",
+        ].join(" · ");
+        conflicts.href = "/api/reconciliation/conflicts/export?" + new URLSearchParams({run_id: lastRun.run_id});
+        conflicts.hidden = !lastRun.conflicts;
+      } else {
+        summary.textContent = "No comparison yet. Choose a snapshot and compare it to see what needs attention.";
+      }
+      if (reportDetails.open) await loadRows();
+      return result;
+    } catch (error) {
+      summary.textContent = error.message;
+      summary.classList.add("operation-error");
+    } finally {
+      syncControls();
+    }
+  };
+
+  compare.addEventListener("click", run(async () => {
+    if (!sourceItems.has(source.value)) return;
+    clearPurge();
+    const result = await post("/api/reconciliation/compare", mapping());
+    await loadReport(result.run_id);
+    setStatus("Windows snapshot compared");
   }));
-  compare.addEventListener("click", () => runAction(async () => { if (!source.value) throw new Error("Choose the new Windows snapshot before comparing"); clearPurge(); const result = await post("/api/reconciliation/compare", mapping()); latestRun = result.run_id; setStatus(`SQLite comparison recorded ${result.safe} actionable · ${result.informational || 0} informational · ${result.conflicts} conflict(s)`); await load(); }));
-  apply.addEventListener("click", () => runAction(async () => {
-    if (!window.confirm("Apply only the safe, unchanged differences from this snapshot? Conflicts will remain unresolved.")) return;
-    const result = await post("/api/reconciliation/apply", {run_id: latestRun});
-    setStatus(result.failures ? `SQLite apply incomplete · ${result.applied}/${result.attempted} applied · ${result.failures} failed; review Failed / skipped` : `Applied all ${result.applied} safe SQLite difference(s) and recalculated statuses`, result.failures ? "error" : "ready");
-    await load();
+  apply.addEventListener("click", run(async () => {
+    if (!pending || !lastRun) return;
+    const report = lastRun;
+    const name = report.source_label || "the snapshot in the last comparison";
+    if (!window.confirm("Apply eligible changes from " + name + " to the WebGUI catalog? Conflicts will remain for review.")) return;
+    const result = await post("/api/reconciliation/apply", {run_id: report.run_id});
+    await loadReport(report.run_id);
+    setStatus(result.failures
+      ? result.applied + " applied · " + result.failures + " failed. See change details."
+      : "Applied " + result.applied + " eligible catalog changes", result.failures ? "error" : "ready");
     if (result.applied && state.libraryChanges?.windows_added) {
       clearTimeout(libraryChangeProbeTimer);
       libraryChangeProbeTimer = null;
       scheduleLibraryChangeProbe(LIBRARY_CHANGE_STARTUP_MS);
     }
   }));
-  source.addEventListener("change", describeSource); refresh.addEventListener("click", () => void load()); resolution.addEventListener("change", () => void load());
-  const startupMode = () => [...startupRadios.entries()].find(([, input]) => input.checked)?.[0] || "off";
-  saveStartup.addEventListener("click", () => runAction(async () => { const mode = startupMode(); await post("/api/reconciliation/settings", {enabled: enabled.checked, auto_apply_safe: autoApply.checked, startup_mode: mode, interval_minutes: Number(interval.value), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); setStatus(mode === "off" ? "Auto SNAP on start disabled" : `Auto SNAP on start saved · ${mode === "compare" ? "Compare only" : "Compare + Apply safe"}`); await load(); }));
-  saveSchedule.addEventListener("click", () => runAction(async () => { await post("/api/reconciliation/settings", {enabled: enabled.checked, auto_apply_safe: autoApply.checked, startup_mode: startupMode(), interval_minutes: Number(interval.value), source_path: source.value, source_root: sourceRoot.value, target_root: targetRoot.value}); setStatus(enabled.checked ? "Safe SQLite reconciliation schedule saved" : "SQLite reconciliation schedule disabled"); await load(); }));
+  const restoreSettings = async result => {
+    const settings = result?.settings;
+    if (settings) {
+      sourceRoot.value = settings.source_root || "";
+      enabled.checked = Boolean(settings.enabled);
+      autoApply.checked = Boolean(settings.auto_apply_safe);
+      interval.value = String(settings.interval_minutes || 1440);
+      (startupRadios.get(settings.startup_mode) || startupRadios.get("off")).checked = true;
+      settingsLoaded = true;
+    }
+    await loadSources(settings?.source_path || "");
+  };
+  reloadReport.addEventListener("click", run(async () => {
+    const result = await loadReport();
+    if (!settingsLoaded && result) await restoreSettings(result);
+  }));
+  refreshSources.addEventListener("click", run(async () => {
+    clearPurge();
+    await loadSources(source.value);
+  }));
+  reportDetails.addEventListener("toggle", () => { if (reportDetails.open) void loadRows(); });
+  resolution.addEventListener("change", () => void loadRows());
+  source.addEventListener("change", () => { clearPurge(); describeSource(); });
+  sourceRoot.addEventListener("input", clearPurge);
+
+  save.addEventListener("click", run(async () => {
+    const mode = [...startupRadios.entries()].find(([, input]) => input.checked)?.[0] || "off";
+    if ((enabled.checked || mode !== "off") && !sourceRoot.value.trim()) {
+      paths.open = true;
+      sourceRoot.focus();
+      throw new Error("Enter the music folder on Windows to use automatic comparisons.");
+    }
+    await post("/api/reconciliation/settings", {
+      ...mapping(), enabled: enabled.checked, auto_apply_safe: autoApply.checked,
+      startup_mode: mode, interval_minutes: Number(interval.value),
+    });
+    setStatus("Saved the Windows snapshot, path mapping and automation settings");
+  }));
+  preview.addEventListener("click", run(async () => {
+    if (!sourceItems.has(source.value)) return;
+    clearPurge();
+    const selected = mapping();
+    const report = await post("/api/reconciliation/postgres-only/preview", selected);
+    if (selected.source_path !== source.value || selected.source_root !== sourceRoot.value) return;
+    const totals = report.summary;
+    const lines = [
+      (totals.excess_records || 0) + " WebGUI-only records · " + (totals.orphaned_caches || 0) + " orphaned track caches",
+    ];
+    for (const [group, label] of [["verified", "Verified for removal"], ["protected", "Protected"], ["unresolved", "Needs evidence"]]) {
+      const records = report[group];
+      lines.push("", label + " (" + (totals[group] || 0) + ")");
+      for (const row of records) {
+        const children = row.dependent_tracks ? " · " + row.dependent_tracks + " dependent tracks" : "";
+        lines.push(row.kind + " · " + (row.path || row.key) + " · " + row.reason + children);
+      }
+      if (records.length < (totals[group] || 0)) lines.push("Showing " + records.length + " of " + totals[group] + " records");
+    }
+    purgeReport.textContent = lines.join("\n");
+    purgeReport.hidden = false;
+    if (report.verified.length) reviewedPurge = {selected, revision: report.revision, count: report.verified.length};
+  }));
+  purge.addEventListener("click", run(async () => {
+    if (!reviewedPurge) return;
+    const {selected, revision, count} = reviewedPurge;
+    if (!window.confirm("Remove the " + count + " verified WebGUI catalog records and their listed dependent tracks?")) return;
+    clearPurge();
+    const result = await post("/api/reconciliation/postgres-only/purge", {
+      ...selected, revision, confirmation: "PURGE " + count + " VERIFIED RECORDS",
+    });
+    await loadLibrary();
+    setStatus("Removed " + result.purged + " verified WebGUI catalog records");
+  }));
+
+  syncControls();
+  details.addEventListener("toggle", async () => {
+    if (!details.open || started) return;
+    started = true;
+    busy = true;
+    syncControls();
+    try {
+      await restoreSettings(await loadReport());
+    } finally {
+      busy = false;
+      syncControls();
+    }
+  });
 }
-function renderCatalogMaintenance(host, advanced = false) {
+
+function renderCatalogMaintenance(host, advanced) {
   const maintenance = node("section", "catalog-maintenance");
-  maintenance.append(node("h4", "settings-group-heading", "Catalog Maintenance"));
-  maintenance.append(node("p", "settings-warning", "A full refresh checks the complete music library and reuses unchanged index records. Normal added, changed, and removed files use the faster header update."));
-  actionButton("Check Library Changes", async () => {
+  maintenance.append(node("h4", "settings-group-heading", "Library changes"));
+  maintenance.append(node("p", "settings-subcopy", "Check the music folder for additions, changes and removals. Open Library reviews to deal with removals that need a decision or return to a saved review."));
+  const actions = node("div", "library-settings-actions");
+  const check = actionButton("Check for library changes", async () => {
     $("workspaceDialog").close();
     await requestLibraryChangeProbe();
-  }, maintenance);
-  actionButton("Review Unresolved Removals", () => showWindowsLibraryChanges(), maintenance);
-  actionButton("Saved Library Reviews", () => showWindowsLibraryChanges(true), maintenance);
-  const refresh = node("button", "operation-button full-action", "Full Refresh Library Index"); refresh.type = "button";
-  refresh.addEventListener("click", () => runAction(async () => {
+  }, actions);
+  check.classList.add("library-primary-action");
+  actionButton("Library reviews", () => showWindowsLibraryChanges(), actions);
+  maintenance.append(actions);
+  host.append(maintenance);
+
+  if (advanced) renderSqliteReconciliation(host);
+  else maintenance.append(node("p", "settings-subcopy", "Turn on Advanced to compare a Windows catalog snapshot."));
+  const {body: tools} = librarySettingsDetails(host, "Catalog maintenance");
+  tools.append(node("h5", "", "Recheck the entire library"), node("p", "settings-subcopy", "Use this for full catalog revalidation. It scans the whole music folder and reuses unchanged index records."));
+  const refresh = node("div", "library-settings-actions");
+  actionButton("Run full index refresh", async () => {
     state.indexStatusRevision = setStatus("PostgreSQL full refresh started · scanning the music library…", "busy");
     $("workspaceDialog").close();
     const job = await post("/api/jobs", {kind: "index", payload: {mode: "full"}});
     state.submittedIndexJobId = job.id;
     await pollJobs();
-  }));
-  maintenance.append(refresh, node("h5", "", "Import an existing SQLite catalog"), node("p", "settings-subcopy", "Choose a server-side SQLite v2 or v3 snapshot to seed an empty PostgreSQL catalog. The import maps media paths and leaves conflicts for review."));
-  const path = field(maintenance, "SQLite snapshot file on server"), importButton = node("button", "operation-button full-action", "Import Catalog"); importButton.type = "button";
-  importButton.addEventListener("click", () => runAction(async () => {
-    if (importButton.disabled) return;
-    importButton.disabled = true;
-    setStatus("Importing SQLite catalog…");
-    try {
-      const result = await post("/api/catalog/import", {path: path.value});
-      await loadLibrary(state.artistQuery || "");
-      const review = result.conflicts ? " · " + result.conflicts + " conflicts for review" : "";
-      setStatus("Imported " + result.albums + " albums and " + result.tracks + " tracks" + review);
-    } finally {
-      importButton.disabled = false;
-    }
-  }));
-  maintenance.append(importButton);
-  if (advanced) void renderSqliteReconciliation(maintenance);
-  else maintenance.append(node("p", "settings-subcopy", "Enable Advanced to compare and reconcile a SQLite snapshot against an existing PostgreSQL catalog."));
-  host.append(maintenance);
+  }, refresh);
+  tools.append(refresh);
+
+  const {body: importTools} = librarySettingsDetails(tools, "Import a first catalog");
+  importTools.append(node("p", "settings-subcopy", "Use this once to populate an empty WebGUI catalog from a server-side Windows SQLite v2 or v3 snapshot. The import maps music paths and leaves conflicts for review."));
+  const path = field(importTools, "Snapshot path on the WebGUI server");
+  const importActions = node("div", "library-settings-actions");
+  actionButton("Import initial catalog", async () => {
+    setStatus("Importing the Windows catalog…");
+    const result = await post("/api/catalog/import", {path: path.value});
+    await loadLibrary(state.artistQuery || "");
+    const review = result.conflicts ? " · " + result.conflicts + " conflicts for review" : "";
+    setStatus("Imported " + result.albums + " albums and " + result.tracks + " tracks" + review);
+  }, importActions);
+  importTools.append(importActions);
 }
 function portableSettingsPicker(host, label) {
   const field = node("label", "settings-provider-picker");
@@ -4049,7 +4331,11 @@ async function openSettings(resetDefault = false) {
     const header = node("header", "settings-content-header"), copy = node("div");
     copy.append(node("h3", "", section.label), node("p", "", section.description)); header.append(copy);
     content.append(header);
-    if (!["backup", "artwork-enhancement"].includes(section.id)) {
+    const libraryPreferences = section.id === "library" && !saved.setup_required;
+    if (libraryPreferences) {
+      copy.querySelector("p").textContent = "Choose where WebGUI reads music and check for library changes.";
+    }
+    if (!libraryPreferences && !["backup", "artwork-enhancement"].includes(section.id)) {
       const save = node("button", "", saved.setup_required ? "Save Setup" : "Save " + section.label); save.type = "button";
       header.append(save);
       content.append(settingsAction(save, () => saveCurrentSection(section)));
@@ -4080,7 +4366,8 @@ async function openSettings(resetDefault = false) {
     }
     else {
       let displayedGroup = "";
-      const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Library And Application Paths" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Library Index" : path === "database.url" ? "Database" : "Persistent Folders")
+      const advancedLibraryFields = node("div", "library-advanced-fields");
+      const groupFor = path => section.id === "library" ? (["library.music_library", "library.various_artist_path", "library.soundtracks_path", "library.curated_compilations_path", "scan.scan_mode", "scan.scan_library_dir"].includes(path) ? "Music folders" : path.startsWith("scan.artist_separator_") || path.startsWith("scan.index_") ? "Indexing preferences" : path === "database.url" ? "Database" : "Folder exclusions")
         : "";
       if (section.id === "connections") {
         void renderConnectionSettings(fields, credentialProvider, saved.runtime_directories.credentials);
@@ -4096,9 +4383,10 @@ async function openSettings(resetDefault = false) {
           fields.append(node("h4", "settings-group-heading", "Resolution Range"));
           settingsHelp(fields, "What do these resolution values mean?", "Minimum, Ideal, Maximum, and Ladder classify candidate image quality. Upscale Below Ideal permits a larger preview, bounded by Max Upscale Percent.");
         }
+        const target = libraryPreferences && descriptor.advanced ? advancedLibraryFields : fields;
         const group = groupFor(descriptor.path);
-        if (group && group !== displayedGroup) { fields.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
-        const input = settingsInput(fields, descriptor, descriptor.path, draft, bindings, saved);
+        if (group && group !== displayedGroup) { target.append(node("h4", "settings-group-heading", group)); displayedGroup = group; }
+        const input = settingsInput(target, descriptor, descriptor.path, draft, bindings, saved);
         if (section.id === "artwork-embedding" && descriptor.path === "samples.sample_write") {
           const directory = renderArtworkDirectory(fields, "Sample Images Directory", saved.artwork_directories.samples);
           const updateSamplePath = () => { directory.classList.toggle("greyed-path", !input.checked); };
@@ -4111,7 +4399,7 @@ async function openSettings(resetDefault = false) {
         if (saved.artist_separator_warning) {
           const warning = node("p", "settings-subcopy", saved.artist_separator_warning);
           warning.setAttribute("role", "alert");
-          fields.append(warning);
+          (libraryPreferences ? advancedLibraryFields : fields).append(warning);
         }
         const scanToggle = bindings.find(item => item.path === "scan.scan_mode")?.input;
         const scanDirectory = bindings.find(item => item.path === "scan.scan_library_dir")?.input;
@@ -4120,10 +4408,20 @@ async function openSettings(resetDefault = false) {
           const updateScanPath = () => { scanField.hidden = !scanToggle.checked; scanDirectory.disabled = !scanToggle.checked; scanDirectory.required = false; scanDirectory.placeholder = "Optional"; };
           scanToggle.addEventListener("change", updateScanPath); updateScanPath();
         }
-        if (advanced) renderArtistSeparatorImport(fields, draft, () => renderSection(active, true));
+        if (advanced) renderArtistSeparatorImport(libraryPreferences ? advancedLibraryFields : fields, draft, () => renderSection(active, true));
         if (!saved.setup_required) {
+          const save = node("button", "operation-button library-primary-action", "Save library settings");
+          save.type = "button";
+          const saveRow = node("div", "library-settings-actions");
+          saveRow.append(save);
+          fields.append(saveRow, settingsAction(save, () => saveCurrentSection(section)));
           renderCatalogMaintenance(fields, advanced);
-          renderStorageSettings(fields, saved.config.storage_root, advanced);
+          if (advanced) {
+            const {body: preferences} = librarySettingsDetails(fields, "Advanced library preferences");
+            preferences.append(advancedLibraryFields);
+          }
+          const {body: storage} = librarySettingsDetails(fields, "Storage and database details");
+          renderStorageSettings(storage, saved.config.storage_root, advanced);
         }
       }
     }

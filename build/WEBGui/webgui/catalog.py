@@ -674,6 +674,38 @@ class Catalog:
         token = token or self._artist_projection_token(self._artist_projection_generation(db), db)
         return f"{token}:{self.comp_thumbnail_side}:{(self.cover_stem or 'cover').strip().casefold()}"
 
+    def _artist_membership_presentation_scope(self, group, owned, credited, indexed_albums):
+        """Bind the observation to the indexed evidence that can affect this Artist."""
+        keys = set(owned) | set(credited)
+        album_fields = (
+            "artist_key", "path", "inventory_fingerprint", "track_count",
+            "tag_signature", "cover_path", "cover_found", "status",
+            "art004_category_override",
+        )
+        evidence = [
+            ARTIST_CREDIT_EVIDENCE_VERSION,
+            self.comp_thumbnail_side,
+            (self.cover_stem or "cover").strip().casefold(),
+            self.artist_separator_regex,
+            self.artist_separator_blocked,
+            sorted(FALLBACK_LIBRARY_GROUPS),
+            [str(root or "") for root in (
+                self.music, self.various_artist_path, self.soundtracks_path,
+                self.curated_compilations_path,
+            )],
+            sorted({
+                (str(row["artist_key"]), str(row["artist_name"]),
+                 str(row["musicbrainz_artistid"] or ""), str(row["primary_path"] or ""))
+                for row in group
+            }),
+            sorted(owned),
+            sorted((key, sorted(paths)) for key, paths in credited.items()),
+            [(key, [indexed_albums[key].get(field) for field in album_fields]
+              if key in indexed_albums else None) for key in sorted(keys)],
+        ]
+        payload = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+        return "artist-membership-v1:" + sha256(payload.encode("utf-8")).hexdigest()
+
     def _artist_presentation_signature(self, artist_id, scope, seen):
         message = json.dumps([artist_id, scope, seen], separators=(",", ":")).encode()
         return hmac.new(self.image_key, message, sha256).hexdigest()
@@ -699,7 +731,6 @@ class Catalog:
         }, None)], ordered=True)
 
     def _saved_artist_presentations(self, db):
-        scope = self._artist_presentation_scope(db)
         saved = {}
         for entry in db.execute(
             "SELECT cache_key,payload_json FROM cache_entries WHERE cache_type=?",
@@ -707,10 +738,8 @@ class Catalog:
         ):
             try:
                 evidence = json.loads(entry["payload_json"])
-                if evidence["scope"] != scope:
-                    continue
                 observed_ns = str(evidence["order"]).partition(":")[0]
-                if re.fullmatch(r"[0-9]{19}", observed_ns):
+                if isinstance(evidence["scope"], str) and re.fullmatch(r"[0-9]{19}", observed_ns):
                     artist_id = entry["cache_key"].removeprefix(WEB_ARTIST_PRESENTATION + ":")
                     saved[artist_id] = {**evidence, "observed_ns": int(observed_ns)}
             except (TypeError, ValueError, KeyError):
@@ -896,7 +925,7 @@ class Catalog:
         if db is not None and isinstance(self.database, Database):
             categories = (
                 (str(row["album_key"]), str(row["category"]))
-                for row in db.execute("SELECT album_key,category FROM album_category_overrides").fetchall()
+                for row in db.execute("SELECT album_key,category FROM album_category_overrides WHERE category<>''").fetchall()
             )
         grouping = json.dumps(
             {
@@ -1092,11 +1121,13 @@ class Catalog:
         return self.album_library_group(row) in FALLBACK_LIBRARY_GROUPS
 
     def reload_category_overrides(self) -> dict[str, str]:
-        """Load the small operator exception map once, outside Album list loops."""
+        """Read the effective preferences, including updates from Windows."""
+        with self.lock:
+            previous = self.category_overrides
         try:
             with closing(self.connect()) as db:
                 rows = db.execute(
-                    "SELECT album_key,category FROM album_category_overrides"
+                    "SELECT album_key,category FROM album_category_overrides WHERE category<>''"
                 ).fetchall()
         except (sqlite3.OperationalError, sqlite3.DatabaseError):
             rows = []
@@ -1105,12 +1136,18 @@ class Catalog:
             for row in rows
         }
         with self.lock:
+            if self.category_overrides is not previous or previous == loaded:
+                return dict(self.category_overrides)
             self.category_overrides = loaded
         # The persisted token includes the complete override map, so startup
         # can reuse a projection built from the same published generation and
         # settings instead of deleting it before the first browser request.
         self.invalidate_artist_projection(discard_persisted=False)
         return dict(loaded)
+
+    def album_category_revision(self) -> str:
+        categories = self.reload_category_overrides()
+        return sha256(json.dumps(categories, sort_keys=True).encode()).hexdigest()
 
     def set_album_category(self, album_id: str, category: str) -> dict[str, object]:
         """Persist one explicit Album placement without changing tags or rescanning."""
@@ -1134,7 +1171,15 @@ class Catalog:
             ).fetchone()
             if row is None:
                 raise KeyError("Album not found")
-            if category:
+            if isinstance(self.database, Database):
+                db.execute(
+                    "INSERT INTO album_category_overrides(album_key,category,updated_at,updated_by) "
+                    "VALUES(?,?,clock_timestamp(),'webgui') "
+                    "ON CONFLICT(album_key) DO UPDATE SET "
+                    "category=excluded.category,updated_at=clock_timestamp(),updated_by=excluded.updated_by",
+                    (album_id, category),
+                )
+            elif category:
                 db.execute(
                     "INSERT INTO album_category_overrides(album_key,category,updated_at) "
                     "VALUES(?,?,CURRENT_TIMESTAMP) "
@@ -1148,10 +1193,12 @@ class Catalog:
                     (album_id,),
                 )
         with self.lock:
+            overrides = dict(self.category_overrides)
             if category:
-                self.category_overrides[album_id] = category
+                overrides[album_id] = category
             else:
-                self.category_overrides.pop(album_id, None)
+                overrides.pop(album_id, None)
+            self.category_overrides = overrides
         self.invalidate_artist_projection(discard_persisted=False)
         return {
             "id": album_id,
@@ -1862,11 +1909,14 @@ class Catalog:
             "artist_album_keys": set(),
             "statuses": {},
             "comp_statuses": {},
+            "track_credits": {},
         }
         for value in entries:
             merged["album_keys"].update(value.get("album_keys", set()))
             merged["artist_album_keys"].update(value.get("artist_album_keys", set()))
             merged["statuses"].update(value.get("statuses", {}))
+            for album, paths in value.get("track_credits", {}).items():
+                merged["track_credits"].setdefault(album, set()).update(paths)
             for album, status in value.get("comp_statuses", {}).items():
                 if album not in merged["comp_statuses"] or status == "incomplete":
                     merged["comp_statuses"][album] = status
@@ -3151,8 +3201,11 @@ class Catalog:
             )
             saved_artist_art = {}
             saved_presentations = {}
+            legacy_presentation_scope = None
             if isinstance(self.database, Database):
                 saved_presentations = self._saved_artist_presentations(db)
+                if saved_presentations:
+                    legacy_presentation_scope = self._artist_presentation_scope(db)
                 saved_artist_art = {
                     row["cache_key"].removeprefix(WEB_ARTIST_CLASSIFICATION + ":"): row["payload_json"] == "true"
                     for row in db.execute(
@@ -3162,8 +3215,11 @@ class Catalog:
                 }
             comp_evidence = {entry["path"]: entry for entry in self._saved_comp_classifications(db).values()}
             comp_by_path = {path: entry["status"] for path, entry in comp_evidence.items()}
+            indexed_albums = {}
             try:
-                status_rows = self._restore_album_classifications(db, self._artist_owner_inputs(db))
+                catalog_albums = self._artist_owner_inputs(db)
+                indexed_albums = {str(row["album_key"]): row for row in catalog_albums}
+                status_rows = self._restore_album_classifications(db, catalog_albums)
                 status_rows = self._restore_cover_classifications(db, status_rows)
                 eligible_status_rows = [
                     row for row in status_rows if self.artist_album_allowed(row)
@@ -3226,11 +3282,8 @@ class Catalog:
                 str(row["artist_key"]): owned_album_keys.get(str(row["artist_key"]), set()) & group_album_keys
                 for row in group
             }
-            album_keys = {
-                key
-                for row in group
-                for key in group_owned[str(row["artist_key"])]
-            } | set(appearance.get("album_keys", set()))
+            owned_keys = set().union(*group_owned.values())
+            album_keys = owned_keys | set(appearance.get("album_keys", set()))
             qualifying_owner = any(group_owned.values())
             if projected_statuses and not qualifying_owner and not appearance.get("artist_album_keys"):
                 continue
@@ -3328,7 +3381,12 @@ class Catalog:
             if selection_id in saved_artist_art:
                 result[-1]["missing_artist_art"] = saved_artist_art[selection_id]
             saved = saved_presentations.get(selection_id)
-            if saved:
+            if saved and (
+                saved["scope"] == legacy_presentation_scope
+                or projected_statuses and saved["scope"] == self._artist_membership_presentation_scope(
+                    group, owned_keys, appearance.get("track_credits", {}), indexed_albums,
+                )
+            ):
                 presentation = saved["classification"]
                 # A browser can submit an older signed observation after newer
                 # Album or COMP verification has already committed.
@@ -3868,6 +3926,8 @@ class Catalog:
         return result
 
     def albums(self, query: str, view: str | bool = "va-ost") -> list[dict[str, object]]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         requested_view = (
             "fallback" if view is True else "legacy-albums" if view is False else str(view)
         )
@@ -4114,6 +4174,8 @@ class Catalog:
 
     def artist(self, artist_id: str, *, require_eligible: bool = False,
                materialize=False, refresh_card=False, observe_classification=False) -> dict[str, object]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         observe_classification = (materialize or observe_classification) and isinstance(self.database, Database)
         materialize = materialize and self.storage is not None
         seen = time.time_ns()
@@ -4126,12 +4188,6 @@ class Catalog:
                 artist, aliases = self._artist_identity_rows(
                     db, artist_id, require_eligible=require_eligible, album_inputs=album_inputs,
                 )
-            if observe_classification:
-                scope = self._artist_presentation_scope(db, token if materialize else None)
-                observation = {
-                    "scope": scope, "seen": str(seen),
-                    "signature": self._artist_presentation_signature(artist["selection_id"], scope, str(seen)),
-                }
             primary_keys = {
                 str(row["art004_album_key"]) for row in aliases if "art004_album_key" in row
             }
@@ -4142,6 +4198,23 @@ class Catalog:
             appearance_keys = set(appearance.get("album_keys", set()))
             if album_inputs is None:
                 album_inputs = self._artist_owner_inputs(db, sorted(primary_keys | appearance_keys))
+            if observe_classification:
+                if appearance_keys <= indexed["album_keys"]:
+                    indexed_albums = {str(row["album_key"]): row for row in album_inputs}
+                    owned = {
+                        key for key in primary_keys
+                        if key in indexed_albums and self.artist_album_allowed(indexed_albums[key])
+                    }
+                    scope = self._artist_membership_presentation_scope(
+                        aliases, owned, indexed["song_paths"], indexed_albums,
+                    )
+                else:
+                    # Provider-only appearances are outside the local Artist list projection.
+                    scope = self._artist_presentation_scope(db, token if materialize else None)
+                observation = {
+                    "scope": scope, "seen": str(seen),
+                    "signature": self._artist_presentation_signature(artist["selection_id"], scope, str(seen)),
+                }
             album_inputs = self._restore_album_classifications(db, album_inputs)
             album_inputs = self._restore_cover_classifications(db, album_inputs)
             primary_rows = [
@@ -4421,6 +4494,8 @@ class Catalog:
         return releases.pop()
 
     def album(self, album_id: str) -> dict[str, object]:
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         with closing(self.connect()) as db:
             row = db.execute(
                 "SELECT albums.*, artists.artist_name FROM albums "
@@ -4621,6 +4696,8 @@ class Catalog:
 
     def artist_comp_albums(self, artist_id: str, *, overview=False) -> list[dict[str, object]]:
         """Return indexed COMP cards without touching every track on disk."""
+        if isinstance(self.database, Database):
+            self.reload_category_overrides()
         album_ids = self.artist_comp_album_ids(artist_id, overview=overview)
         return self._artist_comp_groups(
             artist_id, verify_tracks=False, album_ids=album_ids, overview=overview

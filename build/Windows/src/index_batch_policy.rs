@@ -14,6 +14,7 @@ pub const MIN_BATCH_SIZE: usize = 1;
 pub const MAX_BATCH_SIZE: usize = 64;
 const TARGET_PAYLOAD_BYTES: u64 = 8 * 1024 * 1024;
 const TARGET_CHECKPOINT: Duration = Duration::from_millis(100);
+const MAX_LIGHTWEIGHT_BATCH_AGE: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct CatalogWorkload {
@@ -109,6 +110,16 @@ impl AdaptiveBatchController {
 
     pub fn should_checkpoint(&self, albums: usize, payload_bytes: u64) -> bool {
         albums >= self.current_size || (self.enabled && payload_bytes >= TARGET_PAYLOAD_BYTES)
+    }
+
+    pub fn should_checkpoint_lightweight(&self, albums: usize, age: Duration) -> bool {
+        if !self.enabled {
+            return albums >= self.current_size;
+        }
+        // Unchanged inventory and resumed checkpoints carry no Album or Track
+        // payloads. Amortize the SQLite commit even after heavy work reduced
+        // the payload batch size to one. Bound the wait for progress and the lease.
+        albums >= self.current_size.max(DEFAULT_BATCH_SIZE) || age >= MAX_LIGHTWEIGHT_BATCH_AGE
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -393,6 +404,30 @@ mod tests {
             true,
         );
         assert_eq!(controller.current_size(), 4);
+    }
+
+    #[test]
+    fn lightweight_checkpoints_amortize_commit_after_heavy_work() {
+        let mut adaptive = AdaptiveBatchController::for_test(true, 16, workload());
+        for _ in 0..4 {
+            adaptive.observe_checkpoint(
+                16,
+                160,
+                TARGET_PAYLOAD_BYTES + 1,
+                Duration::from_millis(200),
+                Duration::from_millis(10),
+                false,
+            );
+        }
+        assert_eq!(adaptive.current_size(), 1);
+        assert!(adaptive.should_checkpoint(1, 128));
+        assert!(!adaptive.should_checkpoint_lightweight(15, Duration::from_secs(3)));
+        assert!(adaptive.should_checkpoint_lightweight(16, Duration::from_secs(3)));
+        assert!(adaptive.should_checkpoint_lightweight(2, MAX_LIGHTWEIGHT_BATCH_AGE));
+
+        let fixed = AdaptiveBatchController::for_test(false, 3, workload());
+        assert!(!fixed.should_checkpoint_lightweight(2, MAX_LIGHTWEIGHT_BATCH_AGE));
+        assert!(fixed.should_checkpoint_lightweight(3, Duration::ZERO));
     }
 
     #[test]

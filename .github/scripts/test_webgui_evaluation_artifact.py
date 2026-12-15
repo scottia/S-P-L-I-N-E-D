@@ -9,6 +9,7 @@ from release_artifact_contract import verify_build
 from webgui_evaluation_artifact import (
     CHECKSUMS, IMAGE, MANIFEST, SOURCE, VALIDATIONS, create_manifest, digest
 )
+from workflow20_reuse import verify_bundle
 
 
 ENV = {
@@ -47,9 +48,12 @@ class WebguiEvaluationArtifactTests(unittest.TestCase):
         self.assertEqual(manifest["source_commit"], ENV["SOURCE_COMMIT"])
         self.assertEqual(manifest["candidate_commit"], ENV["CANDIDATE_COMMIT"])
         self.assertEqual(manifest["validations"], VALIDATIONS)
+        self.assertNotIn("python-postgresql-node", manifest["validations"])
+        self.assertEqual(manifest["source_validation"], {"kind": "not-run-in-evaluation"})
         self.assertFalse(manifest["release_eligible"])
         self.assertTrue(manifest["evaluation_only"])
         self.assertFalse((self.root / "candidate").exists())
+        self.assertEqual(verify_bundle(self.root, "webgui", ENV, 100), manifest)
         for name in (SOURCE, IMAGE):
             self.assertEqual(manifest["files"][name], digest(self.root / name))
             self.assertIn(f"{digest(self.root / name)}  {name}", (self.root / CHECKSUMS).read_text())
@@ -61,17 +65,6 @@ class WebguiEvaluationArtifactTests(unittest.TestCase):
             self.assertEqual(z.namelist().count(SOURCE), 1)
         with self.assertRaises((ValueError, FileNotFoundError)):
             verify_build(self.root, "webgui", 100)
-
-    def test_retained_committed_source_validation_provenance(self):
-        env = dict(ENV, SOURCE_VALIDATION_RUN_ID="99",
-                   SOURCE_VALIDATION_RUN_ATTEMPT="2", SOURCE_VALIDATION_BASE_SHA="d" * 40)
-        manifest = create_manifest(self.root, env)
-        self.assertEqual(manifest["source_validation"], {
-            "kind": "reused-committed-source-pr-validation",
-            "run_id": 99, "run_attempt": 2, "source_commit": ENV["SOURCE_COMMIT"],
-            "base_commit": "d" * 40, "runner_stamp_verified": True,
-        })
-        self.assertFalse(manifest["release_eligible"])
 
     def test_missing_asset_rejected(self):
         (self.root / IMAGE).unlink()
