@@ -6016,6 +6016,7 @@ fn rebuild_index_generation(
         .map(|(path, signature)| (casefold(&path), signature))
         .collect::<HashMap<_, _>>();
     let mut reusable_batch = Vec::with_capacity(batch_controller.current_size());
+    let mut reusable_batch_started = Instant::now();
 
     if !report_catalog_progress(connection, &mut progress)? {
         return Err(CATALOG_INDEX_CANCELLED.to_string());
@@ -6075,8 +6076,14 @@ fn rebuild_index_generation(
                 .get(&casefold(&canonical_path))
                 .is_some_and(|saved| saved == &inventory_signature)
             {
+                if reusable_batch.is_empty() {
+                    reusable_batch_started = Instant::now();
+                }
                 reusable_batch.push(canonical_path);
-                if reusable_batch.len() >= batch_controller.current_size() {
+                if batch_controller.should_checkpoint_lightweight(
+                    reusable_batch.len(),
+                    reusable_batch_started.elapsed(),
+                ) {
                     let checkpoint_started = Instant::now();
                     touch_reusable_checkpoints(connection, lease, &reusable_batch)?;
                     checkpoint_duration += checkpoint_started.elapsed();
@@ -6165,7 +6172,18 @@ fn rebuild_index_generation(
                 });
                 staged_payload_bytes +=
                     checkpoint_payload_bytes(&staged_batch[staged_batch.len().saturating_sub(1)..]);
-                if batch_controller.should_checkpoint(staged_batch.len(), staged_payload_bytes) {
+                let should_checkpoint = if staged_batch
+                    .iter()
+                    .all(|album| album.disposition == "unchanged")
+                {
+                    batch_controller.should_checkpoint_lightweight(
+                        staged_batch.len(),
+                        batch_started.elapsed(),
+                    )
+                } else {
+                    batch_controller.should_checkpoint(staged_batch.len(), staged_payload_bytes)
+                };
+                if should_checkpoint {
                     let payload_bytes = staged_payload_bytes;
                     let batch_tracks = staged_batch
                         .iter()
@@ -10948,6 +10966,53 @@ mod tests {
                 .map(|tracks| tracks.len() == 1)
                 .unwrap_or(false)
         }));
+    }
+
+    #[test]
+    fn sqlite_refresh_batches_unchanged_albums_when_removing_one_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("music");
+        let artist = library.join("Checkpoint Artist");
+        for album in 0..33 {
+            let path = artist.join(format!("Album {album:02}"));
+            fs::create_dir_all(&path).unwrap();
+            File::create(path.join("01.mp3")).unwrap();
+        }
+        let mut config = Config::default();
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.cache_dir = temp.path().join("cache").to_string_lossy().into_owned();
+        config.scan.index_batch_adaptive = true;
+        assert_eq!(media_snapshot(&config, true).unwrap().albums.len(), 33);
+        let database = database_path(&config.scan.cache_dir);
+        let connection = Connection::open(&database).unwrap();
+        connection
+            .execute(
+                "UPDATE db_maintenance_state SET details_json=json_set(
+                    details_json,'$.adaptive_batching.final_size',1)
+                 WHERE action_name='media-index-refresh'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let removed = artist.join("Album 00");
+        fs::remove_file(removed.join("01.mp3")).unwrap();
+        fs::remove_dir(removed).unwrap();
+
+        assert_eq!(media_snapshot_incremental(&config).unwrap().albums.len(), 32);
+        let connection = Connection::open(&database).unwrap();
+        let timings: String = connection
+            .query_row(
+                "SELECT timings_json FROM catalog_generations JOIN catalog_index_state
+                 ON generation_id=active_generation_id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let timings: Value = serde_json::from_str(&timings).unwrap();
+        assert_eq!(timings["adaptive_batching"]["initial_size"], 1);
+        assert_eq!(timings["unchanged_albums"], 32);
+        assert_eq!(timings["removed_albums"], 1);
+        assert!(timings["checkpoint_commits"].as_u64().unwrap() < 32);
     }
 
     #[test]
