@@ -4821,7 +4821,12 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   assert.equal(card().fullyComplete, false);
   assert.equal(context.compTrackStatusLabel(local), "Pending completion");
   delete local.artwork_present;
-  assert.equal(card().frame, "transparent", "unchecked track evidence does not select a pending frame");
+  assert.equal(card().frameRule.condition, "frame_comp_pending", "the indexed pending record is enough for the frame");
+  state.compTrackOverrides.set(local.coordination_path, {...firstEvent, event_id: "new-local-write"});
+  assert.equal(card().frame, "transparent", "a verified write precludes pending based on stale indexed evidence");
+  state.compTrackOverrides.delete(local.coordination_path);
+  delete local.completed;
+  assert.equal(card().frame, "transparent", "unknown completion does not select a pending frame");
   local.completed = true;
   local.status = "purple";
   assert.equal(card().frameRule.condition, "frame_mismatched");
@@ -4860,7 +4865,7 @@ test("selected Artist status includes its track-scoped COMP report", () => {
     }]},
     artists: [{id: "112", status: "complete"}],
     compAlbums: [{id: "comp", name: "Billboard", cover: "comp.jpg", tracks: [
-      {key: "done", completed: true}, {key: "pending", completed: false, artwork_present: true},
+      {key: "done", completed: true}, {key: "pending", completed: false, status: "blue"},
     ]}],
     compGroups: [],
   };

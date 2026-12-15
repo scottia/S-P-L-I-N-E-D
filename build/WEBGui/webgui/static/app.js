@@ -1886,7 +1886,9 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
   const nameRule = classifyMediaState("album", conditions, settings);
-  const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track));
+  // The overview has indexed completion evidence before any report thumbnail checks.
+  const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track)
+    || (track.completed === false && normalizedCompTrackStatus(track) === "blue" && !compTrackOverride(track)));
   const frameApplicable = [
     missingCover && "frame_default",
     frameOverridden && "frame_override",

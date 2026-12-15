@@ -9552,6 +9552,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#artistName")).to_have_text(
                         "10,000 Maniacs", timeout=15000
                     )
+                    expect(page.locator("#fallbackReport")).to_be_hidden()
+                    pending_card = page.locator('#albumGrid [data-comp-album="true"]')
+                    expect(pending_card).to_have_css("border-top-color", "rgb(251, 70, 236)")
                     compiled_cover = '#albumGrid [data-comp-album="true"] .album-card-picture img'
                     page.wait_for_function(
                         "selector => document.querySelector(selector)?.naturalWidth > 0",
