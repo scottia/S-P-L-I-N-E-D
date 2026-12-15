@@ -28242,11 +28242,12 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     let revision = state.library.artist_inventory_revision;
     let side = state.config.output.embedded_thumbnail_size;
     let coordinated = state.config.scan.postgres_coordination;
+    let sharing = state.config.media_classification.sharing_enabled;
     let mut presentation = DefaultHasher::new();
     state.config.media_classification.types.hash(&mut presentation);
     state.config.media_classification.ranks.hash(&mut presentation);
     state.config.media_classification.enabled.hash(&mut presentation);
-    state.config.media_classification.sharing_enabled.hash(&mut presentation);
+    sharing.hash(&mut presentation);
     let context = (media_state_policy_generation(), side, coordinated, presentation.finish());
     let mut index = std::mem::take(&mut state.library.artist_classification_index);
 
@@ -28298,8 +28299,8 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     // A shared Album's indexed facts are prepared once per publication.
     let mut album_evidence = HashMap::new();
     let mut classified = 0;
-    let shared = (coordinated && state.config.media_classification.sharing_enabled
-        && index.shared_completion.side == side).then_some(&index.shared_completion);
+    let shared = (coordinated && sharing && index.shared_completion.side == side)
+        .then_some(&index.shared_completion);
     for identity in index.dirty_artists.drain() {
         let Some((artist, albums)) = index.albums_by_artist.get(&identity) else {
             continue;
@@ -28344,8 +28345,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                         };
                         (
                             fallback,
-                            state.config.media_classification.sharing_enabled
-                                && album_has_opposing_override(state, album),
+                            sharing && album_has_opposing_override(state, album),
                             ordinary_check,
                             comp_checks,
                             comp_progress,
@@ -28403,19 +28403,19 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
             .collect::<Vec<_>>();
         members.sort_unstable();
         let scope = splined_core::storage::sha256_hex(
-            format!("{side}:{coordinated}:{}", members.join("\n")).as_bytes());
+            format!("{side}:{}:{}", coordinated && sharing, members.join("\n")).as_bytes());
         let saved = &mut state.last_known_classification.artist_names;
-        let published = if used_shared_completion {
-            // Shared evidence is generation-bound in the existing index.
-            // Do not turn it into a locally verified saved classification.
-            evidence
-        } else if verified || evidence.missing_artist_art || evidence.complete
+        let published = if verified || evidence.missing_artist_art || evidence.complete
             || evidence.embedding_issues || unresolved_write
         {
-            let current = SavedArtistName { scope, evidence };
-            if saved.get(&identity) != Some(&current) {
-                saved.insert(identity.clone(), current);
-                saved_changed = true;
+            // Shared evidence is generation-bound in the existing index.
+            // Do not turn it into a locally verified saved classification.
+            if !used_shared_completion {
+                let current = SavedArtistName { scope, evidence };
+                if saved.get(&identity) != Some(&current) {
+                    saved.insert(identity.clone(), current);
+                    saved_changed = true;
+                }
             }
             evidence
         } else {
