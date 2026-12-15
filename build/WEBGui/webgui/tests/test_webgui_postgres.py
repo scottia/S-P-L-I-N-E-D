@@ -1224,6 +1224,55 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertTrue(listed["has_embedding_issues"])
             self.assertFalse(listed["all_albums_complete_or_overridden"])
 
+    def test_unrelated_catalog_removal_preserves_saved_artist_classification(self):
+        unrelated = self.root / "music" / "Different Artist" / "Different Album"
+        unrelated.mkdir(parents=True)
+        track = unrelated / "01.flac"
+        shutil.copyfile(self.files[0], track)
+        tags = FLAC(track)
+        tags["albumartist"] = tags["artist"] = "Different Artist"
+        tags["album"] = "Different Album"
+        for key in ("musicbrainz_albumid", "musicbrainz_albumartistid", "musicbrainz_artistid"):
+            del tags[key]
+        tags.save()
+        self.services.refresh_index()
+        catalog = self.services.catalog
+        artist_id = self.row["artist_key"]
+        album_id = self.row["album_key"]
+        classification = {
+            "missing_artist_art": False,
+            "all_albums_complete_or_overridden": True,
+            "has_missing_album_art": False,
+            "has_albums_remaining": False,
+            "has_embedding_issues": False,
+        }
+        detail = catalog.artist(artist_id, observe_classification=True)
+        self.assertTrue(catalog.remember_artist_presentation({
+            "id": artist_id,
+            "observation": detail["classification_observation"],
+            "classification": classification,
+            "revision": 1,
+        }))
+
+        def list_artist():
+            return next(row for row in catalog.artists("") if row["id"] == artist_id)
+
+        self.assertEqual(list_artist()["last_known_classification"], classification)
+        with closing(self.db.connect()) as db, db:
+            db.execute("DELETE FROM albums WHERE album_name=?", ("Different Album",))
+            db.execute("DELETE FROM artists WHERE artist_name=?", ("Different Artist",))
+            db.execute(
+                "INSERT INTO sqlite_reconciliation_runs "
+                "(run_id,source_fingerprint,source_label,trigger,status,applied,finished_at) "
+                "VALUES('test-removal','snapshot','fixture','manual','completed',1,now())"
+            )
+        self.assertEqual(list_artist()["last_known_classification"], classification)
+        self.assertFalse(any(row["name"] == "Different Artist" for row in catalog.artists("")))
+
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET inventory_fingerprint='new-inventory' WHERE album_key=?", (album_id,))
+        self.assertNotIn("last_known_classification", list_artist())
+
     def test_browser_restores_classification_before_reselecting_artist(self):
         try:
             from playwright.sync_api import expect, sync_playwright
