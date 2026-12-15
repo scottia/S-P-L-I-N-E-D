@@ -4157,7 +4157,7 @@ impl CandidateState {
 
     fn matches_artist_filter(&self, dimension: &str, key: &str) -> bool {
         match (dimension, key) {
-            ("type", "Other") => self.image_type == "ArtistBanner",
+            ("type", key) if key.eq_ignore_ascii_case("Other") => self.image_type == "ArtistBanner",
             ("type", "Local") => self.source.eq_ignore_ascii_case("local"),
             ("type", "Upscalable") => self.upscaled && self.acceptable,
             ("range", _) => self.range_class.eq_ignore_ascii_case(key),
@@ -4523,6 +4523,15 @@ pub struct ApplicationState {
     pub artist_current_filter_levels: [i32; 14],
     pub artist_art_effects: [[i32; 18]; 4],
     pub artist_art_candidate_query: String,
+    pub artist_art_owner: Option<(u64, String)>,
+    pub artist_art_unknown_pending: bool,
+    pub artist_art_write_pending: bool,
+    pub artist_art_source_status: BTreeMap<String, String>,
+    pub artist_art_filters: BTreeMap<(String, String), CandidateFilterDisposition>,
+    pub artist_art_quick_source: Option<String>,
+    pub artist_art_active_source: Option<String>,
+    pub artist_art_comparison: BTreeSet<usize>,
+    pub artist_art_candidates: Vec<CandidateState>,
     pub artist_art_search_generation: u64,
     pub artist_art_search_epoch: Option<u64>,
     pub artist_art_search_cancelled: bool,
@@ -4847,6 +4856,15 @@ impl ApplicationState {
             artist_current_filter_levels: [0; 14],
             artist_art_effects: [[0; 18]; 4],
             artist_art_candidate_query: String::new(),
+            artist_art_owner: None,
+            artist_art_unknown_pending: false,
+            artist_art_write_pending: false,
+            artist_art_source_status: BTreeMap::new(),
+            artist_art_filters: BTreeMap::new(),
+            artist_art_quick_source: None,
+            artist_art_active_source: None,
+            artist_art_comparison: BTreeSet::new(),
+            artist_art_candidates: Vec::new(),
             artist_art_search_generation: 0,
             artist_art_search_epoch: None,
             artist_art_search_cancelled: false,
@@ -5640,11 +5658,34 @@ impl ApplicationState {
     }
 
     pub fn artist_candidate_is_visible(&self, candidate: &CandidateState) -> bool {
-        self.candidate_range_filter.as_ref().is_none_or(|range| range_filter_matches(&candidate.range_class, range))
-            && ["source", "type", "policy", "range"].into_iter()
-                .all(|dimension| self.candidate_filter_sets(dimension).is_none_or(|(_, excluded)| {
-                    !excluded.iter().any(|key| candidate.matches_artist_filter(dimension, key))
-                }))
+        !self.artist_art_filters.iter().any(|((dimension, key), disposition)| {
+            *disposition == CandidateFilterDisposition::Disregarded
+                && candidate.matches_artist_filter(dimension, key)
+        })
+    }
+
+    pub fn artist_art_source_filter(&self) -> &str {
+        self.artist_art_quick_source.as_deref()
+            .or(self.artist_art_active_source.as_deref())
+            .unwrap_or_default()
+    }
+
+    pub fn reset_artist_art_filters(&mut self) {
+        if !self.candidate_filter_locked {
+            self.artist_art_filters.clear();
+        }
+    }
+
+    pub fn artist_art_filter_disposition(&self, dimension: &str, key: &str) -> CandidateFilterDisposition {
+        self.artist_art_filters.get(&(dimension.to_string(), key.to_ascii_lowercase()))
+            .copied().unwrap_or_else(|| {
+                if dimension != "source" && self.artist_art_candidates.iter()
+                    .any(|candidate| candidate.matches_artist_filter(dimension, key)) {
+                    CandidateFilterDisposition::Included
+                } else {
+                    CandidateFilterDisposition::Neutral
+                }
+            })
     }
 
     fn candidate_filter_sets(

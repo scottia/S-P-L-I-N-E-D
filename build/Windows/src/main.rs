@@ -9157,10 +9157,8 @@ fn page_artist_art_candidates<'a>(
             "ArtistBanner" => 1,
             _ => return true,
         };
-        let source = state.quick_candidate_source.as_deref()
-            .or(state.candidate_source_filter.as_deref())
-            .filter(|source| !source.is_empty())
-            .unwrap_or(&candidate.source);
+        let source = state.artist_art_source_filter();
+        let source = if source.is_empty() { &candidate.source } else { source };
         let count = counts.entry((source, role)).or_insert(0);
         *count += 1;
         let visible = *count <= limits[role].saturating_mul(state.artist_art_pages[role]);
@@ -9469,27 +9467,26 @@ fn discover_remote_artist_artwork(
 }
 
 fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), String> {
-    if app.operation_busy {
-        return Err(
-            "Wait for the current operation before opening Artists Art Enhancements.".to_string(),
-        );
-    }
     let artist = overview_artist_name(app)
         .map(str::to_owned)
         .or_else(|| app.library.focused_artist.clone())
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| "Select an artist before opening Artists Art Enhancements.".to_string())?;
+    app.artist_art_owner = Some((app.library.selection_epoch, artist_projection_identity(&artist)));
     app.artist_artwork_mode = true;
     app.artist_art_search_cancelled = app.artist_art_search_epoch.is_some();
     app.artist_art_search_generation = app.artist_art_search_generation.wrapping_add(1);
     app.artist_art_search_epoch = None;
     app.artist_art_effects = [[0;18];4];
     if !app.candidate_filter_locked { app.artist_art_candidate_query.clear(); }
-    app.candidates.clear();
-    app.quick_candidate_source = None;
-    app.selected_candidate = None;
-    app.comparison_candidates.clear();
-    app.edit_preview_path.clear();
+    app.artist_art_candidates.clear();
+    app.artist_art_quick_source = None;
+    app.artist_art_active_source = None;
+    app.artist_art_comparison.clear();
+    app.artist_art_source_status.clear();
+    for source in &mut app.sources { source.artist_candidate_count = 0; }
+    app.artist_art_pages = [1, 1];
+    app.reset_artist_art_filters();
     app.artist_artwork_draft_path.clear();
     app.artist_portrait_preview_candidate_index = None;
     app.artist_portrait_preview_path.clear();
@@ -9504,7 +9501,6 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
     app.artist_package_overview_enabled = false;
     app.artist_theme_art_enabled = false;
     let defaults = AdjustmentState::from_config(&app.config);
-    app.adjustments = defaults.clone();
     app.artist_portrait_adjustments = defaults.clone();
     app.artist_banner_adjustments = defaults.clone();
     app.artist_theme_adjustments = defaults.clone();
@@ -9526,13 +9522,13 @@ fn enter_artist_artwork_workspace(app: &mut ApplicationState) -> Result<(), Stri
     app.artist_banner_fit_from_theme = false;
     select_current_artist_package(app);
     app.operation_status =
-        format!("Artist Art ready for {artist} · press LAUNCH to search artist-image sources");
+        "Artist Art ready · edit the current package or press LAUNCH to search artist-image sources".into();
     app.operation_tone = "cyan".to_string();
     app.last_error = None;
     Ok(())
 }
 
-fn select_current_artist_package(app: &mut ApplicationState) {
+fn load_current_artist_sources(app: &mut ApplicationState) {
     if app.artist_artwork_draft_path.is_empty() {
         app.artist_artwork_draft_path = app.artist_overview_portrait_path.clone();
         app.artist_portrait_preview_path = app.artist_artwork_draft_path.clone();
@@ -9545,6 +9541,10 @@ fn select_current_artist_package(app: &mut ApplicationState) {
         app.artist_banner_vertical = 0.0;
         app.artist_banner_fit_from_theme = false;
     }
+}
+
+fn select_current_artist_package(app: &mut ApplicationState) {
+    load_current_artist_sources(app);
     app.artist_current_radio_active = true;
     app.artist_portrait_radio_active = false;
     app.artist_banner_radio_active = false;
@@ -9587,7 +9587,6 @@ fn refresh_saved_artist_package(app: &mut ApplicationState) {
     app.artist_banner_horizontal = 0.0;
     app.artist_banner_vertical = 0.0;
     app.artist_banner_fit_from_theme = false;
-    app.edit_preview_path.clear();
 }
 
 fn candidate_resolution_range(config: &Config) -> Range {
@@ -9667,12 +9666,15 @@ fn load_artist_art_candidates(
         return Err("Select an artist before finding Artist Art.".to_string());
     }
     let range = candidate_resolution_range(&app.config);
-    app.candidates.clear();
-    app.quick_candidate_source = None;
+    let compared: HashSet<String> = app.artist_art_candidates.iter()
+        .filter(|candidate| app.artist_art_comparison.contains(&candidate.index))
+        .map(|candidate| candidate.cache_path.clone()).collect();
+    let portrait_was_selected = app.artist_portrait_preview_candidate_index.is_some();
+    let banner_was_selected = app.artist_banner_preview_candidate_index.is_some();
+    app.artist_art_candidates.clear();
+    app.artist_art_quick_source = None;
     app.artist_art_pages = [1, 1];
     app.artist_artwork_mode = true;
-    app.selected_candidate = None;
-    app.comparison_candidates.clear();
     // Preserve the current package and fitment across Artist provider discovery.
     app.artist_portrait_preview_candidate_index = None;
     app.artist_banner_preview_candidate_index = None;
@@ -9685,22 +9687,24 @@ fn load_artist_art_candidates(
                 continue;
             }
         };
-        app.candidates.push(artist_art_candidate(range, offset, label, path, info.width, info.height));
+        app.artist_art_candidates.push(artist_art_candidate(range, offset, label, path, info.width, info.height));
     }
-    app.artist_portrait_preview_candidate_index = app.candidates.iter()
-        .find(|candidate| candidate.cache_path == app.artist_artwork_draft_path)
-        .map(|candidate| candidate.index);
-    app.artist_banner_preview_candidate_index = app.candidates.iter()
-        .find(|candidate| candidate.cache_path == app.artist_banner_source_path)
-        .map(|candidate| candidate.index);
+    let selection = |was_selected: bool, path: &str| {
+        was_selected.then(|| app.artist_art_candidates.iter()
+            .find(|candidate| candidate.cache_path == path).map(|candidate| candidate.index)).flatten()
+    };
+    app.artist_portrait_preview_candidate_index = selection(portrait_was_selected, &app.artist_artwork_draft_path);
+    app.artist_banner_preview_candidate_index = selection(banner_was_selected, &app.artist_banner_source_path);
+    app.artist_art_comparison = app.artist_art_candidates.iter()
+        .filter(|candidate| compared.contains(&candidate.cache_path))
+        .map(|candidate| candidate.index).collect();
     let artist_config = app.config.clone();
     for source in &mut app.sources {
-        source.candidate_count = app
-            .candidates
+        source.artist_candidate_count = app
+            .artist_art_candidates
             .iter()
             .filter(|candidate| candidate_result_sources(candidate).any(|name| name.eq_ignore_ascii_case(&source.name)))
             .count();
-        source.artist_candidate_count = source.candidate_count;
         if source.name.eq_ignore_ascii_case("samples") {
             continue;
         }
@@ -9708,37 +9712,37 @@ fn load_artist_art_candidates(
             || (is_artist_art_source(&source.name)
                 && artist_art_source_enabled(&artist_config, &source.name));
         if !artist_enabled {
-            source.status = "Excluded".to_string();
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Excluded".to_string();
             continue;
         }
         if !is_artist_art_source(&source.name) {
-            source.status = "Album-Only".to_string();
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Album-Only".to_string();
             continue;
         }
-        if source.candidate_count > 0 {
-            source.status = "success".to_string();
+        if source.artist_candidate_count > 0 {
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "success".to_string();
         } else if failed_sources
             .iter()
             .any(|failed| failed.eq_ignore_ascii_case(&source.name))
         {
-            source.status = "error".to_string();
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "error".to_string();
         } else if source.name.eq_ignore_ascii_case("fanarttv") && artist_mbid.trim().is_empty() {
-            source.status = "Needs Artist ID".to_string();
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Needs Artist ID".to_string();
         } else if ["local", "navidrome"].contains(&source.name.as_str())
             || queried_sources
                 .iter()
                 .any(|queried| queried.eq_ignore_ascii_case(&source.name))
         {
-            source.status = "zero".to_string();
+            *app.artist_art_source_status.entry(source.name.clone()).or_default() = "zero".to_string();
         }
     }
     // An empty online result is a valid terminal state; local art stays usable.
     app.artist_artwork_mode = true;
-    app.activate_available_candidate_filters();
+    app.reset_artist_art_filters();
     app.operation_status = format!(
         "Found {} Artist Art candidate{} for {artist}",
-        app.candidates.len(),
-        if app.candidates.len() == 1 { "" } else { "s" }
+        app.artist_art_candidates.len(),
+        if app.artist_art_candidates.len() == 1 { "" } else { "s" }
     );
     app.operation_tone = "green".to_string();
     app.push_log(format!(
@@ -9774,9 +9778,15 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
     if !app.artist_artwork_mode {
         return Err("Open Artists Art Enhancements before uploading artwork.".to_string());
     }
-    let index = add_uploaded_candidate(app, path, "ArtistImage")?;
-    if let Some(candidate) = app.candidates.pop() { app.candidates.insert(0, candidate); }
+    let info = inspect_image(path)?;
     let source_path = path.to_string_lossy().into_owned();
+    let offset = app.artist_art_candidates.iter().map(|candidate| candidate.index - 800_000)
+        .max().map_or(0, |offset| offset + 1);
+    let mut candidate = artist_art_candidate(candidate_resolution_range(&app.config), offset,
+        "Local Uploaded Art", &source_path, info.width, info.height);
+    candidate.policy_reason = "Uploaded Artwork".to_string();
+    let index = candidate.index;
+    app.artist_art_candidates.insert(0, candidate);
     app.artist_current_radio_active = false;
     app.artist_theme_portrait_preview_path.clear();
     app.artist_theme_banner_preview_path.clear();
@@ -9795,13 +9805,12 @@ fn add_uploaded_artist_artwork(app: &mut ApplicationState, path: &Path) -> Resul
         .iter_mut()
         .find(|source| source.name.eq_ignore_ascii_case("local"))
     {
-        source.candidate_count = app
-            .candidates
+        source.artist_candidate_count = app
+            .artist_art_candidates
             .iter()
             .filter(|candidate| candidate.source.eq_ignore_ascii_case("local"))
             .count();
-        source.artist_candidate_count = source.candidate_count;
-        source.status = "success".to_string();
+        app.artist_art_source_status.insert(source.name.clone(), "success".to_string());
     }
     app.operation_status =
         "Uploaded Artist Art selected as blue portrait · choose pink to also use it as the banner"
@@ -9937,9 +9946,18 @@ fn stage_unknown_artist_art(
     portrait: &Path,
     banner: &Path,
 ) -> Result<(), String> {
-    enter_artist_artwork_workspace(app)?;
+    if !app.artist_artwork_mode {
+        enter_artist_artwork_workspace(app)?;
+    }
+    app.artist_art_candidates.retain(|candidate| candidate.cache_path != portrait.to_string_lossy()
+        && candidate.cache_path != banner.to_string_lossy());
+    app.artist_art_effects = [[0; 18]; 4];
+    app.artist_theme_art_enabled = false;
+    app.artist_art_quick_source = None;
+    app.artist_banner_upscale_source.clear();
+    app.reset_artist_art_filters();
     let banner_index = add_uploaded_artist_artwork(app, banner)?;
-    if let Some(candidate) = app.candidates.iter_mut().find(|candidate| candidate.index == banner_index) {
+    if let Some(candidate) = app.artist_art_candidates.iter_mut().find(|candidate| candidate.index == banner_index) {
         candidate.image_type = "ArtistBanner".to_string();
     }
     add_uploaded_artist_artwork(app, portrait)?;
@@ -9956,7 +9974,6 @@ fn stage_unknown_artist_art(
     app.artist_portrait_adjustments = unknown_artist_adjustments();
     app.artist_banner_adjustments = unknown_artist_adjustments();
     app.artist_theme_adjustments = unknown_artist_adjustments();
-    app.adjustments = unknown_artist_adjustments();
     update_artist_preview_activation(app, "portrait");
     app.operation_status = "Unknown Artist Art ready to preview or write".to_string();
     Ok(())
@@ -9969,7 +9986,7 @@ fn unknown_artist_action(
 ) {
     let Some((artist, config, mut profile, artist_mbid, related_mbid, displayed)) =
         state.lock().ok().and_then(|mut app| {
-            if app.operation_busy {
+            if app.artist_art_unknown_pending {
                 return None;
             }
             let artist = overview_artist_name(&app)?.to_string();
@@ -9982,7 +9999,7 @@ fn unknown_artist_action(
                 .unknown_artist_biographies
                 .get(&artist_projection_identity(&artist))
                 .cloned();
-            app.operation_busy = true;
+            app.artist_art_unknown_pending = true;
             Some((
                 artist,
                 app.config.clone(),
@@ -10061,7 +10078,7 @@ fn unknown_artist_action(
                 .lock()
                 .map_err(|_| "The SPLINED application state is unavailable.".to_string())
                 .and_then(|mut app| {
-                    app.operation_busy = false;
+                    app.artist_art_unknown_pending = false;
                     let (review, paths, current) = result?;
                     if let Some(profile) = current {
                         app.unknown_artist_biographies
@@ -13425,7 +13442,8 @@ fn prepare_workspace_launch(app: &mut ApplicationState, workspace_mode: i32) {
         // Artist Art workspace hide or reinterpret the Album candidates that
         // the controller is about to publish.
         app.artist_artwork_mode = false;
-        clear_staged_candidate_review(app);
+        app.artist_art_search_generation = app.artist_art_search_generation.wrapping_add(1);
+        app.artist_art_search_epoch = None;
     }
 }
 
@@ -14524,13 +14542,16 @@ fn bind_callbacks(
             let scope = state.lock().ok().and_then(|app| {
                 let artist = (weak.upgrade().is_some_and(|ui| ui.get_workspace_mode() == 2))
                     .then(|| artist_artwork_upload_scope(&app)).flatten();
-                (!app.operation_busy && (artist.is_some() || !app.current_album_path.is_empty())
+                ((artist.is_some() || !app.operation_busy && !app.current_album_path.is_empty())
                     && (!replace_comp_track || (artist.is_none() && app.phase == RunPhase::AwaitingMusicBrainz
                         && compilation_artwork_context(&app)
                         && require_active_compilation_write_target(&app).is_ok())))
-                    .then(|| (artist, artwork_upload_scope(&app)))
+                    .then(|| {
+                        let config = artist.as_ref().map(|_| app.config.clone());
+                        (artist, artwork_upload_scope(&app), config)
+                    })
             });
-            let Some((artist, target)) = scope else {
+            let Some((artist, target, artist_config)) = scope else {
                 record_action_result(
                     &state,
                     Err("Select an Artist, Album or COMP review before uploading artwork.".to_string()),
@@ -14543,11 +14564,9 @@ fn bind_callbacks(
             let revision = Arc::clone(&revision);
             let gate = Arc::clone(&gate);
             std::thread::spawn(move || {
-                let selected = browse_for_artist_artwork_file();
+                let Some(path) = browse_for_artist_artwork_file() else { return; };
+                let staged = artist_config.as_ref().map(|config| stage_artist_art_upload(config, Path::new(&path)));
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(path) = selected else {
-                        return;
-                    };
                     let result = state
                         .lock()
                         .map_err(|_| "The SPLINED application state is unavailable.".to_string())
@@ -14558,13 +14577,12 @@ fn bind_callbacks(
                             } else {
                                 !app.artist_artwork_mode && artwork_upload_scope(&app) == target
                             };
-                            if app.operation_busy || !current {
+                            if !current || (artist.is_none() && app.operation_busy) {
                                 return Err("Artwork upload discarded because the review selection changed.".into());
                             }
-                            if artist.is_some() {
-                                let cached = stage_artist_art_upload(&app.config, Path::new(&path))?;
-                                let index = add_uploaded_artist_artwork(&mut app, &cached)?;
-                                if let Some(candidate) = app.candidates.iter_mut().find(|candidate| candidate.index == index) {
+                            if let Some(staged) = staged {
+                                let index = add_uploaded_artist_artwork(&mut app, &staged?)?;
+                                if let Some(candidate) = app.artist_art_candidates.iter_mut().find(|candidate| candidate.index == index) {
                                     candidate.policy_reason = Path::new(&path).file_name()
                                         .map(|name| name.to_string_lossy().chars().take(200).collect()).unwrap_or_else(|| "Uploaded artwork".into());
                                 }
@@ -15521,7 +15539,11 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_quick_candidate_source_changed(move |source| {
             if let Ok(mut app) = state.lock() {
-                app.quick_candidate_source = Some(source.to_string());
+                if app.artist_artwork_mode {
+                    app.artist_art_quick_source = Some(source.to_string());
+                } else {
+                    app.quick_candidate_source = Some(source.to_string());
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -15567,7 +15589,14 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_candidate_source_filter(move |source| {
             if let Ok(mut app) = state.lock() {
-                app.set_candidate_source_filter(source.as_str());
+                if app.artist_artwork_mode {
+                    let choice = source.as_str();
+                    app.artist_art_quick_source = None;
+                    app.artist_art_active_source = (!choice.eq_ignore_ascii_case("all")
+                        && !choice.is_empty()).then(|| choice.to_ascii_lowercase());
+                } else {
+                    app.set_candidate_source_filter(source.as_str());
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -15577,7 +15606,9 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_candidate_range_filter(move |range| {
             if let Ok(mut app) = state.lock() {
-                app.set_candidate_range_filter(range.as_str());
+                if !app.artist_artwork_mode {
+                    app.set_candidate_range_filter(range.as_str());
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -15703,18 +15734,8 @@ fn bind_callbacks(
             if !preview {
                 return;
             }
-            let artist = state.lock().is_ok_and(|mut app| {
-                if !app.artist_artwork_mode {return false;}
-                if app.artist_banner_radio_active || app.artist_current_radio_active {
-                    app.artist_banner_upscale_source=app.artist_banner_source_path.clone();
-                }
-                if app.artist_portrait_radio_active || app.artist_current_radio_active {
-                    app.artist_portrait_upscale_source=app.artist_artwork_draft_path.clone();
-                }
-                true
-            });
-            if artist {
-                schedule_artist_art_preview(Arc::clone(&state),weak.clone(),Arc::clone(&revision),Arc::clone(&gate));
+            if state.lock().is_ok_and(|app| app.artist_artwork_mode) {
+                schedule_artist_art_preview(Arc::clone(&state), weak.clone(), true);
                 return;
             }
             if let Ok(mut app) = state.lock() {
@@ -16241,6 +16262,26 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
+        ui.on_artist_workspace_changed(move |mode| {
+            if let Ok(mut app) = state.lock() {
+                if mode == 3 || (mode == 0 && app.phase != RunPhase::Idle) {
+                    app.artist_artwork_mode = false;
+                } else if mode == 2 && app.library.view == LibraryView::Artists && !app.library.show_tracks {
+                    let owner = overview_artist_name(&app)
+                        .map(|artist| (app.library.selection_epoch, artist_projection_identity(artist)));
+                    if owner.is_some() && owner == app.artist_art_owner {
+                        app.artist_artwork_mode = true;
+                    } else if owner.is_some() && !compilation_artwork_context(&app) {
+                        let _ = enter_artist_artwork_workspace(&mut app);
+                    }
+                }
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
         ui.on_enter_artist_artwork(move || {
             let result = state
                 .lock()
@@ -16267,7 +16308,7 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_browse_artist_artwork(move || {
             let prepared = state.lock().ok().and_then(|mut app| {
-                if app.operation_busy || app.artist_art_search_epoch.is_some() {
+                if app.artist_art_search_epoch.is_some() {
                     return None;
                 }
                 let artist = overview_artist_name(&app)
@@ -16293,7 +16334,9 @@ fn bind_callbacks(
                     enter_artist_artwork_workspace(&mut app).ok()?;
                 }
                 let artist_config = app.config.clone();
-                for source in &mut app.sources {
+                let app = &mut *app;
+                app.artist_art_quick_source = None;
+                for source in &app.sources {
                     let artist_enabled = source.name.eq_ignore_ascii_case("local")
                         || (is_artist_art_source(&source.name)
                             && artist_art_source_enabled(&artist_config, &source.name));
@@ -16302,15 +16345,14 @@ fn bind_callbacks(
                             .iter()
                             .any(|queried| queried.eq_ignore_ascii_case(&source.name))
                     {
-                        source.candidate_count = 0;
-                        source.status = "Searching…".to_string();
+                        *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Searching…".to_string();
                     } else if !artist_enabled && source.enabled {
-                        source.status = "Album-Only".to_string();
+                        *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Album-Only".to_string();
                     } else if artist_enabled
                         && source.name.eq_ignore_ascii_case("fanarttv")
                         && artist_mbid.trim().is_empty()
                     {
-                        source.status = "Needs Artist ID".to_string();
+                        *app.artist_art_source_status.entry(source.name.clone()).or_default() = "Needs Artist ID".to_string();
                     }
                 }
                 app.artist_art_search_generation = app.artist_art_search_generation.wrapping_add(1);
@@ -17318,7 +17360,7 @@ fn bind_callbacks(
         ui.on_write_artist_artwork(move || {
             let prepared = (|| -> Result<_, String> {
                 let mut app = state.lock().map_err(|_| "SPLINED state unavailable".to_string())?;
-                if !app.artist_artwork_mode || app.operation_busy {
+                if !app.artist_artwork_mode || app.artist_art_write_pending {
                     return Err("Artist Art is unavailable while another write is in progress".into());
                 }
                 if app.launch_mode != LaunchMode::LiveWrite {
@@ -17329,7 +17371,7 @@ fn bind_callbacks(
                 let target = focused_artist_art_target(&app,&artist)?;
                 let components=artist_art_components(&app,true);
                 if components.is_empty() { return Err("Choose the artist image or banner radio before writing".into()); }
-                app.operation_busy=true;
+                app.artist_art_write_pending = true;
                 app.operation_status="Writing selected Artist Art…".into();
                 app.operation_tone="orange".into();
                 Ok((artist,target,components,app.config.clone(),app.library.selection_epoch))
@@ -17360,10 +17402,10 @@ fn bind_callbacks(
                 })();
                 let _=slint::invoke_from_event_loop(move || {
                     if let Ok(mut app)=state.lock() {
-                        app.operation_busy=false;
+                        app.artist_art_write_pending = false;
                         if let Ok(written)=&result {
-                            let current=app.artist_artwork_mode && app.library.selection_epoch==epoch
-                                && overview_artist_name(&app).is_some_and(|name|name.eq_ignore_ascii_case(&artist));
+                            let current = app.library.selection_epoch == epoch
+                                && overview_artist_name(&app).is_some_and(|name| name.eq_ignore_ascii_case(&artist));
                             app.artist_overview_cache.remove(&artist.trim().to_ascii_lowercase());
                             for (banner,path,warnings) in written {
                                 invalidate_rendered_image_paths(&[path.to_string_lossy().into_owned()]);
@@ -17880,14 +17922,14 @@ fn bind_callbacks(
                 {
                     let mbid = indexed_artist_search_mbid(&app.library, &artist);
                     if load_artist_art_candidates(&mut app, &artist, &[], &[], &mbid).is_ok()
-                        && let Some(index) = app.candidates.iter()
+                        && let Some(index) = app.artist_art_candidates.iter()
                             .find(|candidate| candidate.cache_path == path).map(|candidate| candidate.index)
                     {
-                        artist_role = app.candidates.iter().find(|candidate| candidate.index == index)
+                        artist_role = app.artist_art_candidates.iter().find(|candidate| candidate.index == index)
                             .map(|candidate| (index, candidate.image_type == "ArtistBanner"));
                     }
                 } else if app.artist_artwork_mode {
-                    artist_role = app.candidates.iter().find(|candidate| candidate.index == index)
+                    artist_role = app.artist_art_candidates.iter().find(|candidate| candidate.index == index)
                         .map(|candidate| (index, candidate.image_type == "ArtistBanner"));
                 } else {
                     app.select_candidate(index);
@@ -17919,7 +17961,7 @@ fn bind_callbacks(
             {
                 let index = index.max(0) as usize;
                 let portrait = app
-                    .candidates
+                    .artist_art_candidates
                     .iter()
                     .find(|candidate| candidate.index == index)
                     .map(|candidate| candidate.cache_path.clone());
@@ -17938,10 +17980,6 @@ fn bind_callbacks(
                     app.artist_portrait_radio_active = true;
                     update_artist_preview_activation(&mut app, "portrait");
                     render_package = true;
-                    if app.artist_portrait_preview_candidate_index.is_some() {
-                        app.tint_palette_source.clear();
-                        app.adjustments.tint_percent = 0;
-                    }
                     app.operation_status =
                         "Artist portrait preview changed · no files written".to_string();
                     app.operation_tone = "cyan".to_string();
@@ -17956,32 +17994,43 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_artist_current_package_selected(move || {
             if let Some(ui) = weak.upgrade() { ui.set_artist_preview_reset_active(false); }
             if let Ok(mut app) = state.lock() && app.artist_artwork_mode {
                 select_current_artist_package(&mut app);
             }
             refresh_weak(&weak, &state);
-            schedule_artist_art_preview(Arc::clone(&state),weak.clone(),Arc::clone(&revision),Arc::clone(&gate));
+            schedule_artist_art_preview(Arc::clone(&state), weak.clone(), false);
         });
     }
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_artist_preview_pane_selected(move |focus| {
             if let Ok(mut app) = state.lock()
                 && app.artist_artwork_mode
             {
-                let focus = focus.as_str();
-                if focus == "portrait" {
-                    app.artist_portrait_radio_active = !app.artist_portrait_radio_active;
-                } else if focus == "banner" {
-                    app.artist_banner_radio_active = !app.artist_banner_radio_active;
-                }
+                let focus = match focus.as_str() {
+                    "portrait-only" => {
+                        app.artist_portrait_radio_active = true;
+                        app.artist_banner_radio_active = false;
+                        "portrait"
+                    }
+                    "banner-only" => {
+                        app.artist_portrait_radio_active = false;
+                        app.artist_banner_radio_active = true;
+                        "banner"
+                    }
+                    "portrait" => {
+                        app.artist_portrait_radio_active = !app.artist_portrait_radio_active;
+                        "portrait"
+                    }
+                    "banner" => {
+                        app.artist_banner_radio_active = !app.artist_banner_radio_active;
+                        "banner"
+                    }
+                    _ => return,
+                };
                 if app.artist_portrait_radio_active || app.artist_banner_radio_active {
                     app.artist_current_radio_active = false;
                     update_artist_preview_activation(&mut app, focus);
@@ -17990,7 +18039,7 @@ fn bind_callbacks(
                 }
             }
             refresh_weak(&weak, &state);
-            schedule_artist_art_preview(Arc::clone(&state),weak.clone(),Arc::clone(&revision),Arc::clone(&gate));
+            schedule_artist_art_preview(Arc::clone(&state), weak.clone(), false);
         });
     }
     {
@@ -18013,7 +18062,7 @@ fn bind_callbacks(
                         switch_artist_preview_focus(&mut app, "theme");
                         render_theme = true;
                         app.operation_status =
-                            "Theme Art enabled for the Artist Art package".to_string();
+                            "Themed Packaging adjustments active".to_string();
                     } else {
                         render_theme = true;
                         app.artist_theme_portrait_preview_path.clear();
@@ -18021,7 +18070,7 @@ fn bind_callbacks(
                         let focus = app.artist_last_individual_focus.clone();
                         switch_artist_preview_focus(&mut app, &focus);
                         app.operation_status =
-                            "Theme Art disabled; individual adjustments restored".to_string();
+                            "Themed Packaging preview off".to_string();
                     }
                     app.operation_tone = "cyan".to_string();
                 }
@@ -18049,7 +18098,7 @@ fn bind_callbacks(
             }
             if let Ok(mut app) = state.lock() {
                 let candidate = app
-                    .candidates
+                    .artist_art_candidates
                     .iter()
                     .find(|candidate| candidate.index == index.max(0) as usize)
                     .map(|candidate| candidate.cache_path.clone());
@@ -18147,8 +18196,6 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_portrait_framing(move |zoom, horizontal, vertical| {
             if let Some(ui) = weak.upgrade() {
                 ui.set_artist_preview_reset_active(false);
@@ -18163,7 +18210,7 @@ fn bind_callbacks(
                 app.edit_preview_path.clear();
             }
             refresh_weak(&weak, &state);
-            schedule_artist_art_preview(Arc::clone(&state), weak.clone(),Arc::clone(&revision),Arc::clone(&gate));
+            schedule_artist_art_preview(Arc::clone(&state), weak.clone(), false);
         });
     }
     {
@@ -18222,8 +18269,18 @@ fn bind_callbacks(
                     if app.candidate_filter_locked {
                         Ok(())
                     } else {
-                        app.cycle_candidate_filter(dimension.as_str(), key.as_str())
-                            .map(|_| ())
+                        if app.artist_artwork_mode {
+                            use splined_core::application::CandidateFilterDisposition::*;
+                            let next = match app.artist_art_filter_disposition(dimension.as_str(), key.as_str()) {
+                                Neutral => Included,
+                                Included => Disregarded,
+                                Disregarded => Neutral,
+                            };
+                            app.artist_art_filters.insert((dimension.to_string(), key.to_ascii_lowercase()), next);
+                            Ok(())
+                        } else {
+                            app.cycle_candidate_filter(dimension.as_str(), key.as_str()).map(|_| ())
+                        }
                     }
                 });
             record_action_result(&state, result);
@@ -18237,8 +18294,14 @@ fn bind_callbacks(
             if let Ok(mut app) = state.lock()
                 && !app.candidate_filter_locked
             {
-                app.activate_available_candidate_filters();
-                if app.artist_artwork_mode { app.artist_art_candidate_query.clear(); }
+                if app.artist_artwork_mode {
+                    app.reset_artist_art_filters();
+                    app.artist_art_active_source = None;
+                    app.artist_art_quick_source = None;
+                    app.artist_art_candidate_query.clear();
+                } else {
+                    app.activate_available_candidate_filters();
+                }
                 app.push_log("Candidate filters restored for the current results.".to_string());
             }
             refresh_weak(&weak, &state);
@@ -18249,7 +18312,14 @@ fn bind_callbacks(
         let weak = ui.as_weak();
         ui.on_candidate_compare_toggle(move |index| {
             if let Ok(mut app) = state.lock() {
-                app.toggle_candidate_comparison(index.max(0) as usize);
+                let index = index.max(0) as usize;
+                if app.artist_artwork_mode {
+                    if !app.artist_art_comparison.remove(&index) {
+                        app.artist_art_comparison.insert(index);
+                    }
+                } else {
+                    app.toggle_candidate_comparison(index);
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -18303,7 +18373,7 @@ fn bind_callbacks(
             // workspace. Slint can emit this hover change synchronously from
             // sync_ui while that function owns the state mutex, so never wait on
             // the same mutex from the UI event loop.
-            if let Ok(mut app) = state.try_lock() {
+            if let Ok(mut app) = state.try_lock() && !app.artist_artwork_mode {
                 app.set_candidate_hover(index.max(0) as usize, active);
                 if let Some(ui) = weak.upgrade() {
                     let preview_path = app
@@ -18933,7 +19003,7 @@ fn bind_callbacks(
             revision.fetch_add(1, Ordering::SeqCst);
             refresh_weak(&weak, &state);
             if state.lock().is_ok_and(|app|app.artist_artwork_mode) {
-                schedule_artist_art_preview(Arc::clone(&state),weak.clone(),Arc::clone(&revision),Arc::clone(&gate));
+                schedule_artist_art_preview(Arc::clone(&state), weak.clone(), false);
             }
             let weak_reset = weak.clone();
             slint::Timer::single_shot(std::time::Duration::from_millis(550), move || {
@@ -23156,33 +23226,10 @@ fn switch_artist_preview_focus(app: &mut ApplicationState, focus: &str) {
     if !app.artist_artwork_mode || app.artist_preview_focus == focus {
         return;
     }
-    match app.artist_preview_focus.as_str() {
-        "portrait" => app.artist_portrait_adjustments = app.adjustments.clone(),
-        "banner" => app.artist_banner_adjustments = app.adjustments.clone(),
-        "theme" => app.artist_theme_adjustments = app.adjustments.clone(),
-        "current" => app.artist_current_adjustments = app.adjustments.clone(),
-        _ => {}
-    }
     app.artist_preview_focus = focus.to_string();
     if focus == "portrait" || focus == "banner" {
         app.artist_last_individual_focus = focus.to_string();
     }
-    app.adjustments = match focus {
-        "banner" => app.artist_banner_adjustments.clone(),
-        "theme" => app.artist_theme_adjustments.clone(),
-        "current" => app.artist_current_adjustments.clone(),
-        _ => app.artist_portrait_adjustments.clone(),
-    };
-    let preview = match focus {
-        "banner" => app.artist_banner_preview_path.clone(),
-        "portrait" => app.artist_portrait_preview_path.clone(),
-        _ => String::new(),
-    };
-    app.edit_preview_path = if preview.starts_with("memory-preview://") {
-        preview
-    } else {
-        String::new()
-    };
 }
 
 fn prepare_embedded_thumbnail_preview(state: &Arc<Mutex<ApplicationState>>) -> Result<(), String> {
@@ -23469,48 +23516,91 @@ fn edit_existing_cover(
 }
 
 fn schedule_artist_art_preview(
-    state: Arc<Mutex<ApplicationState>>, weak: slint::Weak<AppWindow>,
-    revision: Arc<AtomicU64>, gate: Arc<Mutex<()>>,
+    state: Arc<Mutex<ApplicationState>>, weak: slint::Weak<AppWindow>, force_upscale: bool,
 ) {
-    let ticket=revision.fetch_add(1,Ordering::SeqCst)+1;
-    let Ok(app)=state.lock() else {return};
-    let components=artist_art_components(&app,false);
-    let config=app.config.clone();
-    let context=preview_context(&app);
+    static REVISION: AtomicU64 = AtomicU64::new(0);
+    static GATE: Mutex<()> = Mutex::new(());
+    let Ok(mut app) = state.lock() else { return };
+    if !app.artist_artwork_mode {
+        return;
+    }
+    let selected = force_upscale.then(|| artist_art_components(&app, true));
+    if selected.as_ref().is_some_and(Vec::is_empty) {
+        return;
+    }
+    let ticket = REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+    let components = artist_art_components(&app, false);
+    let config = app.config.clone();
+    let context = preview_context(&app);
+    if force_upscale {
+        app.operation_status = "Preparing upscale preview…".into();
+        app.operation_tone = "violet".into();
+    }
     drop(app);
+    if force_upscale {
+        refresh_weak(&weak, &state);
+    }
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(220));
-        if !preview_request_is_current(Some((&revision,ticket))) {return;}
-        let Ok(_guard)=gate.lock() else {return};
-        if !preview_request_is_current(Some((&revision,ticket))) {return;}
-        let result=components.iter().map(|component| {
-            let edited=component.upscale || component.fill || component.fit!=(1.0,0.0,0.0)
-                || component.effects != [0;18] || component.package != [0;18];
-            if !edited {return Ok((component.banner,component.source.clone(),None));}
-            let bytes=render_artist_component(component,&config)?;
-            let render=PREVIEW_RENDER_REVISION.fetch_add(1,Ordering::SeqCst)+1;
-            let key=format!("memory-preview://artist-v351/{}/{render}",if component.banner {"banner"} else {"portrait"});
-            if !preload_scaled_image_bytes(&key,&bytes,PREVIEW_CACHE_DIMENSION) {return Err("Unable to decode Artist Art preview".into());}
-            Ok((component.banner,key,Some(bytes)))
-        }).collect::<Result<Vec<_>,String>>();
-        let _=slint::invoke_from_event_loop(move || {
-            if let Ok(mut app)=state.lock() {
-                if !preview_request_is_current(Some((&revision,ticket))) || preview_context(&app)!=context
-                    || artist_art_components(&app,false)!=components {return;}
-                if let Ok(previews)=&result {
-                    for (banner,key,bytes) in previews {
-                        if let Some(bytes)=bytes { store_edit_preview_bytes(key,bytes); }
-                        if *banner { app.artist_banner_preview_path=key.clone(); }
-                        else { app.artist_portrait_preview_path=key.clone(); }
+        if !force_upscale {
+            std::thread::sleep(Duration::from_millis(220));
+        }
+        if REVISION.load(Ordering::SeqCst) != ticket { return; }
+        let Ok(_guard) = GATE.lock() else { return };
+        if REVISION.load(Ordering::SeqCst) != ticket { return; }
+        let result = components.iter().cloned().map(|mut part| {
+            if selected.as_ref().is_some_and(|parts| parts.iter().any(|selected| selected.banner == part.banner)) {
+                part.upscale = true;
+            }
+            let edited = part.upscale || part.fill || part.fit != (1.0, 0.0, 0.0)
+                || part.effects != [0; 18] || part.package != [0; 18];
+            if !edited {
+                return Ok((part.banner, part.source, None));
+            }
+            let bytes = render_artist_component(&part, &config)?;
+            let revision = PREVIEW_RENDER_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+            let role = if part.banner { "banner" } else { "portrait" };
+            let key = format!("memory-preview://artist-v351/{role}/{revision}");
+            if !preload_scaled_image_bytes(&key, &bytes, PREVIEW_CACHE_DIMENSION) {
+                return Err("Unable to decode Artist Art preview".into());
+            }
+            Ok((part.banner, key, Some(bytes)))
+        }).collect::<Result<Vec<_>, String>>();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Ok(mut app) = state.lock() {
+                if REVISION.load(Ordering::SeqCst) != ticket || preview_context(&app) != context
+                    || artist_art_components(&app, false) != components {
+                    return;
+                }
+                if let Ok(previews) = &result {
+                    for (banner, key, bytes) in previews {
+                        if let Some(bytes) = bytes { store_edit_preview_bytes(key, bytes); }
+                        if *banner { app.artist_banner_preview_path = key.clone(); }
+                        else { app.artist_portrait_preview_path = key.clone(); }
                     }
                     app.artist_theme_portrait_preview_path.clear();
                     app.artist_theme_banner_preview_path.clear();
-                    app.operation_status="Artist Art preview ready · original artwork unchanged until written".into();
-                    app.operation_tone="green".into();
+                    if let Some(selected) = selected {
+                        let mut dimensions = Vec::new();
+                        for part in selected {
+                            let path = if part.banner {
+                                app.artist_banner_upscale_source = part.source;
+                                &app.artist_banner_preview_path
+                            } else {
+                                app.artist_portrait_upscale_source = part.source;
+                                &app.artist_portrait_preview_path
+                            };
+                            if let Some((width, height, _)) = cached_preview_metadata(path) {
+                                dimensions.push(format!("{width} × {height}"));
+                            }
+                        }
+                        app.operation_status = format!("Upscale preview · {} · original artwork is unchanged until written",
+                            dimensions.join(" · "));
+                        app.operation_tone = "green".into();
+                    }
                 }
             }
-            record_action_result(&state,result.map(|_|()));
-            refresh_weak(&weak,&state);
+            record_action_result(&state, result.map(|_| ()));
+            refresh_weak(&weak, &state);
         });
     });
 }
@@ -23522,7 +23612,7 @@ fn schedule_adjustment_preview(
     gate: Arc<Mutex<()>>,
 ) {
     if state.lock().is_ok_and(|app|app.artist_artwork_mode) {
-        schedule_artist_art_preview(state,weak,revision,gate);
+        schedule_artist_art_preview(state, weak, false);
         return;
     }
     let ticket = revision.fetch_add(1, Ordering::SeqCst) + 1;
@@ -24423,6 +24513,7 @@ fn unsaved_adjustment_defaults(app: &ApplicationState) -> bool {
 fn candidate_ui_row(candidate: &CandidateState, compared: bool) -> UiCandidateRow {
     UiCandidateRow {
         index: candidate.index as i32,
+        other_sources: SharedString::default(),
         source: SharedString::from(source_display_name(&candidate.source)),
         dimensions: SharedString::from(candidate.dimensions.clone()),
         range_class: SharedString::from(candidate.range_class.clone()),
@@ -24447,10 +24538,23 @@ fn sync_candidate_compare(window: &CandidateCompareWindow, state: &Arc<Mutex<App
     let Ok(app) = state.lock() else {
         return;
     };
+    window.set_artist_mode(app.artist_artwork_mode);
     window.set_candidate_rows(model(
-        app.comparison_candidates()
+        if app.artist_artwork_mode {
+            app.artist_art_candidates.iter()
+                .filter(|candidate| app.artist_art_comparison.contains(&candidate.index)).collect()
+        } else {
+            app.comparison_candidates()
+        }
             .into_iter()
-            .map(|candidate| candidate_ui_row(candidate, true))
+            .map(|candidate| {
+                let mut row = candidate_ui_row(candidate, true);
+                if app.artist_artwork_mode {
+                    row.policy = candidate.policy_reason.split_once(ARTIST_ART_OTHER_SOURCES)
+                        .map_or(candidate.policy_reason.as_str(), |(name, _)| name).into();
+                }
+                row
+            })
             .collect(),
     ));
 }
@@ -25345,7 +25449,6 @@ fn focused_album_entry(app: &ApplicationState) -> Option<&AlbumEntry> {
 fn artist_artwork_launch_ready(state: &ApplicationState) -> bool {
     state.artist_artwork_mode
         && state.artist_art_search_epoch.is_none()
-        && !state.operation_busy
         && overview_artist_name(state)
             .or(state.library.focused_artist.as_deref())
             .is_some_and(|artist| !artist.trim().is_empty())
@@ -25481,9 +25584,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ARTIST_PREVIEW_CACHE_DIMENSION,
         (1.0, 0.0, 0.0),
     ));
-    let artist_artwork_draft = state.artist_artwork_draft_path.clone();
-    ui.set_artist_overview_draft_selected(!artist_artwork_draft.trim().is_empty());
-    ui.set_artist_overview_draft_artwork(load_scaled_image(&artist_artwork_draft, 320));
+    if state.artist_artwork_mode {
+        load_current_artist_sources(&mut state);
+    }
     ui.set_artist_overview_navidrome_linked(overview_artist.is_some_and(|artist| {
         state
             .library
@@ -25853,10 +25956,18 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 name: SharedString::from(source.name.clone()),
                 label: SharedString::from(source_display_name(&source.name)),
                 icon: SharedString::from(source_icon(&source.name)),
-                count: passive_count.map_or(source.candidate_count as i32, |count| count + source.cover_candidate_count as i32),
+                count: if state.artist_artwork_mode {
+                    source.artist_candidate_count as i32
+                } else {
+                    passive_count.map_or(source.candidate_count as i32, |count| count + source.cover_candidate_count as i32)
+                },
                 artist_count: passive_count.unwrap_or(source.artist_candidate_count as i32),
                 cover_count: source.cover_candidate_count as i32,
-                status: SharedString::from(source.status.clone()),
+                status: SharedString::from(if state.artist_artwork_mode {
+                    state.artist_art_source_status.get(&source.name).cloned().unwrap_or_default()
+                } else {
+                    source.status.clone()
+                }),
                 mode: SharedString::from(mode),
                 enabled: source.enabled,
                 artist_enabled,
@@ -25879,7 +25990,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ));
 
     let mut candidate_results = if state.artist_artwork_mode {
-        state.candidates.iter().filter(|candidate| state.artist_candidate_is_visible(candidate)).collect()
+        state.artist_art_candidates.iter().filter(|candidate| state.artist_candidate_is_visible(candidate)).collect()
     } else if local_artist_cards.is_empty() {
         state.visible_candidates()
     } else {
@@ -25891,18 +26002,29 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         && !state.operation_busy && state.phase != RunPhase::AwaitingMusicBrainz);
     let mut result_sources = BTreeSet::new();
     if can_quick_filter {
-        for candidate in if local_artist_cards.is_empty() { &state.candidates } else { local_artist_cards } {
+        let all_candidates = if state.artist_artwork_mode {
+            state.artist_art_candidates.as_slice()
+        } else if local_artist_cards.is_empty() {
+            state.candidates.as_slice()
+        } else {
+            local_artist_cards
+        };
+        for candidate in all_candidates {
             result_sources.extend(candidate_result_sources(candidate).filter(|source| !source.is_empty()));
         }
     }
     let quick_source = if state.artist_artwork_mode {
-        state.quick_candidate_source.as_deref().or(state.candidate_source_filter.as_deref()).filter(|source| !source.is_empty())
+        Some(state.artist_art_source_filter()).filter(|source| !source.is_empty())
     } else { state.quick_candidate_source.as_deref().filter(|source| result_sources.contains(source)) };
     if let Some(quick_source) = quick_source {
         candidate_results.retain(|candidate| candidate_result_sources(candidate).any(|source| source == quick_source));
     }
-    let displayed_source = state.quick_candidate_source.as_deref()
-        .or(state.candidate_source_filter.as_deref()).unwrap_or("");
+    let displayed_source = if state.artist_artwork_mode {
+        state.artist_art_source_filter()
+    } else {
+        state.quick_candidate_source.as_deref()
+            .or(state.candidate_source_filter.as_deref()).unwrap_or("")
+    };
     ui.set_quick_candidate_source(displayed_source.into());
     ui.set_candidate_result_sources(model(result_sources.into_iter().map(|source| UiCandidateResultSource {
         key: source.into(),
@@ -25911,7 +26033,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     if state.artist_artwork_mode {
         let query = state.artist_art_candidate_query.trim().to_lowercase();
         if !query.is_empty() {
-            candidate_results.retain(|candidate| format!("{} {}", candidate.policy_reason, source_display_name(&candidate.source)).to_lowercase().contains(&query));
+            candidate_results.retain(|candidate| {
+                let (name, _) = candidate.policy_reason.split_once(ARTIST_ART_OTHER_SOURCES)
+                    .unwrap_or((&candidate.policy_reason, ""));
+                format!("{name} {}", source_display_name(&candidate.source)).to_lowercase().contains(&query)
+            });
         }
     }
     let filtered_artist_count = candidate_results.len();
@@ -25922,18 +26048,30 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     };
     ui.set_artist_candidate_count(if more.into_iter().any(|m|m) {
         format!("{} of {} candidates", candidate_results.len(), filtered_artist_count)
-    } else { format!("{} candidate{}", state.candidates.len(), if state.candidates.len() == 1 { "" } else { "s" }) }.into());
+    } else {
+        let count = state.artist_art_candidates.len();
+        format!("{count} candidate{}", if count == 1 { "" } else { "s" })
+    }.into());
     ui.set_artist_candidate_query(state.artist_art_candidate_query.clone().into());
-    ui.set_artist_compare_ready(state.comparison_candidates.len() >= 2);
+    ui.set_artist_compare_ready(state.artist_art_comparison.len() >= 2);
     ui.set_show_more_artist_portraits(more[0]);
     ui.set_show_more_artist_banners(more[1]);
     let candidates = candidate_results.into_iter()
         .map(|candidate| UiCandidateRow {
             index: candidate.index as i32,
+            other_sources: if state.artist_artwork_mode {
+                candidate.policy_reason.split_once(ARTIST_ART_OTHER_SOURCES)
+                    .map_or_else(SharedString::default, |(_, sources)| format!("Also available from {sources}").into())
+            } else {
+                SharedString::default()
+            },
             source: SharedString::from(source_display_name(&candidate.source)),
             dimensions: SharedString::from(candidate.dimensions.clone()),
             range_class: SharedString::from(candidate.range_class.clone()),
-            policy: SharedString::from(if candidate.policy_reason.is_empty() {
+            policy: SharedString::from(if state.artist_artwork_mode {
+                candidate.policy_reason.split_once(ARTIST_ART_OTHER_SOURCES)
+                    .map_or(candidate.policy_reason.as_str(), |(name, _)| name).to_string()
+            } else if candidate.policy_reason.is_empty() {
                 candidate.policy_status.clone()
             } else {
                 format!("{} · {}", candidate.policy_status, candidate.policy_reason)
@@ -25942,7 +26080,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             selected: candidate.selected || (state.artist_artwork_mode && (state.artist_portrait_preview_candidate_index == Some(candidate.index)
                 || state.artist_banner_preview_candidate_index == Some(candidate.index))),
             recommended: candidate.recommended,
-            compared: state.comparison_candidates.contains(&candidate.index),
+            compared: if state.artist_artwork_mode {
+                state.artist_art_comparison.contains(&candidate.index)
+            } else {
+                state.comparison_candidates.contains(&candidate.index)
+            },
             // Source metadata may call a result a portrait or a background,
             // but role assignment is an operator choice. Every Artist Art
             // result exposes both the blue portrait and pink banner radios.
@@ -26525,6 +26667,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     );
     let artist_artwork_mode = state.artist_artwork_mode;
     ui.set_artist_artwork_mode(artist_artwork_mode);
+    ui.set_artist_art_write_pending(state.artist_art_write_pending);
+    ui.set_artist_art_unknown_pending(state.artist_art_unknown_pending);
+    ui.set_artist_has_candidate(state.artist_portrait_preview_candidate_index.is_some()
+        || state.artist_banner_preview_candidate_index.is_some());
+    ui.set_artist_has_results(!state.artist_art_candidates.is_empty());
+    ui.set_artist_upscale_ready(artist_artwork_mode && !artist_art_components(&state, true).is_empty());
     let compilation_context = report_preview_active
         || (!artist_artwork_mode && compilation_artwork_context(&state));
     let current_album_queue_locked = if artist_artwork_mode {
@@ -26569,8 +26717,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                     || candidate.image_type == "UploadedCover"
             })
     };
-    let selected_artwork_write_ready = !current_album_queue_locked
-        && if report_preview_active {
+    let selected_artwork_write_ready = if artist_artwork_mode {
+        selected_artwork_write_ready && !state.artist_art_write_pending
+    } else if current_album_queue_locked {
+        false
+    } else if report_preview_active {
             report_previewing
                 && has_compilation_track_preview
                 && state.launch_mode == LaunchMode::LiveWrite
@@ -26580,7 +26731,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         };
     ui.set_selected_artwork_write_ready(selected_artwork_write_ready);
     ui.set_selected_artwork_thumbnail_ready(thumbnail_ready && selected_artwork_write_ready);
-    ui.set_selected_artwork_comp(compilation_context);
+    ui.set_selected_artwork_comp(compilation_context && !artist_artwork_mode);
     ui.set_selected_artwork_embedded_target(if compilation_context {
         format!(
             "COMP embed target: {0} × {0} · current track thumb shown below",
@@ -26754,8 +26905,17 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_selected_artwork_embedded_size(embedded_size.into());
     ui.set_selected_artwork_embedded_dimensions_color(embedded_color);
     if artist_artwork_mode {
-        ui.set_selected_artwork_quality(if state.artist_current_radio_active {"Current"} else {"Preview"}.into());
         let paired = state.artist_current_radio_active || package_active;
+        let has_candidate = if state.artist_banner_radio_active && !paired {
+            state.artist_banner_preview_candidate_index.is_some()
+        } else {
+            state.artist_portrait_preview_candidate_index.is_some()
+        };
+        ui.set_selected_artwork_quality(if !state.artist_current_radio_active && (paired || has_candidate) {
+            "Preview"
+        } else {
+            "Current"
+        }.into());
         let show_banner = !paired && state.artist_banner_radio_active;
         let (path, source_path, kind) = if show_banner {
             (banner_preview_path, &state.artist_banner_source_path, "Artist Banner")
@@ -26763,8 +26923,15 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             (portrait_preview_path, &state.artist_artwork_draft_path, "Artist Image")
         };
         let source = |path: &str| {
-            state.candidates.iter().find(|candidate| candidate.cache_path == path)
-                .map_or_else(|| "Local".to_string(), |candidate| source_display_name(&candidate.source))
+            if path == state.artist_portrait_upscale_source || path == state.artist_banner_upscale_source {
+                return "Prepared".to_string();
+            }
+            state.artist_art_candidates.iter().find(|candidate| candidate.cache_path == path)
+                .map_or_else(|| if paired {
+                    if state.artist_current_radio_active { "Current local art" } else { "Candidate preview" }.to_string()
+                } else {
+                    "Local".to_string()
+                }, |candidate| source_display_name(&candidate.source))
         };
         let metadata = |path: &str| {
             cached_preview_metadata(path).map(|(width, height, size)| {
@@ -32319,12 +32486,18 @@ fn candidate_filter_row(
         dimension: SharedString::from(dimension),
         key: SharedString::from(key),
         label: SharedString::from(label),
-        count: if local_artist_cards.is_empty() {
+        count: if state.artist_artwork_mode {
+            state.candidate_filter_count_for(&state.artist_art_candidates, dimension, key)
+        } else if local_artist_cards.is_empty() {
             state.candidate_filter_count(dimension, key)
         } else {
             state.candidate_filter_count_for(local_artist_cards, dimension, key)
         } as i32,
-        state: SharedString::from(state.candidate_filter_disposition(dimension, key).label()),
+        state: SharedString::from(if state.artist_artwork_mode {
+            state.artist_art_filter_disposition(dimension, key)
+        } else {
+            state.candidate_filter_disposition(dimension, key)
+        }.label()),
     }
 }
 
@@ -33010,21 +33183,27 @@ mod tests {
         app.phase = RunPhase::Idle;
 
         app.operation_busy = true;
-        assert!(!super::artist_artwork_launch_ready(&app));
+        assert!(super::artist_artwork_launch_ready(&app));
         app.operation_busy = false;
         app.artist_artwork_mode = false;
         assert!(!super::artist_artwork_launch_ready(&app));
 
-        app.artist_artwork_mode = true;
-        app.selected_candidate = Some(7);
-        app.edit_preview_path = "artist-preview".into();
+        app.candidates.push(super::artist_art_candidate(super::candidate_resolution_range(&config),
+            7, "Local Cover", "album-cover.png", 600, 600));
+        let queued_index = app.candidates[0].index;
+        app.selected_candidate = Some(queued_index);
+        app.edit_preview_path = "album-preview".into();
+        app.phase = RunPhase::AwaitingCandidate;
+        super::enter_artist_artwork_workspace(&mut app).unwrap();
         super::prepare_workspace_launch(&mut app, 2);
         assert!(app.artist_artwork_mode);
-        assert_eq!(app.selected_candidate, Some(7));
+        assert_eq!(app.selected_candidate, Some(queued_index));
         super::prepare_workspace_launch(&mut app, 0);
         assert!(!app.artist_artwork_mode);
-        assert!(app.selected_candidate.is_none());
-        assert!(app.edit_preview_path.is_empty());
+        assert_eq!(app.phase, RunPhase::AwaitingCandidate);
+        assert_eq!(app.candidates[0].cache_path, "album-cover.png");
+        assert_eq!(app.selected_candidate, Some(queued_index));
+        assert_eq!(app.edit_preview_path, "album-preview");
     }
 
     #[test]
@@ -33296,7 +33475,7 @@ mod tests {
         super::stage_unknown_artist_art(&mut app, &portrait, &banner).unwrap();
         assert!(app.artist_package_overview_enabled);
         assert!(app.artist_portrait_radio_active && app.artist_banner_radio_active);
-        assert_eq!(app.candidates.len(), 2);
+        assert_eq!(app.artist_art_candidates.len(), 2);
         assert_eq!(PathBuf::from(&app.artist_artwork_draft_path), portrait);
         assert_eq!(PathBuf::from(&app.artist_banner_source_path), banner);
         assert_eq!(
@@ -33333,7 +33512,7 @@ mod tests {
 
         let index = add_uploaded_artist_artwork(&mut app, &upload).unwrap();
         let candidate = app
-            .candidates
+            .artist_art_candidates
             .iter()
             .find(|candidate| candidate.index == index)
             .unwrap();
@@ -33636,7 +33815,7 @@ mod tests {
 
         load_artist_art_candidates(&mut app, "3 Doors Down", &[], &[], "").unwrap();
 
-        assert_eq!(app.candidates.len(), 1);
+        assert_eq!(app.artist_art_candidates.len(), 1);
         assert!(app.artist_artwork_mode);
         assert!(app.operation_status.contains("3 Doors Down"));
     }
@@ -33768,19 +33947,17 @@ mod tests {
         };
         let mut app = ApplicationState::new(Config::default(), snapshot).unwrap();
         app.artist_artwork_mode = true;
-        app.artist_artwork_draft_path = "portrait.png".to_string();
-        app.artist_portrait_preview_path = "memory-preview://artist-art/1".to_string();
-        app.artist_banner_source_path = "banner.png".to_string();
-        app.artist_banner_preview_path = "memory-preview://artist-banner/2".to_string();
-        app.adjustments.hue_degrees = 12;
-        switch_artist_preview_focus(&mut app, "banner");
-        assert_eq!(app.artist_portrait_adjustments.hue_degrees, 12);
-        assert_eq!(app.edit_preview_path, "memory-preview://artist-banner/2");
-        app.adjustments.darkness_percent = 24;
-        switch_artist_preview_focus(&mut app, "portrait");
-        assert_eq!(app.adjustments.hue_degrees, 12);
-        assert_eq!(app.artist_banner_adjustments.darkness_percent, 24);
-        assert_eq!(app.edit_preview_path, "memory-preview://artist-art/1");
+        let exposure = super::artist_art_v351::index("Exposure").unwrap();
+        app.adjustments.exposure_percent = 9;
+        super::switch_artist_preview_focus(&mut app, "portrait");
+        app.artist_art_effects[super::artist_effect_slot(&app)][exposure] = 15;
+        super::switch_artist_preview_focus(&mut app, "banner");
+        app.artist_art_effects[super::artist_effect_slot(&app)][exposure] = -10;
+        super::switch_artist_preview_focus(&mut app, "portrait");
+        assert_eq!(app.artist_art_effects[super::artist_effect_slot(&app)][exposure], 15);
+        super::switch_artist_preview_focus(&mut app, "banner");
+        assert_eq!(app.artist_art_effects[super::artist_effect_slot(&app)][exposure], -10);
+        assert_eq!(app.adjustments.exposure_percent, 9);
     }
 
     #[test]
