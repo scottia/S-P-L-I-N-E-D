@@ -4810,13 +4810,19 @@ test("Artist COMP card frames follow pending and saved swaps only for completed 
   assert.equal(card().frame, grey, "an unswapped override still owns the frame");
   state.compGroups[0].tracks.pop();
   local.status = "blue";
+  local.completed = false;
   local.artwork_present = false;
+  assert.equal(card().frameRule.condition, "frame_comp_pending");
   assert.equal(card().frame, "#FB46EC", "pending COMP evidence uses the configured magenta frame");
+  assert.equal(card().mixedFrame, "");
   local.artwork_present = true;
-  assert.equal(card().frame, "transparent", "embedded art without a record does not get a missing-art frame");
+  assert.equal(card().frameRule.condition, "frame_comp_pending", "embedded art still needs a completion record");
+  assert.equal(card().mixedFrame, "");
   assert.equal(card().fullyComplete, false);
   assert.equal(context.compTrackStatusLabel(local), "Pending completion");
-  local.status = "green";
+  delete local.artwork_present;
+  assert.equal(card().frame, "transparent", "unchecked track evidence does not select a pending frame");
+  local.completed = true;
   local.status = "purple";
   assert.equal(card().frameRule.condition, "frame_mismatched");
   local.status = "green";
@@ -4854,7 +4860,7 @@ test("selected Artist status includes its track-scoped COMP report", () => {
     }]},
     artists: [{id: "112", status: "complete"}],
     compAlbums: [{id: "comp", name: "Billboard", cover: "comp.jpg", tracks: [
-      {key: "done", completed: true}, {key: "pending", completed: false},
+      {key: "done", completed: true}, {key: "pending", completed: false, artwork_present: true},
     ]}],
     compGroups: [],
   };
@@ -4871,6 +4877,11 @@ test("selected Artist status includes its track-scoped COMP report", () => {
   assert.equal(state.artist.status, "incomplete");
   assert.equal(state.artists[0].status, "incomplete");
   assert.equal(state.artist.has_albums_remaining, true);
+  const cards = new Map(context.artistOverviewAlbums().map(album =>
+    [album.id, context.albumCardState(album, state.artist)]));
+  assert.equal(cards.get("normal").frameRule.condition, "frame_complete");
+  assert.equal(cards.get("comp").frameRule.condition, "frame_comp_pending");
+  assert.equal(cards.get("comp").mixedFrame, "");
   Object.assign(state.compAlbums[0].tracks[0], {status: "green"});
   Object.assign(state.compAlbums[0].tracks[1], {completed: true, status: "green"});
   assert.equal(context.syncSelectedArtistStatus(), "albumsComplete");

@@ -1886,11 +1886,12 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
   const nameRule = classifyMediaState("album", conditions, settings);
+  const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track));
   const frameApplicable = [
     missingCover && "frame_default",
     frameOverridden && "frame_override",
-    compEvidence?.pending && compAttention && "frame_comp_embedding",
-    compEvidence?.pending && "frame_comp_pending",
+    pendingCompCompletion && compAttention && "frame_comp_embedding",
+    pendingCompCompletion && "frame_comp_pending",
     (checkEmbedded || explicitReview) && "frame_mismatched",
     incompleteEvidence && "frame_error",
     fullyComplete && "frame_complete",

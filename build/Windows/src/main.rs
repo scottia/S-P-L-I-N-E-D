@@ -29074,7 +29074,7 @@ fn artist_overview_ui_model_with_show_all(
                 )
             };
             let frame_applicable = [
-                (missing_album_art || pending_comp_completion).then_some("frame_default"),
+                missing_album_art.then_some("frame_default"),
                 (overridden && state.config.media_classification.sharing_enabled).then_some("frame_override"),
                 (pending_comp_completion && check_embedded).then_some("frame_comp_embedding"),
                 pending_comp_completion.then_some("frame_comp_pending"),
@@ -36965,9 +36965,9 @@ mod tests {
             .row_data(0)
             .unwrap();
         assert!(pending_card.has_artwork);
-        assert_eq!(pending_card.frame_condition, "frame_default");
-        assert_eq!(pending_card.frame_primary, super::theme_swatch_color("#F4CC4D"));
-        assert_eq!(pending_card.frame_secondary, super::theme_swatch_color("#FB46EC"));
+        assert_eq!(pending_card.frame_condition, "frame_comp_pending");
+        assert_eq!(pending_card.frame_primary, super::theme_swatch_color("#FB46EC"));
+        assert_eq!(pending_card.frame_secondary.alpha(), 0);
         assert!(!pending_card.fully_complete);
         let pending_path = std::path::Path::new(&track_set.last().unwrap().path);
         let savable = super::existing_comp_report_targets(&app);
@@ -36991,12 +36991,7 @@ mod tests {
         let pending_card = super::artist_overview_ui_model_with_show_all(&app, false, true)
             .row_data(0)
             .unwrap();
-        assert_eq!(pending_card.frame_condition, "frame_default");
-        app.config.media_classification.move_rank("frame_comp_pending", 1).unwrap();
-        let ranked_card = super::artist_overview_ui_model_with_show_all(&app, false, true)
-            .row_data(0)
-            .unwrap();
-        assert_eq!(ranked_card.frame_condition, "frame_comp_pending");
+        assert_eq!(pending_card.frame_condition, "frame_comp_pending");
         super::apply_library_row_statuses(&app, &mut rows[2..]);
         assert_eq!(rows[2].status, "album_name_missing_art");
         assert_eq!(super::comp_key_indicator(&app, pending_path, "Blue", false, false), "album_name_comp_pending");
@@ -38818,23 +38813,19 @@ mod tests {
             vec!["#123456".into(), "#654321".into()],
         );
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(card.frame_condition, "frame_default");
-        assert_eq!(card.frame_primary, super::theme_swatch_color("#123456"));
-        assert_eq!(card.frame_secondary, super::theme_swatch_color("#654321"));
+        assert_eq!(card.frame_condition, "frame_comp_pending");
+        assert_eq!(card.frame_primary, super::theme_swatch_color("#FB46EC"));
+        assert_eq!(card.frame_secondary.alpha(), 0);
 
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert("donna.mp3".into(), (1, 1, Some((1024, 1024, 1))));
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(card.frame_condition, "frame_default");
+        assert_eq!(card.frame_condition, "frame_comp_pending");
         assert!(!(0..card.bullets.row_count()).any(|index| {
             card.bullets.row_data(index).is_some_and(|bullet| bullet.key == "dot_comp_pending")
         }));
 
         let original_settings = app.config.media_classification.clone();
-        app.config.media_classification.move_rank("frame_comp_pending", 1).unwrap();
-        let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(card.frame_condition, "frame_comp_pending");
-
         EMBEDDED_METADATA_CACHE.get().unwrap().lock().unwrap()
             .insert("wallstreet.mp3".into(), (1, 1, Some((1024, 1024, 1))));
         app.config.media_classification.move_rank("frame_comp_embedding", 1).unwrap();
@@ -38855,7 +38846,7 @@ mod tests {
             cache.insert("donna.mp3".into(), (1, 1, None));
         }
         let card = artist_overview_ui_model(&app).row_data(0).unwrap();
-        assert_eq!(card.frame_condition, "frame_default");
+        assert_eq!(card.frame_condition, "frame_comp_pending");
         assert!(!(0..card.bullets.row_count()).any(|index| {
             card.bullets
                 .row_data(index)
