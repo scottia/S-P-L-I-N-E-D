@@ -18993,7 +18993,6 @@ fn bind_callbacks(
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
         let revision = Arc::clone(&adjustment_preview_revision);
-        let gate = Arc::clone(&adjustment_preview_gate);
         ui.on_reset_enhancement_preview(move || {
             if let Ok(mut app) = state.lock() {
                 reset_enhancement_preview_state(&mut app);
@@ -25555,6 +25554,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         (artist_overview_active && artist_album_queue_ready(&state))
             || (overview_mode == "Album" && album_overview_queue_ready(&state)),
     );
+    if state.artist_artwork_mode {
+        load_current_artist_sources(&mut state);
+    }
     let overview_artist = overview_artist_name(&state);
     ui.set_artist_overview_name(overview_artist.unwrap_or_default().into());
     let artist_list_artwork_path = overview_artist
@@ -25582,9 +25584,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         ARTIST_PREVIEW_CACHE_DIMENSION,
         (1.0, 0.0, 0.0),
     ));
-    if state.artist_artwork_mode {
-        load_current_artist_sources(&mut state);
-    }
     ui.set_artist_overview_navidrome_linked(overview_artist.is_some_and(|artist| {
         state
             .library
