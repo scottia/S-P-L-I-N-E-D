@@ -805,6 +805,136 @@ pub async fn connect_pool(url: &str) -> Result<PgPool, String> {
         .map_err(|error| format!("Album coordination PostgreSQL is unavailable: {error}"))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct SharedAlbumCategory {
+    pub album_key: String,
+    pub path: String,
+    pub library_root: String,
+    pub release_mbid: String,
+    pub category: String,
+}
+
+const CATEGORY_LIBRARY_ROOT_SQL: &str =
+    "SELECT COALESCE(
+         (SELECT NULLIF(g.library_root,'') FROM catalog_index_state s
+          JOIN catalog_generations g ON g.generation_id=s.active_generation_id WHERE s.singleton),
+         (SELECT NULLIF(target_root,'') FROM sqlite_reconciliation_settings WHERE singleton),
+         ''
+     )";
+
+fn category_path_parts(path: &str) -> Vec<&str> {
+    path.split(['/', '\\']).filter(|part| !part.is_empty()).collect()
+}
+
+pub(crate) fn relative_category_folder(root: &str, path: &str) -> Option<String> {
+    let root = category_path_parts(root);
+    let parts = category_path_parts(path);
+    if root.is_empty()
+        || parts.len() <= root.len()
+        || parts.iter().any(|part| matches!(*part, "." | ".."))
+        || !parts.iter().zip(&root).all(|(a, b)| a.eq_ignore_ascii_case(b))
+    {
+        return None;
+    }
+    Some(parts[root.len()..].join("/"))
+}
+
+pub(crate) fn matches_category_album(
+    root: &str,
+    local_path: &str,
+    local_mbid: &str,
+    remote_root: &str,
+    remote_path: &str,
+    remote_mbid: &str,
+) -> bool {
+    if !local_mbid.is_empty()
+        && !remote_mbid.is_empty()
+        && !local_mbid.eq_ignore_ascii_case(remote_mbid)
+    {
+        return false;
+    }
+    let Some(relative) = relative_category_folder(root, local_path) else {
+        return false;
+    };
+    if !remote_root.is_empty() {
+        return relative_category_folder(remote_root, remote_path)
+            .is_some_and(|other| relative.eq_ignore_ascii_case(&other));
+    }
+    let relative = category_path_parts(&relative);
+    let remote = category_path_parts(remote_path);
+    remote.len() > relative.len()
+        && !remote.iter().any(|part| matches!(*part, "." | ".."))
+        && remote.iter().rev().zip(relative.iter().rev())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+pub async fn read_shared_album_categories(pool: &PgPool) -> Result<Vec<SharedAlbumCategory>, String> {
+    let query = format!(
+        "SELECT a.album_key,a.path,COALESCE(a.musicbrainz_albumid,''),c.category,({CATEGORY_LIBRARY_ROOT_SQL})
+         FROM album_category_overrides c JOIN albums a ON a.album_key=c.album_key
+         WHERE c.updated_by IS NOT NULL AND NOT EXISTS (
+             SELECT 1 FROM albums other WHERE other.album_key<>a.album_key
+             AND lower(rtrim(replace(other.path,chr(92),'/'),'/')) =
+                 lower(rtrim(replace(a.path,chr(92),'/'),'/'))
+         ) ORDER BY a.album_key"
+    );
+    let records = sqlx::query_as::<_, (String, String, String, String, String)>(&query)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("Unable to read shared Album categories: {error}"))?;
+    Ok(records.into_iter().map(|(album_key, path, release_mbid, category, library_root)| {
+        SharedAlbumCategory { album_key, path, library_root, release_mbid, category }
+    }).collect())
+}
+
+pub async fn save_shared_album_category(
+    pool: &PgPool,
+    root: &str,
+    album: &crate::media_database::MediaAlbumSnapshot,
+    category: &str,
+) -> Result<(), String> {
+    let save_error = |error| format!("Unable to save the shared Album category: {error}");
+    let mut tx = pool.begin().await.map_err(save_error)?;
+    sqlx::query("SET LOCAL statement_timeout='8s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(save_error)?;
+    let remote_root = sqlx::query_scalar::<_, String>(CATEGORY_LIBRARY_ROOT_SQL)
+        .fetch_one(&mut *tx).await.map_err(save_error)?;
+    let relative = relative_category_folder(root, &album.path)
+        .ok_or("The Album folder is outside the Windows music library.".to_string())?;
+    let (predicate, target) = if remote_root.is_empty() {
+        ("album_key=$1", album.album_key.clone())
+    } else {
+        ("lower(rtrim(replace(path,chr(92),'/'),'/'))=lower($1)",
+         format!("{}/{relative}", remote_root.replace('\\', "/").trim_end_matches('/')))
+    };
+    let lookup = format!(
+        "SELECT album_key,path,COALESCE(musicbrainz_albumid,'') FROM albums
+         WHERE {predicate} LIMIT 2 FOR SHARE"
+    );
+    let records = sqlx::query_as::<_, (String, String, String)>(&lookup)
+        .bind(target).fetch_all(&mut *tx).await.map_err(save_error)?;
+    let [(album_key, path, mbid)] = records.as_slice() else {
+        return Err("The Album folder could not be uniquely verified in both catalogs.".into());
+    };
+    if !matches_category_album(root, &album.path, &album.album_mbid, &remote_root, path, mbid) {
+        return Err("The Album folder or MusicBrainz release differs between catalogs.".into());
+    }
+    sqlx::query(
+        "INSERT INTO album_category_overrides(album_key,category,updated_at,updated_by)
+         VALUES($1,$2,clock_timestamp(),'windows')
+         ON CONFLICT(album_key) DO UPDATE SET
+           category=EXCLUDED.category,updated_at=clock_timestamp(),updated_by=EXCLUDED.updated_by",
+    )
+    .bind(album_key)
+    .bind(category)
+    .execute(&mut *tx)
+    .await
+    .map_err(save_error)?;
+    tx.commit().await.map_err(save_error)
+}
+
 pub async fn synchronize(
     pool: &PgPool,
     database_path: &Path,

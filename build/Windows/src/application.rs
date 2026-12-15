@@ -933,6 +933,24 @@ impl LibraryState {
         Ok(group.category_label().to_string())
     }
 
+    pub fn apply_shared_album_categories(&mut self, choices: Vec<(String, String)>) -> bool {
+        let mut changed = false;
+        for (key, category) in choices {
+            let key = key.to_ascii_lowercase();
+            if category.is_empty() {
+                changed |= self.category_overrides.remove(&key).is_some();
+            } else if self.category_overrides.get(&key) != Some(&category) {
+                self.category_overrides.insert(key, category);
+                changed = true;
+            }
+        }
+        if changed {
+            self.classify_artist_catalog_albums();
+            self.artist_inventory_revision = self.artist_inventory_revision.wrapping_add(1);
+        }
+        changed
+    }
+
     pub fn selected_count(&self) -> usize {
         self.albums.iter().filter(|album| album.selected).count()
     }

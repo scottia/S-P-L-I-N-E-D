@@ -979,9 +979,9 @@ function displayedCompTrackStatus(track) {
 function compClassificationKey(track, settings = activeMediaClassification()) {
   const status = displayedCompTrackStatus(track);
   const applicable = [];
-  if (compTrackNeedsArtwork(track)) applicable.push("comp_default");
+  if (compReportTrackPending(track, status)) applicable.push("comp_default");
   if (status === "purple") applicable.push("comp_mismatched");
-  if (status === "green" || compTrackReadyToSave(track)) applicable.push("comp_complete");
+  if (status === "green") applicable.push("comp_complete");
   if (status === "dark_grey") applicable.push("comp_override");
   if (status === "check-error" || track.checkError) applicable.push("comp_error");
   return rankedClassification(applicable, "comp_override", settings);
@@ -989,9 +989,8 @@ function compClassificationKey(track, settings = activeMediaClassification()) {
 function compTrackNeedsArtwork(track) {
   return displayedCompTrackStatus(track) === "blue" && track.artwork_present === false;
 }
-function compTrackReadyToSave(track) {
-  return state.server?.skip_save_comp_identity_verification === true
-    && displayedCompTrackStatus(track) === "blue" && Boolean(track.save_existing_sha256);
+function compReportTrackPending(track, status = displayedCompTrackStatus(track)) {
+  return status === "blue" && (track.artwork_present != null || Boolean(track.image || track.save_existing_sha256));
 }
 function compFileListName(track, settings = activeMediaClassification()) {
   const status = displayedCompTrackStatus(track);
@@ -1020,20 +1019,18 @@ function applyCompTrackPalette(row, track) {
 }
 function compTrackStatusClass(track) {
   const status = displayedCompTrackStatus(track);
-  if (status === "green" || compTrackReadyToSave(track)) return "complete";
+  if (status === "green") return "complete";
   if (status === "purple") return "purple";
   if (status === "dark_grey") return "opposing-track-override";
   if (status === "checking") return "checking";
   if (status === "check-error") return "error";
-  if (compTrackNeedsArtwork(track)) return "pending";
-  return status === "blue" && track.artwork_present == null ? "checking" : "";
+  if (status === "blue") return compReportTrackPending(track, status) ? "pending" : "checking";
+  return "";
 }
 function compTrackStatusLabel(track) {
   const status = displayedCompTrackStatus(track);
-  if (compTrackReadyToSave(track)) return "Ready to save existing artwork";
-  if (status === "blue" && track.image) return "Artwork present · completion unrecorded";
   if (status === "blue" && track.artwork_present !== false) {
-    return track.artwork_present ? "Artwork present · completion unrecorded" : "Checking thumbnail";
+    return compReportTrackPending(track, status) ? "Pending completion" : "Checking thumbnail";
   }
   return activeCompClassification().track_rows?.[status]?.label
     || (status === "checking" ? "checking thumbnail" : status === "check-error" ? "validation error" : "");
@@ -1889,11 +1886,14 @@ function albumCardState(album, artist, settings = activeMediaClassification()) {
   if (fullyComplete) conditions.push("tracks_complete");
   if ((processed || validating) && !fullyComplete) conditions.push("processed");
   const nameRule = classifyMediaState("album", conditions, settings);
+  // The overview has indexed completion evidence before any report thumbnail checks.
+  const pendingCompCompletion = compTracks.some(track => compReportTrackPending(track)
+    || (track.completed === false && normalizedCompTrackStatus(track) === "blue" && !compTrackOverride(track)));
   const frameApplicable = [
     missingCover && "frame_default",
     frameOverridden && "frame_override",
-    compEvidence?.pending && compAttention && "frame_comp_embedding",
-    compEvidence?.pending && "frame_comp_pending",
+    pendingCompCompletion && compAttention && "frame_comp_embedding",
+    pendingCompCompletion && "frame_comp_pending",
     (checkEmbedded || explicitReview) && "frame_mismatched",
     incompleteEvidence && "frame_error",
     fullyComplete && "frame_complete",
@@ -2373,25 +2373,24 @@ function renderHeroContents() {
 
 function compTrackStatusCounts(tracks) {
   const counts = {green: 0, purple: 0, blue: 0, checking: 0, "check-error": 0, dark_grey: 0};
-  let missing = 0, unrecorded = 0, recorded = 0;
+  let pending = 0, recorded = 0;
   for (const track of tracks) {
     const status = displayedCompTrackStatus(track);
     if (Object.hasOwn(counts, status)) counts[status]++;
     if (["green", "purple", "dark_grey"].includes(status) || (track.completed && status !== "blue")) recorded++;
-    if (compTrackNeedsArtwork(track)) missing++;
-    else if (status === "blue" && track.artwork_present === true) unrecorded++;
+    if (compReportTrackPending(track, status)) pending++;
     else if (status === "blue") counts.checking++;
   }
-  return {...counts, missing, unrecorded, recorded, checkErrors: counts["check-error"], overridden: counts.dark_grey};
+  return {...counts, pending, recorded, checkErrors: counts["check-error"], overridden: counts.dark_grey};
 }
 
 function compPendingCount(report, pending, render) {
-  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "Needs artwork: 0");
+  if (!pending && !state.compPendingOnly) return node("span", "comp-count-blue", "Pending completion: 0");
   const filtered = state.compPendingOnly;
   const count = node("button", "comp-count-blue comp-pending-count",
-    "Needs artwork: " + pending + (filtered ? " · Show all tracks" : ""));
+    "Pending completion: " + pending + (filtered ? " · Show all tracks" : ""));
   count.type = "button";
-  count.title = filtered ? "Show all COMP tracks" : "Show only tracks that need artwork";
+  count.title = filtered ? "Show all COMP tracks" : "Show only tracks pending completion";
   count.setAttribute("aria-pressed", String(filtered));
   count.addEventListener("click", () => {
     state.compPendingOnly = !filtered;
@@ -2405,7 +2404,7 @@ function renderFallbackOverview() {
   const album = state.album, track = state.fallbackTrack;
   clear($("topGenres"));
   const total = state.fallbackTracks.length;
-  const {green, purple, missing, unrecorded, checking, checkErrors, overridden} = compTrackStatusCounts(state.fallbackTracks);
+  const {green, purple, pending, checking, checkErrors, overridden} = compTrackStatusCounts(state.fallbackTracks);
   const reprocessable = state.fallbackTracks.some(compTrackIsReprocessable);
   const hero = $("hero");
   hero.classList.remove("album-overview", "artist-art-background");
@@ -2492,10 +2491,9 @@ function renderFallbackOverview() {
     node("span", "comp-count-albums", album ? "1 Album" : "0 Albums"),
     node("span", "comp-count-green", `Completed: ${green}`),
     node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
-    compPendingCount(report, missing, renderHero),
+    compPendingCount(report, pending, renderHero),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
-  if (unrecorded) summary.append(node("span", "comp-count-checking", `${unrecorded} unrecorded`));
   if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
   if (checkErrors) summary.append(node("span", "comp-count-error", `${checkErrors} errors`));
   report.append(summary);
@@ -2614,7 +2612,7 @@ function renderArtistCompReport() {
   }
   clear(report); report.hidden = false;
   const tracks = state.compGroups.flatMap(group => group.tracks.map(track => ({...track, albumId: group.id})));
-  const {green, purple, missing, unrecorded, checking, checkErrors, overridden} = compTrackStatusCounts(tracks);
+  const {green, purple, pending, checking, checkErrors, overridden} = compTrackStatusCounts(tracks);
   const reprocessable = tracks.some(compTrackIsReprocessable);
   const toolbar = node("div", "fallback-toolbar");
   const preview = node("button", "fallback-preview-radio" + (state.compPreviewMode ? " active" : ""));
@@ -2641,10 +2639,9 @@ function renderArtistCompReport() {
     node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
     node("span", "comp-count-green", `Completed: ${green}`),
     node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
-    compPendingCount(report, missing, renderArtistCompReport),
+    compPendingCount(report, pending, renderArtistCompReport),
     node("span", "comp-count-override", `${overridden} overridden`),
   );
-  if (unrecorded) summary.append(node("span", "comp-count-checking", `${unrecorded} unrecorded`));
   if (checking) summary.append(node("span", "comp-count-checking", `${checking} checking`));
   if (checkErrors) summary.append(node("span", "comp-count-error", `${checkErrors} retry needed`));
   report.append(summary);
@@ -2666,7 +2663,7 @@ function appendCompReportGroups(report, groups, options) {
   for (const group of groups) {
     const collapsed = options.isCollapsed(group.id);
     const total = group.tracks.length;
-    const {missing: pending, unrecorded, recorded, checkErrors: errors, checking} = compTrackStatusCounts(group.tracks);
+    const {pending, recorded, checkErrors: errors, checking} = compTrackStatusCounts(group.tracks);
     if (state.compPendingOnly && !pending) continue;
     const count = total + (total === 1 ? " track" : " tracks");
     const albumRow = node("button", "fallback-report-album"); albumRow.type = "button";
@@ -2678,8 +2675,7 @@ function appendCompReportGroups(report, groups, options) {
     albumRow.title = (collapsed ? "Expand " : "Collapse ") + group.name;
     albumRow.append(disclosure,
       node("strong", "", group.name),
-      node("span", "fallback-report-album-counts", count + " · " + recorded + " recorded, " + pending + " need artwork"
-        + (unrecorded ? ", " + unrecorded + " unrecorded" : "")
+      node("span", "fallback-report-album-counts", count + " · " + recorded + " recorded, " + pending + " pending completion"
         + (checking ? ", " + checking + " checking" : "") + (errors ? ", " + errors + " errors" : "")));
     albumRow.addEventListener("click", () => {
       const focused = document.activeElement === albumRow;
@@ -2694,7 +2690,7 @@ function appendCompReportGroups(report, groups, options) {
     if (!total) report.append(node("p", "empty-copy", "No indexed audio tracks in this album."));
     if (collapsed) continue;
     for (const track of [...group.tracks].sort(compareCompTrackFiles)) {
-      if (state.compPendingOnly && !compTrackNeedsArtwork(track)) continue;
+      if (state.compPendingOnly && !compReportTrackPending(track)) continue;
       const selected = options.selected?.(track, group.id);
       const row = node("button", "fallback-track" + (selected ? " selected" : ""));
       row.type = "button";
