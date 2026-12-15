@@ -13,8 +13,7 @@ use crate::candidate::StaticFormat;
 use crate::config::{Config, resolve_sources};
 use crate::database_audit;
 use crate::embedded_artwork::{
-    embedded_front_matches, embedded_front_metadata, embedded_front_sha256s, front_artwork_at_size,
-    replace_embedded_front_with_finalizer,
+    embedded_front_sha256s, front_artwork_at_size, replace_embedded_front_with_finalizer,
 };
 use crate::history::{AlbumHistoryState, album_history_status, load_completion_history, unix_now};
 use crate::index_batch_policy::{AdaptiveBatchController, checkpoint_payload_bytes};
