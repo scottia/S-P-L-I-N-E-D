@@ -159,7 +159,7 @@ class SettingsContractTests(unittest.TestCase):
             "Source Provider Credentials",
             "IMPORT SETTINGS (.SPL)",
             "WebGUI Events",
-            "SPLINED File Storage",
+            "Storage and database details",
             "Update Selected Source Policy",
         ):
             self.assertIn(label, operations)
