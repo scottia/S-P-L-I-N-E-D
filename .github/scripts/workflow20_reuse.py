@@ -15,6 +15,8 @@ import tempfile
 WF20 = ".github/workflows/20-quick-portable-windows.yml"
 VALIDATE = ".github/workflows/validate.yml"
 ARTIFACTS = {"windows": "splined-quick-portable-windows", "webgui": "splined-webgui-release"}
+CANDIDATE_ARTIFACT = "splined-workflow20-candidate-report"
+CANDIDATE_REPORT = "workflow20-candidate-report.json"
 SOURCE = "release-assets/splined-webgui-python.tar.gz"
 IMAGE = "release-assets/splined-webgui-container-image.tar.gz"
 WEB_MANIFEST = "webgui-build-manifest.json"
@@ -30,7 +32,7 @@ WEB_JOBS = {
         "Check validation selection rules", "Select checks for changed files",
     ),
     "Canonical policy JSON — review gate": (
-        "Reject changed protected behavioural JSON",
+        "Verify protected JSON file integrity using the trusted base",
         "Validate canonical policy, SQLite DDL and settings contracts",
     ),
     "webgui": (
@@ -185,11 +187,19 @@ def artifact_run_candidates(runs: list[dict], env: dict[str, str]) -> list[dict]
     ]
 
 
+def download_artifact(repo: str, run_id: int, name: str, dest: Path) -> None:
+    subprocess.run(
+        ["gh", "run", "download", str(run_id), "--repo", repo, "--name", name, "--dir", str(dest)],
+        check=True, timeout=120, capture_output=True,
+    )
+
+
 def reuse_artifact(kind: str, root: Path, env: dict[str, str]) -> dict[str, str]:
     if root.exists():
         raise ValueError("Reuse destination must be empty")
     repo = env["GITHUB_REPOSITORY"]
     definition = env["GITHUB_SHA"]
+    source, version, mode, pr = source_identity(env)
     runs = api(
         f"repos/{repo}/actions/workflows/{WF20.rsplit('/', 1)[-1]}/runs"
         f"?head_sha={definition}&event=workflow_dispatch&status=success&per_page=30"
@@ -197,18 +207,35 @@ def reuse_artifact(kind: str, root: Path, env: dict[str, str]) -> dict[str, str]
     for run in artifact_run_candidates(runs, env):
         run_id = run["id"]
         available = api(f"repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-        matches = [a for a in available if a.get("name") == ARTIFACTS[kind] and not a.get("expired")]
-        if len(matches) != 1:
+        names = [artifact.get("name") for artifact in available if not artifact.get("expired")]
+        if names.count(ARTIFACTS[kind]) != 1 or names.count(CANDIDATE_ARTIFACT) != 1:
             continue
-        # Download at most one matching prior package per client. A stale
-        # source or corrupt artifact falls through to a normal fresh build.
+        # Run titles repeat for newer revisions of the same PR. Read the small
+        # report before downloading an executable or container image.
         with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as temp:
+            metadata = Path(temp) / "candidate"
+            try:
+                download_artifact(repo, run_id, CANDIDATE_ARTIFACT, metadata)
+                report = json.loads((metadata / CANDIDATE_REPORT).read_text(encoding="utf-8"))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            expected = {
+                "schema": "splined-workflow20-candidate-report-v1",
+                "repository": repo,
+                "workflow_run_id": run_id,
+                "workflow_run_attempt": run["run_attempt"],
+                "workflow_definition_commit": definition,
+                "source_commit": source,
+                "evaluation_version": version,
+                "source_mode": mode,
+                "evaluation_pr": int(pr) if pr else None,
+                "reference_only": True,
+                "release_eligible": False,
+            }
+            if not isinstance(report, dict) or any(report.get(key) != value for key, value in expected.items()):
+                continue
             bundle = Path(temp) / "bundle"
-            subprocess.run(
-                ["gh", "run", "download", str(run_id), "--repo", repo,
-                 "--name", ARTIFACTS[kind], "--dir", str(bundle)],
-                check=True, timeout=120, capture_output=True,
-            )
+            download_artifact(repo, run_id, ARTIFACTS[kind], bundle)
             m = verify_bundle(bundle, kind, env, run_id)
             if kind == "webgui":
                 origin = m.get("original_build_run_id", run_id)
