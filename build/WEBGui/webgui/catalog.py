@@ -3252,6 +3252,8 @@ class Catalog:
             album_evidence = {
                 "album_key": album_key,
                 "status": effective_status,
+                "static_cover": self._static_cover_for_classification(row),
+                "webp_cover": bool(row["webp_found"]) if "webp_found" in row else None,
                 "verified_at": row.get("embedded_validated_at")
                     if row.get("embedded_validation_status") == "verified"
                     and not row.get("embedded_classification_cached") else None,
@@ -3371,6 +3373,10 @@ class Catalog:
                     if projected_statuses else artist_status == "complete"
                 ),
                 "has_missing_album_art": "missing_artist_art" in artist_evidence,
+                "has_album_cover": any(item.get("static_cover") for item in status_group),
+                "has_album_webp": any(item.get("webp_cover") is True for item in status_group),
+                "has_album_without_webp": any(item.get("webp_cover") is False for item in status_group),
+                "has_album_override": "opposing_override" in artist_evidence,
                 "has_embedding_issues": any(
                     "embedding_issues" in item.get("conditions", ()) for item in status_group
                 ) if projected_statuses else any(
@@ -4440,6 +4446,10 @@ class Catalog:
             "missing_artist_art": missing_artist_art,
             "all_albums_complete_or_overridden": "all_albums_complete_or_overridden" in artist_evidence,
             "has_missing_album_art": "missing_artist_art" in artist_evidence,
+            "has_album_cover": any(album["static_cover_found"] for album in albums),
+            "has_album_webp": any(album["webp_found"] for album in albums if not album["fallback"]),
+            "has_album_without_webp": any(not album["webp_found"] for album in albums if not album["fallback"]),
+            "has_album_override": "opposing_override" in artist_evidence,
             "has_albums_remaining": "albums_remaining" in artist_evidence,
             "has_embedding_issues": "embedding_issues" in artist_evidence,
             "top_tracks": top_tracks,
@@ -4465,13 +4475,16 @@ class Catalog:
         title = str(row["album_name"]).strip().casefold()
         title_key = normalized_album_identity(title)
         owner = normalized_artist_identity(row["artist_name"])
+        if not owner:
+            return ""
+        primary_owner = None
         releases = set()
         for path in files:
             if path.parent != folder or path.is_symlink() or path.suffix.casefold() not in AUDIO_EXTENSIONS:
                 return ""
             try:
                 before = path.stat()
-                fields = read_album_tags(path)
+                fields = read_album_tags(path, include_album_artist_credits=True)
                 after = path.stat()
             except (OSError, ValueError):
                 return ""
@@ -4482,12 +4495,19 @@ class Catalog:
             title_matches = tagged_title == title or (
                 title_key and normalized_album_identity(tagged_title) == title_key
             )
+            # The catalog can retain a combined display credit. Accept it
+            # only when the current file's ordered native credits establish it.
+            credits = fields["album_artist_credits"] or fields["album_artist"]
+            tagged_owner = normalized_artist_identity(first_artist_value(credits))
+            credit_owner = normalized_artist_identity(credits)
             if (
-                not release or not title_matches
-                or normalized_artist_identity(first_artist_value(fields["album_artist"])) != owner
+                not release or not title_matches or not tagged_owner
+                or owner not in {tagged_owner, credit_owner}
+                or (primary_owner is not None and tagged_owner != primary_owner)
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)
             ):
                 return ""
+            primary_owner = tagged_owner
             releases.add(release.casefold())
             if len(releases) > 1:
                 return ""

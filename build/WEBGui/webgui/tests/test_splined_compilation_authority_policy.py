@@ -1602,6 +1602,53 @@ class CompilationAuthorityPolicyTests(unittest.TestCase):
             rows = policy.local_artwork_rows(*args, current_album_path=comp, release_mbid=RELEASE_ID)
             self.assertEqual([Path(row["track_path"]) for row in rows], [other_track])
 
+    def test_comp_review_finds_each_other_artist_album_without_using_comp_cover(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            comp = root / "Compilation"
+            comp.mkdir()
+            Image.new("RGB", (20, 20), "red").save(comp / "cover.jpg")
+            target = SimpleNamespace(
+                path=comp / "track.mp3", recording_mbid=RECORDING_ID,
+                artist_mbid=ARTIST_ID, artist="Def Leppard", title="Photograph",
+            )
+            database = root / "splined.db"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.executescript(
+                    "CREATE TABLE artists(artist_key, artist_name, musicbrainz_artistid);"
+                    "CREATE TABLE albums(artist_key, path, album_name, cover_path, musicbrainz_albumid, release_year);"
+                    "INSERT INTO albums VALUES ('artist', '" + str(comp).replace("'", "''") + "',"
+                    "'Compilation', '', '', 2000);"
+                )
+                db.execute("INSERT INTO artists VALUES ('artist', 'Def Leppard', ?)", (ARTIST_ID,))
+                for title, artist_id, recording in [
+                    ("Pyromania", ARTIST_ID, RECORDING_ID),
+                    ("Vault", ARTIST_ID, OTHER_RECORDING_ID),
+                    ("Wrong credit", OTHER_ARTIST_ID, RECORDING_ID),
+                ]:
+                    folder = root / title
+                    folder.mkdir()
+                    Image.new("RGB", (20, 20), "blue").save(folder / "cover.jpg")
+                    tags = ID3()
+                    tags.add(TIT2(encoding=3, text=["Photograph"]))
+                    tags.add(TPE1(encoding=3, text=["Def Leppard"]))
+                    tags.add(TXXX(encoding=3, desc="MusicBrainz Artist Id", text=[artist_id]))
+                    tags.add(UFID(owner="http://musicbrainz.org", data=recording.encode("ascii")))
+                    tags.save(folder / "track.mp3")
+                    db.execute(
+                        "INSERT INTO albums VALUES ('artist', ?, ?, ?, ?, 1983)",
+                        (str(folder), title, str(folder / "cover.jpg"), RELEASE_ID),
+                    )
+            with patch.object(splined, "runtime_cache_dir", return_value=root):
+                rows = policy.local_artwork_rows(
+                    splined, root / "config.toml", {}, target, current_album_path=comp,
+                    include_artist_albums=True,
+                )
+            self.assertEqual(
+                [(row["album_name"], row["kind"]) for row in rows],
+                [("Pyromania", "artist-album-cover"), ("Vault", "artist-album-cover-title")],
+            )
+
     def test_install_does_not_wrap_normal_track_reader(self) -> None:
         reader = lambda _album: ["normal"]
         core = SimpleNamespace(read_album_tracks=reader)

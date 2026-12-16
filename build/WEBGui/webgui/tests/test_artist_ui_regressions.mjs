@@ -833,6 +833,21 @@ test("configurable Artist rank applies before legacy color expectations", () => 
   }), "bypassed");
 });
 
+test("Artist album count ranks enabled ARTIST and ALBUM rules independently of the name", () => {
+  const context = load(mediaStatusFunctions, {state: {}, albumOverride: () => null});
+  const settings = context.state.server.media_classification;
+  const count = artist => context.artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
+  const artist = {missing_artist_art: false, has_album_cover: true, has_embedding_issues: true};
+  assert.equal(context.artistFileListName(artist, settings).key, "");
+  assert.equal(count(artist).key, "album_name_mismatched");
+  settings.ranks.album_name_cover_present = 0;
+  assert.equal(count(artist).key, "album_name_cover_present");
+  settings.enabled.album_name_cover_present = false;
+  assert.equal(count(artist).key, "album_name_mismatched");
+  settings.disabled.key_name = true;
+  assert.equal(count(artist).hex, "");
+});
+
 test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", () => {
   const context = load(mediaStatusFunctions, {
     state: {}, albumOverride: album =>
@@ -3350,6 +3365,7 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
       musicbrainz_existing: {items: [
         {title: "Campfire Songs", image: "/api/image/existing", kind: "embedded-track"},
         {title: "Folder Cover", image: "/api/image/folder", kind: "recording-match"},
+        {title: "Artist Album", image: "/api/image/artist-album", kind: "artist-album-cover", album_ref: "album-ref"},
       ]},
     }},
   };
@@ -3377,13 +3393,17 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
   assert.equal(state.queuedDecision.options[0].recording_id, "recording-because-the-night");
   assert.equal(state.queuedDecision.existingArtwork[0].title, "Campfire Songs");
   assert.equal(state.queuedDecision.existingArtwork[1], null);
+  assert.equal(state.queuedDecision.existingArtwork[2].title, "Artist Album");
   assert.equal(state.queuedDecision.context.identity.status, "valid");
   assert.equal(state.queuedDecision.selectedResult, null);
   assert.equal(focused.length, 1);
 
+  state.compPreferredAlbum = {artistId: "10k-maniacs", albumRef: "album-ref"};
+  await context.presentQueuedMusicBrainz(job, {...prompt, nonce: "nonce-next"}, options);
+  assert.equal(state.queuedDecision.selectedExisting, 2);
   state.queuedDecision.selectedResult = 0;
   state.queuedDecision.artistFilter = "10,000 Maniacs";
-  await context.presentQueuedMusicBrainz(job, prompt, options);
+  await context.presentQueuedMusicBrainz(job, {...prompt, nonce: "nonce-next"}, options);
   assert.equal(state.queuedDecision.selectedResult, 0);
   assert.equal(state.queuedDecision.artistFilter, "10,000 Maniacs");
   assert.match(appSource, /musicbrainz-existing-select", selected \? "SELECTED" : "SELECT EXISTING"/);

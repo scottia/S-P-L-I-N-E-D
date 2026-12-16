@@ -1,6 +1,6 @@
 import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 
-export struct UiLibraryRow { key: string, track-album-key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
+export struct UiLibraryRow { key: string, track-album-key: string, primary: string, secondary: string, status: string, icon: string, artwork: image, has-artwork: bool, status-color: color, count-color: color, kind: string, depth: int, expanded: bool, selected: bool, eligible: bool, queue-locked: bool }
 export struct UiStateLegendRule { label: string, detail: string, primary: color, secondary-label: string, secondary: color, count: int, control: bool, banner: bool, banner-background: color, banner-frame: color }
 export struct UiStatusKeyColumn { title: string, rows: [UiStateLegendRule] }
 export struct UiAlbumStatusBullet { key: string, color: color, secondary: color, blinking: bool, tip: string }
@@ -21,7 +21,7 @@ export struct UiCandidateRow { index: int, other-sources: string, source: string
 export struct UiCandidateResultSource { key: string, label: string }
 export struct UiEmbedQueueRow { id: int, label: string, status: string, detail: string, progress: string, cover-resolution: string, preview: image, retryable: bool, preferred-size: bool }
 export struct UiMusicBrainzRow { index: int, title: string, artist: string, detail: string, section: string, group: string, group-start: bool, current: bool, visited: bool, selected: bool, score: int, linked-artwork: bool, verified-recording: string }
-export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool }
+export struct UiExistingArtworkRow { index: int, title: string, detail: string, source-path: string, preview: image, loaded: bool, selected: bool, can-prefer: bool, preferred: bool }
 export struct UiAdjustmentRow { name: string, value: int, minimum: int, maximum: int, unit: string, primary: bool }
 export struct UiCandidateFilterRow { dimension: string, key: string, label: string, count: int, state: string }
 export struct UiStatusFilterRow { key: string, label: string, indicator-type: string, count: int, enabled: bool, semantic-color: color }
@@ -541,7 +541,7 @@ component LibraryItem inherits Rectangle {
                 font-weight: !root.status-only-album-selection && (root.item.selected || root.item.expanded) ? 700 : 600;
                 overflow: elide;
             }
-            if root.item.secondary != "": Text { text: root.item.secondary; color: AppTheme.secondary-foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 400; overflow: elide; }
+            if root.item.secondary != "": Text { text: root.item.secondary; color: root.item.count-color == transparent ? AppTheme.secondary-foreground : root.item.count-color; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 400; overflow: elide; }
         }
         if root.item.kind == "album" || root.item.kind == "album-child" || root.item.kind == "fallback-album": Rectangle {
             width: (38px * AppTheme.ui-scale); background: transparent;
@@ -2347,7 +2347,6 @@ export component AppWindow inherits Window {
     in property <float> artist-portrait-horizontal: 0.0;
     in property <float> artist-portrait-vertical: 0.0;
     in property <bool> artist-banner-preview-rendered: false;
-    in property <bool> artist-portrait-preview-rendered: false;
     in property <[UiSimilarArtistRow]> artist-overview-similar-artists;
     in property <string> artist-overview-genres;
     in property <string> artist-overview-roles;
@@ -2824,7 +2823,7 @@ export component AppWindow inherits Window {
     callback candidate-compare-toggle(int); callback open-candidate-compare(); callback candidate-hover(int, bool);
     callback set-hover-enabled(bool);
     callback fallback-retry(string, string);
-    callback musicbrainz-selected(int); callback musicbrainz-hovered(int, bool); callback musicbrainz-use-selected(); callback musicbrainz-use-existing(); callback musicbrainz-existing-selected(int); callback musicbrainz-existing-hovered(int, bool); callback musicbrainz-apply-authority(string, string); callback musicbrainz-search(); callback musicbrainz-leave-unchanged(); callback musicbrainz-filter(string, string); callback open-musicbrainz-page(int); callback open-musicbrainz-info(); callback adjustment-step(string, int); callback adjustment-set(string, float); callback adjustment-reset(string);
+    callback musicbrainz-selected(int); callback musicbrainz-hovered(int, bool); callback musicbrainz-use-selected(); callback musicbrainz-use-existing(); callback musicbrainz-existing-selected(int); callback musicbrainz-existing-preferred(int); callback musicbrainz-existing-hovered(int, bool); callback musicbrainz-apply-authority(string, string); callback musicbrainz-search(); callback musicbrainz-leave-unchanged(); callback musicbrainz-filter(string, string); callback open-musicbrainz-page(int); callback open-musicbrainz-info(); callback adjustment-step(string, int); callback adjustment-set(string, float); callback adjustment-reset(string);
     callback primary-adjustment-move(string, int); callback primary-adjustment-promote(string); callback activate-all-adjustments();
     callback filter-intensity-step(string, int); callback filter-intensity-set(string, float); callback adjustment-relative-set(string, float);
     callback reset-enhancement-preview(); callback activate-detailed-adjustments();
@@ -3346,20 +3345,25 @@ export component AppWindow inherits Window {
                                             if !root.musicbrainz-local-first: ComboBox { width: (130px * AppTheme.ui-scale); model: root.musicbrainz-release-type-options; current-value <=> root.selected-musicbrainz-release-type; selected(value) => root.musicbrainz-filter(root.selected-musicbrainz-artist, value); }
                                         }
                                         if root.musicbrainz-existing-rows.length > 0: Rectangle { height: (31px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.selected-surface;
-                                            Text { x: (9px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: parent.height; text: root.selected-artwork-comp ? "EXISTING EMBEDDED TRACK ARTWORK" : "BEST MATCH · Existing artwork and 90–100% releases"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; vertical-alignment: center; }
+                                            Text { x: (9px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: parent.height; text: root.selected-artwork-comp ? "EXISTING LIBRARY ARTWORK" : "BEST MATCH · Existing artwork and 90–100% releases"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; vertical-alignment: center; }
                                         }
                                         for existing in root.musicbrainz-existing-rows: Rectangle {
                                             height: (76px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: existing.selected ? AppTheme.cyan : AppTheme.green;
                                             background: existing.selected ? AppTheme.selected-surface : AppTheme.card;
+                                            existing-touch := TouchArea { mouse-cursor: pointer; clicked => root.musicbrainz-existing-selected(existing.index); }
                                             HorizontalLayout { padding: (7px * AppTheme.ui-scale); spacing: (10px * AppTheme.ui-scale);
                                                 Image { source: existing.preview; width: (60px * AppTheme.ui-scale); height: (60px * AppTheme.ui-scale); image-fit: contain; }
                                                 VerticalLayout { spacing: (3px * AppTheme.ui-scale); horizontal-stretch: 1;
                                                     Text { text: "Existing · " + existing.title; color: AppTheme.green; font-size: (18px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; overflow: elide; }
                                                     Text { text: existing.detail; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; overflow: elide; }
                                                 }
+                                                if existing.can-prefer: NeonAction {
+                                                    label: existing.preferred ? "Clear Album Preference" : "Use Album for Matching Tracks";
+                                                    width: (190px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale);
+                                                    tone: existing.preferred ? "active" : "green"; clicked => root.musicbrainz-existing-preferred(existing.index);
+                                                }
                                                 NeonAction { label: existing.selected ? "Selected" : "Select Existing"; width: (132px * AppTheme.ui-scale); height: (34px * AppTheme.ui-scale); tone: "green"; clicked => root.musicbrainz-existing-selected(existing.index); }
                                             }
-                                            existing-touch := TouchArea { mouse-cursor: pointer; clicked => root.musicbrainz-existing-selected(existing.index); }
                                             property <bool> existing-hovered: existing-touch.has-hover;
                                             changed existing-hovered => root.musicbrainz-existing-hovered(existing.index, self.existing-hovered);
                                         }
@@ -3894,7 +3898,7 @@ export component AppWindow inherits Window {
                                                             height: max(0px, parent.height - 26px * AppTheme.ui-scale);
                                                             y: 26px * AppTheme.ui-scale;
                                                             Image { source: root.artist-package-banner; width: parent.width; height: parent.height; image-fit: contain; }
-                                                            Rectangle { visible: root.artist-package-portrait.width > 0; width: parent.height * 0.48; height: self.width; x: parent.width * 0.05; y: parent.height * 0.27; border-radius: self.width / 2; border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.image-surface; clip: true;
+                                                            Rectangle { visible: root.artist-package-portrait.width > 0; width: min(parent.width, parent.height * 0.48); height: self.width; x: parent.width * 0.05; y: parent.height * 0.27; border-radius: self.width / 2; border-width: (2px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.image-surface; clip: true;
                                                                 Image { source: root.artist-package-portrait; width: parent.width; height: parent.height; image-fit: cover; }
                                                             }
                                                             if root.artist-package-portrait.width == 0 && root.artist-package-banner.width == 0: Text {
@@ -3912,7 +3916,7 @@ export component AppWindow inherits Window {
                                                             width: min(parent.width * 0.95, max(0px, parent.height - 32px * AppTheme.ui-scale) * 0.95);
                                                             height: self.width; x: (parent.width - self.width)/2; y: (parent.height - self.height + 32px*AppTheme.ui-scale)/2;
                                                             border-radius: self.width/2; clip: true; background: AppTheme.image-surface;
-                                                            Image { source: root.artist-portrait-preview; width: parent.width * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); height: parent.height * (root.artist-portrait-preview-rendered ? 1.0 : root.artist-portrait-zoom); x: (parent.width - self.width) / 2 + parent.width * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-horizontal); y: (parent.height - self.height) / 2 + parent.height * (root.artist-portrait-preview-rendered ? 0.0 : root.artist-portrait-vertical); image-fit: cover; }
+                                                            Image { source: root.artist-portrait-preview; width: parent.width; height: parent.height; image-fit: contain; }
                                                         }
                                                         if root.artist-portrait-preview.width == 0: Text {
                                                             y: 26px * AppTheme.ui-scale; height: parent.height - self.y;
@@ -3931,7 +3935,7 @@ export component AppWindow inherits Window {
                                                         }
                                                     }
                                                 Rectangle { x: (0px * AppTheme.ui-scale); y: parent.top-height + parent.pane-gap; width: parent.width; height: parent.height - self.y; background: AppTheme.image-surface; border-width: (1px * AppTheme.ui-scale); border-color: root.artist-banner-radio-active ? AppTheme.green : AppTheme.border; border-radius: (7px * AppTheme.ui-scale); clip: true;
-                                                    Rectangle { width: min(parent.width, max(0px, parent.height - 32px * AppTheme.ui-scale) * 7 / 3); height: self.width * 3 / 7; x: (parent.width - self.width) / 2; y: (parent.height - self.height + 32px * AppTheme.ui-scale) / 2; background: AppTheme.image-surface; clip: true;
+                                                    Rectangle { width: parent.width; height: max(0px, parent.height - 26px * AppTheme.ui-scale); y: 26px * AppTheme.ui-scale; background: AppTheme.image-surface; clip: true;
                                                         ArtistBannerImage {
                                                             original: root.artist-banner-preview; artwork-path: root.artist-banner-preview-path; sampled: root.sampled-enhancement-banner;
                                                             width: parent.width * (root.artist-banner-preview-rendered ? 1.0 : root.artist-banner-zoom);

@@ -3657,11 +3657,48 @@ pub fn find_local_compilation_artworks(
     target_title: &str,
     release_mbid: Option<&str>,
 ) -> Result<Vec<CompilationLocalArtwork>, String> {
-    if recording_mbid.trim().is_empty() || artist_mbids.is_empty() {
+    local_compilation_artworks(
+        config, recording_mbid, artist_mbids, current_album_path, target_artist, target_title,
+        release_mbid, None,
+    )
+}
+
+pub fn review_local_compilation_artworks(
+    config: &Config,
+    recording_mbid: &str,
+    artist_mbids: &[String],
+    current_album_path: &Path,
+    target_artist: &str,
+    target_title: &str,
+    album_tracks: &mut HashMap<PathBuf, Vec<LocalTrackEvidence>>,
+) -> Result<Vec<CompilationLocalArtwork>, String> {
+    local_compilation_artworks(
+        config, recording_mbid, artist_mbids, current_album_path, target_artist, target_title,
+        None, Some(album_tracks),
+    )
+}
+
+fn local_compilation_artworks(
+    config: &Config,
+    recording_mbid: &str,
+    artist_mbids: &[String],
+    current_album_path: &Path,
+    target_artist: &str,
+    target_title: &str,
+    release_mbid: Option<&str>,
+    mut album_tracks: Option<&mut HashMap<PathBuf, Vec<LocalTrackEvidence>>>,
+) -> Result<Vec<CompilationLocalArtwork>, String> {
+    let review_only = album_tracks.is_some();
+    let policy = crate::comp_report_policy::policy();
+    let target_artist_key = crate::comp_report_policy::normalize_artist_name(target_artist, &policy);
+    if (recording_mbid.trim().is_empty() || artist_mbids.is_empty())
+        && (!review_only || target_artist_key.is_empty() || target_title.trim().is_empty())
+    {
         return Ok(Vec::new());
     }
     let (connection, mapper) = runtime_connection_and_mapper(config)?;
     let canonical_current = mapper.to_canonical(&current_album_path.to_string_lossy())?;
+    let current_physical_path = review_only.then(|| current_album_path.canonicalize().ok()).flatten();
     let artist_set = artist_mbids
         .iter()
         .map(|value| value.trim().to_ascii_lowercase())
@@ -3675,7 +3712,7 @@ pub fn find_local_compilation_artworks(
              COALESCE(al.musicbrainz_releasegroupid,''), COALESCE(al.cover_path,''), COALESCE(al.cover_format,''), \
              COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), COALESCE(ar.musicbrainz_artistid,'') \
              FROM tracks t JOIN albums al ON al.album_key=t.album_key JOIN artists ar ON ar.artist_key=al.artist_key \
-             WHERE lower(t.musicbrainz_recordingid)=lower(?) \
+             WHERE lower(t.musicbrainz_recordingid)=lower(?) AND trim(t.musicbrainz_recordingid)<>'' \
              AND lower(al.path)<>lower(?) AND trim(al.musicbrainz_albumid)<>'' \
              AND lower(ar.artist_name)<>'various artists' \
              AND (?='' OR lower(al.musicbrainz_albumid)=lower(?)) \
@@ -3790,54 +3827,77 @@ pub fn find_local_compilation_artworks(
         _compilation,
     ) in rows
     {
-        if !artist_set.contains(&indexed_artist_mbid.trim().to_ascii_lowercase())
-            && !album_artist
-                .trim()
-                .eq_ignore_ascii_case(target_artist.trim())
+        if !artist_ids_overlap(&artist_set, &indexed_artist_mbid)
+            && (target_artist_key.is_empty()
+                || crate::comp_report_policy::normalize_artist_name(&album_artist, &policy) != target_artist_key)
         {
             continue;
         }
-        let album_path = PathBuf::from(mapper.to_local(&canonical_album)?);
+        let Ok(album_path) = mapper.to_local(&canonical_album).map(PathBuf::from) else {
+            continue;
+        };
+        if review_only && crate::gui_events::cancelled() {
+            break;
+        }
+        if seen_albums.contains(&album_path.to_string_lossy().to_ascii_lowercase())
+            || current_physical_path.as_ref().is_some_and(|path|
+                album_path.canonicalize().is_ok_and(|candidate| candidate == *path))
+        {
+            continue;
+        }
         let indexed_cover = if canonical_cover.trim().is_empty() {
             PathBuf::new()
         } else {
             PathBuf::from(mapper.to_local(&canonical_cover)?)
         };
-        let Some((cover_path, cover_format, cover_width, cover_height)) =
-            current_compilation_cover(
-                &album_path,
-                &indexed_cover,
-                &cover_format,
-                u32::try_from(cover_width).unwrap_or(0),
-                u32::try_from(cover_height).unwrap_or(0),
-                &config.output.file_name,
-            )
-        else {
+        let cover = current_compilation_cover(
+            &album_path,
+            &indexed_cover,
+            &cover_format,
+            u32::try_from(cover_width).unwrap_or(0),
+            u32::try_from(cover_height).unwrap_or(0),
+            &config.output.file_name,
+        );
+        if cover.is_none() && !review_only {
             continue;
-        };
-        let mut audio_files = fs::read_dir(&album_path)
-            .map_err(|error| {
-                format!(
-                    "Unable to inspect local match {}: {error}",
-                    album_path.display()
-                )
-            })?
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| path.is_file() && is_audio_path(path))
-            .collect::<Vec<_>>();
-        audio_files.sort_by_key(|path| path.file_name().map(|name| name.to_os_string()));
-        for track_path in audio_files {
-            let Ok(evidence) = read_local_track_evidence(&track_path) else {
-                continue;
+        }
+        let (cover_path, cover_format, cover_width, cover_height) = cover.unwrap_or_default();
+        let read_tracks = || {
+            let Ok(directory) = fs::read_dir(&album_path) else {
+                return Vec::new();
             };
+            let mut files = directory.filter_map(Result::ok)
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                .map(|entry| entry.path())
+                .filter(|path| is_audio_path(path))
+                .collect::<Vec<_>>();
+            files.sort_unstable();
+            files.into_iter()
+                .take_while(|_| !review_only || !crate::gui_events::cancelled())
+                .filter_map(|path| read_local_track_evidence(&path).ok())
+                .collect()
+        };
+        let uncached;
+        let tracks = if let Some(cache) = album_tracks.as_deref_mut() {
+            cache.entry(album_path.clone()).or_insert_with(read_tracks)
+        } else {
+            uncached = read_tracks();
+            &uncached
+        };
+        let mut best_match = None;
+        for evidence in tracks {
             let cached_recording = evidence
                 .musicbrainz_track_id
                 .as_deref()
                 .unwrap_or("")
                 .trim();
             let cached_artists = evidence.musicbrainz_artist_id.as_deref().unwrap_or("");
-            if !artist_ids_overlap(&artist_set, cached_artists) {
+            let artist_id_match = artist_ids_overlap(&artist_set, cached_artists);
+            let credit_match = review_only && (artist_set.is_empty() || extract_mbids(cached_artists).is_empty())
+                && crate::comp_report_policy::artist_names_compatible(
+                    target_artist, &evidence.artist, &policy,
+                );
+            if !artist_id_match && !credit_match {
                 continue;
             }
             let effective_album_mbid = if canonical_mbid(&album_mbid).is_some() {
@@ -3855,7 +3915,8 @@ pub fn find_local_compilation_artworks(
             {
                 continue;
             }
-            let recording_match = cached_recording.eq_ignore_ascii_case(recording_mbid);
+            let recording_match = artist_id_match && !recording_mbid.is_empty()
+                && cached_recording.eq_ignore_ascii_case(recording_mbid);
             // Different recordings of the same song can share an artist and
             // a Work ID. Offer them as separate, explicitly labelled choices;
             // never treat a live/remix/parenthesized variant as equivalent.
@@ -3869,25 +3930,33 @@ pub fn find_local_compilation_artworks(
             {
                 continue;
             }
-            if !seen_albums.insert(album_path.to_string_lossy().to_ascii_lowercase()) {
+            if best_match.is_none() || recording_match {
+                best_match = Some((evidence, effective_album_mbid, recording_match));
+            }
+            if recording_match {
                 break;
             }
-            let metadata = fs::metadata(&track_path).map_err(|error| {
-                format!(
-                    "Unable to inspect local matched track {}: {error}",
-                    track_path.display()
-                )
-            })?;
-            let canonical_track = mapper.to_canonical(&track_path.to_string_lossy())?;
-            let now = sqlite_now(&connection)?;
-            connection.execute(
+        }
+        if let Some((evidence, effective_album_mbid, recording_match)) = best_match {
+            let track_path = evidence.path.clone();
+            seen_albums.insert(album_path.to_string_lossy().to_ascii_lowercase());
+            if !review_only {
+                let metadata = fs::metadata(&track_path).map_err(|error| {
+                    format!("Unable to inspect local matched track {}: {error}", track_path.display())
+                })?;
+                let cached_recording = evidence.musicbrainz_track_id.as_deref().unwrap_or("").trim();
+                let cached_artists = evidence.musicbrainz_artist_id.as_deref().unwrap_or("");
+                let canonical_track = mapper.to_canonical(&track_path.to_string_lossy())?;
+                let now = sqlite_now(&connection)?;
+                connection.execute(
                 "INSERT INTO tracks(track_key, album_key, path, title, artist_name, musicbrainz_recordingid, musicbrainz_artistid, file_size, file_mtime_ns, updated_at, splined_version) \
                  VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(track_key) DO UPDATE SET \
                  musicbrainz_recordingid=excluded.musicbrainz_recordingid, musicbrainz_artistid=excluded.musicbrainz_artistid, \
                  file_size=excluded.file_size, file_mtime_ns=excluded.file_mtime_ns, updated_at=excluded.updated_at, splined_version=excluded.splined_version",
                 params![short_hash(&canonical_track), album_key, canonical_track, evidence.title, evidence.artist,
                     cached_recording, normalized_artist_key(&extract_mbids(cached_artists)), metadata.len() as i64, modified_ns(&metadata), now, env!("CARGO_PKG_VERSION")],
-            ).map_err(db_error("cache lazy compilation track identity"))?;
+                ).map_err(db_error("cache lazy compilation track identity"))?;
+            }
             let item = CompilationLocalArtwork {
                 track_path,
                 album_path,
@@ -3913,7 +3982,6 @@ pub fn find_local_compilation_artworks(
             } else {
                 related_title.push(item);
             }
-            break;
         }
     }
     exact.extend(related_title);

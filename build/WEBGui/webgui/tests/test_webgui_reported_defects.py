@@ -32,6 +32,39 @@ class _SqliteDatabase:
 
 
 class ReportedDefectTests(unittest.TestCase):
+    def test_release_verification_accepts_ordered_native_album_artist_credits(self):
+        from mutagen.id3 import ID3, TALB, TPE2, TXXX
+
+        names = ["Bing Crosby", "Frank Sinatra", "Nat King Cole"]
+        release = "f4baf0d8-6608-449f-af4f-6eb22e6319ac"
+        with TemporaryDirectory() as directory:
+            album = Path(directory)
+            files = [album / "01.mp3", album / "02.mp3"]
+            def write(path, artists, release_id=release):
+                if not path.exists():
+                    path.write_bytes((b"\xff\xfb\x90\x64" + bytes(413)) * 5)
+                tags = ID3()
+                tags.add(TALB(encoding=3, text=["It's Christmas Time"]))
+                tags.add(TPE2(encoding=3, text=artists))
+                tags.add(TXXX(encoding=3, desc="MusicBrainz Album Id", text=[release_id]))
+                tags.save(path, v2_version=4)
+
+            for path in files:
+                write(path, names)
+            row = {
+                "musicbrainz_albumid": "",
+                "track_count": len(files),
+                "path": str(album),
+                "album_name": "It's Christmas Time",
+                "artist_name": "Bing Crosby, Frank Sinatra & Nat King Cole",
+            }
+            self.assertEqual(Catalog.album_release_id(row, files), release)
+            self.assertEqual(Catalog.album_release_id(row, files[:1]), "")
+            write(files[1], ["Frank Sinatra", "Bing Crosby", "Nat King Cole"])
+            self.assertEqual(Catalog.album_release_id(row, files), "")
+            write(files[1], names, "00000000-0000-4000-8000-000000000001")
+            self.assertEqual(Catalog.album_release_id(row, files), "")
+
     def test_miscellaneous_curated_uses_the_fallback_comp_catalog(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
