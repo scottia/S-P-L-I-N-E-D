@@ -3691,8 +3691,9 @@ fn local_compilation_artworks(
     let review_only = album_tracks.is_some();
     let policy = crate::comp_report_policy::policy();
     let target_artist_key = crate::comp_report_policy::normalize_artist_name(target_artist, &policy);
-    if (recording_mbid.trim().is_empty() || artist_mbids.is_empty())
-        && (!review_only || target_artist_key.is_empty() || target_title.trim().is_empty())
+    let title_key = crate::artist_unicode::normalized_fold(target_title.trim());
+    if (review_only && (target_artist_key.is_empty() || title_key.is_empty()))
+        || (!review_only && (recording_mbid.trim().is_empty() || artist_mbids.is_empty()))
     {
         return Ok(Vec::new());
     }
@@ -3712,7 +3713,7 @@ fn local_compilation_artworks(
              COALESCE(al.musicbrainz_releasegroupid,''), COALESCE(al.cover_path,''), COALESCE(al.cover_format,''), \
              COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), COALESCE(ar.musicbrainz_artistid,'') \
              FROM tracks t JOIN albums al ON al.album_key=t.album_key JOIN artists ar ON ar.artist_key=al.artist_key \
-             WHERE lower(t.musicbrainz_recordingid)=lower(?) AND trim(t.musicbrainz_recordingid)<>'' \
+             WHERE ?=0 AND lower(t.musicbrainz_recordingid)=lower(?) AND trim(t.musicbrainz_recordingid)<>'' \
              AND lower(al.path)<>lower(?) AND trim(al.musicbrainz_albumid)<>'' \
              AND lower(ar.artist_name)<>'various artists' \
              AND (?='' OR lower(al.musicbrainz_albumid)=lower(?)) \
@@ -3721,6 +3722,7 @@ fn local_compilation_artworks(
     let cached = cached_statement
         .query_map(
             params![
+                review_only,
                 recording_mbid,
                 canonical_current,
                 release_mbid.unwrap_or(""),
@@ -3784,14 +3786,16 @@ fn local_compilation_artworks(
         .prepare(
             "SELECT al.album_key, al.path, al.album_name, ar.artist_name, COALESCE(ar.musicbrainz_artistid,''), \
              COALESCE(al.musicbrainz_albumid,''), COALESCE(al.musicbrainz_releasegroupid,''), \
-             COALESCE(al.cover_path,''), COALESCE(al.cover_format,''), COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), al.compilation \
+             COALESCE(al.cover_path,''), COALESCE(al.cover_format,''), COALESCE(al.cover_width,0), COALESCE(al.cover_height,0), \
+             CASE WHEN ?=1 THEN EXISTS(SELECT 1 FROM tracks t WHERE t.album_key=al.album_key \
+                 AND lower(trim(t.title))=lower(?)) ELSE 0 END \
              FROM albums al JOIN artists ar ON ar.artist_key=al.artist_key \
              WHERE lower(ar.artist_name)<>'various artists' \
              AND lower(al.path)<>lower(?) ORDER BY al.compilation ASC, al.release_year ASC, al.album_name COLLATE NOCASE",
         )
         .map_err(db_error("prepare lazy compilation local lookup"))?;
     let rows = statement
-        .query_map([canonical_current.as_str()], |row| {
+        .query_map(params![review_only, target_title.trim(), canonical_current], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
@@ -3824,13 +3828,17 @@ fn local_compilation_artworks(
         cover_format,
         cover_width,
         cover_height,
-        _compilation,
+        indexed_title,
     ) in rows
     {
-        if !artist_ids_overlap(&artist_set, &indexed_artist_mbid)
-            && (target_artist_key.is_empty()
-                || crate::comp_report_policy::normalize_artist_name(&album_artist, &policy) != target_artist_key)
-        {
+        let owner_matches = if review_only {
+            indexed_title != 0 || artist_ids_overlap(&artist_set, &indexed_artist_mbid)
+                || crate::comp_report_policy::artist_names_compatible(&album_artist, target_artist, &policy)
+        } else {
+            artist_set.contains(&indexed_artist_mbid.trim().to_ascii_lowercase())
+                || album_artist.trim().eq_ignore_ascii_case(target_artist.trim())
+        };
+        if !owner_matches {
             continue;
         }
         let Ok(album_path) = mapper.to_local(&canonical_album).map(PathBuf::from) else {
@@ -3895,7 +3903,7 @@ fn local_compilation_artworks(
             let artist_id_match = artist_ids_overlap(&artist_set, cached_artists);
             let credit_match = review_only && (artist_set.is_empty() || extract_mbids(cached_artists).is_empty())
                 && crate::comp_report_policy::artist_names_compatible(
-                    target_artist, &evidence.artist, &policy,
+                    &evidence.artist, target_artist, &policy,
                 );
             if !artist_id_match && !credit_match {
                 continue;
@@ -3909,7 +3917,7 @@ fn local_compilation_artworks(
                     .and_then(canonical_mbid)
                     .unwrap_or_default()
             };
-            if effective_album_mbid.is_empty()
+            if (!review_only && effective_album_mbid.is_empty())
                 || release_mbid
                     .is_some_and(|wanted| !effective_album_mbid.eq_ignore_ascii_case(wanted))
             {
@@ -3920,14 +3928,14 @@ fn local_compilation_artworks(
             // Different recordings of the same song can share an artist and
             // a Work ID. Offer them as separate, explicitly labelled choices;
             // never treat a live/remix/parenthesized variant as equivalent.
-            if !recording_match
-                && (!compilation_reuse_title_allowed(target_title)
-                    || !compilation_reuse_title_allowed(&evidence.title)
-                    || !evidence
-                        .title
-                        .trim()
-                        .eq_ignore_ascii_case(target_title.trim()))
-            {
+            let title_matches = if review_only {
+                crate::artist_unicode::normalized_fold(evidence.title.trim()) == title_key
+            } else {
+                compilation_reuse_title_allowed(target_title)
+                    && compilation_reuse_title_allowed(&evidence.title)
+                    && evidence.title.trim().eq_ignore_ascii_case(target_title.trim())
+            };
+            if !title_matches && (review_only || !recording_match) {
                 continue;
             }
             if best_match.is_none() || recording_match {
@@ -12585,6 +12593,33 @@ mod tests {
             )
             .unwrap();
         assert_eq!(album_authority, (None, 0, None));
+
+        let untagged_album = library.join("Artist").join("Untagged");
+        fs::create_dir_all(&untagged_album).unwrap();
+        let untagged_cover = untagged_album.join("cover.jpg");
+        fs::copy(&cover, &untagged_cover).unwrap();
+        let untagged_track = untagged_album.join("01 - Song.mp3");
+        let body = [frame("TIT2", "Song"), frame("TPE1", "Artist")].concat();
+        let mut bytes = b"ID3\x04\x00\x00".to_vec();
+        bytes.extend_from_slice(&[0, 0, 0, u8::try_from(body.len()).unwrap()]);
+        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
+        fs::write(&untagged_track, bytes).unwrap();
+        connection.execute(
+            "INSERT INTO albums(album_key,artist_key,album_name,path,representative_file,tag_signature,status,cover_found,cover_path,created_at,updated_at,last_seen_at,splined_version) VALUES('untagged','artist','Untagged',?,?,'tags','processed',1,?,?,?,?,'test')",
+            params![untagged_album.to_string_lossy(), untagged_track.to_string_lossy(), untagged_cover.to_string_lossy(), now, now, now],
+        ).unwrap();
+        drop(connection);
+
+        let options = review_local_compilation_artworks(
+            &config, "", &[], &comp_album, "Artist", "Song", &mut HashMap::new(),
+        ).unwrap();
+        assert_eq!(options.len(), 3);
+        assert!(options.iter().any(|item| item.cover_path == untagged_cover
+            && item.release_mbid.is_empty() && !item.recording_match));
+        assert!(review_local_compilation_artworks(
+            &config, "", &[], &comp_album, "Other Artist", "Song", &mut HashMap::new(),
+        ).unwrap().is_empty());
     }
 
     #[test]

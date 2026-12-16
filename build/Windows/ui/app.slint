@@ -3337,15 +3337,8 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
-                                        HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                            Text { text: root.musicbrainz-local-first ? "Verified local artwork · remote search is optional" : "MusicBrainz Results · Best Match, Artist, then Other · % by family"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
-                                            if !root.musicbrainz-local-first: Text { text: "Artist"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
-                                            if !root.musicbrainz-local-first: ComboBox { width: (150px * AppTheme.ui-scale); model: root.musicbrainz-artist-options; current-value <=> root.selected-musicbrainz-artist; selected(value) => root.musicbrainz-filter(value, root.selected-musicbrainz-release-type); }
-                                            if !root.musicbrainz-local-first: Text { text: "Release Type"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
-                                            if !root.musicbrainz-local-first: ComboBox { width: (130px * AppTheme.ui-scale); model: root.musicbrainz-release-type-options; current-value <=> root.selected-musicbrainz-release-type; selected(value) => root.musicbrainz-filter(root.selected-musicbrainz-artist, value); }
-                                        }
                                         if root.musicbrainz-existing-rows.length > 0: Rectangle { height: (31px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: AppTheme.cyan; background: AppTheme.selected-surface;
-                                            Text { x: (9px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: parent.height; text: root.selected-artwork-comp ? "EXISTING LIBRARY ARTWORK" : "BEST MATCH · Existing artwork and 90–100% releases"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; vertical-alignment: center; }
+                                            Text { x: (9px * AppTheme.ui-scale); width: parent.width - (18px * AppTheme.ui-scale); height: parent.height; text: root.selected-artwork-comp ? "EXISTING LOCAL ARTWORK" : "BEST MATCH · Existing artwork and 90–100% releases"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 900; vertical-alignment: center; }
                                         }
                                         for existing in root.musicbrainz-existing-rows: Rectangle {
                                             height: (76px * AppTheme.ui-scale); border-radius: (7px * AppTheme.ui-scale); border-width: (1px * AppTheme.ui-scale); border-color: existing.selected ? AppTheme.cyan : AppTheme.green;
@@ -3366,6 +3359,13 @@ export component AppWindow inherits Window {
                                             }
                                             property <bool> existing-hovered: existing-touch.has-hover;
                                             changed existing-hovered => root.musicbrainz-existing-hovered(existing.index, self.existing-hovered);
+                                        }
+                                        if !root.musicbrainz-local-first: HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
+                                            Text { text: "MusicBrainz Results · Best Match, Artist, then Other · % by family"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                                            Text { text: "Artist"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                            ComboBox { width: (150px * AppTheme.ui-scale); model: root.musicbrainz-artist-options; current-value <=> root.selected-musicbrainz-artist; selected(value) => root.musicbrainz-filter(value, root.selected-musicbrainz-release-type); }
+                                            Text { text: "Release Type"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
+                                            ComboBox { width: (130px * AppTheme.ui-scale); model: root.musicbrainz-release-type-options; current-value <=> root.selected-musicbrainz-release-type; selected(value) => root.musicbrainz-filter(root.selected-musicbrainz-artist, value); }
                                         }
                                         VerticalLayout { spacing: (4px * AppTheme.ui-scale);
                                             for result in root.musicbrainz-rows: Rectangle {

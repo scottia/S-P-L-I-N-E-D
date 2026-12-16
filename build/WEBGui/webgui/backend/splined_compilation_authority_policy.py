@@ -25,6 +25,7 @@ import sqlite3
 import tempfile
 import time
 from typing import Any, Iterable
+from unicodedata import normalize
 from urllib.parse import urlsplit
 
 from mutagen import File as MutagenFile
@@ -217,23 +218,26 @@ def _artist_album_artwork_rows(
     """Read current matching tracks from other indexed Artist Albums."""
     artist = focused_artist_name(track.artist)
     artist_key = normalize_artist_name(artist)
-    title = str(track.title).strip().casefold()
+    title = normalize("NFKC", str(track.title)).strip().casefold()
     if not artist_key or not title:
         return []
     albums = connection.execute(
         "SELECT al.path, al.album_name, al.cover_path, al.musicbrainz_albumid, "
-        "ar.artist_name, ar.musicbrainz_artistid FROM albums al "
-        "JOIN artists ar ON ar.artist_key=al.artist_key WHERE lower(al.path)<>lower(?) "
-        "AND lower(ar.artist_name)<>'various artists' ORDER BY al.release_year, al.album_name, al.path",
-        (str(current_album_path),),
+        "ar.artist_name, ar.musicbrainz_artistid, "
+        "EXISTS(SELECT 1 FROM tracks t WHERE t.album_key=al.album_key "
+        "AND lower(trim(t.title))=lower(?)) AS indexed_title "
+        "FROM albums al JOIN artists ar ON ar.artist_key=al.artist_key "
+        "WHERE lower(al.path)<>lower(?) AND lower(ar.artist_name)<>'various artists' "
+        "ORDER BY al.release_year, al.album_name, al.path",
+        (str(track.title).strip(), str(current_album_path)),
     )
     matches = []
     album_tracks = {} if album_tracks is None else album_tracks
     cover_name = str(cfg.get("output", {}).get("file_name", "cover"))
     current_folder = current_album_path.resolve()
     for album in albums:
-        if (not (artist_ids & _mbids(album["musicbrainz_artistid"]))
-                and normalize_artist_name(album["artist_name"]) != artist_key):
+        if (not album["indexed_title"] and not (artist_ids & _mbids(album["musicbrainz_artistid"]))
+                and not shared_artist_names_compatible(album["artist_name"], artist)):
             continue
         if core.ui_cancelled():
             raise core.InteractionCancelled()
@@ -262,21 +266,18 @@ def _artist_album_artwork_rows(
             continue
         match = None
         for local in album_tracks[folder]:
-            source_release = core.valid_mbid(album["musicbrainz_albumid"]) or core.valid_mbid(local.album_mbid)
-            if not source_release or (release and source_release.casefold() != release):
+            if normalize("NFKC", local.title).strip().casefold() != title:
                 continue
             local_artists = _mbids(local.artist_mbid)
             artist_id_match = bool(artist_ids & local_artists)
             if not artist_id_match and (
-                (artist_ids and local_artists) or not shared_artist_names_compatible(artist, local.artist)
+                (artist_ids and local_artists) or not shared_artist_names_compatible(local.artist, artist)
             ):
+                continue
+            source_release = core.valid_mbid(album["musicbrainz_albumid"]) or core.valid_mbid(local.album_mbid) or ""
+            if release and source_release.casefold() != release:
                 continue
             exact = artist_id_match and recording and recording in _mbids(local.recording_mbid)
-            if not exact and (
-                local.title.strip().casefold() != title or "(" in title or ")" in title
-                or {"live", "remix"}.intersection(re.findall(r"[^\W_]+", title))
-            ):
-                continue
             match = {
                 "track_path": str(local.path),
                 "track_title": local.title,

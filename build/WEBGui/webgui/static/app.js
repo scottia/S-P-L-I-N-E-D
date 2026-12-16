@@ -3198,17 +3198,10 @@ function renderMusicBrainzWorkspace() {
     node("small", "", current.release_id ? `MusicBrainz Release ID · ${current.release_id}` : "No MusicBrainz Release ID"));
   currentBody.append(currentCopy); authorityCard.append(currentBody); host.append(authorityCard);
   appendMusicBrainzAuthorityEditor(host, decision);
-  const controls = node("div", "musicbrainz-results-controls");
-  if (!decision.context?.local_first) {
-    controls.append(node("strong", "", directAlbum
-      ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
-      : "MusicBrainz Results · Best Match, Artist Albums, then Other · % by family"));
-    appendMusicBrainzFilters(controls, decision); host.append(controls);
-  }
   const existing = decision.existingArtwork || [];
   if (existing.some(Boolean)) {
     const section = node("section", "musicbrainz-result-section existing");
-    section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "EXISTING LIBRARY ARTWORK"));
+    section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "EXISTING LOCAL ARTWORK"));
     const cards = node("div", "musicbrainz-existing-grid");
     existing.forEach((item, index) => {
       if (!item) return;
@@ -3253,6 +3246,13 @@ function renderMusicBrainzWorkspace() {
       cards.append(card);
     });
     section.append(cards); host.append(section);
+  }
+  const controls = node("div", "musicbrainz-results-controls");
+  if (!decision.context?.local_first) {
+    controls.append(node("strong", "", directAlbum
+      ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
+      : "MusicBrainz Results · Best Match, Artist Albums, then Other · % by family"));
+    appendMusicBrainzFilters(controls, decision); host.append(controls);
   }
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
     (!decision.artistFilter || musicBrainzFilterArtist(decision, option).toLowerCase() === decision.artistFilter.toLowerCase())
