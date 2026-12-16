@@ -9,18 +9,18 @@
     {"id": "low-album", "family_id": "low-artist", "family_title": "Artist Releases", "score": 80, "release_class": "Album", "release_artist": "The Fixture & Friends", "recording_artist": "Fixture and Friends"}
   ],
   "ordered": [
-    [0, "exact-family", "exact"],
-    [0, "a", "a-us"],
-    [0, "a", "a-eu"],
     [0, "b", "b-ca"],
     [0, "b", "b-us"],
-    [1, "low-artist", "low-album"],
+    [0, "low-artist", "low-album"],
+    [1, "exact-family", "exact"],
+    [1, "a", "a-us"],
+    [1, "a", "a-eu"],
     [2, "other", "other"]
   ],
   "various_artists": [
-    [0, "exact-family", "exact"],
-    [0, "a", "a-us"],
-    [0, "a", "a-eu"],
+    [1, "exact-family", "exact"],
+    [1, "a", "a-us"],
+    [1, "a", "a-eu"],
     [2, "other", "other"]
   ]
 }

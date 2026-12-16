@@ -7352,7 +7352,15 @@ pub struct MusicBrainzReviewRow<'a> {
 /// edition score, and release ID. The browser COMP review uses this order too.
 pub fn order_musicbrainz_review_results(
     mut results: Vec<&MusicBrainzResult>,
+    artist_first: bool,
 ) -> Vec<MusicBrainzReviewRow<'_>> {
+    let section = |score, preferred| {
+        if artist_first {
+            if preferred { 0 } else if score >= 90 { 1 } else { 2 }
+        } else {
+            musicbrainz_match_section(score, preferred)
+        }
+    };
     let mut families = HashMap::<String, (u16, bool)>::new();
     for item in &results {
         let family = families.entry(musicbrainz_release_family_id(item)).or_default();
@@ -7364,8 +7372,7 @@ pub fn order_musicbrainz_review_results(
         let right_group = musicbrainz_release_family_id(right);
         let (left_score, left_preferred) = families[&left_group];
         let (right_score, right_preferred) = families[&right_group];
-        musicbrainz_match_section(left_score, left_preferred)
-            .cmp(&musicbrainz_match_section(right_score, right_preferred))
+        section(left_score, left_preferred).cmp(&section(right_score, right_preferred))
             .then_with(|| right_score.cmp(&left_score))
             .then_with(|| left_group.cmp(&right_group))
             .then_with(|| right.score.cmp(&left.score))
@@ -7378,7 +7385,7 @@ pub fn order_musicbrainz_review_results(
         let group_start = previous_group.as_ref() != Some(&group);
         previous_group = Some(group);
         MusicBrainzReviewRow {
-            result, section: musicbrainz_match_section(score, preferred), group_start,
+            result, section: section(score, preferred), group_start,
         }
     }).collect()
 }
@@ -9374,7 +9381,7 @@ mod tests {
         }));
         for (artist, expected) in [("All", "ordered"), ("Various Artists", "various_artists")] {
             state.set_musicbrainz_artist_filter(artist);
-            let ordered = order_musicbrainz_review_results(state.visible_musicbrainz_results());
+            let ordered = order_musicbrainz_review_results(state.visible_musicbrainz_results(), true);
             let rows = ordered.iter().map(|row| json!([
                 row.section, musicbrainz_release_family_id(row.result), row.result.release_mbid,
             ])).collect::<Vec<_>>();

@@ -3070,7 +3070,7 @@ function compReviewSameArtistAlbum(option) {
 }
 function musicBrainzFamilySection(options, selectedArtist, comp) {
   const score = Math.max(0, ...options.map(musicBrainzScore));
-  if (comp) return score >= 90 ? 0 : options.some(compReviewSameArtistAlbum) ? 1 : 2;
+  if (comp) return options.some(compReviewSameArtistAlbum) ? 0 : score >= 90 ? 1 : 2;
   const artistAlbum = options.some(option => musicBrainzSameArtist(option, selectedArtist)
     && ["album", "compilation"].includes(String(option.release_class || "").toLowerCase()));
   return artistAlbum ? 0 : score >= 90 ? 1 : 2;
@@ -3251,13 +3251,13 @@ function renderMusicBrainzWorkspace() {
   if (!decision.context?.local_first) {
     controls.append(node("strong", "", directAlbum
       ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
-      : "MusicBrainz Results · Best Match, Artist Albums, then Other · % by family"));
+      : "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"));
     appendMusicBrainzFilters(controls, decision); host.append(controls);
   }
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
     (!decision.artistFilter || musicBrainzFilterArtist(decision, option).toLowerCase() === decision.artistFilter.toLowerCase())
     && (!decision.releaseTypeFilter || String(option.release_class || "").toLowerCase() === decision.releaseTypeFilter.toLowerCase()));
-  const labels = directAlbum ? ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"] : ["BEST MATCH · 90–100%", "ARTIST RELEASES · Same-artist albums below 90%"];
+  const labels = ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"];
   labels.push("OTHER MATCHING RELEASES · SOUNDTRACKS, COMPILATIONS & APPEARANCES");
   const families = musicBrainzFamilies(visible, trackArtist, !directAlbum);
   labels.forEach((label, sectionIndex) => {

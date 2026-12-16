@@ -3509,11 +3509,11 @@ test("MusicBrainz result decisions ignore stale image candidates and preserve re
     {...options[0], family_id: "appearance", family_title: "Other Release", score: "70", release_class: "Soundtrack", release_artist: "Various Artists"},
   ]);
   assert.equal(grouped.length, 3);
-  assert.equal(grouped[0].title, "Verified Release");
+  assert.equal(grouped[0].title, "Campfire Songs");
+  assert.equal(grouped[0].options.length, 2);
   assert.equal(grouped[0].section, 0);
-  assert.equal(grouped[1].title, "Campfire Songs");
-  assert.equal(grouped[1].options.length, 2);
-  assert.equal(grouped[1].section, 0);
+  assert.equal(grouped[1].title, "Verified Release");
+  assert.equal(grouped[1].section, 1);
   assert.equal(grouped[2].section, 2);
   assert.match(appSource, /originalIndex[\s\S]*previewMusicBrainzResult\(decision, resultIndex, true\)/);
 });

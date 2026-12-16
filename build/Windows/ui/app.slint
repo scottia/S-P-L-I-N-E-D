@@ -3361,7 +3361,9 @@ export component AppWindow inherits Window {
                                             changed existing-hovered => root.musicbrainz-existing-hovered(existing.index, self.existing-hovered);
                                         }
                                         if !root.musicbrainz-local-first: HorizontalLayout { height: (34px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                            Text { text: "MusicBrainz Results · Best Match, Artist, then Other · % by family"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
+                                            Text { text: root.selected-artwork-comp
+                                                ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
+                                                : "MusicBrainz Results · Best Match, Artist, then Other · % by family"; color: AppTheme.foreground; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; horizontal-stretch: 1; vertical-alignment: center; }
                                             Text { text: "Artist"; color: AppTheme.secondary-foreground; vertical-alignment: center; }
                                             ComboBox { width: (150px * AppTheme.ui-scale); model: root.musicbrainz-artist-options; current-value <=> root.selected-musicbrainz-artist; selected(value) => root.musicbrainz-filter(value, root.selected-musicbrainz-release-type); }
                                             Text { text: "Release Type"; color: AppTheme.secondary-foreground; vertical-alignment: center; }

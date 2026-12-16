@@ -26476,7 +26476,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
 
     let visible_musicbrainz = musicbrainz_visible_deduplicated_results(&state);
     let mut previous_match_section = None;
-    let musicbrainz = order_musicbrainz_review_results(visible_musicbrainz)
+    let comp_musicbrainz = compilation_artwork_context(&state);
+    let musicbrainz = order_musicbrainz_review_results(visible_musicbrainz, comp_musicbrainz)
         .into_iter()
         .map(|row| {
             let item = row.result;
@@ -26488,12 +26489,15 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 format!("{} · {group}", state.musicbrainz_advanced_artist)
             };
             let section_kind = row.section;
-            let section = if section_kind == 0 && !state.fallback_active && !state.musicbrainz_existing_artworks.is_empty() {
+            let section = if !comp_musicbrainz && section_kind == 0 && !state.fallback_active
+                && !state.musicbrainz_existing_artworks.is_empty()
+            {
                 ""
             } else if previous_match_section != Some(section_kind) {
-                match section_kind {
-                    0 => "BEST MATCH · 90–100%",
-                    1 => "ARTIST RELEASES · Same-artist albums below 90%",
+                match (comp_musicbrainz, section_kind) {
+                    (true, 0) => "ARTIST ALBUM RELEASE FAMILIES",
+                    (true, 1) | (false, 0) => "BEST MATCH · 90–100%",
+                    (false, 1) => "ARTIST RELEASES · Same-artist albums below 90%",
                     _ => "OTHER MATCHING RELEASES · Soundtracks, compilations & appearances",
                 }
             } else {
