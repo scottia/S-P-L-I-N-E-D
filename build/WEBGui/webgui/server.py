@@ -793,8 +793,9 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-SPLINED-Trace"] = request.state.trace_id
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
         )
         return audit_response(response)
 
@@ -1929,6 +1930,24 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
             album_class=album_class,
             offset=offset,
             limit=limit,
+        )
+
+    @app.get("/api/reconciliation/conflicts/view")
+    def reconciliation_conflicts_view(run_id: str = ""):
+        context.require()
+        if not context.reconciliation:
+            raise ValueError("SQLite reconciliation is unavailable")
+        nonce = secrets.token_urlsafe(24)
+        return Response(
+            context.reconciliation.conflict_report_html(run_id=run_id, nonce=nonce),
+            media_type="text/html",
+            headers={
+                "Content-Disposition": 'inline; filename="splined-conflicts.html"',
+                "Content-Security-Policy": (
+                    f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; "
+                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'; sandbox allow-scripts"
+                ),
+            },
         )
 
     @app.get("/api/reconciliation/conflicts/export")

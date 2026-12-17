@@ -3513,7 +3513,9 @@ function renderSqliteReconciliation(host) {
   summary.setAttribute("role", "status");
   const reportCounts = node("dl", "snapshot-counts");
   const apply = makeButton("Apply eligible changes"), reloadReport = makeButton("Reload last report");
-  const conflicts = node("a", "operation-button", "Download conflict report");
+  const conflicts = node("a", "operation-button", "View conflict report");
+  conflicts.target = "_blank";
+  conflicts.rel = "noopener noreferrer";
   const reportActions = node("div", "library-settings-actions");
   reportActions.append(apply, conflicts);
   reportSection.append(node("h5", "", "Last comparison"), summary, reportCounts, reportActions);
@@ -3729,7 +3731,7 @@ function renderSqliteReconciliation(host) {
           total("informational").toLocaleString() + " informational",
           total("derived").toLocaleString() + " derived",
         ].join(" · ");
-        conflicts.href = "/api/reconciliation/conflicts/export?" + new URLSearchParams({run_id: lastRun.run_id});
+        conflicts.href = "/api/reconciliation/conflicts/view?" + new URLSearchParams({run_id: lastRun.run_id});
         conflicts.hidden = !lastRun.conflicts;
       } else {
         summary.textContent = "No comparison yet. Choose a snapshot and compare it to see what needs attention.";
