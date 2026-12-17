@@ -1563,6 +1563,14 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
   const preserveSelection = samePrompt && currentDecision?.kind === "musicbrainz-results";
   if (preserveSelection && typeof document !== "undefined"
       && document.activeElement?.closest(".musicbrainz-authority-fields")) return;
+  const existingArtwork = (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
+    job.kind === "comp" && !["embedded-track", "artist-album-cover", "artist-album-cover-title"].includes(item?.kind)
+      ? null : item);
+  const preferred = state.compPreferredAlbum;
+  const preferredIndex = preferred && preferred.artistId === job.payload?.artist_id
+    ? existingArtwork.findIndex(item => item?.album_ref === preferred.albumRef
+        && ["artist-album-cover", "artist-album-cover-title"].includes(item.kind))
+    : -1;
   const previousCandidates = state.queuedDecision?.previousCandidates || state.candidates;
   const previousSourceDiagnostics = state.queuedDecision?.previousSourceDiagnostics || state.sourceDiagnostics;
   const authority = job.progress?.current?.fallback_authority || {};
@@ -1576,12 +1584,12 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     options: preserveSelection ? currentDecision.options : [...options],
     selectedResult: preserveSelection ? currentDecision.selectedResult : null,
     hoveredResult: null,
-    selectedExisting: preserveSelection ? currentDecision.selectedExisting : null,
+    selectedExisting: preserveSelection ? currentDecision.selectedExisting
+      : preferredIndex >= 0 ? preferredIndex : null,
     hoveredExisting: null,
     artistFilter: preserveSelection ? currentDecision.artistFilter : "",
     releaseTypeFilter: preserveSelection ? currentDecision.releaseTypeFilter : "",
-    existingArtwork: (job.progress?.current?.musicbrainz_existing?.items || []).map(item =>
-      job.kind === "comp" && item?.kind !== "embedded-track" ? null : item),
+    existingArtwork,
     authority: {...authority, ...(context.authority || {})},
     diagnostics: job.progress?.current?.diagnostics?.items || [], authoritySaved: job.progress?.current?.authority_saved || null,
   };

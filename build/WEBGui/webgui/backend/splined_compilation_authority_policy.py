@@ -25,6 +25,7 @@ import sqlite3
 import tempfile
 import time
 from typing import Any, Iterable
+from unicodedata import normalize
 from urllib.parse import urlsplit
 
 from mutagen import File as MutagenFile
@@ -209,6 +210,93 @@ def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
     return core.runtime_cache_dir(config_file, cfg) / "splined.db"
 
 
+
+def _artist_album_artwork_rows(
+    core, connection, cfg, track, current_album_path, recording, artist_ids, release,
+    album_tracks=None,
+):
+    """Read current matching tracks from other indexed Artist Albums."""
+    artist = focused_artist_name(track.artist)
+    artist_key = normalize_artist_name(artist)
+    title = normalize("NFKC", str(track.title)).strip().casefold()
+    if not artist_key or not title:
+        return []
+    albums = connection.execute(
+        "SELECT al.path, al.album_name, al.cover_path, al.musicbrainz_albumid, "
+        "ar.artist_name, ar.musicbrainz_artistid, "
+        "EXISTS(SELECT 1 FROM tracks t WHERE t.album_key=al.album_key "
+        "AND lower(trim(t.title))=lower(?)) AS indexed_title "
+        "FROM albums al JOIN artists ar ON ar.artist_key=al.artist_key "
+        "WHERE lower(al.path)<>lower(?) AND lower(ar.artist_name)<>'various artists' "
+        "ORDER BY al.release_year, al.album_name, al.path",
+        (str(track.title).strip(), str(current_album_path)),
+    )
+    matches = []
+    album_tracks = {} if album_tracks is None else album_tracks
+    cover_name = str(cfg.get("output", {}).get("file_name", "cover"))
+    current_folder = current_album_path.resolve()
+    for album in albums:
+        if (not album["indexed_title"] and not (artist_ids & _mbids(album["musicbrainz_artistid"]))
+                and not shared_artist_names_compatible(album["artist_name"], artist)):
+            continue
+        if core.ui_cancelled():
+            raise core.InteractionCancelled()
+        folder = Path(album["path"])
+        if folder.resolve() == current_folder or folder.is_symlink():
+            continue
+        indexed_cover = Path(album["cover_path"] or "")
+        try:
+            covers = core.canonical_cover_files(folder, cover_name, include_numbered=False)
+            if (indexed_cover.parent == folder and indexed_cover.is_file()
+                    and not indexed_cover.is_symlink() and indexed_cover in covers):
+                covers.remove(indexed_cover)
+                covers.insert(0, indexed_cover)
+            if folder not in album_tracks:
+                tracks = sorted(
+                    path for path in folder.iterdir()
+                    if path.suffix.casefold() in core.AUDIO_EXTENSIONS and path.is_file() and not path.is_symlink()
+                )
+                album_tracks[folder] = []
+                for path in tracks:
+                    try:
+                        album_tracks[folder].append(core.read_track(path))
+                    except (OSError, core.SplinedError):
+                        continue
+        except OSError:
+            continue
+        match = None
+        for local in album_tracks[folder]:
+            if normalize("NFKC", local.title).strip().casefold() != title:
+                continue
+            local_artists = _mbids(local.artist_mbid)
+            artist_id_match = bool(artist_ids & local_artists)
+            if not artist_id_match and (
+                (artist_ids and local_artists) or not shared_artist_names_compatible(local.artist, artist)
+            ):
+                continue
+            source_release = core.valid_mbid(album["musicbrainz_albumid"]) or core.valid_mbid(local.album_mbid) or ""
+            if release and source_release.casefold() != release:
+                continue
+            exact = artist_id_match and recording and recording in _mbids(local.recording_mbid)
+            match = {
+                "track_path": str(local.path),
+                "track_title": local.title,
+                "track_artist": local.artist,
+                "album_path": str(folder),
+                "album_name": album["album_name"],
+                "album_artist": album["artist_name"],
+                "musicbrainz_albumid": source_release,
+                "cover_path": str(covers[0]) if covers else "",
+                "embedded_track": not covers,
+                "kind": "artist-album-cover" if exact else "artist-album-cover-title",
+            }
+            if exact:
+                break
+        if match:
+            matches.append(match)
+    return sorted(matches, key=lambda item: item["kind"] != "artist-album-cover")
+
+
 def local_artwork_rows(
     core: Any,
     config_file: Path,
@@ -217,8 +305,10 @@ def local_artwork_rows(
     *,
     current_album_path: Path,
     release_mbid: str = "",
+    include_artist_albums: bool = False,
+    album_tracks: dict[Path, list[Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Offer only front art read from the target or a verified COMP write."""
+    """Offer matching local Artist Albums and verified embedded front art."""
     current_track = Path(str(getattr(track, "path", "") or ""))
     title = str(getattr(track, "title", "") or "")
     artist = str(getattr(track, "artist", "") or "")
@@ -243,13 +333,20 @@ def local_artwork_rows(
     if not linked_release and current_track.parent == current_album_path and current_track.is_file():
         found.append(row(current_track))
     database = _database_path(core, config_file, cfg)
-    if not (recording and artist_ids and database.is_file()):
+    if not database.is_file():
         return found
 
     connection = connect_sqlite(database, timeout=10.0)
     connection.row_factory = sqlite3.Row
     seen = {item["track_path"].casefold() for item in found}
     try:
+        if include_artist_albums:
+            found[:0] = _artist_album_artwork_rows(
+                core, connection, cfg, track, current_album_path, recording, artist_ids, linked_release,
+                album_tracks,
+            )
+        if not (recording and artist_ids):
+            return found
         for event in connection.execute(
             "SELECT track_path, artist_mbid, release_mbid, artwork_sha256 "
             "FROM compilation_track_artwork WHERE lower(recording_mbid)=? "

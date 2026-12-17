@@ -286,8 +286,14 @@ def _album_tags(reader: _TagReader) -> dict[str, Any]:
     }
 
 
-def read_album_tags(audio_path: Path) -> dict[str, Any]:
-    return _album_tags(_TagReader(audio_path))
+def read_album_tags(audio_path: Path, *, include_album_artist_credits: bool = False) -> dict[str, Any]:
+    reader = _TagReader(audio_path)
+    result = _album_tags(reader)
+    if include_album_artist_credits:
+        result["album_artist_credits"] = reader.catalog_values(
+            "albumartist", "album artist", "TPE2", "TP2", "aART",
+        )
+    return result
 
 
 DEFAULT_ARTIST_SEPARATOR_REGEX = r"(?i)(?: / | feat\. | feat | ft\. | ft |; )"

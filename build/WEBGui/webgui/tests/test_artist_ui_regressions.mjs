@@ -833,6 +833,53 @@ test("configurable Artist rank applies before legacy color expectations", () => 
   }), "bypassed");
 });
 
+test("Artist album count ranks enabled ARTIST and ALBUM rules independently of the name", () => {
+  const context = load(mediaStatusFunctions, {state: {}, albumOverride: () => null});
+  const settings = context.state.server.media_classification;
+  const count = artist => context.artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
+  const artist = {missing_artist_art: false, has_album_cover: true, has_embedding_issues: true};
+  assert.equal(context.artistFileListName(artist, settings).key, "");
+  assert.equal(count(artist).key, "album_name_mismatched");
+  settings.ranks.album_name_cover_present = 0;
+  assert.equal(count(artist).key, "album_name_cover_present");
+  settings.enabled.album_name_cover_present = false;
+  assert.equal(count(artist).key, "album_name_mismatched");
+  settings.disabled.key_name = true;
+  assert.equal(count(artist).hex, "");
+});
+
+test("Artist names use ranked Album evidence after Artist Art is saved", () => {
+  const context = load(mediaStatusFunctions, {state: {}, albumOverride: () => null});
+  const settings = context.state.server.media_classification;
+  const artist = {
+    missing_artist_art: true, has_missing_album_art: true, has_embedding_issues: true,
+    all_albums_complete_or_overridden: false,
+  };
+  const display = () => context.artistDisplayNameRule(artist, settings);
+  assert.equal(display().key, "artist_missing_art");
+  artist.missing_artist_art = null;
+  assert.equal(display().key, "");
+  artist.missing_artist_art = false;
+  const count = context.artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
+  assert.equal(display().hex, count.hex);
+  assert.equal(display().key, "album_name_missing_art");
+  assert.equal(context.artistFileListName(artist, settings).key, "");
+  settings.ranks.album_name_mismatched = 0;
+  assert.equal(display().key, "album_name_mismatched");
+  settings.enabled.album_name_mismatched = false;
+  assert.equal(display().key, "album_name_missing_art");
+  artist.has_album_cover = true;
+  settings.ranks.album_name_cover_present = 0;
+  settings.types.album_name_cover_present = "ARTIST";
+  assert.equal(display().key, "");
+  settings.types.album_name_cover_present = "ALBUM";
+  assert.equal(display().key, "album_name_cover_present");
+  artist.all_albums_complete_or_overridden = true;
+  assert.equal(display().key, "artist_complete");
+  settings.disabled.key_name = true;
+  assert.equal(display().hex, "");
+});
+
 test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", () => {
   const context = load(mediaStatusFunctions, {
     state: {}, albumOverride: album =>
@@ -3350,6 +3397,7 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
       musicbrainz_existing: {items: [
         {title: "Campfire Songs", image: "/api/image/existing", kind: "embedded-track"},
         {title: "Folder Cover", image: "/api/image/folder", kind: "recording-match"},
+        {title: "Artist Album", image: "/api/image/artist-album", kind: "artist-album-cover", album_ref: "album-ref"},
       ]},
     }},
   };
@@ -3377,13 +3425,17 @@ test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
   assert.equal(state.queuedDecision.options[0].recording_id, "recording-because-the-night");
   assert.equal(state.queuedDecision.existingArtwork[0].title, "Campfire Songs");
   assert.equal(state.queuedDecision.existingArtwork[1], null);
+  assert.equal(state.queuedDecision.existingArtwork[2].title, "Artist Album");
   assert.equal(state.queuedDecision.context.identity.status, "valid");
   assert.equal(state.queuedDecision.selectedResult, null);
   assert.equal(focused.length, 1);
 
+  state.compPreferredAlbum = {artistId: "10k-maniacs", albumRef: "album-ref"};
+  await context.presentQueuedMusicBrainz(job, {...prompt, nonce: "nonce-next"}, options);
+  assert.equal(state.queuedDecision.selectedExisting, 2);
   state.queuedDecision.selectedResult = 0;
   state.queuedDecision.artistFilter = "10,000 Maniacs";
-  await context.presentQueuedMusicBrainz(job, prompt, options);
+  await context.presentQueuedMusicBrainz(job, {...prompt, nonce: "nonce-next"}, options);
   assert.equal(state.queuedDecision.selectedResult, 0);
   assert.equal(state.queuedDecision.artistFilter, "10,000 Maniacs");
   assert.match(appSource, /musicbrainz-existing-select", selected \? "SELECTED" : "SELECT EXISTING"/);
@@ -3489,11 +3541,11 @@ test("MusicBrainz result decisions ignore stale image candidates and preserve re
     {...options[0], family_id: "appearance", family_title: "Other Release", score: "70", release_class: "Soundtrack", release_artist: "Various Artists"},
   ]);
   assert.equal(grouped.length, 3);
-  assert.equal(grouped[0].title, "Verified Release");
+  assert.equal(grouped[0].title, "Campfire Songs");
+  assert.equal(grouped[0].options.length, 2);
   assert.equal(grouped[0].section, 0);
-  assert.equal(grouped[1].title, "Campfire Songs");
-  assert.equal(grouped[1].options.length, 2);
-  assert.equal(grouped[1].section, 0);
+  assert.equal(grouped[1].title, "Verified Release");
+  assert.equal(grouped[1].section, 1);
   assert.equal(grouped[2].section, 2);
   assert.match(appSource, /originalIndex[\s\S]*previewMusicBrainzResult\(decision, resultIndex, true\)/);
 });
@@ -5625,6 +5677,37 @@ test("Artist file-list membership and center-card presentation stay separate", (
   assert.match(appSource, /group === "soundtracks" \|\| album\.soundtrack/);
   assert.match(appSource, /group === "various-artists" \|\| album\.various_artists/);
   assert.match(appSource, /node\("span", "album-card-foot", \(album\.year \|\| "—"\)/);
+});
+
+test("Artist Overview shows verified embedded counts without putting counts in its header", () => {
+  const controls = Object.fromEntries(
+    ["overviewArtist", "albumOverviewFacts", "singleAlbumOverviewFacts"].map(id => [id, {
+      textContent: "", children: [], append(...children) { this.children.push(...children); },
+    }]),
+  );
+  const context = load(between(appSource, "function renderOverviewContext", "function renderOverviewSongsAndGenresVisibility"), {
+    $: id => controls[id],
+    clear: element => { element.children.length = 0; },
+    document: {createTextNode: text => text},
+    node: (tag, className, text) => ({
+      tag, className, text, children: [], append(...children) { this.children.push(...children); },
+    }),
+  });
+  const album = {name: "Medúlla", status: "processed", tracks: 15, embedded: 0, embedded_validation: "unknown"};
+  context.renderOverviewContext("Björk", album);
+  assert.equal(controls.overviewArtist.textContent, "Björk → Medúlla");
+  assert.equal(controls.overviewArtist.children[0].text, " → (processed)");
+  context.renderOverviewAlbumFacts(album, false);
+  assert.equal(controls.albumOverviewFacts.children.at(-1).text, "Embedded count unavailable");
+  album.embedded_validation = "verified";
+  for (const [count, tone] of [[0, "empty"], [6, "partial"], [15, "complete"]]) {
+    album.embedded = count;
+    context.renderOverviewAlbumFacts(album, false);
+    assert.equal(controls.albumOverviewFacts.children[1].text, "15 Tracks");
+    assert.equal(controls.albumOverviewFacts.children[2].text, "/");
+    assert.equal(controls.albumOverviewFacts.children.at(-1).className, `overview-embedded ${tone}`);
+    assert.equal(controls.albumOverviewFacts.children.at(-1).text, `${count} Embedded`);
+  }
 });
 
 test("WebGUI renders native-parity overview sections and artwork footer", () => {

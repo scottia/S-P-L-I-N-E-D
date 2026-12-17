@@ -4428,7 +4428,7 @@ class Services:
                     "completed": position - 1,
                     "total": len(requested),
                     "message": (
-                        "MusicBrainz identity lookup · "
+                        "Checking local library · "
                         f"{focused_artist} — {track.title or track.path.name} · "
                         f"track {position} of {len(requested)}"
                     ),
