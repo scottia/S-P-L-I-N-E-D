@@ -2069,6 +2069,23 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db:
             self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
 
+    def test_comp_finds_local_artist_album_from_postgres_without_sqlite(self):
+        compilation_folder = self.root / "music" / "Compilations" / "Collection"
+        compilation_folder.mkdir(parents=True)
+        track_path = compilation_folder / "01 Track 1.flac"
+        shutil.copyfile(self.files[0], track_path)
+        target = core.read_track(track_path)
+        database = core.runtime_cache_dir(self.config, self.cfg) / "splined.db"
+        self.assertFalse(database.exists())
+        rows = self.services._comp_local_artwork_rows(
+            self.config, self.cfg, target, current_album_path=compilation_folder,
+            include_artist_albums=True,
+        )
+        self.assertEqual(rows[0]["kind"], "artist-album-cover")
+        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        self.assertEqual(Path(rows[0]["track_path"]), self.files[0])
+        self.assertFalse(database.exists())
+
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())
         self.assertEqual(self.services.index_changes()["outstanding"], 0)
@@ -8803,9 +8820,25 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             self.assertEqual(len(report["roots"]), 1)
             self.assertEqual(report["roots"][0]["count"], 2)
             self.assertIn("ambiguous", report["facets"]["reasons"])
-            html = reconciler.conflict_report_html(run_id=compared["run_id"])
-            self.assertIn("SPLINED Reconciliation Conflicts", html)
-            self.assertIn("Ambiguous-Name", html)
+            params = {"run_id": compared["run_id"]}
+            with TestClient(create_app(self.config, self.url, token="", start_worker=False)) as client:
+                viewed = client.get("/api/reconciliation/conflicts/view", params=params)
+                self.assertEqual(viewed.status_code, 200)
+                self.assertEqual(viewed.headers["Content-Disposition"], 'inline; filename="splined-conflicts.html"')
+                self.assertIn("SPLINED Reconciliation Conflicts", viewed.text)
+                self.assertIn("Ambiguous-Name", viewed.text)
+                policy = viewed.headers["Content-Security-Policy"]
+                nonce, = re.findall(r"script-src 'nonce-([^']+)'", policy)
+                self.assertIn(f"style-src 'nonce-{nonce}'", policy)
+                self.assertIn("sandbox allow-scripts", policy)
+                self.assertIn(f'<style nonce="{nonce}">', viewed.text)
+                self.assertIn(f'<script nonce="{nonce}">', viewed.text)
+                self.assertEqual(viewed.headers["Cache-Control"], "no-store")
+
+                exported = client.get("/api/reconciliation/conflicts/export", params=params)
+                self.assertEqual(exported.status_code, 200)
+                self.assertEqual(exported.headers["Content-Disposition"], 'attachment; filename="splined-conflicts.html"')
+                self.assertEqual(exported.text, viewed.text.replace(f' nonce="{nonce}"', ""))
 
             applied = reconciler.apply(compared["run_id"])
             self.assertEqual(applied["attempted"], 0)
