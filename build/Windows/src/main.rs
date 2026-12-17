@@ -4506,6 +4506,7 @@ fn local_artist_art_for_albums(
     .find_map(|target| local_artist_art_at_target(&target))
 }
 
+#[cfg(test)]
 fn artist_banner_targets_for_albums<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
@@ -4770,6 +4771,7 @@ fn choose_artist_banner(
     }
 }
 
+#[cfg(test)]
 fn local_artist_art_candidates<'a>(
     albums: impl IntoIterator<Item = (&'a str, &'a str, &'a str, &'a str)>,
     artist: &str,
@@ -5152,81 +5154,6 @@ fn artist_banner_fit(app: &ApplicationState) -> ArtistBannerFit {
         fill: themed && (app.artist_banner_fit_from_theme || position == (1.0, 0.0, 0.0)),
         upscale: themed || (!app.artist_banner_source_path.is_empty()
             && app.artist_banner_upscale_source == app.artist_banner_source_path),
-    }
-}
-
-struct ArtistBannerWriteRequest {
-    source: String,
-    directory: PathBuf,
-    stem: String,
-    output: splined_core::config::OutputConfig,
-    theme_output: Option<splined_core::config::OutputConfig>,
-    fit: ArtistBannerFit,
-    original_unknown: bool,
-}
-
-impl ArtistBannerWriteRequest {
-    fn prepare(app: &ApplicationState, artist: &str) -> Result<Self, String> {
-        let source = app.artist_banner_source_path.clone();
-        if source.is_empty() || !Path::new(&source).is_file() {
-            return Err("Preview an available banner before approving it.".to_string());
-        }
-        let (directory, stem) = artist_banner_targets_for_albums(
-            app.library.albums.iter().map(|album| (
-                album.snapshot.artist.as_str(), album.snapshot.path.as_str(),
-                album.snapshot.album_mbid.as_str(), album.snapshot.artist_mbid.as_str(),
-            )),
-            artist,
-            &indexed_artist_search_mbid(&app.library, artist),
-            &configured_shared_artist_art_dir(&app.config),
-        )
-        .into_iter().next()
-        .ok_or_else(|| "This artist has no eligible album for a saved banner.".to_string())?;
-        let adjustments = if matches!(app.artist_preview_focus.as_str(), "banner" | "current") {
-            &app.adjustments
-        } else {
-            &app.artist_banner_adjustments
-        };
-        let mut config = app.config.clone();
-        project_adjustment_state(adjustments, &mut config);
-        let theme_output = app.artist_theme_art_enabled.then(|| {
-            let mut theme = app.config.clone();
-            project_adjustments(app, &mut theme);
-            theme.output
-        });
-        let fit = artist_banner_fit(app);
-        let original_unknown = Path::new(&source) == unknown_artist_art_path(&app.config, UNKNOWN_ARTIST_BANNER)
-            && fit.position == (1.0, 0.0, 0.0)
-            && !fit.upscale && *adjustments == unknown_artist_adjustments()
-            && (!app.artist_theme_art_enabled || app.adjustments == unknown_artist_adjustments());
-        Ok(Self { source, directory, stem, output: config.output, theme_output, fit, original_unknown })
-    }
-
-    fn write(self) -> Result<(PathBuf, Vec<String>), String> {
-        let target = self.directory.join(format!("{}.png", self.stem));
-        let encoded = if self.original_unknown {
-            UNKNOWN_ARTIST_BANNER_BYTES.to_vec()
-        } else {
-            let source = fs::read(&self.source).map_err(|error| format!("Unable to read banner source: {error}"))?;
-            let composed = enhanced_artist_banner_with_position(&source, self.fit, &self.output)?;
-            let composed = if let Some(theme) = &self.theme_output {
-                apply_selected_image_adjustments(composed, theme)
-            } else {
-                composed
-            };
-            let mut encoded = Cursor::new(Vec::new());
-            composed.write_to(&mut encoded, image::ImageFormat::Png)
-                .map_err(|error| format!("Unable to encode approved banner: {error}"))?;
-            encoded.into_inner()
-        };
-        fs::create_dir_all(&self.directory)
-            .map_err(|error| format!("Unable to create banner directory: {error}"))?;
-        replace_binary_file(&target, &encoded, "approved artist banner", |staged| {
-            inspect_image(staged).map(|_| ())
-        })?;
-        invalidate_rendered_image_paths(&[target.to_string_lossy().into_owned()]);
-        let warnings = remove_superseded_artist_art(&self.directory, &self.stem, &target);
-        Ok((target, warnings))
     }
 }
 
@@ -10377,10 +10304,6 @@ fn focused_artist_art_targets(
     let target = targets.first().cloned()
         .ok_or_else(|| format!("SPLINED could not resolve an Artist Art destination for {artist}."))?;
     Ok((target, targets))
-}
-
-fn focused_artist_art_target(app: &ApplicationState, artist: &str) -> Result<ArtistArtTarget, String> {
-    focused_artist_art_targets(app, artist).map(|(target, _)| target)
 }
 
 struct WrittenArtistArt {
@@ -41078,16 +41001,14 @@ mod tests {
         super::set_artist_banner_framing(&mut app, 1.2, 0.05, 0.0);
         let fit = super::artist_banner_fit(&app);
         assert!(fit.fill && fit.upscale);
-        let output = config.output;
-        let preview = super::enhanced_artist_banner_with_position(&std::fs::read(&path).unwrap(), fit, &output).unwrap();
-        let request = super::ArtistBannerWriteRequest {
-            source: app.artist_banner_source_path.clone(),
+        let components = super::artist_art_components(&app, false);
+        assert_eq!(components.len(), 1);
+        let preview = super::render_artist_component(&components[0], &config).unwrap();
+        let target = super::ArtistArtTarget {
             directory: directory.path().join("approved"),
-            stem: "banner".to_string(),
-            output,
-            theme_output: None,
-            fit,
-            original_unknown: false,
+            stem: "artist".to_string(),
+            album_count: 1,
+            managed: false,
         };
         // The in-flight write owns the original frame, even after a different
         // review or adjustment changes the active editor.
@@ -41097,9 +41018,12 @@ mod tests {
         let current = super::artist_banner_fit(&app);
         assert!(!current.fill && !current.upscale);
         assert_eq!(current.position, (1.0, 0.0, 0.0));
-        let (saved, warnings) = request.write().unwrap();
-        assert!(warnings.is_empty());
-        assert_eq!(image::open(saved).unwrap().into_rgba8(), preview.into_rgba8());
+        let written = super::write_artist_art_package(
+            "Artist", &target, vec![target.clone()], &components, &config, directory.path(),
+        ).unwrap();
+        assert!(written.warnings.is_empty());
+        assert_eq!(written.files, [target.directory.join("banner.png")]);
+        assert_eq!(fs::read(&written.files[0]).unwrap(), preview);
         assert_eq!(image::open(path).unwrap().into_rgba8(), source);
     }
 
