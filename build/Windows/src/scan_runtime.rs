@@ -3493,7 +3493,7 @@ async fn run_compilation_album(
                 );
             }
 
-            let (chosen_index, upscale_overrides, explicit_write) = if use_existing {
+            let (chosen_index, mut upscale_overrides, explicit_write) = if use_existing {
                 (0, existing_upscale.take(), true)
             } else if let Some((_, upscale, _)) = direct_preview.take() {
                 (0, upscale, true)
@@ -3558,25 +3558,26 @@ async fn run_compilation_album(
                 upscale_overrides.as_ref(),
                 writing_mb_preview || use_existing,
             )?;
-            let prepared = prepare_compilation_full_resolution(
-                &chosen.downloaded.candidate,
-                chosen.downloaded.path(),
-                &embedding_range,
-                target_format,
-                &embedding_output,
-                upscale_overrides
-                    .as_ref()
-                    .is_some_and(|profile| profile.use_upscaled_preview),
-            )?;
-            // A compilation has no album-local cover.* authority. Every write
-            // here is to one track's embedded artwork, including Existing and
-            // direct MusicBrainz previews. Never let a lost UI thumbnail flag
-            // replace a preference-sized embed with full-resolution pixels.
-            let embedded_bytes = prepare_compilation_embedded_artwork(
-                &prepared.bytes,
-                embedding_output.embedded_thumbnail_size,
-                target_format,
-            )?;
+            let prepared = upscale_overrides.as_mut().and_then(|profile| profile.prepared_comp_thumbnail.take());
+            let (embedded_bytes, preparation) = if let Some(prepared) = prepared {
+                let bytes = verify_prepared_comp_thumbnail(
+                    prepared, &track.path, embedding_output.embedded_thumbnail_size,
+                )?;
+                (bytes, "prepared-preview")
+            } else {
+                let prepared = prepare_compilation_full_resolution(
+                    &chosen.downloaded.candidate,
+                    chosen.downloaded.path(),
+                    &embedding_range,
+                    target_format,
+                    &embedding_output,
+                    upscale_overrides.as_ref().is_some_and(|profile| profile.use_upscaled_preview),
+                )?;
+                let bytes = prepare_compilation_embedded_artwork(
+                    &prepared.bytes, embedding_output.embedded_thumbnail_size, target_format,
+                )?;
+                (bytes, prepared.info.upscale_backend.as_str())
+            };
             let selected_release = selected_match
                 .as_ref()
                 .map(|item| item.release_mbid.as_str());
@@ -3657,7 +3658,7 @@ async fn run_compilation_album(
                 "height": embedding_output.embedded_thumbnail_size,
                 "batch_state": batch_state,
                 "embed_thumbnails": true,
-                "upscale_backend": prepared.info.upscale_backend.as_str() }),
+                "upscale_backend": preparation }),
             );
             break 'match_selection;
         }
@@ -3676,6 +3677,41 @@ async fn run_compilation_album(
         "unresolved_tracks": tracks.len().saturating_sub(completed) }),
     );
     Ok(result)
+}
+
+fn verify_prepared_comp_thumbnail(
+    prepared: gui_events::PreparedCompThumbnail,
+    track: &Path,
+    side: u32,
+) -> Result<Vec<u8>, String> {
+    let format = image::guess_format(&prepared.bytes)
+        .map_err(|_| "The prepared COMP thumbnail is unreadable. Run Upscale Preview again.")?;
+    if !prepared.track_path.eq_ignore_ascii_case(&track.to_string_lossy())
+        || !matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png)
+        || image::ImageReader::with_format(std::io::Cursor::new(&prepared.bytes), format)
+            .into_dimensions().ok() != Some((side, side))
+    {
+        return Err("The prepared COMP thumbnail does not match this track and preferred size. Run Upscale Preview again.".into());
+    }
+    Ok(prepared.bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_comp_thumbnail_preserves_the_preview_bytes_for_only_the_bound_track() {
+    let image = image::DynamicImage::new_rgb8(16, 16);
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+    let prepared = gui_events::PreparedCompThumbnail {
+        track_path: "Song.flac".to_string(),
+        bytes: buffer.into_inner(),
+    };
+    assert_eq!(
+        verify_prepared_comp_thumbnail(prepared.clone(), Path::new("Song.flac"), 16).unwrap(),
+        prepared.bytes,
+    );
+    assert!(verify_prepared_comp_thumbnail(prepared.clone(), Path::new("Other.flac"), 16).is_err());
+    assert!(verify_prepared_comp_thumbnail(prepared, Path::new("Song.flac"), 24).is_err());
 }
 
 fn prepare_compilation_embedded_artwork(
@@ -5404,6 +5440,7 @@ mod tests {
             edit_existing_cover: true,
             embed_thumbnails: false,
             use_upscaled_preview: false,
+            prepared_comp_thumbnail: None,
         };
         apply_upscale_overrides(&mut output, &overrides).unwrap();
         assert!(!output.upscale_adaptive_defaults);
@@ -5478,6 +5515,7 @@ mod tests {
             edit_existing_cover: false,
             embed_thumbnails: true,
             use_upscaled_preview: true,
+            prepared_comp_thumbnail: None,
         };
         let (range, output) =
             compilation_embedding_profile(&config, Some(&previewed), false).unwrap();
@@ -5586,6 +5624,7 @@ mod tests {
             edit_existing_cover: false,
             embed_thumbnails: false,
             use_upscaled_preview: false,
+            prepared_comp_thumbnail: None,
         };
         apply_upscale_overrides(&mut output, &overrides).unwrap();
         assert!(!output.evaluate_final_image);

@@ -661,9 +661,7 @@ impl LibraryState {
         self.artist_owner_keys = projection.owner_keys;
         self.artist_owner_labels = projection.owner_labels;
         self.artist_positioned_tracks = projection.positioned_track_credits;
-        *self.artist_lookup_cache.borrow_mut() = None;
-        *self.artist_projection_cache.borrow_mut() = None;
-        self.overview_scope_cache.borrow_mut().clear();
+        self.invalidate_artist_projection();
     }
 
     fn classify_artist_catalog_albums(&mut self) {
@@ -677,9 +675,15 @@ impl LibraryState {
                 )
             })
             .collect();
+        self.invalidate_artist_projection();
+    }
+
+    fn invalidate_artist_projection(&self) {
         *self.artist_lookup_cache.borrow_mut() = None;
         *self.artist_projection_cache.borrow_mut() = None;
         self.overview_scope_cache.borrow_mut().clear();
+        self.fallback_track_identity_cache.borrow_mut().clear();
+        self.fallback_track_progress_cache.borrow_mut().clear();
     }
 
     pub fn catalog_album_category(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
@@ -2260,6 +2264,17 @@ impl LibraryState {
         identities
     }
 
+    pub fn artist_completion_identity(&self, artist: &str) -> String {
+        Self::presentation_identity(&self.artist_presentation_lookups().aliases, artist)
+    }
+
+    pub fn fallback_track_completion_identities(&self, album: &AlbumEntry, track: &MediaTrackSnapshot) -> HashSet<String> {
+        let lookups = self.artist_presentation_lookups();
+        Self::fallback_track_artist_identities(album, track).into_iter().map(|identity| {
+            lookups.aliases.get(&identity).cloned().unwrap_or(identity)
+        }).collect()
+    }
+
     pub fn fallback_track_progress_by_identity(
         &self,
         album_index: usize,
@@ -2278,7 +2293,7 @@ impl LibraryState {
                 .snapshot
                 .compilation_tracks
                 .iter()
-                .map(|track| Self::fallback_track_artist_identities(album, track))
+                .map(|track| self.fallback_track_completion_identities(album, track))
                 .collect();
             self.fallback_track_identity_cache
                 .borrow_mut()
@@ -9086,6 +9101,39 @@ mod tests {
         let completed = state.fallback_track_progress_by_identity(0);
         assert_eq!(completed.get(&alpha), Some(&(1, 1)));
         assert_eq!(completed.get(&beta), Some(&(1, 1)));
+    }
+
+    #[test]
+    fn fallback_completion_rolls_up_resolved_aliases_without_double_counting_a_track() {
+        let mut first = album("first", "Beyoncé", "One", "processed");
+        first.artist_mbid = "859d0860-d480-4efd-970c-c05d5f1776b8".into();
+        let mut alias = album("alias", "Beyonce Knowles", "Two", "processed");
+        alias.artist_mbid = first.artist_mbid.clone();
+        let mut fallback = album("comp", "Various Artists", "Compilation", "unprocessed");
+        fallback.compilation_tracks = [
+            ("01.flac", "Beyoncé", true),
+            ("02.flac", "Beyonce Knowles", false),
+            ("03.flac", "Beyoncé\0Beyonce Knowles", true),
+        ].into_iter().map(|(path, artist, recorded)| MediaTrackSnapshot {
+            path: path.into(),
+            title: path.into(),
+            artist: artist.into(),
+            embedded_artwork_recorded: recorded,
+        }).collect();
+        let mut state = LibraryState::from_snapshot(MediaSnapshot {
+            artist_catalog: None,
+            schema_version: crate::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: "/music".into(),
+            local_root: "/music".into(),
+            albums: vec![first, alias, fallback],
+        }).unwrap();
+
+        let identity = state.artist_completion_identity("Beyoncé");
+        assert_eq!(identity, state.artist_completion_identity("Beyonce Knowles"));
+        assert_eq!(state.fallback_track_progress_by_identity(2)[&identity], (2, 3));
+        state.albums[2].snapshot.compilation_tracks[1].embedded_artwork_recorded = true;
+        assert_eq!(state.fallback_track_progress_by_identity(2)[&identity], (3, 3));
     }
 
     #[test]

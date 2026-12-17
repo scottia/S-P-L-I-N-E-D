@@ -2069,6 +2069,23 @@ class PostgreSQLBrowserTests(unittest.TestCase):
         with closing(self.db.connect()) as db:
             self.assertEqual(db.raw.execute("SELECT track_key, xmin::text FROM tracks ORDER BY track_key").fetchall(), before)
 
+    def test_comp_finds_local_artist_album_from_postgres_without_sqlite(self):
+        compilation_folder = self.root / "music" / "Compilations" / "Collection"
+        compilation_folder.mkdir(parents=True)
+        track_path = compilation_folder / "01 Track 1.flac"
+        shutil.copyfile(self.files[0], track_path)
+        target = core.read_track(track_path)
+        database = core.runtime_cache_dir(self.config, self.cfg) / "splined.db"
+        self.assertFalse(database.exists())
+        rows = self.services._comp_local_artwork_rows(
+            self.config, self.cfg, target, current_album_path=compilation_folder,
+            include_artist_albums=True,
+        )
+        self.assertEqual(rows[0]["kind"], "artist-album-cover")
+        self.assertEqual(Path(rows[0]["cover_path"]), self.cover)
+        self.assertEqual(Path(rows[0]["track_path"]), self.files[0])
+        self.assertFalse(database.exists())
+
     def test_actual_cover_artist_and_album_embedding_preserve_audio(self):
         result = self.services.write_cover(self.payload())
         self.assertEqual(self.services.index_changes()["outstanding"], 0)

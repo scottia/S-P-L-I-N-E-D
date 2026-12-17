@@ -11,6 +11,8 @@ use std::time::Duration;
 pub struct EmbedJob {
     pub id: i64,
     pub album_path: PathBuf,
+    pub album_key: String,
+    pub release_mbid: String,
     pub label: String,
     pub thumbnail: Vec<u8>,
     pub side: u32,
@@ -57,7 +59,7 @@ fn verifies_journal_durability_and_worker_exclusion() {
         assert_eq!(synchronous, 2);
     }
     let album = temp.path().join("Album");
-    let id = enqueue(&database, &album, "Fixture", b"artwork", 1200, (1200, 1200), 2).unwrap();
+    let id = enqueue(&database, &album, "Fixture", b"artwork", 1200, (1200, 1200), 2, ("", "")).unwrap();
     start_staged(&database).unwrap();
     assert_eq!(claim_next(&database).unwrap().unwrap().id, id);
     assert!(claim_next(&database).unwrap().is_none());
@@ -75,7 +77,7 @@ fn open(path: &Path) -> Result<Connection, String> {
         .ok_or("The embed queue path has no parent directory.")?;
     fs::create_dir_all(parent)
         .map_err(|error| format!("Unable to create local embed queue directory: {error}"))?;
-    let connection = Connection::open(path)
+    let mut connection = Connection::open(path)
         .map_err(|error| format!("Unable to open local embed queue: {error}"))?;
     connection
         .busy_timeout(Duration::from_secs(5))
@@ -96,6 +98,8 @@ fn open(path: &Path) -> Result<Connection, String> {
             "CREATE TABLE IF NOT EXISTS embed_jobs (
                  id INTEGER PRIMARY KEY,
                  album_path TEXT NOT NULL,
+                 album_key TEXT NOT NULL DEFAULT '',
+                 release_mbid TEXT NOT NULL DEFAULT '',
                  label TEXT NOT NULL,
                  thumbnail BLOB NOT NULL,
                  side INTEGER NOT NULL,
@@ -112,27 +116,39 @@ fn open(path: &Path) -> Result<Connection, String> {
              ON embed_jobs(album_path) WHERE state IN ('staged','queued','running','paused');",
         )
         .map_err(|error| format!("Unable to initialize local embed queue: {error}"))?;
-    let columns = connection
+    let migrations = [
+        ("cover_width", "INTEGER NOT NULL DEFAULT 0"),
+        ("cover_height", "INTEGER NOT NULL DEFAULT 0"),
+        ("album_key", "TEXT NOT NULL DEFAULT ''"),
+        ("release_mbid", "TEXT NOT NULL DEFAULT ''"),
+    ];
+    let columns = queue_columns(&connection)?;
+    if migrations.iter().any(|(column, _)| !columns.iter().any(|existing| existing == column)) {
+        let schema = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| format!("Unable to lock the Embedding Queue schema: {error}"))?;
+        let columns = queue_columns(&schema)?;
+        for (column, definition) in migrations {
+            if !columns.iter().any(|existing| existing == column) {
+                schema.execute(&format!("ALTER TABLE embed_jobs ADD COLUMN {column} {definition}"), [])
+                    .map_err(|error| format!("Unable to update local embed queue: {error}"))?;
+            }
+        }
+        schema.commit()
+            .map_err(|error| format!("Unable to commit the Embedding Queue schema: {error}"))?;
+    }
+    Ok(connection)
+}
+
+fn queue_columns(connection: &Connection) -> Result<Vec<String>, String> {
+    connection
         .prepare("PRAGMA table_info(embed_jobs)")
         .and_then(|mut query| {
             query
                 .query_map([], |row| row.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()
+                .collect::<rusqlite::Result<_>>()
         })
-        .map_err(|error| format!("Unable to inspect local embed queue: {error}"))?;
-    for column in ["cover_width", "cover_height"] {
-        if !columns.iter().any(|existing| existing == column) {
-            connection
-                .execute(
-                    &format!(
-                        "ALTER TABLE embed_jobs ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0"
-                    ),
-                    [],
-                )
-                .map_err(|error| format!("Unable to update local embed queue: {error}"))?;
-        }
-    }
-    Ok(connection)
+        .map_err(|error| format!("Unable to inspect local embed queue: {error}"))
 }
 
 pub fn recover_interrupted(path: &Path) -> Result<(), String> {
@@ -153,6 +169,7 @@ pub fn enqueue(
     side: u32,
     cover_dimensions: (u32, u32),
     total: usize,
+    identity: (&str, &str),
 ) -> Result<i64, String> {
     if total == 0 || thumbnail.is_empty() || !(300..=4000).contains(&side) {
         return Err(
@@ -177,11 +194,22 @@ pub fn enqueue(
     }
     connection
         .execute(
-            "INSERT INTO embed_jobs(album_path,label,thumbnail,side,cover_width,cover_height,total,state) VALUES (?1,?2,?3,?4,?5,?6,?7,'staged')",
-            params![album_text.as_ref(), label, thumbnail, side, cover_width, cover_height, total as i64],
+            "INSERT INTO embed_jobs(album_path,label,thumbnail,side,cover_width,cover_height,total,state,album_key,release_mbid) VALUES (?1,?2,?3,?4,?5,?6,?7,'staged',?8,?9)",
+            params![album_text.as_ref(), label, thumbnail, side, cover_width, cover_height, total as i64, identity.0, identity.1],
         )
         .map_err(|error| format!("Unable to queue album embedding: {error}"))?;
     Ok(connection.last_insert_rowid())
+}
+
+pub fn bind_legacy_identity(path: &Path, id: i64, album_key: &str, release_mbid: &str) -> Result<(), String> {
+    let changed = open(path)?.execute(
+        "UPDATE embed_jobs SET album_key=?2,release_mbid=?3 WHERE id=?1 AND state='running' AND album_key='' AND release_mbid=''",
+        params![id, album_key, release_mbid],
+    ).map_err(|error| format!("Unable to bind the verified Album to its existing queue job: {error}"))?;
+    if changed != 1 {
+        return Err("The queued Album identity changed during verification.".into());
+    }
+    Ok(())
 }
 
 pub fn replace_staged_thumbnail(
@@ -220,13 +248,15 @@ fn map_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<EmbedJob> {
         completed: row.get::<_, i64>(8)? as usize,
         state: row.get(9)?,
         detail: row.get(10)?,
+        album_key: row.get(11)?,
+        release_mbid: row.get(12)?,
     })
 }
 
 pub fn list(path: &Path) -> Result<Vec<EmbedJob>, String> {
     let connection = open(path)?;
     let mut statement = connection
-        .prepare("SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail FROM embed_jobs ORDER BY id DESC LIMIT 100")
+        .prepare("SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail,album_key,release_mbid FROM embed_jobs ORDER BY id DESC LIMIT 100")
         .map_err(|error| format!("Unable to list embed jobs: {error}"))?;
     statement
         .query_map([], map_job)
@@ -288,7 +318,7 @@ pub fn claim_next(path: &Path) -> Result<Option<EmbedJob>, String> {
         .map_err(|error| format!("Unable to claim queued album: {error}"))?;
     let job = transaction
         .query_row(
-            "SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail FROM embed_jobs WHERE id=?1",
+            "SELECT id,album_path,label,thumbnail,side,cover_width,cover_height,total,completed,state,detail,album_key,release_mbid FROM embed_jobs WHERE id=?1",
             [id],
             map_job,
         )
@@ -406,6 +436,7 @@ mod tests {
             1200,
             (1600, 1600),
             2,
+            ("album-key", "release-id"),
         )
         .unwrap();
         assert!(
@@ -416,13 +447,16 @@ mod tests {
                 b"other",
                 1200,
                 (1200, 1200),
-                2
+                2,
+                ("album-key", "release-id"),
             )
             .unwrap_err()
             .contains("already in the embed queue")
         );
         assert_eq!(list(&database).unwrap().len(), 1);
-        assert_eq!(list(&database).unwrap()[0].state, "staged");
+        let job = list(&database).unwrap().remove(0);
+        assert_eq!(job.state, "staged");
+        assert_eq!((job.album_key.as_str(), job.release_mbid.as_str()), ("album-key", "release-id"));
         assert_eq!(
             active_album_states(&database)
                 .unwrap()
@@ -492,6 +526,7 @@ mod tests {
             1200,
             (1200, 1200),
             1,
+            ("", ""),
         )
         .unwrap();
         let staged = enqueue(
@@ -502,6 +537,7 @@ mod tests {
             1200,
             (1200, 1200),
             1,
+            ("", ""),
         )
         .unwrap();
         assert_eq!(start_staged(&database).unwrap(), 2);
@@ -519,6 +555,7 @@ mod tests {
             1200,
             (1200, 1200),
             1,
+            ("", ""),
         )
         .unwrap();
         assert_eq!(remove_completed(&database).unwrap(), 1);
@@ -537,15 +574,25 @@ mod tests {
     }
 
     #[test]
-    fn existing_queue_gains_cover_resolution_columns() {
+    fn existing_queue_keeps_staged_jobs_and_gains_album_identity_columns() {
         let temp = tempfile::tempdir().unwrap();
         let database = temp.path().join("queue.sqlite");
         let connection = Connection::open(&database).unwrap();
         connection.execute_batch("CREATE TABLE embed_jobs (id INTEGER PRIMARY KEY, album_path TEXT NOT NULL, label TEXT NOT NULL, thumbnail BLOB NOT NULL, side INTEGER NOT NULL, total INTEGER NOT NULL, completed INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'staged', detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);").unwrap();
-        drop(connection);
         let album = temp.path().join("Album");
-        enqueue(&database, &album, "Album", b"thumb", 1200, (1500, 900), 1).unwrap();
-        let jobs = list(&database).unwrap();
-        assert_eq!((jobs[0].cover_width, jobs[0].cover_height), (1500, 900));
+        connection.execute(
+            "INSERT INTO embed_jobs (album_path,label,thumbnail,side,total) VALUES (?1,?2,?3,?4,?5)",
+            params![album.to_string_lossy().as_ref(), "Album", b"thumb".as_slice(), 1200, 1],
+        ).unwrap();
+        drop(connection);
+        start_staged(&database).unwrap();
+        let job = claim_next(&database).unwrap().unwrap();
+        assert_eq!(job.thumbnail, b"thumb");
+        assert!(job.album_key.is_empty() && job.release_mbid.is_empty());
+
+        let release = "11111111-1111-4111-8111-111111111111";
+        bind_legacy_identity(&database, job.id, "album-key", release).unwrap();
+        let bound = list(&database).unwrap().remove(0);
+        assert_eq!((bound.album_key.as_str(), bound.release_mbid.as_str()), ("album-key", release));
     }
 }

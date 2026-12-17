@@ -1557,11 +1557,13 @@ def run_manual_compilation_album(
     persist_track_authority: Any | None = None,
     verify_embedded_artwork: Any | None = None,
     publish_verified_write: Any | None = None,
+    local_artwork_lookup: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
 ) -> bool:
     """Resolve and approve embedded artwork independently for every track."""
+    lookup_local_artwork = local_artwork_lookup or core.compilation_local_artwork_rows
     if not core.compilation_manual_album_eligible(tracks):
         summary.unresolved += 1
         reason = (
@@ -1739,7 +1741,7 @@ def run_manual_compilation_album(
                     recording_id=authority["recording_id"],
                     selected_artist=selected_artist_name,
                 )
-                discovery_existing_rows = core.compilation_local_artwork_rows(
+                discovery_existing_rows = lookup_local_artwork(
                     config_file,
                     cfg,
                     authority_track,
@@ -1822,7 +1824,7 @@ def run_manual_compilation_album(
                             selected_artist=selected_artist_name,
                         )
                         discovery_existing_rows = _manual_emit_existing_artwork(
-                            core.compilation_local_artwork_rows(
+                            lookup_local_artwork(
                                 config_file, cfg, resolved_track,
                                 current_album_path=album.path, release_mbid="",
                             ),

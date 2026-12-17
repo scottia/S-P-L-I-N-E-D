@@ -832,6 +832,10 @@ impl ScanController {
     }
 
     pub fn submit_decision(&self, decision: Value) -> Result<(), String> {
+        self.submit_artwork_decision(decision, None)
+    }
+
+    pub fn submit_artwork_decision(&self, decision: Value, prepared: Option<gui_events::PreparedCompThumbnail>) -> Result<(), String> {
         let action = decision
             .get("action")
             .and_then(Value::as_str)
@@ -847,7 +851,12 @@ impl ScanController {
             if !matches!(state.phase, RunPhase::AwaitingCandidate | RunPhase::AwaitingMusicBrainz) {
                 return Err("This review is no longer waiting for a decision.".to_string());
             }
-            gui_events::submit_decision(decision)?;
+            if prepared.as_ref().is_some_and(|thumbnail| {
+                !state.current_compilation_track_path.eq_ignore_ascii_case(&thumbnail.track_path)
+            }) {
+                return Err("The prepared COMP thumbnail belongs to a different track.".into());
+            }
+            gui_events::submit_artwork_decision(decision, prepared)?;
             state.phase = RunPhase::Running;
             state.operation_busy = true;
             state.operation_status = match action.as_str() {
@@ -868,7 +877,7 @@ impl ScanController {
         Ok(())
     }
 
-    pub fn write_selected_musicbrainz(&self, decision: Value) -> Result<(), String> {
+    pub fn write_selected_musicbrainz(&self, decision: Value, prepared: Option<gui_events::PreparedCompThumbnail>) -> Result<(), String> {
         let ready = self
             .state
             .lock()
@@ -882,7 +891,7 @@ impl ScanController {
             &self.debug,
             "processing-musicbrainz-write-requested".to_string(),
         );
-        self.submit_decision(decision)
+        self.submit_artwork_decision(decision, prepared)
     }
 
     pub fn refresh_library(&self, full_refresh: bool) -> Result<(), String> {

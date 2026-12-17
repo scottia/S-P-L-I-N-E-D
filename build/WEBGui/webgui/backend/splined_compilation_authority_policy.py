@@ -213,7 +213,7 @@ def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
 
 def _artist_album_artwork_rows(
     core, connection, cfg, track, current_album_path, recording, artist_ids, release,
-    album_tracks=None, *, curated_root=None,
+    album_tracks=None, *, curated_root=None, catalog=None,
 ):
     """Read current matching tracks from other indexed Artist Albums."""
     artist = focused_artist_name(track.artist)
@@ -224,9 +224,11 @@ def _artist_album_artwork_rows(
     has_overrides = connection.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_category_overrides'"
     ).fetchone()
-    overrides = dict(connection.execute(
-        "SELECT album_key,category FROM album_category_overrides"
-    )) if has_overrides else {}
+    overrides = {
+        row["album_key"]: row["category"] for row in connection.execute(
+            "SELECT album_key,category FROM album_category_overrides"
+        )
+    } if has_overrides else {}
     albums = connection.execute(
         "SELECT al.album_key, al.path, al.album_name, al.cover_path, al.musicbrainz_albumid, "
         "ar.artist_name, ar.musicbrainz_artistid, "
@@ -241,6 +243,7 @@ def _artist_album_artwork_rows(
     album_tracks = {} if album_tracks is None else album_tracks
     cover_name = str(cfg.get("output", {}).get("file_name", "cover"))
     current_folder = current_album_path.resolve()
+    library_root = catalog.music.resolve() if catalog is not None else None
     for album in albums:
         if (not album["indexed_title"] and not (artist_ids & _mbids(album["musicbrainz_artistid"]))
                 and not shared_artist_names_compatible(album["artist_name"], artist)):
@@ -248,12 +251,18 @@ def _artist_album_artwork_rows(
         if core.ui_cancelled():
             raise core.InteractionCancelled()
         folder = Path(album["path"])
-        if folder.resolve() == current_folder or folder.is_symlink():
+        resolved_folder = folder.resolve()
+        if resolved_folder == current_folder or folder.is_symlink() or (
+            library_root is not None and not resolved_folder.is_relative_to(library_root)
+        ):
             continue
-        category = overrides.get(album["album_key"], "automatic")
-        curated = category in {"fallback", "misc-curated"} or (
-            category == "automatic" and curated_root is not None and folder.resolve().is_relative_to(curated_root)
-        )
+        category = overrides.get(album["album_key"], "")
+        if catalog is not None:
+            curated = catalog.is_fallback_album({**dict(album), "art004_category_override": category})
+        else:
+            curated = category in {"fallback", "misc-curated"} or (
+                not category and curated_root is not None and resolved_folder.is_relative_to(curated_root)
+            )
         indexed_cover = Path(album["cover_path"] or "")
         try:
             covers = core.canonical_cover_files(folder, cover_name, include_numbered=False)
@@ -317,6 +326,7 @@ def local_artwork_rows(
     release_mbid: str = "",
     include_artist_albums: bool = False,
     album_tracks: dict[Path, list[Any]] | None = None,
+    catalog=None,
 ) -> list[dict[str, Any]]:
     """Offer matching local Artist Albums and verified embedded front art."""
     current_track = Path(str(getattr(track, "path", "") or ""))
@@ -342,28 +352,31 @@ def local_artwork_rows(
     found = []
     if not linked_release and current_track.parent == current_album_path and current_track.is_file():
         found.append(row(current_track))
-    database = _database_path(core, config_file, cfg)
-    if not database.is_file():
-        return found
-
-    connection = connect_sqlite(database, timeout=10.0)
-    connection.row_factory = sqlite3.Row
+    if catalog is None:
+        database = _database_path(core, config_file, cfg)
+        if not database.is_file():
+            return found
+        connection = connect_sqlite(database, timeout=10.0)
+        connection.row_factory = sqlite3.Row
+    else:
+        connection = catalog.connect()
     seen = {item["track_path"].casefold() for item in found}
     try:
         if include_artist_albums:
             library = cfg.get("library", {})
             curated_root = library.get("curated_compilations_path")
-            if curated_root:
+            if curated_root and catalog is None:
                 curated_root = core.resolve_path(config_file, curated_root).resolve()
                 music = core.resolve_path(config_file, library.get("music_library", "")).resolve()
                 if curated_root == music:
                     curated_root = None
             found[:0] = _artist_album_artwork_rows(
                 core, connection, cfg, track, current_album_path, recording, artist_ids, linked_release,
-                album_tracks, curated_root=curated_root or None,
+                album_tracks, curated_root=curated_root or None, catalog=catalog,
             )
         if not (recording and artist_ids):
             return found
+        library_root = catalog.music.resolve() if catalog is not None else None
         for event in connection.execute(
             "SELECT track_path, artist_mbid, release_mbid, artwork_sha256 "
             "FROM compilation_track_artwork WHERE lower(recording_mbid)=? "
@@ -378,6 +391,7 @@ def local_artwork_rows(
             if (
                 key in seen or not digest or not (_mbids(event["artist_mbid"]) & artist_ids)
                 or (linked_release and release != linked_release) or not path.is_file()
+                or (library_root is not None and not path.resolve().is_relative_to(library_root))
             ):
                 continue
             seen.add(key)
