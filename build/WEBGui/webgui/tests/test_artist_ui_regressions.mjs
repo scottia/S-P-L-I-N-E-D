@@ -848,6 +848,38 @@ test("Artist album count ranks enabled ARTIST and ALBUM rules independently of t
   assert.equal(count(artist).hex, "");
 });
 
+test("Artist names use ranked Album evidence after Artist Art is saved", () => {
+  const context = load(mediaStatusFunctions, {state: {}, albumOverride: () => null});
+  const settings = context.state.server.media_classification;
+  const artist = {
+    missing_artist_art: true, has_missing_album_art: true, has_embedding_issues: true,
+    all_albums_complete_or_overridden: false,
+  };
+  const display = () => context.artistDisplayNameRule(artist, settings);
+  assert.equal(display().key, "artist_missing_art");
+  artist.missing_artist_art = null;
+  assert.equal(display().key, "");
+  artist.missing_artist_art = false;
+  const count = context.artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
+  assert.equal(display().hex, count.hex);
+  assert.equal(display().key, "album_name_missing_art");
+  assert.equal(context.artistFileListName(artist, settings).key, "");
+  settings.ranks.album_name_mismatched = 0;
+  assert.equal(display().key, "album_name_mismatched");
+  settings.enabled.album_name_mismatched = false;
+  assert.equal(display().key, "album_name_missing_art");
+  artist.has_album_cover = true;
+  settings.ranks.album_name_cover_present = 0;
+  settings.types.album_name_cover_present = "ARTIST";
+  assert.equal(display().key, "");
+  settings.types.album_name_cover_present = "ALBUM";
+  assert.equal(display().key, "album_name_cover_present");
+  artist.all_albums_complete_or_overridden = true;
+  assert.equal(display().key, "artist_complete");
+  settings.disabled.key_name = true;
+  assert.equal(display().hex, "");
+});
+
 test("Unprocessed is raw Artist Album inventory, not ranked NAME or override", () => {
   const context = load(mediaStatusFunctions, {
     state: {}, albumOverride: album =>
@@ -5645,6 +5677,37 @@ test("Artist file-list membership and center-card presentation stay separate", (
   assert.match(appSource, /group === "soundtracks" \|\| album\.soundtrack/);
   assert.match(appSource, /group === "various-artists" \|\| album\.various_artists/);
   assert.match(appSource, /node\("span", "album-card-foot", \(album\.year \|\| "—"\)/);
+});
+
+test("Artist Overview shows verified embedded counts without putting counts in its header", () => {
+  const controls = Object.fromEntries(
+    ["overviewArtist", "albumOverviewFacts", "singleAlbumOverviewFacts"].map(id => [id, {
+      textContent: "", children: [], append(...children) { this.children.push(...children); },
+    }]),
+  );
+  const context = load(between(appSource, "function renderOverviewContext", "function renderOverviewSongsAndGenresVisibility"), {
+    $: id => controls[id],
+    clear: element => { element.children.length = 0; },
+    document: {createTextNode: text => text},
+    node: (tag, className, text) => ({
+      tag, className, text, children: [], append(...children) { this.children.push(...children); },
+    }),
+  });
+  const album = {name: "Medúlla", status: "processed", tracks: 15, embedded: 0, embedded_validation: "unknown"};
+  context.renderOverviewContext("Björk", album);
+  assert.equal(controls.overviewArtist.textContent, "Björk → Medúlla");
+  assert.equal(controls.overviewArtist.children[0].text, " → (processed)");
+  context.renderOverviewAlbumFacts(album, false);
+  assert.equal(controls.albumOverviewFacts.children.at(-1).text, "Embedded count unavailable");
+  album.embedded_validation = "verified";
+  for (const [count, tone] of [[0, "empty"], [6, "partial"], [15, "complete"]]) {
+    album.embedded = count;
+    context.renderOverviewAlbumFacts(album, false);
+    assert.equal(controls.albumOverviewFacts.children[1].text, "15 Tracks");
+    assert.equal(controls.albumOverviewFacts.children[2].text, "/");
+    assert.equal(controls.albumOverviewFacts.children.at(-1).className, `overview-embedded ${tone}`);
+    assert.equal(controls.albumOverviewFacts.children.at(-1).text, `${count} Embedded`);
+  }
 });
 
 test("WebGUI renders native-parity overview sections and artwork footer", () => {

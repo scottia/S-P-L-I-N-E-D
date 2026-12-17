@@ -2349,10 +2349,11 @@ export component AppWindow inherits Window {
     in property <bool> artist-banner-preview-rendered: false;
     in property <[UiSimilarArtistRow]> artist-overview-similar-artists;
     in property <string> artist-overview-genres;
+    in property <string> artist-summary-genres;
     in property <string> artist-overview-roles;
     in property <string> artist-overview-top-songs;
     in property <bool> artist-overview-top-songs-loading: false;
-    in property <bool> artist-overview-show-all: false;
+    in-out property <bool> overview-songs-and-genres-visible: true;
     in property <image> original-preview;
     in property <image> current-preview;
     in property <image> animated-webp-frame;
@@ -2797,7 +2798,7 @@ export component AppWindow inherits Window {
     callback swap-compilation-report();
     callback save-compilation-report();
     callback compilation-report-album-toggled(string); callback close-compilation-report();
-    callback load-artist-top-songs(); callback set-artist-overview-show-all(bool);
+    callback load-artist-top-songs();
     callback compilation-track-activated(string, string, bool);
     callback compilation-album-launch(string, bool);
     callback select-filtered(); callback select-none(); callback refresh-library(bool); callback cancel-media-refresh();
@@ -2899,7 +2900,7 @@ export component AppWindow inherits Window {
         if root.settings-section != "Runtime" { root.restore-status-display-draft(); }
         if root.page-index == 1 && root.settings-section == "Enhancement" { root.settings-preset-select(-1, false); }
     }
-    changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; }
+    changed artist-overview-name => { root.artist-biography-expanded = false; root.artist-edit-visible = false; root.unknown-biography-warning-visible = false; root.artist-summary-visible = false; }
     function restore-status-display-draft() {
         root.settings-status-bar-intensity = root.status-bar-intensity;
         root.settings-status-bar-position = root.status-bar-position;
@@ -3247,7 +3248,7 @@ export component AppWindow inherits Window {
                                     Rectangle { horizontal-stretch: 1; background: transparent; }
                                     Text { text: "Recording ID + Artist ID authority"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center; }
                                 }
-                                ScrollView { height: (136px * AppTheme.ui-scale);
+                                if root.candidate-findings-expanded: ScrollView { height: (136px * AppTheme.ui-scale);
                                     HorizontalLayout { padding-left: (6px * AppTheme.ui-scale); padding-right: (6px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                         for source in root.source-rows: SourceCard {
                                             height: (130px * AppTheme.ui-scale); source-row: source;
@@ -3462,11 +3463,14 @@ export component AppWindow inherits Window {
                                             if root.artist-overview-active: HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
                                                 Text { text: "🧑‍🎨"; color: AppTheme.cyan; font-size: (22px * AppTheme.ui-scale) * AppTheme.font-scale; vertical-alignment: center; }
                                                 Heading { text: root.overview-mode == "Fallback" ? "COMPILATION Fallback Track Embedding" : (root.overview-mode == "Album" ? "V/A OST Album Overview" : "Artist Overview & Album Selection"); font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-stretch: 1; }
-                                                if root.compilation-track-rows.length > 0: Text { text: "COMP  ·  " + root.compilation-track-rows.length + " tracks below ↓"; color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
                                                 Text {
-                                                    text: root.current-artist == "" ? root.current-album : (root.current-album == "" ? root.current-artist : root.current-artist + "  >  " + root.current-album);
-                                                    visible: root.current-artist != "" || root.current-album != "";
-                                                    color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; max-width: (500px * AppTheme.ui-scale); vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+                                                    property <string> artist: root.overview-mode == "Artist" ? root.artist-overview-name : root.current-artist;
+                                                    property <string> album: root.selected-album-name;
+                                                    text: self.artist == "" ? self.album : (self.album == "" ? self.artist : self.artist + " → " + self.album);
+                                                    color: AppTheme.cyan; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; max-width: (500px * AppTheme.ui-scale); min-width: 0px; vertical-alignment: center; horizontal-alignment: right; overflow: elide;
+                                                }
+                                                if root.selected-album-name != "" && root.selected-album-processing-state == "processed": Text {
+                                                    text: "→ (processed)"; color: AppTheme.orange; font-size: (16px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; vertical-alignment: center;
                                                 }
                                             }
                                             if root.artist-overview-active: overview-panel := Rectangle {
@@ -3530,7 +3534,7 @@ export component AppWindow inherits Window {
                                                         property <length> thumbnail-x: (8px * AppTheme.ui-scale);
                                                         property <length> thumbnail-y: (0px * AppTheme.ui-scale);
                                                         property <length> thumbnail-column-width: self.thumbnail-size + (16px * AppTheme.ui-scale);
-                                                        property <length> thumbnail-column-height: self.thumbnail-size + (52px * AppTheme.ui-scale);
+                                                        property <length> thumbnail-column-height: self.thumbnail-size + (16px * AppTheme.ui-scale);
                                                         height: max(self.thumbnail-column-height, biography-area.height + (root.artist-edit-available ? (28px * AppTheme.ui-scale) : (16px * AppTheme.ui-scale)));
                                                         vertical-stretch: 0; spacing: (12px * AppTheme.ui-scale); max-width: (10000px * AppTheme.ui-scale);
                                                         Rectangle { width: artist-header.thumbnail-column-width; height: artist-header.thumbnail-column-height; background: transparent;
@@ -3545,7 +3549,6 @@ export component AppWindow inherits Window {
                                                                 Text { text: root.artist-summary-visible ? "▴" : "▾"; color: root.artist-summary-visible ? AppTheme.image-surface : AppTheme.cyan; font-size: (10px * AppTheme.ui-scale) * AppTheme.font-scale; horizontal-alignment: center; vertical-alignment: center; }
                                                                 TouchArea { mouse-cursor: pointer; clicked => { root.artist-summary-visible = !root.artist-summary-visible; } }
                                                             }
-                                                            Text { x: artist-header.thumbnail-x; y: artist-header.thumbnail-y + artist-header.thumbnail-size + (8px * AppTheme.ui-scale); width: artist-header.thumbnail-size; height: (36px * AppTheme.ui-scale); text: root.artist-overview-name; color: AppTheme.yellow; font-size: (18px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; horizontal-alignment: left; vertical-alignment: center; overflow: elide; }
                                                         }
                                                         VerticalLayout { padding-top: root.artist-edit-available ? (0px * AppTheme.ui-scale) : (16px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale); horizontal-stretch: 1; max-width: (10000px * AppTheme.ui-scale); alignment: start;
                                                             if root.artist-edit-available: HorizontalLayout { height: (24px * AppTheme.ui-scale); spacing: (8px * AppTheme.ui-scale); alignment: end;
@@ -3569,7 +3572,7 @@ export component AppWindow inherits Window {
                                                                 // Expansion may add at most five more lines. A transient zero-width
                                                                 // text measurement must never create a giant header that moves the
                                                                 // rest of Artist/Album Overview outside the viewport.
-                                                                height: root.artist-summary-visible ? (174px * AppTheme.ui-scale) : overview-panel.biography-line-height * self.biography-visible-line-count;
+                                                                height: root.artist-summary-visible ? artist-summary.height : overview-panel.biography-line-height * self.biography-visible-line-count;
                                                                 horizontal-stretch: 1; background: transparent;
                                                                 biography-copy := Rectangle {
                                                                     visible: !root.artist-summary-visible;
@@ -3602,37 +3605,48 @@ export component AppWindow inherits Window {
                                                                     mouse-cursor: pointer;
                                                                     clicked => { root.artist-biography-expanded = !root.artist-biography-expanded; }
                                                                 }
-                                                                if root.artist-summary-visible: Rectangle {
-                                                                    // The dropdown overlays a bounded section of the full header
-                                                                    // lane. It must never resize or remove the overview below it.
-                                                                    width: min((520px * AppTheme.ui-scale), max((340px * AppTheme.ui-scale), artist-scroll.visible-width * 0.5)); height: parent.height;
+                                                                artist-summary := Rectangle {
+                                                                    visible: root.artist-summary-visible;
+                                                                    width: min(parent.width, (520px * AppTheme.ui-scale)); height: artist-summary-grid.preferred-height;
+                                                                    clip: true;
                                                                     background: AppTheme.card; border-color: AppTheme.cyan; border-width: (1px * AppTheme.ui-scale); border-radius: (5px * AppTheme.ui-scale);
-                                                                    GridLayout { width: parent.width; height: parent.height; padding: (8px * AppTheme.ui-scale); spacing: (4px * AppTheme.ui-scale);
-                                                                        Text { row: 0; col: 0; text: "Artist"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                                                                        Text { row: 0; col: 1; text: root.artist-overview-name; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; overflow: elide; }
-                                                                        Text { row: 1; col: 0; text: "Status"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                                    artist-summary-grid := GridLayout { width: parent.width; height: self.preferred-height; padding: (10px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
+                                                                        Text { row: 0; col: 0; text: "Artist"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
+                                                                        Text { row: 0; col: 1; text: root.artist-overview-name; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; wrap: word-wrap; min-width: 0px; horizontal-stretch: 1; }
+                                                                        Text { row: 1; col: 0; text: "Status"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
                                                                         Text { row: 1; col: 1; text: root.artist-overview-legend-counts.shown > 0 && root.artist-overview-legend-counts.completed == root.artist-overview-legend-counts.shown ? "Albums Complete" : "In Process"; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; overflow: elide; }
-                                                                        Text { row: 2; col: 0; text: "Albums"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                                        Text { row: 2; col: 0; text: "Albums"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
                                                                         Text { row: 2; col: 1; text: root.artist-overview-legend-counts.shown; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; }
-                                                                        Text { row: 3; col: 0; text: "Roles"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                                                                        Text { row: 3; col: 1; text: root.artist-overview-roles == "" ? "Primary Artist" : root.artist-overview-roles; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; wrap: word-wrap; overflow: clip; }
-                                                                        Text { row: 4; col: 0; text: "MusicBrainz ID"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                                        Text { row: 3; col: 0; text: "Roles"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
+                                                                        Text { row: 3; col: 1; text: root.artist-overview-roles == "" ? "Primary Artist" : root.artist-overview-roles; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; wrap: word-wrap; overflow: clip; min-width: 0px; horizontal-stretch: 1; }
+                                                                        Text { row: 4; col: 0; text: "MusicBrainz ID"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
                                                                         Rectangle { row: 4; col: 1; height: (18px * AppTheme.ui-scale); background: transparent;
                                                                             Text { text: root.artist-overview-musicbrainz-id == "" ? "Not indexed" : root.artist-overview-musicbrainz-id; color: root.artist-overview-musicbrainz-id == "" ? AppTheme.secondary-foreground : AppTheme.cyan; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; overflow: elide; }
                                                                             TouchArea { enabled: root.artist-overview-musicbrainz-id != ""; mouse-cursor: root.artist-overview-musicbrainz-id == "" ? default : pointer; clicked => root.open-artist-musicbrainz(); }
                                                                         }
-                                                                        Text { row: 5; col: 0; text: "Genres"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                                                                        Text { row: 5; col: 1; text: root.artist-overview-genres == "" ? "Not available" : root.artist-overview-genres; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; wrap: word-wrap; overflow: clip; }
+                                                                        Text { row: 5; col: 0; text: "Genres"; color: AppTheme.cyan; font-size: (12px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-height: (18px * AppTheme.ui-scale); }
+                                                                        Text { row: 5; col: 1; text: root.artist-summary-genres == "" ? "Not available" : root.artist-summary-genres; color: AppTheme.foreground; font-size: (13px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; wrap: word-wrap; overflow: clip; min-width: 0px; horizontal-stretch: 1; }
                                                                     }
                                                                 }
                                                             }
                                                         }
                                                     }
-                                                    if root.overview-mode != "Fallback" && root.selected-album-name != "": HorizontalLayout { height: (22px * AppTheme.ui-scale); spacing: (6px * AppTheme.ui-scale); alignment: start; horizontal-stretch: 0;
-                                                        Text { text: root.selected-album-name; color: AppTheme.yellow; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; overflow: elide; max-width: (430px * AppTheme.ui-scale); horizontal-stretch: 0; }
-                                                        Text { text: "●"; color: #efa54e; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                                                        Text { text: root.selected-album-processing-state; color: #efa54e; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
-                                                        Text { text: root.selected-album-track-count + " tracks · " + root.selected-album-embedded-count + " embedded"; color: AppTheme.foreground; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; }
+                                                    if root.overview-mode != "Fallback" && (root.artist-overview-name != "" || root.selected-album-name != ""): HorizontalLayout {
+                                                        spacing: (5px * AppTheme.ui-scale); alignment: start;
+                                                        if root.overview-mode == "Artist": Text { text: root.artist-overview-name; color: AppTheme.yellow; font-size: (18px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-width: 0px; wrap: word-wrap; vertical-alignment: center; }
+                                                        if root.selected-album-name != "": HorizontalLayout {
+                                                            spacing: (2px * AppTheme.ui-scale); alignment: start;
+                                                            if root.overview-mode == "Artist": Text { text: "("; color: #cf43bc; vertical-alignment: center; }
+                                                            Text { text: root.selected-album-name; color: AppTheme.cyan; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; min-width: 0px; wrap: word-wrap; vertical-alignment: center; }
+                                                            if root.overview-mode == "Artist": Text { text: ")"; color: #cf43bc; vertical-alignment: center; }
+                                                        }
+                                                        if root.selected-album-track-count > 0: Text { text: root.selected-album-track-count + " Tracks"; color: AppTheme.green; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center; }
+                                                        if root.selected-album-track-count > 0: Text { text: "/"; color: AppTheme.cyan; font-weight: 800; vertical-alignment: center; }
+                                                        if root.selected-album-track-count > 0: Text {
+                                                            text: root.selected-album-embedded-count < 0 ? "Embedded count unavailable" : root.selected-album-embedded-count + " Embedded";
+                                                            color: root.selected-album-embedded-count < 0 ? AppTheme.secondary-foreground : (root.selected-album-embedded-count == 0 ? AppTheme.danger : (root.selected-album-embedded-count < root.selected-album-track-count ? AppTheme.orange : AppTheme.green));
+                                                            font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; vertical-alignment: center;
+                                                        }
                                                     }
                                                     if root.overview-mode == "Artist" && root.artist-edit-visible: Rectangle { height: (151px * AppTheme.ui-scale); background: AppTheme.card; border-color: #f5a5c4; border-width: (1px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale);
                                                         VerticalLayout { padding: (8px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
@@ -3674,10 +3688,6 @@ export component AppWindow inherits Window {
                                                                 TouchArea { enabled: similar.available; mouse-cursor: similar.available ? pointer : default; clicked => root.artist-overview-similar-selected(similar.name); }
                                                             }
                                                         }
-                                                    }
-                                                    if root.overview-mode == "Artist": VerticalLayout { spacing: (3px * AppTheme.ui-scale);
-                                                        Text { text: "🎵 Artist & Featured Artists Top Genres"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (18px * AppTheme.ui-scale); }
-                                                        ArtistOverviewCopy { text: root.artist-overview-genres == "" ? "Genres not tagged" : root.artist-overview-genres; over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap; }
                                                     }
                                                     HorizontalLayout { height: (30px * AppTheme.ui-scale); spacing: (5px * AppTheme.ui-scale);
                                                         Rectangle { width: (27px * AppTheme.ui-scale); height: (27px * AppTheme.ui-scale); border-radius: (14px * AppTheme.ui-scale); background: root.artist-status-help-visible ? AppTheme.selected-surface : AppTheme.recessed-surface; border-color: AppTheme.cyan; border-width: (2px * AppTheme.ui-scale);
@@ -3829,12 +3839,16 @@ export component AppWindow inherits Window {
                                                             }
                                                         }
                                                     }
-                                                    if root.overview-mode == "Artist": VerticalLayout { spacing: (3px * AppTheme.ui-scale);
+                                                    if root.overview-mode == "Artist" && root.overview-songs-and-genres-visible: VerticalLayout { spacing: (3px * AppTheme.ui-scale);
                                                         Text { text: "Top Songs"; color: AppTheme.yellow; font-size: (15px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (19px * AppTheme.ui-scale); }
                                                         ArtistOverviewCopy {
                                                             text: root.artist-overview-top-songs-loading ? "Loading from Navidrome…" : (root.artist-overview-top-songs == "" ? "No top songs reported by Navidrome" : root.artist-overview-top-songs);
                                                             over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap;
                                                         }
+                                                    }
+                                                    if root.overview-mode == "Artist" && root.overview-songs-and-genres-visible: VerticalLayout { spacing: (3px * AppTheme.ui-scale);
+                                                        Text { text: "🎵 Artist & Featured Artists Top Genres"; color: AppTheme.cyan; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 800; height: (18px * AppTheme.ui-scale); }
+                                                        ArtistOverviewCopy { text: root.artist-overview-genres == "" ? "Genres not tagged" : root.artist-overview-genres; over-artwork: root.artist-overview-banner.width > 0; font-size: (14px * AppTheme.ui-scale) * AppTheme.font-scale; font-weight: 700; height: self.preferred-height; wrap: word-wrap; }
                                                     }
                                                     Rectangle { vertical-stretch: 1; min-height: (14px * AppTheme.ui-scale); background: transparent; }
                                                     if root.confirm-artist-art-write: Rectangle { height: (48px * AppTheme.ui-scale); border-radius: (6px * AppTheme.ui-scale); background: #3d2810; border-color: #ff9738; border-width: (1px * AppTheme.ui-scale);
@@ -3852,7 +3866,7 @@ export component AppWindow inherits Window {
                                                         }
                                                     }
                                                     if root.overview-mode != "Fallback" && !root.confirm-artist-art-write && !root.confirm-artist-embed: GridLayout { height: (36px * AppTheme.ui-scale); spacing: (7px * AppTheme.ui-scale);
-                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 0; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.artist-overview-show-all ? "Use Library Status" : "Show All"; height: (34px * AppTheme.ui-scale); tone: root.artist-overview-show-all ? "yellow" : "cyan"; enabled: root.overview-mode == "Artist"; clicked => root.set-artist-overview-show-all(!root.artist-overview-show-all); }
+                                                            if root.overview-mode != "Album": NeonAction { row: 0; col: 0; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.overview-songs-and-genres-visible ? "Hide Songs & Genres" : "Show All"; height: (34px * AppTheme.ui-scale); tone: "cyan"; enabled: root.overview-mode == "Artist"; clicked => { root.overview-songs-and-genres-visible = !root.overview-songs-and-genres-visible; } }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 1; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "Refresh Artist Info"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.refresh-artist-info(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 2; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: "MusicBrainz Artist"; height: (34px * AppTheme.ui-scale); enabled: root.overview-mode == "Artist" && root.artist-overview-name != ""; clicked => root.open-artist-musicbrainz(); }
                                                             if root.overview-mode != "Album": NeonAction { row: 0; col: 3; width: (parent.width - (28px * AppTheme.ui-scale)) / 5; label-font-size: (parent.width < (900px * AppTheme.ui-scale) ? (10px * AppTheme.ui-scale) : (12px * AppTheme.ui-scale)) * AppTheme.font-scale; label: root.compilation-report-visible ? "CLOSE REPORT" : (root.overview-mode == "Fallback" ? "REPAIR COMP" : "COMP Report"); height: (34px * AppTheme.ui-scale); tone: "purple"; enabled: !root.operation-busy && !root.running && !root.compilation-report-preview-mode; clicked => { if (root.compilation-report-visible) { root.close-compilation-report(); } else if (root.overview-mode == "Fallback") { root.prepare-compilation-repair(root.overview-album-key); } else { root.prepare-artist-compilation-repair(); } } }

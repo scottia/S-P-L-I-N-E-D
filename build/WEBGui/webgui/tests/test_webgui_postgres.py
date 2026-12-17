@@ -9671,7 +9671,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         compiled_cover,
                     ))
-                    # Artist information is a tiny, theme-driven pop-out over
+                    overview_details = page.locator("#showAllAlbums")
+                    overview_details.click()
+                    expect(overview_details).to_have_text("Show All")
+                    for selector in ("#topSongs", "#topGenres"):
+                        expect(page.locator(selector)).to_be_hidden()
+                    for selector in ("#similarArtists", "#albumGrid", "#artistBiography"):
+                        expect(page.locator(selector)).to_be_visible()
+                    overview_details.click()
+                    expect(page.locator("#topSongs")).to_be_visible()
+                    expect(page.locator("#topGenres")).to_be_visible()
+                    self.assertGreater(
+                        page.locator("#topGenres").bounding_box()["y"],
+                        page.locator("#topSongs").bounding_box()["y"],
+                    )
+                    page.evaluate("""() => {
+                        const genres = Array.from({length: 8}, (_, index) => "Genre " + (index + 1));
+                        state.artistMetadata = {...state.artistMetadata, artist: {...state.artistMetadata?.artist, genres}};
+                        renderHero();
+                    }""")
+                    expect(page.locator("#topGenres")).to_contain_text("Genre 8")
+                    page.locator("#artistInfoToggle").scroll_into_view_if_needed()
+                    # Artist information is a theme-driven pop-out over
                     # the five-line biography. It must preserve the circular
                     # portrait and never move the Album area or page layout.
                     expect(page.locator("#artistInfoRows")).to_be_hidden()
@@ -9737,11 +9758,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         album_grid_y,
                         delta=0.5,
                     )
+                    expect(page.locator("#artistInfoGenres")).to_have_text(
+                        "Genre 1 · Genre 2 · Genre 3 · Genre 4 · Genre 5 · Genre 6"
+                    )
                     info_cells = page.locator("#artistInfoRows > span")
                     self.assertEqual(info_cells.count(), 6)
-                    self.assertGreaterEqual(
-                        info_cells.nth(4).bounding_box()["height"],
-                        info_cells.nth(5).bounding_box()["height"],
+                    genre_box = info_cells.nth(5).bounding_box()
+                    popup_box = page.locator("#artistInfoRows").bounding_box()
+                    self.assertLess(
+                        genre_box["y"] + genre_box["height"],
+                        popup_box["y"] + popup_box["height"],
                     )
                     initial_theme = page.evaluate(
                         "document.documentElement.getAttribute('data-theme')"
@@ -9894,6 +9920,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     }""")
                     self.assertEqual(swap_style[:2], ["98px", "27px"])
                     self.assertEqual(swap_style, launch_style)
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
                     artist_launch_call_start = len(http_calls)
                     with page.expect_request(
                         lambda request: request.method == "POST"
@@ -9918,6 +9946,10 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#sourceHeading")).to_have_text(
                         "Find Releases Containing This Recording"
                     )
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    expect(findings_toggle).to_be_enabled()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
                     review = page.locator("#musicbrainzReview")
                     local_search = review.get_by_role("button", name="Search MusicBrainz", exact=True)
                     expect(review.locator(".musicbrainz-existing-card", has_text="Reference Album")).to_be_visible()
