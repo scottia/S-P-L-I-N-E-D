@@ -1332,7 +1332,7 @@ fn apply_thumbnail_path_updates(
         let value = path.to_string_lossy().into_owned();
         if app.library.artist_artwork_paths.get(&key) != Some(&value) {
             app.library.set_artist_artwork_path(&artist, &path);
-            changed = true;
+            changed |= app.library.artist_artwork_paths.get(&key) == Some(&value);
         }
     }
     for (album_key, path) in album_paths {
@@ -1678,6 +1678,10 @@ fn publish_library_thumbnail_paths(
     let mut evidence_changed = false;
     for artist in verified_artists {
         evidence_changed |= app.library.set_artist_art_presence(&artist, true);
+        if let Some((_, path)) = artist_paths.iter().find(|(name, _)| name.eq_ignore_ascii_case(&artist)) {
+            evidence_changed |= app.library.artist_artwork_path(&artist) != path.to_string_lossy();
+            app.library.set_saved_artist_artwork_path(&artist, path);
+        }
     }
     let old_cover = app.current_cover_path.clone();
     let paths_changed =
@@ -2348,6 +2352,9 @@ fn hydrate_navidrome_thumbnails(
                             album, category, featured, &config.output.file_name, &music, storage, prior,
                         );
                         card_albums.insert(folder, entry.clone());
+                        if album.release_year.trim().is_empty() && !entry.year.is_empty() {
+                            local_album_years.insert(album.album_key.clone(), entry.year.clone());
+                        }
                         native_card_albums.insert(album.album_key.clone(), entry);
                         Some(picture)
                     });
@@ -2366,6 +2373,21 @@ fn hydrate_navidrome_thumbnails(
                 {
                     local_album_paths.push((album.album_key.clone(), path));
                 }
+            }
+            if !local_album_years.is_empty() {
+                let years = std::mem::take(&mut local_album_years);
+                let year_state = Arc::clone(&state);
+                let year_weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let changed = year_state.lock().is_ok_and(|mut app| {
+                        FOCUSED_THUMBNAIL_REFRESH_REVISION.load(Ordering::SeqCst) == request_revision
+                            && app.library.artist_inventory_revision == inventory_revision
+                            && apply_album_year_updates(&mut app, &years)
+                    });
+                    if changed {
+                        refine_artist_overview_cards(&year_weak, &year_state, inventory_revision);
+                    }
+                });
             }
             if !coalesce_local_presentation && !local_album_paths.is_empty() {
                 let paths = local_album_paths.clone();
@@ -2513,8 +2535,12 @@ fn hydrate_navidrome_thumbnails(
         let (cached_portrait, cached_banner, cached_similar, cached_genres, cached_top_songs, cached_biography) =
             if let (Some(store), Some(document)) = (overview_store.as_ref(), shared_document.as_ref()) {
                 let provider = document.provider_for(&overview_provider_key);
-                let portrait = store.artwork(&document.local.portrait).or_else(|| store.artwork(&provider.portrait));
-                let banner = store.artwork(&document.local.banner).or_else(|| store.artwork(&provider.banner));
+                let portrait = store.artwork(&document.local.portrait).or_else(|| {
+                    (saved_package.presence == Some(false)).then(|| store.artwork(&provider.portrait)).flatten()
+                });
+                let banner = store.artwork(&document.local.banner).or_else(|| {
+                    (saved_package.presence == Some(false)).then(|| store.artwork(&provider.banner)).flatten()
+                });
                 let similar = provider.similar.iter().map(|item| (
                     item.name.clone(),
                     store.artwork(&item.artwork).or_else(|| {
@@ -2581,7 +2607,8 @@ fn hydrate_navidrome_thumbnails(
             let state_local = Arc::clone(&state);
             let weak_local = weak.clone();
             let artist = artist.clone();
-            let thumbnail = saved_portrait_thumbnail.clone().or_else(|| cached_portrait.clone());
+            let saved_thumbnail = saved_portrait_thumbnail.clone();
+            let thumbnail = saved_thumbnail.clone().or_else(|| cached_portrait.clone());
             let portrait = saved_portrait.clone().or(cached_portrait);
             let banner = saved_banner.clone().or(cached_banner);
             let stored_biography = stored_profile.as_ref().is_some_and(|profile| !profile.biography.is_empty());
@@ -2609,7 +2636,6 @@ fn hydrate_navidrome_thumbnails(
                     // presentation. Navidrome hydration continues under its
                     // separate flag and must not hold the local UI hostage.
                     mark_local_artist_presentation_ready(&mut app);
-                    apply_album_year_updates(&mut app, &local_album_years);
                     if provider_absent {
                         app.artist_overview_hydrating = false;
                         if app.operation_status == COMPILATION_GATHERING_STATUS {
@@ -2642,7 +2668,9 @@ fn hydrate_navidrome_thumbnails(
                         );
                     }
                     if let Some(path) = portrait {
-                        if let Some(thumbnail) = thumbnail.as_deref() {
+                        if let Some(thumbnail) = saved_thumbnail.as_deref() {
+                            app.library.set_saved_artist_artwork_path(&artist, thumbnail);
+                        } else if let Some(thumbnail) = thumbnail.as_deref() {
                             app.library.set_artist_artwork_path(&artist, thumbnail);
                         }
                         app.artist_overview_portrait_path = path.to_string_lossy().into_owned();
@@ -3603,7 +3631,7 @@ fn refresh_visible_navidrome_thumbnails(
                 fallback_keys.insert(album.snapshot.album_key.clone());
             }
             let known_path = if artist {
-                app.library.artist_artwork_paths.get(&normalized).map(String::as_str)
+                Some(app.library.artist_artwork_path(key))
             } else {
                 album.map(|album| app.library.album_thumbnail_path(album))
             }.filter(|path| !path.is_empty());
@@ -10419,7 +10447,7 @@ fn publish_written_artist_art(
         app.library.set_artist_art_presence(artist, present);
     }
     if let Some(path) = portrait {
-        app.library.set_artist_artwork_path(artist, path);
+        app.library.set_saved_artist_artwork_path(artist, path);
     }
     let candidates: ArtistArtworkCandidates = read_back.candidates.iter()
         .map(|item| (item.label.to_string(), item.path.clone()))
@@ -18658,20 +18686,31 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
+        let hover_revision = Rc::new(Cell::new(0_u64));
         ui.on_candidate_hover(move |index, active| {
             // Candidate cards are destroyed when MusicBrainz replaces the normal
             // workspace. Slint can emit this hover change synchronously from
             // sync_ui while that function owns the state mutex, so never wait on
             // the same mutex from the UI event loop.
-            if let Ok(mut app) = state.try_lock() && !app.artist_artwork_mode {
-                app.set_candidate_hover(index.max(0) as usize, active);
-                if let Some(ui) = weak.upgrade() {
-                    let preview_path = app
-                        .preview_candidate()
-                        .map(|candidate| candidate.cache_path.as_str())
-                        .unwrap_or(&app.current_cover_path);
-                    ui.set_current_preview(load_image(preview_path));
+            let changed = state.try_lock().is_ok_and(|mut app| {
+                if app.artist_artwork_mode {
+                    return false;
                 }
+                let previous = app.hovered_candidate;
+                app.set_candidate_hover(index.max(0) as usize, active);
+                previous != app.hovered_candidate
+            });
+            if changed {
+                let ticket = hover_revision.get().wrapping_add(1);
+                hover_revision.set(ticket);
+                let revision = Rc::clone(&hover_revision);
+                let state = Arc::clone(&state);
+                let weak = weak.clone();
+                Timer::single_shot(Duration::from_millis(60), move || {
+                    if revision.get() == ticket {
+                        refresh_compilation_report_preview(&weak, &state);
+                    }
+                });
             }
         });
     }
@@ -25940,13 +25979,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     let overview_artist = overview_artist_name(&state);
     ui.set_artist_overview_name(overview_artist.unwrap_or_default().into());
     let artist_list_artwork_path = overview_artist
-        .and_then(|artist| {
-            state
-                .library
-                .artist_artwork_paths
-                .get(&artist.trim().to_ascii_lowercase())
-        })
-        .cloned()
+        .map(|artist| state.library.artist_artwork_path(artist).to_owned())
         .unwrap_or_default();
     let artist_artwork_path = if Path::new(&state.artist_overview_portrait_path).is_file() {
         state.artist_overview_portrait_path.clone()
@@ -26108,11 +26141,18 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_portrait_radio_active(state.artist_portrait_radio_active);
     ui.set_artist_banner_radio_active(state.artist_banner_radio_active);
     ui.set_artist_current_radio_active(state.artist_current_radio_active);
-    let portrait = load_round_artist_preview(
+    let mut portrait = load_round_artist_preview(
         portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
         artist_portrait_fit(&state),
     );
+    if portrait.size().width == 0 && portrait_preview_path != &state.artist_artwork_draft_path {
+        portrait = load_round_artist_preview(
+            &state.artist_artwork_draft_path,
+            PREVIEW_CACHE_DIMENSION,
+            artist_portrait_fit(&state),
+        );
+    }
     ui.set_artist_portrait_preview(portrait.clone());
     ui.set_artist_selected_portrait_preview(portrait);
     ui.set_artist_package_portrait(load_round_artist_preview(
@@ -26932,26 +26972,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 .flatten()
         })
         .unwrap_or(current_cover_path);
-    let focused_album_thumbnail = if suppress_fallback_cover {
-        ""
-    } else {
-        state
-            .library
-            .focused_album_key
-            .as_ref()
-            .and_then(|key| {
-                state
-                    .library
-                    .album_artwork_paths
-                    .get(&key.to_ascii_lowercase())
-            })
-            .map(String::as_str)
-            .unwrap_or_default()
-    };
-    ui.set_original_preview(load_cached_preview_image(
-        original_preview_path,
-        focused_album_thumbnail,
-    ));
+    ui.set_original_preview(cached_scaled_image(original_preview_path, PREVIEW_CACHE_DIMENSION)
+        .unwrap_or_default());
     let preview_path = thumbnail_preview
         .or((has_edit_preview
             && (state
@@ -26977,16 +26999,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 .flatten()
         })
         .unwrap_or(current_cover_path);
-    // The main artwork pane must not inherit a 320px candidate-card cache entry.
-    // Decode the selected candidate at preview size once; subsequent refreshes
-    // reuse the validated high-resolution cache entry.
-    let current_preview =
-        if preview_candidate.is_some_and(|candidate| candidate.cache_path == preview_path) {
-            load_scaled_image(preview_path, PREVIEW_CACHE_DIMENSION)
-        } else {
-            load_cached_preview_image(preview_path, focused_album_thumbnail)
-        };
-    ui.set_current_preview(current_preview);
+    let preview_is_candidate = preview_candidate.is_some_and(|candidate| candidate.cache_path == preview_path);
+    let preview_is_edit = has_edit_preview && preview_path == state.edit_preview_path;
+    // The pane and its metadata use the same full-size preview source.
+    // The background loader upgrades file-backed and prepared previews.
+    ui.set_current_preview(cached_scaled_image(preview_path, PREVIEW_CACHE_DIMENSION)
+        .unwrap_or_default());
     ui.set_selected_artwork_source(SharedString::from(if selected_artwork_artist_overview {
         let local = state.artist_overview_artwork_candidates.iter().any(|(label, path)| {
             artist_art_candidate_source(label) == "local" && path.eq_ignore_ascii_case(&artist_artwork_path)
@@ -26996,12 +27014,12 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         "MusicBrainz".to_string()
     } else if existing_preview_source.is_some() {
         "Existing".to_string()
-    } else if has_edit_preview {
+    } else if preview_is_edit {
         "Enhancement".to_string()
-    } else if preview_candidate.is_none() && has_compilation_track_preview {
+    } else if !preview_is_candidate && has_compilation_track_preview {
         "Embedded".to_string()
     } else {
-        preview_candidate
+        preview_candidate.filter(|_| preview_is_candidate)
             .map(|candidate| source_display_name(&candidate.source))
             .unwrap_or_else(|| "Local".to_string())
     }));
@@ -27009,16 +27027,16 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         "Artist Image"
     } else if musicbrainz_cover_preview || existing_preview_source.is_some() {
         "Front Cover"
-    } else if has_edit_preview {
+    } else if preview_is_edit {
         if state.upscale_preview_only {
             "Upscale Preview"
         } else {
             "Upscale"
         }
-    } else if preview_candidate.is_none() && has_compilation_track_preview {
+    } else if !preview_is_candidate && has_compilation_track_preview {
         "Track Artwork"
     } else {
-        preview_candidate
+        preview_candidate.filter(|_| preview_is_candidate)
             .map(|candidate| candidate.image_type.as_str())
             .unwrap_or("Current Cover")
     };
@@ -27038,17 +27056,29 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     } else {
         cached_preview_metadata(metadata_path)
     };
-    let preview_dimensions =
-        if thumbnail_ready || selected_artwork_artist_overview || has_edit_preview {
-            cached_preview.map(|(width, height, _)| format!("{width} × {height}"))
-        } else {
-            preview_candidate
-                .map(|candidate| candidate.dimensions.clone())
-                .filter(|value| !value.trim().is_empty())
-                .or_else(|| cached_preview.map(|(width, height, _)| format!("{width} × {height}")))
-        }
-        .unwrap_or_else(|| "Resolution unavailable".to_string());
+    let preview_dimensions = cached_preview
+        .map(|(width, height, _)| format!("{width} × {height}"))
+        .or_else(|| preview_candidate.filter(|_| preview_is_candidate)
+            .map(|candidate| candidate.dimensions.clone()).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| {
+            let checking_local_cover = preview_path.is_empty() && !suppress_fallback_cover
+                && !selected_artwork_artist_overview
+                && matches!(current_embedded_thumbnail_infos(&state), SelectedArtworkTrackReadout::Loading);
+            if checking_local_cover || preview_image_loads().lock().is_ok_and(|loads| {
+                loads.contains(&format!("{metadata_path}\u{1f}{PREVIEW_CACHE_DIMENSION}"))
+            }) {
+                "Loading artwork…".to_string()
+            } else {
+                "Resolution unavailable".to_string()
+            }
+        });
+    let preview_metric = if thumbnail_ready || has_compilation_track_preview && !preview_is_candidate {
+        embedded_preview_metric(cached_preview, state.config.output.embedded_thumbnail_size)
+    } else {
+        artwork_preview_metric(cached_preview, &state.config.range)
+    };
     ui.set_selected_artwork_dimensions(SharedString::from(preview_dimensions));
+    ui.set_selected_artwork_metric(preview_metric.into());
     ui.set_selected_artwork_quality(SharedString::from(if selected_artwork_artist_overview {
         "Artist"
     } else if existing_preview_source.is_some() {
@@ -27264,15 +27294,11 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         original_preview_path
     };
     let origin_metadata = cached_preview_metadata(origin_path);
-    let origin_dimensions = if has_edit_preview {
-        origin_metadata.map(|(width, height, _)| format!("{width} × {height}"))
-    } else {
-        preview_candidate
-            .map(|candidate| candidate.dimensions.clone())
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| origin_metadata.map(|(width, height, _)| format!("{width} × {height}")))
-    }
-    .unwrap_or_else(|| "Resolution unavailable".to_string());
+    let origin_dimensions = origin_metadata
+        .map(|(width, height, _)| format!("{width} × {height}"))
+        .or_else(|| preview_candidate.filter(|candidate| candidate.cache_path == origin_path)
+            .map(|candidate| candidate.dimensions.clone()).filter(|value| !value.trim().is_empty()))
+        .unwrap_or_else(|| "Resolution unavailable".to_string());
     let origin_bytes = origin_metadata.map(|(_, _, bytes)| bytes).or_else(|| {
         (!origin_path.starts_with("memory-preview://"))
             .then(|| {
@@ -27285,6 +27311,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_selected_artwork_origin_source(ui.get_selected_artwork_source());
     ui.set_selected_artwork_origin_type(selected_artwork_type.into());
     ui.set_selected_artwork_origin_dimensions(origin_dimensions.into());
+    ui.set_selected_artwork_origin_metric(artwork_preview_metric(origin_metadata, &state.config.range).into());
     ui.set_selected_artwork_origin_size(
         origin_bytes
             .map(byte_size_label)
@@ -27316,7 +27343,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_selected_artwork_embedded_size(embedded_size.into());
     ui.set_selected_artwork_embedded_dimensions_color(embedded_color);
     if artist_artwork_mode {
-        let paired = (state.artist_current_radio_active && ui.get_workspace_mode() == 2) || package_active;
+        ui.set_selected_artwork_metric("".into());
+        let paired = (state.artist_current_radio_active && !banner_preview_path.is_empty()) || package_active;
         let has_candidate = if state.artist_banner_radio_active && !paired {
             state.artist_banner_preview_candidate_index.is_some()
         } else {
@@ -29998,6 +30026,32 @@ fn status_filter_ui_rows(state: &ApplicationState) -> Vec<UiStatusFilterRow> {
     artist_state_summary(state).rows
 }
 
+fn artwork_preview_metric(
+    metadata: Option<(u32, u32, u64)>,
+    range: &splined_core::config::RangeConfig,
+) -> &'static str {
+    use splined_core::range::RangeClass;
+    let Some((width, height, _)) = metadata else { return "" };
+    let range = Range { min: range.min, ideal: range.ideal, max: range.max, ladder: range.ladder };
+    match range.classify(width.min(height)) {
+        RangeClass::BelowMinimum => "red",
+        RangeClass::LowerRange => "yellow",
+        RangeClass::Ideal => "green",
+        RangeClass::UpperRange => "cyan",
+        RangeClass::Ladder => "blue",
+        RangeClass::AboveLadder => "violet",
+    }
+}
+
+fn embedded_preview_metric(metadata: Option<(u32, u32, u64)>, side: u32) -> &'static str {
+    match metadata {
+        Some((width, height, _)) if width == side && height == side => "green",
+        Some((width, height, _)) if width < side || height < side => "red",
+        Some(_) => "orange",
+        None => "",
+    }
+}
+
 fn byte_size_label(bytes: u64) -> String {
     if bytes >= 1_048_576 {
         format!("{:.1} MB", bytes as f64 / 1_048_576.0)
@@ -30169,6 +30223,15 @@ fn read_selected_artwork_tracks(
     Some(SelectedArtworkTrackReadout::Ready(infos))
 }
 
+fn discover_selected_album_cover(
+    target: &ThumbnailAlbumTarget,
+    configured_stem: &str,
+) -> Option<PathBuf> {
+    let path = local_album_art_file(target, configured_stem)?;
+    let text = path.to_string_lossy();
+    preload_scaled_image(&text, PREVIEW_CACHE_DIMENSION).then_some(path)
+}
+
 fn schedule_selected_artwork_tracks(
     ui: &AppWindow,
     state: &Arc<Mutex<ApplicationState>>,
@@ -30178,13 +30241,59 @@ fn schedule_selected_artwork_tracks(
         tracks.select(selected_artwork_track_request(app));
         tracks.begin()
     }) else { return };
+    let cover_target = match &request.source {
+        SelectedArtworkTrackSource::Album(path)
+            if app.phase == RunPhase::Idle && !app.library.show_tracks && !app.artist_artwork_mode =>
+        {
+            app.library.focused_album_key.as_ref().and_then(|key| app.library.albums.iter().find(|album| {
+                album.snapshot.album_key.eq_ignore_ascii_case(key)
+                    && Path::new(&album.snapshot.path) == path
+                    && !app.library.is_curated_fallback(album)
+            })).map(|album| (ThumbnailAlbumTarget::from(&album.snapshot), app.config.output.file_name.clone()))
+        }
+        _ => None,
+    };
     let state = Arc::clone(state);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let started = Instant::now();
-        let readout = read_selected_artwork_tracks(&request.source, || {
-            SELECTED_ARTWORK_TRACKS.lock().is_ok_and(|tracks| tracks.revision == revision)
-        });
+        let current = || SELECTED_ARTWORK_TRACKS.lock().is_ok_and(|tracks| tracks.revision == revision);
+        if current()
+            && let Some((target, stem)) = cover_target
+            && let Some(cover) = discover_selected_album_cover(&target, &stem)
+            && current()
+        {
+            let cover_metadata = cached_preview_metadata(&cover.to_string_lossy());
+            let cover_state = Arc::clone(&state);
+            let cover_weak = weak.clone();
+            let cover_request = request.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let changed = cover_state.lock().is_ok_and(|mut app| {
+                    if app.phase != RunPhase::Idle || app.artist_artwork_mode
+                        || selected_artwork_track_request(&app).as_ref() != Some(&cover_request)
+                    {
+                        return false;
+                    }
+                    let source_changed = app.current_cover_path != cover.to_string_lossy();
+                    app.current_cover_path = cover.to_string_lossy().into_owned();
+                    apply_thumbnail_path_updates(
+                        &mut app, Vec::new(), vec![(target.album_key, cover)], Vec::new(),
+                    ) || source_changed
+                });
+                if changed {
+                    if let Some(log) = UI_DEBUG_LOG_HANDLE.get()
+                        && let Some((width, height, bytes)) = cover_metadata
+                    {
+                        log.record(format!(
+                            "selected-artwork-local-cover album={:?} width={width} height={height} bytes={bytes}",
+                            target.title,
+                        ));
+                    }
+                    refresh_compilation_report_preview(&cover_weak, &cover_state);
+                }
+            });
+        }
+        let readout = read_selected_artwork_tracks(&request.source, current);
         if let Some(log) = UI_DEBUG_LOG_HANDLE.get() && let Some(result) = &readout {
             log.record(format!(
                 "selected-artwork-track-details tracks={} available={} elapsed_ms={}",
@@ -30250,9 +30359,8 @@ fn embedded_artwork_footer(
         .flatten()
         .map(|(width, height, _)| (*width, *height))
         .collect::<Vec<_>>();
-    let below_preference = infos.iter().any(|info| {
-        info.is_none_or(|(width, height, _)| width < preference || height < preference)
-    });
+    let at_least_preferred = dimensions.iter()
+        .filter(|(width, height)| *width >= preference && *height >= preference).count();
     let varying = dimensions
         .first()
         .is_some_and(|first| dimensions.iter().any(|dimension| dimension != first));
@@ -30263,9 +30371,9 @@ fn embedded_artwork_footer(
     } else {
         format!("{} × {}", dimensions[0].0, dimensions[0].1)
     };
-    let color = if below_preference {
+    let color = if at_least_preferred == 0 {
         Color::from_rgb_u8(255, 82, 104)
-    } else if varying {
+    } else if at_least_preferred < infos.len() || varying {
         Color::from_rgb_u8(239, 165, 78)
     } else {
         Color::from_rgb_u8(50, 221, 160)
@@ -33012,12 +33120,16 @@ fn adjustment_row(state: &ApplicationState, name: &str, value: i32, unit: &str) 
     }
 }
 
-fn load_image(path: &str) -> slint::Image {
-    load_image_with_maximum(path, None)
-}
-
 fn load_scaled_image(path: &str, maximum_dimension: u32) -> slint::Image {
-    load_image_with_maximum(path, Some(maximum_dimension.max(1)))
+    let maximum = maximum_dimension.max(1);
+    if path.starts_with("memory-preview://") {
+        return if preload_scaled_image(path, maximum) {
+            cached_scaled_image(path, maximum).unwrap_or_default()
+        } else {
+            slint::Image::default()
+        };
+    }
+    load_image_with_maximum(path, maximum)
 }
 
 fn similar_artist_thumbnail(path: &str, available: bool) -> slint::Image {
@@ -33032,7 +33144,7 @@ fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32))
     // Memory previews already include fitment from the Artist Art renderer.
     let rendered = path.starts_with("memory-preview://");
     let framing = if rendered { (1.0, 0.0, 0.0) } else { framing };
-    if !rendered && !preload_scaled_image(path, maximum) {
+    if !preload_scaled_image(path, maximum) {
         return slint::Image::default();
     }
     let source_key = format!("{path}\u{1f}{maximum}");
@@ -33415,16 +33527,12 @@ fn trim_image_cache_class<T>(cache: &mut HashMap<String, T>, class: ImageCacheCl
     }
 }
 
-fn load_image_with_maximum(path: &str, maximum_dimension: Option<u32>) -> slint::Image {
+fn load_image_with_maximum(path: &str, maximum_dimension: u32) -> slint::Image {
     if path.trim().is_empty() {
         return slint::Image::default();
     }
-    let cache_key = maximum_dimension
-        .map(|maximum| format!("{path}\u{1f}{maximum}"))
-        .unwrap_or_else(|| path.to_string());
-    if let Some(maximum) = maximum_dimension
-        && let Some(image) = cached_scaled_image(path, maximum)
-    {
+    let cache_key = format!("{path}\u{1f}{maximum_dimension}");
+    if let Some(image) = cached_scaled_image(path, maximum_dimension) {
         return image;
     }
     let Ok(metadata) = std::fs::metadata(path) else {
@@ -33442,16 +33550,9 @@ fn load_image_with_maximum(path: &str, maximum_dimension: Option<u32>) -> slint:
         IMAGE_MEMORY_HITS.fetch_add(1, Ordering::Relaxed);
         return image;
     }
-    let cached_pixels = maximum_dimension
-        .and_then(|_| {
-            raw_image_cache().lock().ok().and_then(|cache| {
-                cache
-                    .get(&cache_key)
-                    .filter(|cached| cached.identity == identity)
-                    .cloned()
-            })
-        })
-        .or_else(|| decode_scaled_pixels(path, maximum_dimension));
+    let cached_pixels = raw_image_cache().lock().ok().and_then(|cache| {
+        cache.get(&cache_key).filter(|cached| cached.identity == identity).cloned()
+    }).or_else(|| decode_scaled_pixels(path, Some(maximum_dimension)));
     let Some(cached_pixels) = cached_pixels else {
         return slint::Image::default();
     };
@@ -33463,7 +33564,7 @@ fn load_image_with_maximum(path: &str, maximum_dimension: Option<u32>) -> slint:
     let image = slint::Image::from_rgba8(buffer);
     cache_slint_image(
         cache_key,
-        maximum_dimension.unwrap_or_default(),
+        maximum_dimension,
         CachedImage {
             identity,
             image: image.clone(),
@@ -33532,6 +33633,11 @@ fn preload_scaled_image_bytes(cache_id: &str, bytes: &[u8], maximum_dimension: u
 fn preload_scaled_image(path: &str, maximum_dimension: u32) -> bool {
     let maximum_dimension = maximum_dimension.max(1);
     let cache_key = format!("{path}\u{1f}{maximum_dimension}");
+    if path.starts_with("memory-preview://") {
+        return raw_image_cache().lock().is_ok_and(|cache| cache.contains_key(&cache_key))
+            || full_edit_preview_bytes(path)
+                .is_some_and(|bytes| preload_scaled_image_bytes(path, &bytes, maximum_dimension));
+    }
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
@@ -38983,11 +39089,58 @@ mod tests {
     }
 
     #[test]
+    fn selected_artwork_cached_source_colors_use_the_configured_sizes() {
+        let range = Config::default().range;
+        assert_eq!(super::artwork_preview_metric(None, &range), "");
+        assert_eq!(super::artwork_preview_metric(Some((600, 1800, 1)), &range), "red");
+        assert_eq!(super::artwork_preview_metric(Some((1800, 1800, 1)), &range), "green");
+        assert_eq!(super::artwork_preview_metric(Some((2100, 2100, 1)), &range), "cyan");
+        assert_eq!(super::embedded_preview_metric(Some((700, 1200, 1)), 1200), "red");
+        assert_eq!(super::embedded_preview_metric(Some((1800, 1800, 1)), 1200), "orange");
+        assert_eq!(super::embedded_preview_metric(Some((1200, 1200, 1)), 1200), "green");
+        assert_eq!(super::embedded_artwork_footer(&[Some((1200, 1200, 1)), None], 1200).4,
+            Color::from_rgb_u8(239, 165, 78));
+    }
+
+    #[test]
+    fn saved_artist_artwork_has_priority_over_retained_provider_art() {
+        let config = Config::default();
+        let mut app = ApplicationState::new(config.clone(), super::empty_snapshot(&config)).unwrap();
+        let provider = PathBuf::from("navidrome.jpg");
+        let shared = PathBuf::from("artist.png");
+        app.library.set_artist_artwork_path("Black M", &provider);
+        assert_eq!(app.library.artist_artwork_path("Black M"), "navidrome.jpg");
+        app.library.set_artist_art_presence("Black M", true);
+        assert!(app.library.artist_artwork_path("Black M").is_empty());
+        app.library.set_saved_artist_artwork_path("Black M", &shared);
+        app.library.set_artist_artwork_path("Black M", &provider);
+        assert_eq!(app.library.artist_artwork_path("Black M"), "artist.png");
+        app.library.set_artist_art_presence("Black M", false);
+        app.library.set_artist_artwork_path("Black M", &provider);
+        assert_eq!(app.library.artist_artwork_path("Black M"), "navidrome.jpg");
+    }
+
+    #[test]
     fn artist_overview_uses_the_local_cover_for_an_empty_indexed_preview() {
         let directory = tempfile::tempdir().unwrap();
         let cover = directory.path().join("cover.jpg");
         image::RgbImage::from_pixel(1800, 1800, image::Rgb([20, 80, 160]))
             .save(&cover).unwrap();
+        let path = cover.to_string_lossy();
+        assert!(super::preload_scaled_image(&path, 64));
+        assert!(super::cached_scaled_image(&path, super::PREVIEW_CACHE_DIMENSION).is_none());
+        let target = ThumbnailAlbumTarget {
+            album_key: "medulla".into(),
+            artist: "Björk".into(),
+            artist_mbid: String::new(),
+            title: "Medúlla".into(),
+            path: directory.path().to_string_lossy().into_owned(),
+            album_mbid: String::new(),
+            release_year: String::new(),
+            representative_file: String::new(),
+            cover_path: String::new(),
+        };
+        assert_eq!(super::discover_selected_album_cover(&target, "cover").as_ref(), Some(&cover));
         let mut app = ApplicationState::new(Config::default(), MediaSnapshot {
             artist_catalog: None,
             schema_version: splined_core::media_database::SCHEMA_VERSION,
@@ -40382,6 +40535,21 @@ mod tests {
 
         assert!(preview_image_source_paths(&app).contains(&app.artist_theme_portrait_preview_path));
         assert!(preview_image_source_paths(&app).contains(&app.artist_theme_banner_preview_path));
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("themed.png");
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([90, 10, 200, 255])).save(&file).unwrap();
+        let bytes = std::fs::read(file).unwrap();
+        let portrait = &app.artist_theme_portrait_preview_path;
+        let banner = &app.artist_theme_banner_preview_path;
+        for path in [portrait, banner] {
+            super::store_edit_preview_bytes(path, &bytes);
+            let cache_key = format!("{path}\u{1f}{}", super::PREVIEW_CACHE_DIMENSION);
+            super::raw_image_cache().lock().unwrap().remove(&cache_key);
+        }
+        let portrait = super::load_round_artist_preview(portrait, super::PREVIEW_CACHE_DIMENSION, (1.0, 0.0, 0.0));
+        assert!(portrait.size().width > 0);
+        assert_eq!(portrait.to_rgba8().unwrap().as_slice()[0].a, 0);
+        assert!(super::load_scaled_image(banner, super::PREVIEW_CACHE_DIMENSION).size().width > 0);
     }
 
     #[test]
@@ -41075,6 +41243,10 @@ mod tests {
             !app.artist_portrait_upscale_source.is_empty() && !app.artist_banner_upscale_source.is_empty()
         });
         assert!(ui.get_artist_theme_art_enabled());
+        let selected_portrait = ui.get_artist_selected_portrait_preview().to_rgba8().unwrap();
+        let side = selected_portrait.width() as usize;
+        assert!(side > 0);
+        assert_eq!(selected_portrait.as_slice()[(side / 2) * side + side / 2].a, 255);
         assert_eq!(ui.get_artist_portrait_dimensions(), "320 × 320");
         assert_eq!(ui.get_artist_banner_dimensions(), "440 × 189");
         let previews = {

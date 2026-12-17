@@ -366,6 +366,7 @@ pub struct LibraryState {
     /// paths always point at SPLINED's local thumbnail cache; the music
     /// library and Navidrome storage are never modified.
     pub artist_artwork_paths: HashMap<String, String>,
+    saved_artist_artwork: HashSet<String>,
     pub album_artwork_paths: HashMap<String, String>,
     /// Navidrome's stable artist IDs, keyed by the normalized local artist
     /// name. These IDs authorize the explicit Artist Overview write action;
@@ -599,6 +600,7 @@ impl LibraryState {
             artist_inventory_revision: 0,
             catalog_evidence_revision: 0,
             artist_artwork_paths: HashMap::new(),
+            saved_artist_artwork: HashSet::new(),
             album_artwork_paths,
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
@@ -746,6 +748,7 @@ impl LibraryState {
             artist_inventory_revision: 0,
             catalog_evidence_revision: 0,
             artist_artwork_paths: HashMap::new(),
+            saved_artist_artwork: HashSet::new(),
             album_artwork_paths: HashMap::new(),
             artist_navidrome_ids: HashMap::new(),
             artist_classification_statuses: HashMap::new(),
@@ -2461,11 +2464,7 @@ impl LibraryState {
                             .get(&artist_projection_identity(artist))
                             .cloned()
                             .unwrap_or_default(),
-                        artwork_path: self
-                            .artist_artwork_paths
-                            .get(&artist.to_ascii_lowercase())
-                            .cloned()
-                            .unwrap_or_default(),
+                        artwork_path: self.artist_artwork_path(artist).to_owned(),
                         kind: "artist".to_string(),
                         depth: 0,
                         expanded,
@@ -3135,15 +3134,30 @@ impl LibraryState {
         }
     }
 
+    pub fn artist_artwork_path(&self, artist: &str) -> &str {
+        let key = artist.trim().to_ascii_lowercase();
+        if self.artist_art_presence.get(&artist_projection_identity(artist)) == Some(&true)
+            && !self.saved_artist_artwork.contains(&key)
+        {
+            return "";
+        }
+        self.artist_artwork_paths.get(&key).map_or("", String::as_str)
+    }
+
     pub fn set_artist_artwork_path(&mut self, artist: &str, path: &Path) {
-        // Navidrome's cache writer validates the file before publishing this
-        // path. Avoid thousands of synchronous metadata calls on the UI
-        // thread when a full thumbnail refresh completes.
-        if !artist.trim().is_empty() && !path.as_os_str().is_empty() {
-            self.artist_artwork_paths.insert(
-                artist.trim().to_ascii_lowercase(),
-                path.to_string_lossy().into_owned(),
-            );
+        let key = artist.trim().to_ascii_lowercase();
+        if !key.is_empty() && !path.as_os_str().is_empty()
+            && !self.saved_artist_artwork.contains(&key)
+        {
+            self.artist_artwork_paths.insert(key, path.to_string_lossy().into_owned());
+        }
+    }
+
+    pub fn set_saved_artist_artwork_path(&mut self, artist: &str, path: &Path) {
+        let key = artist.trim().to_ascii_lowercase();
+        if !key.is_empty() && !path.as_os_str().is_empty() {
+            self.saved_artist_artwork.insert(key.clone());
+            self.artist_artwork_paths.insert(key, path.to_string_lossy().into_owned());
         }
     }
 
@@ -3151,6 +3165,12 @@ impl LibraryState {
         let identity = artist_projection_identity(artist);
         let changed = self.artist_art_presence.insert(identity.clone(), present) != Some(present);
         if changed {
+            if !present {
+                let key = artist.trim().to_ascii_lowercase();
+                if self.saved_artist_artwork.remove(&key) {
+                    self.artist_artwork_paths.remove(&key);
+                }
+            }
             self.artist_classification_index
                 .dirty_artists
                 .insert(identity);
@@ -4061,6 +4081,7 @@ impl LibraryState {
         refreshed.artist_inventory_revision = artist_inventory_revision.wrapping_add(1);
         refreshed.catalog_evidence_revision = self.catalog_evidence_revision;
         refreshed.artist_artwork_paths = artist_artwork_paths;
+        refreshed.saved_artist_artwork = self.saved_artist_artwork.clone();
         refreshed.artist_art_presence = self.artist_art_presence.clone();
         refreshed.album_artwork_paths = album_artwork_paths;
         refreshed.artist_navidrome_ids = artist_navidrome_ids;
@@ -4073,6 +4094,9 @@ impl LibraryState {
             if let Some(path) = refreshed.artist_artwork_paths.remove(&old_key)
                 && Path::new(&path).is_file()
             {
+                if refreshed.saved_artist_artwork.remove(&old_key) {
+                    refreshed.saved_artist_artwork.insert(new_key.clone());
+                }
                 refreshed.artist_artwork_paths.insert(new_key.clone(), path);
             }
             if let Some(id) = refreshed.artist_navidrome_ids.remove(&old_key) {
