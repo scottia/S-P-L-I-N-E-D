@@ -651,15 +651,16 @@ class ReportedDefectTests(unittest.TestCase):
         self.assertIn(".hero-portrait{width:86px;height:86px;flex:none;border:2px solid var(--cyan);border-radius:50%", styles)
         self.assertIn("grid-template-columns:minmax(0,1fr)", styles)
         self.assertIn("inset:34px auto auto 0", styles)
-        self.assertIn("width:clamp(340px,50%,520px)", styles)
-        self.assertIn("grid-template-columns:116px minmax(0,1fr)", styles)
+        self.assertRegex(styles, r"\.artist-info-rows\{[^}]*width:min\(100%,520px\)")
+        self.assertRegex(
+            styles,
+            r"\.artist-info-rows>span\{[^}]*grid-template-columns:minmax\(72px,25%\) minmax\(0,1fr\)",
+        )
         self.assertIn("width:16px;height:16px", styles)
         self.assertIn("background:color-mix(in srgb,var(--panel) 88%,transparent)", styles)
-        self.assertIn(
-            ".portrait-launch h1{width:180px;min-height:30px;margin:5px 0 0;"
-            "padding:4px 0;background:transparent;color:var(--yellow)",
-            styles,
-        )
+        self.assertIn('class="overview-identity"><h1 id="artistName">', document)
+        self.assertRegex(styles, r"\.overview-identity\{[^}]*flex-wrap:wrap[^}]*overflow-wrap:anywhere")
+        self.assertRegex(styles, r"\.overview-identity h1\{[^}]*color:var\(--yellow\)")
         self.assertIn(
             "state.artistInfoExpanded = !state.artistInfoExpanded;\n"
             "  renderArtistInfoVisibility();",
