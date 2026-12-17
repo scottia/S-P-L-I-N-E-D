@@ -38,6 +38,39 @@ written rule as technically enforced unless its GitHub protection is verified.
    precede the PR. If required information or access is missing, STOP and
    report it; do not work around the gate.
 
+### Owner-approved Windows and WebGUI source reference
+
+The immutable [SPLINED 3.0.55 release](https://github.com/scottia/S-P-L-I-N-E-D/releases/tag/3.0.55)
+is the official owner-approved source reference for both clients. Use the
+established numeric `X.Y.Z` release-tag convention.
+
+| Reference | Verified value |
+| --- | --- |
+| Release tag | `3.0.55` |
+| Release commit | `ef64c57cd9546fd7cba83bc1b253d4606c4d5472` |
+| Synchronized `main` commit | `09058e4337a76274ae8dc73be32fb206cf4eae33` |
+| Synchronized `dev` commit | `bfa137c2da0444772234dde039dedfb8639be94b` |
+| Git tree SHA-1 shared by all three commits | `7a417c8253faa92dde699c4c30047ef626201883` |
+
+These branch SHAs record the synchronized point at which the reference was
+established. Use the tagged commit as the fixed comparison point as the
+branches advance. Preserve owner-approved functionality, policies, workflows,
+and presentation from 3.0.55. Changes to that behavior require explicit owner
+authorization. Continue development through Draft PRs against `dev`.
+
+Future audits must record the examined revision and distinguish these findings:
+
+- **Newly introduced regression.** Cite evidence of changed behavior since
+  3.0.55 and identify the introducing revision when the evidence supports it.
+- **Existing accepted functionality.** Carry forward the owner's accepted
+  behavior and its acceptance record. Reopen it only with explicit owner
+  direction or evidence of a distinct regression.
+- **Verified defect.** Record the reproduction and expected behavior. State
+  whether the defect also occurs on 3.0.55 or when it first appeared, if known.
+- **Documented policy discrepancy.** Cite the applicable policy ID and the
+  conflicting observed behavior. Preserve the approved policy and the owner's
+  prior decisions as written.
+
 ## 2. Draft PR must exist BEFORE implementation
 
 1. Create a short-lived topic branch from the explicitly approved base,
