@@ -18,7 +18,7 @@ use crate::history::{AlbumHistoryState, album_history_status, load_completion_hi
 use crate::inspect::inspect_image;
 use crate::local_artwork::{
     LocalPreflightAction, cache_embedded_front_artwork, embedded_front_candidate,
-    embedded_preview_cache_dir, inspect_local_preflight,
+    compilation_folder_cover, distinct_compilation_artwork, embedded_preview_cache_dir, inspect_local_preflight,
     install_prepared_canonical_artwork,
 };
 use crate::media_database::{
@@ -2894,6 +2894,7 @@ async fn run_compilation_album(
     // Returning to MusicBrainz Matches must not repeat provider discovery or
     // downloads, and ranking is restored from the original deterministic run.
     let mut source_results_cache = std::collections::HashMap::<String, CachedPipelineResult>::new();
+    let album_cover_path = compilation_folder_cover(&album.path, &config.output.file_name);
 
     for (track_index, track) in tracks.iter().enumerate().skip(resume_index) {
         if gui_events::cancelled() {
@@ -2930,6 +2931,7 @@ async fn run_compilation_album(
             json!({ "event": "compilation_track_started", "album_path": album.path,
             "track_path": track.path, "artist": track.artist, "title": track.title,
             "embedded_artwork_path": embedded_artwork_path,
+            "album_cover_path": album_cover_path,
             "index": track_index + 1, "total": tracks.len() }),
         );
 
@@ -2944,6 +2946,13 @@ async fn run_compilation_album(
             Vec::new()
         });
         let mut existing_sources = local_albums.into_iter().filter_map(|source| {
+            if source.curated_compilation {
+                let image = embedded_front_candidate(&source.track_path, &embedded_preview_cache)
+                    .ok().flatten()?.path().to_path_buf();
+                let cover = compilation_folder_cover(&source.album_path, &config.output.file_name);
+                return distinct_compilation_artwork(&image, cover.as_deref())
+                    .then_some((source.track_path, image, "embedded-track"));
+            }
             let kind = if source.recording_match { "artist-album-cover" } else { "artist-album-cover-title" };
             let image = if source.cover_path.as_os_str().is_empty() {
                 embedded_front_candidate(&source.track_path, &embedded_preview_cache)
@@ -2953,8 +2962,11 @@ async fn run_compilation_album(
             };
             Some((source.track_path, image, kind))
         }).collect::<Vec<CompilationExistingSource>>();
-        let local_album_found = !existing_sources.is_empty();
-        if let Some(path) = &embedded_artwork_path {
+        existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
+        let local_album_found = existing_sources.first().is_some_and(|(_, _, kind)| kind.starts_with("artist-album-cover"));
+        if let Some(path) = &embedded_artwork_path
+            && distinct_compilation_artwork(path, album_cover_path.as_deref())
+        {
             existing_sources.push((track.path.clone(), path.clone(), "embedded-track"));
         }
         let embedded_existing = match recording_mbid.as_deref() {
@@ -2976,8 +2988,10 @@ async fn run_compilation_album(
                                         .iter()
                                         .map(|byte| format!("{byte:02x}"))
                                         .collect::<String>();
-                                    actual_hash
-                                        .eq_ignore_ascii_case(&existing.artwork_sha256)
+                                    let cover = existing.track_path.parent()
+                                        .and_then(|album| compilation_folder_cover(album, &config.output.file_name));
+                                    (actual_hash.eq_ignore_ascii_case(&existing.artwork_sha256)
+                                        && distinct_compilation_artwork(candidate.path(), cover.as_deref()))
                                         .then(|| {
                                             (
                                                 existing.track_path,

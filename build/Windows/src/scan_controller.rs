@@ -782,6 +782,17 @@ impl ScanController {
                 if !selection_changed && app.last_error.is_none() && app.run_failed == 0 {
                     app.clear_completed_workspace(cancelled);
                 } else {
+                    if !app.current_compilation_track_path.is_empty()
+                        && !app.library.show_tracks
+                        && app.library.focused_album_key.as_deref().is_some_and(|key| {
+                            app.library.albums.iter().any(|album| {
+                                album.snapshot.album_key.eq_ignore_ascii_case(key)
+                                    && !app.library.is_curated_fallback(album)
+                            })
+                        })
+                    {
+                        app.synchronize_focused_album();
+                    }
                     app.completion_message.clear();
                     app.completion_dialog_visible = false;
                 }

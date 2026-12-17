@@ -58,6 +58,33 @@ impl Default for LocalPreflight {
     }
 }
 
+/// The folder cover is available for orientation and duplicate detection.
+pub(crate) fn compilation_folder_cover(album: &Path, stem: &str) -> Option<PathBuf> {
+    let files = canonical_local_files(album, stem).ok()?;
+    files.jpeg.into_iter().chain(files.png).chain(files.webp)
+        .filter(|path| path.file_stem().and_then(|value| value.to_str()).is_some_and(|value|
+            value.eq_ignore_ascii_case("cover") || value.eq_ignore_ascii_case(stem)))
+        .find(|path| inspect_image(path).is_ok())
+}
+
+/// Compare decoded artwork after reducing it to the same size. This ignores
+/// ordinary recompression and thumbnail sizing while retaining color.
+pub(crate) fn distinct_compilation_artwork(embedded: &Path, cover: Option<&Path>) -> bool {
+    let Some(cover) = cover else { return true; };
+    let (Ok(embedded), Ok(cover)) = (image::open(embedded), image::open(cover)) else {
+        return false;
+    };
+    let sample = |image: image::DynamicImage| {
+        image.resize_exact(32, 32, image::imageops::FilterType::Triangle).into_rgb8()
+    };
+    let left = sample(embedded);
+    let right = sample(cover);
+    let delta = left.as_raw().iter().zip(right.as_raw())
+        .map(|(left, right)| usize::from(left.abs_diff(*right)))
+        .sum::<usize>();
+    delta > 8 * left.as_raw().len()
+}
+
 pub fn inspect_local_preflight(
     album: &AlbumDirectory,
     config: &Config,
@@ -709,6 +736,22 @@ fn cache_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comp_existing_artwork_compares_embedded_pixels_with_its_folder_cover() {
+        let directory = tempfile::tempdir().unwrap();
+        let cover = directory.path().join("cover.png");
+        let thumb = directory.path().join("thumb.jpg");
+        let image = image::RgbImage::from_pixel(80, 80, image::Rgb([220, 125, 45]));
+        image.save(&cover).unwrap();
+        image::imageops::resize(&image, 40, 40, image::imageops::FilterType::Triangle)
+            .save(&thumb)
+            .unwrap();
+        assert!(!distinct_compilation_artwork(&thumb, Some(&cover)));
+
+        image::RgbImage::from_pixel(40, 40, image::Rgb([45, 125, 220])).save(&thumb).unwrap();
+        assert!(distinct_compilation_artwork(&thumb, Some(&cover)));
+    }
     use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
     use std::io::Cursor;
     use std::sync::Arc;

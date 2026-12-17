@@ -3228,11 +3228,14 @@ function renderMusicBrainzWorkspace() {
   authorityCard.append(currentHeading);
   const currentBody = node("div", "musicbrainz-current-body");
   const currentAlbumId = decision.context?.album_id || decision.payload?.album_id || "";
-  const scopedCompCover = state.compGroups.find(group => group.id === currentAlbumId)?.cover || "";
-  const currentImage = decision.jobKind === "comp"
-    ? state.compTrack?.image || (state.fallbackPreviewMode ? state.fallbackTrack?.image || "" : "")
-    : scopedCompCover || state.album?.cover || "";
-  if (currentImage) currentBody.append(image(currentImage, "musicbrainz-current-cover", current.title || "Current compilation"));
+  const currentImage = decision.jobKind === "comp" && currentAlbumId
+    ? "/api/album/thumbnail?id=" + encodeURIComponent(currentAlbumId)
+    : state.album?.cover || "";
+  if (currentImage) {
+    const cover = image(currentImage, "musicbrainz-current-cover", current.title || "Current compilation");
+    cover.addEventListener("error", () => cover.remove(), {once: true});
+    currentBody.append(cover);
+  }
   const currentCopy = node("div"); currentCopy.append(node("b", "", current.title || state.album?.name || "Current compilation"),
     node("span", "", current.artist || "Various Artists"),
     node("small", "", current.release_id ? `MusicBrainz Release ID · ${current.release_id}` : "No MusicBrainz Release ID"));

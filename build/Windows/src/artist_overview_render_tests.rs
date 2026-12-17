@@ -869,6 +869,11 @@ fn windows_comp_report_preview_enables_selected_artwork_actions() {
         .filter_map(|index| report_rows.row_data(index))
         .any(|row| row.overridden));
     assert_preview_actions();
+    ui.invoke_set_upscale_preview(true);
+    wait_for(&events, || ui.get_selected_artwork_thumbnail_ready());
+    assert_eq!(ui.get_selected_artwork_dimensions(), "300 × 300");
+    assert_eq!(ui.get_selected_artwork_metric(), "cyan");
+    assert!(ui.get_selected_artwork_size_comparison());
 
     state.lock().unwrap().comp_track_override_writers.remove(&track_path.to_lowercase());
     sync_ui(&ui, &state);

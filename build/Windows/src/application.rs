@@ -71,7 +71,7 @@ impl AlbumLibraryGroup {
         }
     }
 
-    fn is_fallback(self) -> bool {
+    pub(crate) fn is_fallback(self) -> bool {
         matches!(self, Self::Fallback | Self::MiscCurated)
     }
 
@@ -781,6 +781,10 @@ impl LibraryState {
         }
     }
 
+    pub(crate) fn set_comp_review_category_overrides(&mut self, overrides: HashMap<String, String>) {
+        self.category_overrides = overrides;
+    }
+
     pub fn configure_library_categories(&mut self, config: &Config) {
         self.cache_overview_scope = config.storage().is_some();
         let inherited = |value: &str| {
@@ -838,15 +842,19 @@ impl LibraryState {
     }
 
     fn album_library_group(&self, album: &AlbumEntry) -> AlbumLibraryGroup {
+        self.album_library_group_for_path(&album.snapshot.album_key, &album.snapshot.path, &album.snapshot.album_mbid)
+    }
+
+    pub(crate) fn album_library_group_for_path(&self, key: &str, path: &str, album_mbid: &str) -> AlbumLibraryGroup {
         if let Some(group) = self
             .category_overrides
-            .get(&album.snapshot.album_key.to_ascii_lowercase())
+            .get(&key.to_ascii_lowercase())
             .and_then(|value| AlbumLibraryGroup::from_category_key(value))
         {
             return group;
         }
         if !self.category_paths_configured {
-            return if album.snapshot.album_mbid.trim().is_empty() {
+            return if album_mbid.trim().is_empty() {
                 AlbumLibraryGroup::Fallback
             } else {
                 AlbumLibraryGroup::Artist
@@ -871,7 +879,7 @@ impl LibraryState {
         ]
         .into_iter()
         .filter_map(|(group, value, priority)| {
-            let depth = self.category_claim_depth(&album.snapshot.path, value)?;
+            let depth = self.category_claim_depth(path, value)?;
             Some((depth, priority, group))
         })
         .collect::<Vec<_>>();
@@ -4494,6 +4502,7 @@ pub struct ApplicationState {
     pub current_artist: String,
     pub current_album: String,
     pub current_cover_path: String,
+    pub compilation_album_cover_path: String,
     /// Machine-local embed jobs lock their album out of foreground selection
     /// and LAUNCH until the queued write finishes or is removed.
     pub embed_locked_album_paths: HashSet<String>,
@@ -4870,6 +4879,7 @@ impl ApplicationState {
             current_artist: String::new(),
             current_album: String::new(),
             current_cover_path: String::new(),
+            compilation_album_cover_path: String::new(),
             embed_locked_album_paths: HashSet::new(),
             embed_album_states: HashMap::new(),
             album_override_writers: HashMap::new(),
@@ -5345,6 +5355,14 @@ impl ApplicationState {
         self.current_artist = album.snapshot.artist.clone();
         self.current_album = album.snapshot.title.clone();
         self.current_cover_path = album.snapshot.cover_path.clone();
+        if !self.library.is_curated_fallback(album) {
+            if !self.current_compilation_track_path.is_empty() {
+                self.edit_preview_path.clear();
+            }
+            self.current_compilation_track_path.clear();
+            self.compilation_track_preview_path.clear();
+            self.compilation_track_preview_owner.clear();
+        }
         if changed {
             self.edit_preview_path.clear();
             self.compilation_track_preview_path.clear();
@@ -5367,7 +5385,11 @@ impl ApplicationState {
         if self.phase != RunPhase::Idle {
             return;
         }
-        self.current_artist = self.library.focused_artist.clone().unwrap_or_default();
+        let artist = self.library.focused_artist.clone().unwrap_or_default();
+        if !artist.eq_ignore_ascii_case(&self.current_artist) {
+            self.compilation_preferred_album = None;
+        }
+        self.current_artist = artist;
         self.current_album_path.clear();
         self.current_album.clear();
         self.current_cover_path.clear();
@@ -6561,6 +6583,7 @@ impl ApplicationState {
                 self.operation_tone = "cyan".to_string();
                 self.current_album_path = string_field(event, "album_path");
                 self.current_compilation_track_path.clear();
+                self.compilation_album_cover_path.clear();
                 self.edit_preview_path.clear();
                 self.musicbrainz_cover_preview_path.clear();
                 self.musicbrainz_local_first = false;
@@ -6612,6 +6635,7 @@ impl ApplicationState {
             "compilation_track_started" => {
                 let track_path = string_field(event, "track_path");
                 self.current_compilation_track_path = track_path.to_ascii_lowercase();
+                self.compilation_album_cover_path = string_field(event, "album_cover_path");
                 self.compilation_track_preview_path.clear();
                 self.compilation_track_preview_owner.clear();
                 let preview = string_field(event, "embedded_artwork_path");
@@ -6915,6 +6939,11 @@ impl ApplicationState {
             && self.musicbrainz_cover_preview_path == self.musicbrainz_uploaded_cover_path
     }
 
+    pub fn has_compilation_artist_scope(&self) -> bool {
+        !self.compilation_report_artist.is_empty()
+            || (self.library.view == LibraryView::Artists && self.library.focused_artist.is_some())
+    }
+
     fn apply_musicbrainz_matches(&mut self, event: &Value) {
         self.musicbrainz_uploaded_cover_path.clear();
         self.musicbrainz_local_first = bool_field(event, "local_first");
@@ -6963,7 +6992,7 @@ impl ApplicationState {
             self.musicbrainz_local_first = false;
         }
         let preferred = self.compilation_preferred_album.as_deref()
-            .filter(|_| comp && !self.compilation_report_artist.is_empty())
+            .filter(|_| comp && self.has_compilation_artist_scope())
             .and_then(|folder| self.musicbrainz_existing_artworks.iter().position(|item|
                 item.kind.starts_with("artist-album-cover") && Path::new(&item.track_path).parent() == Some(folder)
             ));
@@ -9858,6 +9887,7 @@ mod tests {
                 albums: vec![{
                     let mut value = album("a", "Beyoncé", "Renaissance", "processed");
                     value.cover_path = r"C:\Music\Beyoncé\Renaissance\cover.jpg".to_string();
+                    value.album_mbid = "00000000-0000-0000-0000-000000000001".into();
                     value
                 }],
             },
@@ -9868,7 +9898,12 @@ mod tests {
             state.library.toggle_album("a", false),
             SelectionResult::Changed
         );
+        state.current_compilation_track_path = r"C:\Music\Billboard\No Diggity.mp3".into();
+        state.compilation_track_preview_owner.clone_from(&state.current_compilation_track_path);
+        state.compilation_track_preview_path = r"C:\Cache\embedded.png".into();
         assert!(state.synchronize_focused_album());
+        assert!(state.current_compilation_track_path.is_empty());
+        assert!(state.active_compilation_track_preview().is_none());
         assert_eq!(state.current_artist, "Beyoncé");
         assert_eq!(state.current_album, "Renaissance");
         assert!(state.current_cover_path.ends_with("cover.jpg"));

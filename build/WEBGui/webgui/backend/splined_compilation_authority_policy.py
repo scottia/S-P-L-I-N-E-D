@@ -213,7 +213,7 @@ def _database_path(core: Any, config_file: Path, cfg: dict[str, Any]) -> Path:
 
 def _artist_album_artwork_rows(
     core, connection, cfg, track, current_album_path, recording, artist_ids, release,
-    album_tracks=None,
+    album_tracks=None, *, curated_root=None,
 ):
     """Read current matching tracks from other indexed Artist Albums."""
     artist = focused_artist_name(track.artist)
@@ -221,8 +221,14 @@ def _artist_album_artwork_rows(
     title = normalize("NFKC", str(track.title)).strip().casefold()
     if not artist_key or not title:
         return []
+    has_overrides = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='album_category_overrides'"
+    ).fetchone()
+    overrides = dict(connection.execute(
+        "SELECT album_key,category FROM album_category_overrides"
+    )) if has_overrides else {}
     albums = connection.execute(
-        "SELECT al.path, al.album_name, al.cover_path, al.musicbrainz_albumid, "
+        "SELECT al.album_key, al.path, al.album_name, al.cover_path, al.musicbrainz_albumid, "
         "ar.artist_name, ar.musicbrainz_artistid, "
         "EXISTS(SELECT 1 FROM tracks t WHERE t.album_key=al.album_key "
         "AND lower(trim(t.title))=lower(?)) AS indexed_title "
@@ -244,6 +250,10 @@ def _artist_album_artwork_rows(
         folder = Path(album["path"])
         if folder.resolve() == current_folder or folder.is_symlink():
             continue
+        category = overrides.get(album["album_key"], "automatic")
+        curated = category in {"fallback", "misc-curated"} or (
+            category == "automatic" and curated_root is not None and folder.resolve().is_relative_to(curated_root)
+        )
         indexed_cover = Path(album["cover_path"] or "")
         try:
             covers = core.canonical_cover_files(folder, cover_name, include_numbered=False)
@@ -286,9 +296,9 @@ def _artist_album_artwork_rows(
                 "album_name": album["album_name"],
                 "album_artist": album["artist_name"],
                 "musicbrainz_albumid": source_release,
-                "cover_path": str(covers[0]) if covers else "",
-                "embedded_track": not covers,
-                "kind": "artist-album-cover" if exact else "artist-album-cover-title",
+                "cover_path": str(covers[0]) if covers and not curated else "",
+                "embedded_track": curated or not covers,
+                "kind": "embedded-track" if curated else ("artist-album-cover" if exact else "artist-album-cover-title"),
             }
             if exact:
                 break
@@ -341,9 +351,16 @@ def local_artwork_rows(
     seen = {item["track_path"].casefold() for item in found}
     try:
         if include_artist_albums:
+            library = cfg.get("library", {})
+            curated_root = library.get("curated_compilations_path")
+            if curated_root:
+                curated_root = core.resolve_path(config_file, curated_root).resolve()
+                music = core.resolve_path(config_file, library.get("music_library", "")).resolve()
+                if curated_root == music:
+                    curated_root = None
             found[:0] = _artist_album_artwork_rows(
                 core, connection, cfg, track, current_album_path, recording, artist_ids, linked_release,
-                album_tracks,
+                album_tracks, curated_root=curated_root or None,
             )
         if not (recording and artist_ids):
             return found
