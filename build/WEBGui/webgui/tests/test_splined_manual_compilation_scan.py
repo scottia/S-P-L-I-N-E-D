@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -153,6 +154,7 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             local_first=False,
             advanced_search=False,
             verified_recording_id=track.recording_mbid,
+            discovery_artist_ids=track.artist_mbid,
         )
         remote.assert_not_called()
 
@@ -334,6 +336,28 @@ class ManualCompilationDecisionTests(unittest.TestCase):
                 "prepared_sha256": "b" * 64,
             },
         )
+
+    def test_comp_existing_artwork_uses_only_a_distinct_embedded_thumb(self) -> None:
+        from PIL import Image
+
+        with TemporaryDirectory() as folder:
+            album = Path(folder)
+            cover = album / "cover.png"
+            thumb = album / "embedded.jpg"
+            Image.new("RGB", (80, 80), (220, 125, 45)).save(cover)
+            Image.new("RGB", (40, 40), (220, 125, 45)).save(thumb)
+            candidate = SimpleNamespace(path=thumb, format="JPEG", width=40, height=40)
+            row = {
+                "track_path": str(album / "01 - No Diggity.mp3"),
+                "album_name": "Billboard",
+                "embedded_track": True,
+            }
+            with mock.patch.object(scan, "embedded_candidate", return_value=candidate):
+                self.assertEqual(scan._manual_emit_existing_artwork([row], album), [])
+                Image.new("RGB", (40, 40), (45, 125, 220)).save(thumb)
+                result = scan._manual_emit_existing_artwork([row], album)
+                self.assertEqual(len(result), 1)
+                self.assertEqual(result[0]["cover_path"], str(thumb))
 
     def test_webgui_existing_choice_can_embed_directly_with_adjustments(self) -> None:
         existing = {"album_name": "Aaliyah", "cover_path": "cover.webp"}

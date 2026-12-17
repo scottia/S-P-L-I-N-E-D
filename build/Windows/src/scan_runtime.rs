@@ -18,7 +18,7 @@ use crate::history::{AlbumHistoryState, album_history_status, load_completion_hi
 use crate::inspect::inspect_image;
 use crate::local_artwork::{
     LocalPreflightAction, cache_embedded_front_artwork, embedded_front_candidate,
-    embedded_preview_cache_dir, inspect_local_preflight,
+    compilation_folder_cover, distinct_compilation_artwork, embedded_preview_cache_dir, inspect_local_preflight,
     install_prepared_canonical_artwork,
 };
 use crate::media_database::{
@@ -2894,6 +2894,7 @@ async fn run_compilation_album(
     // Returning to MusicBrainz Matches must not repeat provider discovery or
     // downloads, and ranking is restored from the original deterministic run.
     let mut source_results_cache = std::collections::HashMap::<String, CachedPipelineResult>::new();
+    let album_cover_path = compilation_folder_cover(&album.path, &config.output.file_name);
 
     for (track_index, track) in tracks.iter().enumerate().skip(resume_index) {
         if gui_events::cancelled() {
@@ -2930,6 +2931,7 @@ async fn run_compilation_album(
             json!({ "event": "compilation_track_started", "album_path": album.path,
             "track_path": track.path, "artist": track.artist, "title": track.title,
             "embedded_artwork_path": embedded_artwork_path,
+            "album_cover_path": album_cover_path,
             "index": track_index + 1, "total": tracks.len() }),
         );
 
@@ -2944,6 +2946,13 @@ async fn run_compilation_album(
             Vec::new()
         });
         let mut existing_sources = local_albums.into_iter().filter_map(|source| {
+            if source.curated_compilation {
+                let image = embedded_front_candidate(&source.track_path, &embedded_preview_cache)
+                    .ok().flatten()?.path().to_path_buf();
+                let cover = compilation_folder_cover(&source.album_path, &config.output.file_name);
+                return distinct_compilation_artwork(&image, cover.as_deref())
+                    .then_some((source.track_path, image, "embedded-track"));
+            }
             let kind = if source.recording_match { "artist-album-cover" } else { "artist-album-cover-title" };
             let image = if source.cover_path.as_os_str().is_empty() {
                 embedded_front_candidate(&source.track_path, &embedded_preview_cache)
@@ -2953,8 +2962,11 @@ async fn run_compilation_album(
             };
             Some((source.track_path, image, kind))
         }).collect::<Vec<CompilationExistingSource>>();
-        let local_album_found = !existing_sources.is_empty();
-        if let Some(path) = &embedded_artwork_path {
+        existing_sources.sort_by_key(|(_, _, kind)| *kind == "embedded-track");
+        let local_album_found = existing_sources.first().is_some_and(|(_, _, kind)| kind.starts_with("artist-album-cover"));
+        if let Some(path) = &embedded_artwork_path
+            && distinct_compilation_artwork(path, album_cover_path.as_deref())
+        {
             existing_sources.push((track.path.clone(), path.clone(), "embedded-track"));
         }
         let embedded_existing = match recording_mbid.as_deref() {
@@ -2976,8 +2988,10 @@ async fn run_compilation_album(
                                         .iter()
                                         .map(|byte| format!("{byte:02x}"))
                                         .collect::<String>();
-                                    actual_hash
-                                        .eq_ignore_ascii_case(&existing.artwork_sha256)
+                                    let cover = existing.track_path.parent()
+                                        .and_then(|album| compilation_folder_cover(album, &config.output.file_name));
+                                    (actual_hash.eq_ignore_ascii_case(&existing.artwork_sha256)
+                                        && distinct_compilation_artwork(candidate.path(), cover.as_deref()))
                                         .then(|| {
                                             (
                                                 existing.track_path,
@@ -3479,7 +3493,7 @@ async fn run_compilation_album(
                 );
             }
 
-            let (chosen_index, upscale_overrides, explicit_write) = if use_existing {
+            let (chosen_index, mut upscale_overrides, explicit_write) = if use_existing {
                 (0, existing_upscale.take(), true)
             } else if let Some((_, upscale, _)) = direct_preview.take() {
                 (0, upscale, true)
@@ -3544,25 +3558,26 @@ async fn run_compilation_album(
                 upscale_overrides.as_ref(),
                 writing_mb_preview || use_existing,
             )?;
-            let prepared = prepare_compilation_full_resolution(
-                &chosen.downloaded.candidate,
-                chosen.downloaded.path(),
-                &embedding_range,
-                target_format,
-                &embedding_output,
-                upscale_overrides
-                    .as_ref()
-                    .is_some_and(|profile| profile.use_upscaled_preview),
-            )?;
-            // A compilation has no album-local cover.* authority. Every write
-            // here is to one track's embedded artwork, including Existing and
-            // direct MusicBrainz previews. Never let a lost UI thumbnail flag
-            // replace a preference-sized embed with full-resolution pixels.
-            let embedded_bytes = prepare_compilation_embedded_artwork(
-                &prepared.bytes,
-                embedding_output.embedded_thumbnail_size,
-                target_format,
-            )?;
+            let prepared = upscale_overrides.as_mut().and_then(|profile| profile.prepared_comp_thumbnail.take());
+            let (embedded_bytes, preparation) = if let Some(prepared) = prepared {
+                let bytes = verify_prepared_comp_thumbnail(
+                    prepared, &track.path, embedding_output.embedded_thumbnail_size,
+                )?;
+                (bytes, "prepared-preview")
+            } else {
+                let prepared = prepare_compilation_full_resolution(
+                    &chosen.downloaded.candidate,
+                    chosen.downloaded.path(),
+                    &embedding_range,
+                    target_format,
+                    &embedding_output,
+                    upscale_overrides.as_ref().is_some_and(|profile| profile.use_upscaled_preview),
+                )?;
+                let bytes = prepare_compilation_embedded_artwork(
+                    &prepared.bytes, embedding_output.embedded_thumbnail_size, target_format,
+                )?;
+                (bytes, prepared.info.upscale_backend.as_str())
+            };
             let selected_release = selected_match
                 .as_ref()
                 .map(|item| item.release_mbid.as_str());
@@ -3643,7 +3658,7 @@ async fn run_compilation_album(
                 "height": embedding_output.embedded_thumbnail_size,
                 "batch_state": batch_state,
                 "embed_thumbnails": true,
-                "upscale_backend": prepared.info.upscale_backend.as_str() }),
+                "upscale_backend": preparation }),
             );
             break 'match_selection;
         }
@@ -3662,6 +3677,41 @@ async fn run_compilation_album(
         "unresolved_tracks": tracks.len().saturating_sub(completed) }),
     );
     Ok(result)
+}
+
+fn verify_prepared_comp_thumbnail(
+    prepared: gui_events::PreparedCompThumbnail,
+    track: &Path,
+    side: u32,
+) -> Result<Vec<u8>, String> {
+    let format = image::guess_format(&prepared.bytes)
+        .map_err(|_| "The prepared COMP thumbnail is unreadable. Run Upscale Preview again.")?;
+    if !prepared.track_path.eq_ignore_ascii_case(&track.to_string_lossy())
+        || !matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Png)
+        || image::ImageReader::with_format(std::io::Cursor::new(&prepared.bytes), format)
+            .into_dimensions().ok() != Some((side, side))
+    {
+        return Err("The prepared COMP thumbnail does not match this track and preferred size. Run Upscale Preview again.".into());
+    }
+    Ok(prepared.bytes)
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_comp_thumbnail_preserves_the_preview_bytes_for_only_the_bound_track() {
+    let image = image::DynamicImage::new_rgb8(16, 16);
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+    let prepared = gui_events::PreparedCompThumbnail {
+        track_path: "Song.flac".to_string(),
+        bytes: buffer.into_inner(),
+    };
+    assert_eq!(
+        verify_prepared_comp_thumbnail(prepared.clone(), Path::new("Song.flac"), 16).unwrap(),
+        prepared.bytes,
+    );
+    assert!(verify_prepared_comp_thumbnail(prepared.clone(), Path::new("Other.flac"), 16).is_err());
+    assert!(verify_prepared_comp_thumbnail(prepared, Path::new("Song.flac"), 24).is_err());
 }
 
 fn prepare_compilation_embedded_artwork(
@@ -5390,6 +5440,7 @@ mod tests {
             edit_existing_cover: true,
             embed_thumbnails: false,
             use_upscaled_preview: false,
+            prepared_comp_thumbnail: None,
         };
         apply_upscale_overrides(&mut output, &overrides).unwrap();
         assert!(!output.upscale_adaptive_defaults);
@@ -5464,6 +5515,7 @@ mod tests {
             edit_existing_cover: false,
             embed_thumbnails: true,
             use_upscaled_preview: true,
+            prepared_comp_thumbnail: None,
         };
         let (range, output) =
             compilation_embedding_profile(&config, Some(&previewed), false).unwrap();
@@ -5572,6 +5624,7 @@ mod tests {
             edit_existing_cover: false,
             embed_thumbnails: false,
             use_upscaled_preview: false,
+            prepared_comp_thumbnail: None,
         };
         apply_upscale_overrides(&mut output, &overrides).unwrap();
         assert!(!output.evaluate_final_image);

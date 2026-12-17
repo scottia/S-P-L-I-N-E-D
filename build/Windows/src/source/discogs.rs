@@ -247,17 +247,6 @@ impl Discogs {
     }
 }
 
-fn same_artist(left: &str, right: &str) -> bool {
-    let normalize = |value: &str| {
-        value
-            .chars()
-            .flat_map(char::to_lowercase)
-            .filter(|character| character.is_alphanumeric())
-            .collect::<String>()
-    };
-    !left.trim().is_empty() && normalize(left) == normalize(right)
-}
-
 fn artist_image_references(id: u64, artist: ArtistResponse) -> Vec<ArtworkReference> {
     let mut images = artist.images;
     images.sort_by_key(|image| !image.image_type.eq_ignore_ascii_case("primary"));
@@ -349,8 +338,8 @@ mod tests {
             r#"{"results":[{"id":42,"title":"10cc"},{"id":43,"title":"10cc Tribute"}]}"#,
         )
         .unwrap();
-        assert!(same_artist(&search.results[0].title, "10cc"));
-        assert!(!same_artist(&search.results[1].title, "10cc"));
+        assert!(crate::source::same_artist_art_name(&search.results[0].title, "10cc"));
+        assert!(!crate::source::same_artist_art_name(&search.results[1].title, "10cc"));
         let artist: ArtistResponse = serde_json::from_str(
             r#"{"name":"10cc","images":[{"id":2,"type":"secondary","uri":"https://example.test/secondary.jpg"},{"id":1,"type":"primary","uri":"https://example.test/primary.jpg"}]}"#,
         )

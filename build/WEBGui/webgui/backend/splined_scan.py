@@ -968,9 +968,31 @@ def _manual_local_candidates(
     return candidates
 
 
+def _distinct_comp_artwork(embedded: Path, album: Path, cover_stem: str) -> bool:
+    """Compare the visible colors at a common size, independent of encoding."""
+    def sample(image):
+        return image.convert("RGB").resize((32, 32), Image.Resampling.BILINEAR).tobytes()
+
+    try:
+        covers = core.canonical_cover_files(album, "cover", include_numbered=False)
+        if cover_stem.casefold() != "cover":
+            covers.extend(core.canonical_cover_files(album, cover_stem, include_numbered=False))
+        for cover in sorted(covers, key=lambda path: path.suffix.casefold() == ".webp"):
+            try:
+                with Image.open(embedded) as source, Image.open(cover) as folder:
+                    left, right = sample(source), sample(folder)
+                    return sum(abs(a - b) for a, b in zip(left, right)) > 8 * len(left)
+            except OSError:
+                continue
+        return not covers
+    except OSError:
+        return False
+
+
 def _manual_emit_existing_artwork(
     rows: list[dict[str, Any]],
     cache: Path,
+    cover_stem: str = "cover",
 ) -> list[dict[str, Any]]:
     """Expose local Artist Albums and embedded front art beside MusicBrainz results."""
     items: list[dict[str, Any]] = []
@@ -991,6 +1013,10 @@ def _manual_emit_existing_artwork(
         else:
             continue
         cover = candidate.path
+        if kind == "embedded-track" and not _distinct_comp_artwork(
+            cover, Path(str(row["track_path"])).parent, cover_stem,
+        ):
+            continue
         digest = str(row.get("artwork_sha256") or "")
         if digest and cover.stem != f"splined-local-embedded-{digest.casefold()}":
             continue
@@ -1182,6 +1208,7 @@ def _manual_choose_release(
     local_first: bool = False,
     advanced_search: bool = False,
     verified_recording_id: str = "",
+    discovery_artist_ids: str = "",
 ) -> tuple[str, Any | None, dict[str, Any]]:
     options = _manual_discovery_options(
         items,
@@ -1210,7 +1237,7 @@ def _manual_choose_release(
             authority={
                 "artist": str((friendly or {}).get("artist", "")),
                 "album": str((friendly or {}).get("album", "")),
-                "artist_mbids": str((authority or {}).get("artist_id", "")),
+                "artist_mbids": discovery_artist_ids.replace("; ", ", ") or str((authority or {}).get("artist_id", "")),
                 "release_mbid": str((authority or {}).get("release_id", "")),
                 "recording_mbid": str((authority or {}).get("recording_id", "")),
             },
@@ -1530,11 +1557,13 @@ def run_manual_compilation_album(
     persist_track_authority: Any | None = None,
     verify_embedded_artwork: Any | None = None,
     publish_verified_write: Any | None = None,
+    local_artwork_lookup: Any | None = None,
     musicbrainz_results_first: bool = False,
     selected_artist_name: str = "",
     selected_artist_id: str = "",
 ) -> bool:
     """Resolve and approve embedded artwork independently for every track."""
+    lookup_local_artwork = local_artwork_lookup or core.compilation_local_artwork_rows
     if not core.compilation_manual_album_eligible(tracks):
         summary.unresolved += 1
         reason = (
@@ -1708,11 +1737,11 @@ def run_manual_compilation_album(
                     used_discovery_cache = True
                 authority_track = _manual_track_authority(
                     track,
-                    artist_id=authority["artist_id"],
+                    artist_id=discovery_artist_ids,
                     recording_id=authority["recording_id"],
                     selected_artist=selected_artist_name,
                 )
-                discovery_existing_rows = core.compilation_local_artwork_rows(
+                discovery_existing_rows = lookup_local_artwork(
                     config_file,
                     cfg,
                     authority_track,
@@ -1724,6 +1753,7 @@ def run_manual_compilation_album(
                 discovery_existing_rows = _manual_emit_existing_artwork(
                     discovery_existing_rows,
                     cache,
+                    str(cfg.get("output", {}).get("file_name") or "cover"),
                 )
                 local_album_found = any(row.get("kind", "").startswith("artist-album-cover")
                                         for row in discovery_existing_rows)
@@ -1794,11 +1824,12 @@ def run_manual_compilation_album(
                             selected_artist=selected_artist_name,
                         )
                         discovery_existing_rows = _manual_emit_existing_artwork(
-                            core.compilation_local_artwork_rows(
+                            lookup_local_artwork(
                                 config_file, cfg, resolved_track,
                                 current_album_path=album.path, release_mbid="",
                             ),
                             cache,
+                            str(cfg.get("output", {}).get("file_name") or "cover"),
                         )
                 core.debug_log(
                     "compilation.manual.discovery "
@@ -1885,6 +1916,7 @@ def run_manual_compilation_album(
                         local_first=local_first,
                         advanced_search=advanced_search is not None,
                         verified_recording_id=authority["recording_id"] if authority_completion_validated else "",
+                        discovery_artist_ids=artist_discovery_ids,
                     )
                     if decision == "search-musicbrainz":
                         remote_search_requested = True

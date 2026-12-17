@@ -1489,6 +1489,7 @@ pub struct CompilationLocalArtwork {
     pub cover_width: u32,
     pub cover_height: u32,
     pub recording_match: bool,
+    pub curated_compilation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3700,6 +3701,16 @@ fn local_compilation_artworks(
     let (connection, mapper) = runtime_connection_and_mapper(config)?;
     let canonical_current = mapper.to_canonical(&current_album_path.to_string_lossy())?;
     let current_physical_path = review_only.then(|| current_album_path.canonicalize().ok()).flatten();
+    let categories = if review_only {
+        let mut library = crate::application::LibraryState::empty();
+        library.local_root = mapper.local_root().into();
+        library.canonical_root = mapper.canonical_root().into();
+        library.set_comp_review_category_overrides(read_album_category_overrides(&connection)?);
+        library.configure_library_categories(config);
+        Some(library)
+    } else {
+        None
+    };
     let artist_set = artist_mbids
         .iter()
         .map(|value| value.trim().to_ascii_lowercase())
@@ -3946,6 +3957,9 @@ fn local_compilation_artworks(
             }
         }
         if let Some((evidence, effective_album_mbid, recording_match)) = best_match {
+            let curated_compilation = categories.as_ref().is_some_and(|library| {
+                library.album_library_group_for_path(&album_key, &canonical_album, &album_mbid).is_fallback()
+            });
             let track_path = evidence.path.clone();
             seen_albums.insert(album_path.to_string_lossy().to_ascii_lowercase());
             if !review_only {
@@ -3984,6 +3998,7 @@ fn local_compilation_artworks(
                 cover_width,
                 cover_height,
                 recording_match,
+                curated_compilation,
             };
             if recording_match {
                 exact.push(item);
@@ -5026,6 +5041,7 @@ fn local_artwork_from_row(
         cover_width: u32::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
         cover_height: u32::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
         recording_match: true,
+        curated_compilation: false,
     })
 }
 

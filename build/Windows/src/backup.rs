@@ -18,9 +18,14 @@ use crate::config::{Config, configured_shared_artist_art_dir};
 use crate::media_database::claim_shared_database;
 use crate::safe_write::{replace_binary_file, replace_file_from, replace_text_file};
 use crate::settings::{config_text, save_config_text, ui_preferences_path};
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, MAIN_DB, OpenFlags};
 use serde_json::json;
 use std::io::Read;
+use std::time::Duration;
+
+const SQLITE_SNAPSHOT_BUSY_BUDGET: Duration = Duration::from_secs(30);
+const SQLITE_SNAPSHOT_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 const FORMAT: &str = "SPLINED-BACKUP";
 const FORMAT_VERSION: u32 = 1;
@@ -496,15 +501,42 @@ fn create_sqlite_snapshot(source_path: &Path) -> Result<(tempfile::TempDir, Path
                 source_path.display()
             )
         })?;
-    source
-        .backup(
-            MAIN_DB,
-            &snapshot_path,
-            None::<fn(rusqlite::backup::Progress)>,
-        )
-        .map_err(|error| format!("Unable to create the SQLite snapshot: {error}"))?;
+    {
+        let mut destination = Connection::open(&snapshot_path)
+            .map_err(|error| format!("Unable to open SQLite snapshot staging file: {error}"))?;
+        // Keep lock waits explicit and bounded on these dedicated connections.
+        source.busy_timeout(Duration::ZERO)
+            .and_then(|()| destination.busy_timeout(Duration::ZERO))
+            .map_err(|error| format!("Unable to configure SQLite snapshot locking: {error}"))?;
+        let backup = Backup::new(&source, &mut destination)
+            .map_err(|error| format!("Unable to start the SQLite snapshot: {error}"))?;
+        copy_sqlite_snapshot(&backup, SQLITE_SNAPSHOT_BUSY_BUDGET)?;
+    }
     validate_sqlite_backup(&snapshot_path)?;
     Ok((temporary, snapshot_path))
+}
+
+fn copy_sqlite_snapshot(backup: &Backup<'_, '_>, mut busy_budget: Duration) -> Result<(), String> {
+    loop {
+        let step = backup.step(100)
+            .map_err(|error| format!("Unable to create the SQLite snapshot: {error}"))?;
+        match step {
+            StepResult::Done => return Ok(()),
+            StepResult::More => {}
+            StepResult::Busy | StepResult::Locked => {
+                if busy_budget.is_zero() {
+                    return Err(
+                        "Unable to create the SQLite snapshot: the database stayed busy. Try again after the active catalog operation finishes."
+                            .to_string(),
+                    );
+                }
+                let delay = busy_budget.min(SQLITE_SNAPSHOT_RETRY_INTERVAL);
+                std::thread::sleep(delay);
+                busy_budget -= delay;
+            }
+            _ => return Err("Unable to create the SQLite snapshot: unexpected backup state.".into()),
+        }
+    }
 }
 
 /// Restore a standalone SQLite snapshot to the configured database location.
@@ -1391,6 +1423,41 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(diagnostics).unwrap()).unwrap();
         assert_eq!(summary["format"], "SPLINED-DIAGNOSTIC-SUMMARY");
         assert_eq!(summary["database"]["quick_check"], "ok");
+    }
+
+    #[test]
+    fn sqlite_snapshot_retries_a_transient_writer_lock_and_bounds_its_wait() {
+        let root = TempDir::new().unwrap();
+        let database = root.path().join("source.sqlite");
+        let mut destination = Connection::open(root.path().join("backup.sqlite")).unwrap();
+        let writer = Connection::open(&database).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=DELETE;
+             CREATE TABLE fixture(value TEXT);
+             INSERT INTO fixture VALUES('before');
+             BEGIN EXCLUSIVE;
+             UPDATE fixture SET value='committed after the lock';",
+        ).unwrap();
+        let source = Connection::open_with_flags(&database, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        source.busy_timeout(Duration::ZERO).unwrap();
+        destination.busy_timeout(Duration::ZERO).unwrap();
+
+        let backup = Backup::new(&source, &mut destination).unwrap();
+        assert!(matches!(backup.step(100).unwrap(), StepResult::Busy | StepResult::Locked));
+        let blocked = copy_sqlite_snapshot(&backup, Duration::from_millis(20)).unwrap_err();
+        assert!(blocked.contains("database stayed busy"));
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            writer.execute_batch("COMMIT").unwrap();
+        });
+        copy_sqlite_snapshot(&backup, Duration::from_secs(2)).unwrap();
+        release.join().unwrap();
+        drop(backup);
+        let value: String = destination
+            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "committed after the lock");
     }
 
     #[test]

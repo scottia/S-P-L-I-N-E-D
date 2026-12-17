@@ -4367,6 +4367,9 @@ class Services:
     def validate_comp_payload(self, payload):
         return self._validate_comp_payload(payload)
 
+    def _comp_local_artwork_rows(self, *args, **kwargs):
+        return core.compilation_local_artwork_rows(*args, **kwargs, catalog=self.catalog)
+
     @serialized
     def run_comp(self, payload, adapter):
         with pin_comp_report_policy(
@@ -4532,6 +4535,7 @@ class Services:
                 persist_track_authority=persist_track_authority,
                 verify_embedded_artwork=verify_selected_artwork,
                 publish_verified_write=publish_verified_track_write,
+                local_artwork_lookup=self._comp_local_artwork_rows,
                 musicbrainz_results_first=True,
                 selected_artist_name=str(payload.get("artist_name", "")),
                 selected_artist_id=str(payload.get("selected_artist_mbid", "")),

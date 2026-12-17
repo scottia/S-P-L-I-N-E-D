@@ -346,20 +346,20 @@ pub fn normalize_artist_name(value: &str, policy: &CompReportPolicy) -> String {
         text = trimmed[symbol.len()..].to_string();
     }
     if rules.case_fold {
-        text = text.to_lowercase();
+        text = crate::artist_unicode::casefold(&text);
     }
     if rules.collapse_whitespace {
         text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     for article in &rules.remove_leading_articles {
-        let prefix = format!("{} ", article.to_lowercase());
-        if text.to_lowercase().starts_with(&prefix) {
+        let prefix = format!("{} ", crate::artist_unicode::casefold(article).trim());
+        if text.starts_with(&prefix) {
             text = text[prefix.len()..].to_string();
             break;
         }
     }
     text.chars()
-        .filter(|character| character.is_alphanumeric())
+        .filter(|&character| crate::artist_unicode::alphanumeric(character))
         .collect()
 }
 
@@ -642,6 +642,8 @@ mod tests {
     #[test]
     fn repository_policy_is_valid_and_focuses_selected_slash_credit() {
         let policy = parse_policy(DEFAULT_POLICY).unwrap();
+        assert!(artist_names_compatible("The Straße", "Strasse", &policy));
+        assert!(!artist_names_compatible("Les Paul", "Paul", &policy));
         assert_eq!(
             focused_artist_name("*NSYNC/Gloria Estefan", Some("*NSYNC"), &policy),
             "*NSYNC"

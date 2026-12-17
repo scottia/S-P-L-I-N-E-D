@@ -9,8 +9,9 @@ use std::sync::{
 use std::time::Duration;
 
 static EVENT_SENDER: OnceLock<Mutex<Option<Sender<Value>>>> = OnceLock::new();
-static DECISION_SENDER: OnceLock<Mutex<Option<Sender<Value>>>> = OnceLock::new();
-static DECISION_RECEIVER: OnceLock<Mutex<Option<Receiver<Value>>>> = OnceLock::new();
+type ReviewDecision = (Value, Option<PreparedCompThumbnail>);
+static DECISION_SENDER: OnceLock<Mutex<Option<Sender<ReviewDecision>>>> = OnceLock::new();
+static DECISION_RECEIVER: OnceLock<Mutex<Option<Receiver<ReviewDecision>>>> = OnceLock::new();
 static BYPASS_OVERRIDES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 static CANCELLED: AtomicBool = AtomicBool::new(false);
 static IN_PROCESS: AtomicBool = AtomicBool::new(false);
@@ -98,6 +99,10 @@ pub fn scan_context() -> ScanContext {
 }
 
 pub fn submit_decision(value: Value) -> Result<(), String> {
+    submit_artwork_decision(value, None)
+}
+
+pub fn submit_artwork_decision(value: Value, prepared: Option<PreparedCompThumbnail>) -> Result<(), String> {
     let slot = DECISION_SENDER
         .get()
         .ok_or_else(|| "No SPLINED scan is waiting for a decision.".to_string())?;
@@ -107,11 +112,11 @@ pub fn submit_decision(value: Value) -> Result<(), String> {
         .clone()
         .ok_or_else(|| "No SPLINED scan is waiting for a decision.".to_string())?;
     sender
-        .send(value)
+        .send((value, prepared))
         .map_err(|_| "The active SPLINED scan no longer accepts decisions.".to_string())
 }
 
-fn receive_in_process_decision() -> Result<Value, String> {
+fn receive_in_process_decision() -> Result<ReviewDecision, String> {
     let slot = DECISION_RECEIVER
         .get()
         .ok_or_else(|| "SPLINED in-process decision channel is unavailable.".to_string())?;
@@ -183,6 +188,12 @@ pub fn musicbrainz_requested() -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedCompThumbnail {
+    pub track_path: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpscaleOverrides {
     pub preserve_source_resolution: bool,
     pub adaptive_defaults: bool,
@@ -201,6 +212,7 @@ pub struct UpscaleOverrides {
     pub edit_existing_cover: bool,
     pub embed_thumbnails: bool,
     pub use_upscaled_preview: bool,
+    pub prepared_comp_thumbnail: Option<PreparedCompThumbnail>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,9 +352,19 @@ fn parse_musicbrainz_match_decision(
 }
 
 pub fn wait_for_musicbrainz_match_decision() -> Result<MusicBrainzMatchDecision, String> {
-    let value = receive_in_process_decision()?;
-    parse_musicbrainz_match_decision(&value)?
-        .ok_or_else(|| unexpected_decision_error(&value, "a MusicBrainz release decision"))
+    let (value, prepared) = receive_in_process_decision()?;
+    let mut decision = parse_musicbrainz_match_decision(&value)?
+        .ok_or_else(|| unexpected_decision_error(&value, "a MusicBrainz release decision"))?;
+    if let Some(prepared) = prepared {
+        match &mut decision {
+            MusicBrainzMatchDecision::UseExisting { upscale: Some(profile), .. }
+            | MusicBrainzMatchDecision::WritePreview { upscale: Some(profile), .. } => {
+                profile.prepared_comp_thumbnail = Some(prepared);
+            }
+            _ => return Err("The prepared COMP thumbnail does not match this review action.".into()),
+        }
+    }
+    Ok(decision)
 }
 
 pub fn decisions_available() -> bool {
@@ -350,9 +372,19 @@ pub fn decisions_available() -> bool {
 }
 
 pub fn wait_for_candidate_decision() -> Result<CandidateDecision, String> {
-    let value = receive_in_process_decision()?;
-    parse_candidate_decision(&value)?
-        .ok_or_else(|| unexpected_decision_error(&value, "an artwork candidate decision"))
+    let (value, prepared) = receive_in_process_decision()?;
+    let mut decision = parse_candidate_decision(&value)?
+        .ok_or_else(|| unexpected_decision_error(&value, "an artwork candidate decision"))?;
+    if let Some(prepared) = prepared {
+        match &mut decision {
+            CandidateDecision::Use { upscale: Some(profile), explicit_write: true, .. }
+            | CandidateDecision::UseUpload { upscale: Some(profile), explicit_write: true, .. } => {
+                profile.prepared_comp_thumbnail = Some(prepared);
+            }
+            _ => return Err("The prepared COMP thumbnail does not match this review action.".into()),
+        }
+    }
+    Ok(decision)
 }
 
 fn unexpected_decision_error(value: &Value, expected: &str) -> String {
@@ -455,6 +487,7 @@ fn parse_upscale_overrides(value: &Value) -> UpscaleOverrides {
             .get("use_upscaled_preview")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        prepared_comp_thumbnail: None,
     }
 }
 

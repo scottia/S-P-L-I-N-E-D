@@ -1,7 +1,6 @@
 use crate::musicbrainz::MusicBrainzClient;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use unicode_normalization::UnicodeNormalization;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LocalTrackEvidence {
@@ -35,14 +34,19 @@ impl IndexedAlbumReleaseEvidence {
             return None;
         }
         let mut agreed_release = None;
+        let mut primary_owner = None;
         for track in tracks {
-            let source_owner = track.album_artist.as_deref()?.split('\0').next()?;
+            let credits = track.album_artist.as_deref()?;
+            let first_credit = normalized_album_identity(credits.split('\0').next()?);
             if !track.path.parent().is_some_and(|path| path.starts_with(&self.directory))
                 || normalized_album_identity(track.album.as_deref()?) != title
-                || normalized_album_identity(source_owner) != owner
+                || first_credit.is_empty()
+                || (first_credit != owner && normalized_album_identity(credits) != owner)
+                || primary_owner.as_ref().is_some_and(|previous| previous != &first_credit)
             {
                 return None;
             }
+            primary_owner = Some(first_credit);
             let release = normalize_mbid(track.musicbrainz_album_id.as_deref())?;
             if agreed_release.as_ref().is_some_and(|id| *id != release) {
                 return None;
@@ -54,7 +58,8 @@ impl IndexedAlbumReleaseEvidence {
 }
 
 fn normalized_album_identity(value: &str) -> String {
-    value.nfkc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+    crate::artist_unicode::normalized_fold(value)
+        .chars().filter(|&character| crate::artist_unicode::alphanumeric(character)).collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +306,27 @@ mod tests {
             tracks[1] = changed;
             assert!(evidence.verify(&tracks).is_none());
         }
+    }
+
+    #[test]
+    fn combined_album_artist_recovers_release_with_a_consistent_primary_credit() {
+        let evidence = IndexedAlbumReleaseEvidence {
+            directory: "Christmas".into(),
+            title: "It's Christmas Time".into(),
+            owner: "Bing Crosby, Frank Sinatra & Nat King Cole".into(),
+            track_count: 2,
+        };
+        let mut tracks = [
+            track("Christmas/01.flac", Some(RELEASE_A)),
+            track("Christmas/02.flac", Some(RELEASE_A)),
+        ];
+        for track in &mut tracks {
+            track.album = Some("It's Christmas Time".into());
+            track.album_artist = Some("Bing Crosby\0Frank Sinatra\0Nat King Cole".into());
+        }
+        assert_eq!(evidence.verify(&tracks).as_deref(), Some(RELEASE_A));
+        tracks[1].album_artist = Some("Frank Sinatra\0Bing Crosby\0Nat King Cole".into());
+        assert!(evidence.verify(&tracks).is_none());
     }
 
     fn track(path: &str, album_id: Option<&str>) -> LocalTrackEvidence {
