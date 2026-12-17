@@ -74,6 +74,7 @@ const state = {
   compPendingOnly: false,
   fallbackPreviewMode: false, fallbackReportExpanded: true, fallbackHelpExpanded: false,
   compAlbums: [], compGroups: [], compReportVisible: false, compReportLoading: false, compPreviewMode: false, compCollapsed: new Set(),
+  compPreferredAlbum: null,
   compTrack: null, compTrackRequest: 0, compStatusRequest: 0, compReportRequest: 0, compRunIndex: -1,
   verifiedCompTracks: new Map(),
   fallbackAlbumNameEvidence: new Map(),
@@ -97,7 +98,7 @@ const state = {
   sourceCounts: {artist: {}, cover: {}},
   libraryLoading: false, libraryReady: false, artistMetadataRequest: 0, artistQuery: "",
   artistProjectionRetry: 0,
-  activeActionId: "", artistInfoExpanded: false,
+  activeActionId: "", artistInfoExpanded: false, overviewSongsAndGenresVisible: true,
   albumOverrides: new Map(), albumOverrideRevision: 0,
   compTrackOverrides: new Map(), compTrackOverrideRevision: 0,
   compReportSwap: null,
@@ -124,8 +125,7 @@ const SCROLL_SURFACES = ["artistList", "hero", "albumGrid", "findView"];
 function rememberScroll(id) {
   const element = $(id), key = scrollSurfaceKeys.get(id);
   if (!key || restoringScroll.has(id) || !element.getClientRects().length) return;
-  scrollPositions.set(key, {top: element.scrollTop, left: element.scrollLeft,
-    expanded: id === "albumGrid" && element.classList.contains("expanded")});
+  scrollPositions.set(key, {top: element.scrollTop, left: element.scrollLeft});
 }
 function restoreScroll(ids) {
   const keys = ids.map(id => scrollSurfaceKeys.get(id));
@@ -133,10 +133,6 @@ function restoreScroll(ids) {
     if (scrollSurfaceKeys.get(id) !== keys[index]) return;
     const element = $(id), saved = scrollPositions.get(keys[index]);
     if (!saved || !element.getClientRects().length) return;
-    if (id === "albumGrid") {
-      element.classList.toggle("expanded", saved.expanded);
-      $("showAllAlbums").textContent = saved.expanded ? "Show Less" : "Show All";
-    }
     element.scrollTop = saved.top; element.scrollLeft = saved.left;
   });
   ids.forEach(id => restoringScroll.add(id));
@@ -507,7 +503,8 @@ function keyIndicatorRows(settings = activeMediaClassification(), definitions = 
   return classificationRows(definitions?.groups?.find(group => group.id === "key_name"), settings);
 }
 function keyNameRule(target, keys, settings = activeMediaClassification()) {
-  const key = keys.filter(id => settings.types?.[id] === target
+  const types = Array.isArray(target) ? target : [target];
+  const key = keys.filter(id => types.includes(settings.types?.[id])
       && settings.enabled?.[id] !== false
       && (id !== "album_name_override" || settings.sharing_enabled))
     .sort((left, right) => settings.ranks[left] - settings.ranks[right])[0] || "";
@@ -522,7 +519,7 @@ function keyNameRule(target, keys, settings = activeMediaClassification()) {
 }
 function classifyMediaState(scope, conditions, settings = activeMediaClassification()) {
   const evidence = new Set(conditions || []);
-  return keyNameRule(scope.toUpperCase(), [
+  return keyNameRule(typeof scope === "string" ? scope.toUpperCase() : scope, [
     evidence.has("missing_artist_art") && "artist_missing_art",
     evidence.has("default_no_cover") || evidence.has("missing_art") ? "album_name_missing_art" : "",
     evidence.has("comp_pending_artwork") && "album_name_comp_pending",
@@ -533,7 +530,7 @@ function classifyMediaState(scope, conditions, settings = activeMediaClassificat
     evidence.has("incomplete_tracks") && "album_name_error",
   ].filter(Boolean), settings);
 }
-function artistFileListName(artist, settings = activeMediaClassification()) {
+function artistFileListName(artist, settings = activeMediaClassification(), target = "artist") {
   const status = rawMediaStatusKey(artist);
   const known = artist.last_known_classification || artist;
   const missingArtistArt = artist.missing_artist_art ?? known.missing_artist_art;
@@ -545,12 +542,26 @@ function artistFileListName(artist, settings = activeMediaClassification()) {
       && "all_albums_complete_or_overridden",
     (known.has_embedding_issues ?? (status === "partial")) && "embedding_issues",
     (known.has_albums_remaining ?? (status === "incomplete")) && "incomplete_tracks",
+    Array.isArray(target) && (artist.has_album_cover === true
+      || settings.webp?.album_name_cover_present && artist.has_album_webp === true) && "cover_present",
+    Array.isArray(target) && settings.webp?.album_name_missing_art
+      && artist.has_album_without_webp === true && "missing_art",
+    Array.isArray(target) && artist.has_album_override === true && "opposing_override",
   ].filter(Boolean);
-  return classifyMediaState("artist", evidence, settings);
+  return classifyMediaState(target, evidence, settings);
+}
+function artistDisplayNameRule(artist, settings = activeMediaClassification()) {
+  const rule = artistFileListName(artist, settings);
+  const known = artist.last_known_classification || artist;
+  const artPresent = (artist.missing_artist_art ?? known.missing_artist_art) === false;
+  const complete = known.all_albums_complete_or_overridden ?? (rawMediaStatusKey(artist) === "albumsComplete");
+  if (rule.key || !artPresent || complete) return rule;
+  const albumCountRule = artistFileListName(artist, settings, ["ARTIST", "ALBUM"]);
+  return settings.types?.[albumCountRule.key] === "ALBUM" ? albumCountRule : rule;
 }
 function applyArtistFileListName(element, artist) {
   const settings = activeMediaClassification();
-  const name = artistFileListName(artist, settings);
+  const name = artistDisplayNameRule(artist, settings);
   const fallback = settings.disabled?.key_name ? "var(--text)" : "var(--muted)";
   element.dataset.mediaStatus = name.ui_status_key;
   element.style.setProperty("--status-color", name.hex || fallback);
@@ -1090,7 +1101,12 @@ function renderLibraryContents() {
       const orbit = node("span", "status-orbit" + (selectedMedia(artist) ? " selected" : ""), selectedMedia(artist) ? "●" : "○"); button.append(orbit);
       applyArtistFileListName(button, artist);
       button.append(artistLibraryThumbnail(artist, portraits.get(String(artist.id))));
-      const copy = node("span", "row-copy"); copy.append(node("strong", "", artist.name), node("small", "", "(" + artist.albums + " Albums)")); button.append(copy, node("span", "expand-mark", state.artist?.id === artist.id ? "−" : "+"));
+      const copy = node("span", "row-copy");
+      const count = node("small", "", "(" + artist.albums + " Albums)");
+      const countRule = artistFileListName(artist, activeMediaClassification(), ["ARTIST", "ALBUM"]);
+      if (countRule.hex) count.style.color = countRule.hex;
+      copy.append(node("strong", "", artist.name), count);
+      button.append(copy, node("span", "expand-mark", state.artist?.id === artist.id ? "−" : "+"));
       button.addEventListener("click", () => chooseArtist(artist.id)); list.append(button);
       if (state.artist?.id === artist.id) {
         for (const album of state.artist.albums
@@ -2233,9 +2249,8 @@ function renderHeroContents() {
   const artistGenres = metadata?.artist?.genres?.length ? metadata.artist.genres
     : metadata?.genres?.length ? metadata.genres : artist?.genres || [];
   $("artistName").textContent = artist?.name || "Select an artist";
-  $("overviewArtist").textContent = albumOverview && state.album
-    ? [state.album.artist_name, state.album.name].filter(Boolean).join(" > ")
-    : artist?.name || "";
+  const album = state.album;
+  renderOverviewContext(artist?.name || album?.artist_name, album);
   $("artistInfoArtist").textContent = artist?.name || "Choose an Artist";
   $("artistInfoAlbums").textContent = artist ? String(artist.albums.length) : "—";
   $("artistInfoStatus").textContent = artist?.status || "Choose an Artist";
@@ -2244,7 +2259,7 @@ function renderHeroContents() {
   artistMbidLink.textContent = artistMbid || "Not indexed";
   if (artistMbid) artistMbidLink.href = "https://musicbrainz.org/artist/" + encodeURIComponent(artistMbid);
   else artistMbidLink.removeAttribute("href");
-  $("artistInfoGenres").textContent = artistGenres.join(", ") || "Not available";
+  $("artistInfoGenres").textContent = artistGenres.slice(0, 6).join(" · ") || "Not available";
   $("artistInfoRoles").textContent = artist?.roles?.join(", ") || "Primary Artist";
   renderArtistInfoVisibility(artist);
   $("refreshArtistInfo").disabled = !artist;
@@ -2291,12 +2306,8 @@ function renderHeroContents() {
       node("span", "top-genres-copy", artistGenres.length ? artistGenres.join(" · ") : "Genres not tagged"),
     );
   }
-  const facts = $("albumOverviewFacts"); clear(facts);
-  if (state.album) {
-    const indicator = node("span", "status-indicator", "● " + (state.album.status || "unprocessed"));
-    applyStatusPalette(indicator, mediaStatusKey(state.album));
-    facts.append(node("strong", "", state.album.name), indicator, node("span", "", state.album.tracks + " tracks · " + state.album.embedded + " embedded"));
-  }
+  renderOverviewAlbumFacts(album, albumOverview);
+  renderOverviewSongsAndGenresVisibility();
   const songs = metadata?.top_songs || [];
   const topSongs = $("topSongs"); clear(topSongs);
   if (artist) {
@@ -2400,6 +2411,47 @@ function compPendingCount(report, pending, render) {
   return count;
 }
 
+function renderOverviewContext(artist, album) {
+  const context = $("overviewArtist");
+  context.textContent = [artist, album?.name].filter(Boolean).join(" → ");
+  if (album?.status === "processed") {
+    context.append(node("span", "overview-processed", " → (processed)"));
+  }
+}
+function renderOverviewAlbumFacts(album, albumOverview) {
+  const facts = $(albumOverview ? "singleAlbumOverviewFacts" : "albumOverviewFacts");
+  const inactiveFacts = $(albumOverview ? "albumOverviewFacts" : "singleAlbumOverviewFacts");
+  clear(facts);
+  clear(inactiveFacts);
+  if (!album) return;
+  if (albumOverview) {
+    facts.append(node("strong", "overview-album-name", album.name));
+  } else {
+    const title = node("span", "overview-album-title", "(");
+    title.append(node("strong", "overview-album-name", album.name), document.createTextNode(")"));
+    facts.append(title);
+  }
+  const tracks = Number(album.tracks);
+  if (!Number.isInteger(tracks) || tracks < 1) return;
+  facts.append(node("span", "overview-tracks", `${tracks} Tracks`),
+    node("span", "overview-track-divider", "/"));
+  const embedded = Number(album.embedded);
+  const known = album.embedded_validation === "verified" || album.embedded_classification_cached;
+  if (!known || !Number.isInteger(embedded) || embedded < 0) {
+    facts.append(node("span", "", "Embedded count unavailable"));
+    return;
+  }
+  const tone = embedded >= tracks ? "complete" : embedded > 0 ? "partial" : "empty";
+  facts.append(node("span", `overview-embedded ${tone}`, `${embedded} Embedded`));
+}
+function renderOverviewSongsAndGenresVisibility() {
+  const visible = state.overviewSongsAndGenresVisible;
+  $("topSongs").hidden = !visible;
+  $("topGenres").hidden = !visible;
+  $("showAllAlbums").textContent = visible ? "Hide Songs & Genres" : "Show All";
+  $("showAllAlbums").setAttribute("aria-expanded", String(visible));
+}
+
 function renderFallbackOverview() {
   const album = state.album, track = state.fallbackTrack;
   clear($("topGenres"));
@@ -2411,7 +2463,7 @@ function renderFallbackOverview() {
   hero.classList.add("fallback-overview");
   hero.style.backgroundImage = "none";
   $("overviewHeading").textContent = "COMPILATION Fallback Track Embedding";
-  $("overviewArtist").textContent = album ? `COMP · ${total} tracks below ↓  ${album.artist_name} > ${album.name}` : "";
+  renderOverviewContext(album?.artist_name, album);
   if (!album) {
     $("fallbackHelp").hidden = true;
     $("albumStatusHelp").hidden = true;
@@ -2715,6 +2767,7 @@ function closeArtistCompReport() {
   // Keep the validated track statuses as the Artist/Album color authority
   // after the report closes; only the report presentation is being closed.
   state.compReportLoading = false; state.compReportVisible = false; state.compTrack = null;
+  state.compPreferredAlbum = null;
   state.compPendingOnly = false;
   state.compReportSwap = null;
   state.upscalePreview = null; state.candidates = state.artist?.local_candidates || [];
@@ -3057,7 +3110,7 @@ function compReviewSameArtistAlbum(option) {
 }
 function musicBrainzFamilySection(options, selectedArtist, comp) {
   const score = Math.max(0, ...options.map(musicBrainzScore));
-  if (comp) return score >= 90 ? 0 : options.some(compReviewSameArtistAlbum) ? 1 : 2;
+  if (comp) return options.some(compReviewSameArtistAlbum) ? 0 : score >= 90 ? 1 : 2;
   const artistAlbum = options.some(option => musicBrainzSameArtist(option, selectedArtist)
     && ["album", "compilation"].includes(String(option.release_class || "").toLowerCase()));
   return artistAlbum ? 0 : score >= 90 ? 1 : 2;
@@ -3185,31 +3238,39 @@ function renderMusicBrainzWorkspace() {
     node("small", "", current.release_id ? `MusicBrainz Release ID · ${current.release_id}` : "No MusicBrainz Release ID"));
   currentBody.append(currentCopy); authorityCard.append(currentBody); host.append(authorityCard);
   appendMusicBrainzAuthorityEditor(host, decision);
-  const controls = node("div", "musicbrainz-results-controls");
-  if (!decision.context?.local_first) {
-    controls.append(node("strong", "", directAlbum
-      ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
-      : "MusicBrainz Results · Best Match, Artist Albums, then Other · % by family"));
-    appendMusicBrainzFilters(controls, decision); host.append(controls);
-  }
   const existing = decision.existingArtwork || [];
   if (existing.some(Boolean)) {
     const section = node("section", "musicbrainz-result-section existing");
-    section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "EXISTING EMBEDDED TRACK ARTWORK"));
+    section.append(node("h3", "", directAlbum ? "BEST MATCH · EXISTING SPLINED ALBUM ARTWORK" : "EXISTING LOCAL ARTWORK"));
     const cards = node("div", "musicbrainz-existing-grid");
     existing.forEach((item, index) => {
-      if (!item || (decision.jobKind === "comp" && item.kind !== "embedded-track")) return;
+      if (!item) return;
       const selected = decision.selectedExisting === index;
       const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
       card.setAttribute("role", "group");
       if (item.image) card.append(image(item.image, "", item.title || "Existing Album artwork"));
       card.append(node("strong", "", item.title || "Existing Album"), node("span", "", item.artist || trackArtist),
         node("small", "", item.kind === "embedded-track" ? "Embedded front artwork"
-          : item.kind === "recording-match" ? "Recording ID match" : "Artist/title match"));
+          : ["recording-match", "artist-album-cover"].includes(item.kind) ? "Recording and Artist ID match" : "Artist and title match"));
       if (decision.jobKind === "comp") {
         const select = node("button", "musicbrainz-existing-select", selected ? "SELECTED" : "SELECT EXISTING"); select.type = "button";
         select.addEventListener("click", () => runAction(() => selectExistingMusicBrainzArtwork(index)));
         card.append(select);
+        const artistId = decision.payload?.artist_id;
+        if (artistId && item.album_ref && ["artist-album-cover", "artist-album-cover-title"].includes(item.kind)) {
+          const preferred = state.compPreferredAlbum?.artistId === artistId
+            && state.compPreferredAlbum.albumRef === item.album_ref;
+          const useAlbum = node("button", "musicbrainz-existing-select",
+            preferred ? "CLEAR ALBUM PREFERENCE" : "USE ALBUM FOR MATCHING TRACKS");
+          useAlbum.type = "button";
+          useAlbum.setAttribute("aria-pressed", String(preferred));
+          useAlbum.addEventListener("click", () => {
+            state.compPreferredAlbum = preferred ? null : {artistId, albumRef: item.album_ref};
+            if (preferred) renderMusicBrainzWorkspace();
+            else runAction(() => selectExistingMusicBrainzArtwork(index));
+          });
+          card.append(useAlbum);
+        }
       } else {
         card.tabIndex = 0;
         card.addEventListener("click", () => { decision.selectedExisting = index; decision.selectedResult = null; renderMusicBrainzWorkspace(); renderReview(); });
@@ -3226,10 +3287,17 @@ function renderMusicBrainzWorkspace() {
     });
     section.append(cards); host.append(section);
   }
+  const controls = node("div", "musicbrainz-results-controls");
+  if (!decision.context?.local_first) {
+    controls.append(node("strong", "", directAlbum
+      ? "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"
+      : "MusicBrainz Results · Artist Albums, Best Match, then Other · % by family"));
+    appendMusicBrainzFilters(controls, decision); host.append(controls);
+  }
   const visible = (decision.options || []).map((option, originalIndex) => ({...option, originalIndex})).filter(option =>
     (!decision.artistFilter || musicBrainzFilterArtist(decision, option).toLowerCase() === decision.artistFilter.toLowerCase())
     && (!decision.releaseTypeFilter || String(option.release_class || "").toLowerCase() === decision.releaseTypeFilter.toLowerCase()));
-  const labels = directAlbum ? ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"] : ["BEST MATCH · 90–100%", "ARTIST RELEASES · Same-artist albums below 90%"];
+  const labels = ["ARTIST ALBUM RELEASE FAMILIES", "BEST MATCH · 90–100%"];
   labels.push("OTHER MATCHING RELEASES · SOUNDTRACKS, COMPILATIONS & APPEARANCES");
   const families = musicBrainzFamilies(visible, trackArtist, !directAlbum);
   labels.forEach((label, sectionIndex) => {
@@ -3974,11 +4042,11 @@ function renderEnhancementMenus() {
   for (const component of targets) sliderRow(fitment, component === "artist" ? "Artist" : "Banner", component, "fit", -100, 100, 0);
   const reset = node("button", "minor-button", "Reset fitment"); reset.type = "button"; reset.addEventListener("click", () => { for (const component of targets) state.fit[component] = {zoom: 1, x: 0, y: 0}; renderEnhancementMenus(); applyPreviewEffects(); }); fitment.append(reset);
 }
-function renderCandidateFindings(musicBrainz) {
+function renderCandidateFindings() {
   const button = $("toggleCandidateFindings");
-  const expanded = musicBrainz || state.candidateFindingsExpanded;
+  const expanded = state.candidateFindingsExpanded;
   $("candidateFindings").hidden = !expanded;
-  button.disabled = state.workspace !== "find" || musicBrainz;
+  button.disabled = state.workspace !== "find";
   button.textContent = expanded ? "−" : "+";
   button.title = (expanded ? "Collapse" : "Expand") + " Candidate Findings";
   button.setAttribute("aria-label", button.title);
@@ -3999,7 +4067,7 @@ function renderWorkspace() {
   document.querySelector(".workspace").classList.toggle("musicbrainz-active", musicBrainz);
   $("overviewSection").hidden = musicBrainz;
   $("musicbrainzReview").hidden = !musicBrainz;
-  renderCandidateFindings(musicBrainz);
+  renderCandidateFindings();
   $("sourceHeading").textContent = musicBrainz ? "Find Releases Containing This Recording" : "Candidate Findings";
   $("sourceSubcopy").textContent = musicBrainz
     ? [decision?.context?.current_album?.artist || "Various Artists", decision?.context?.current_album?.title || state.album?.name || "COMP Album"].join(" › ")
@@ -4728,7 +4796,7 @@ $("toggleCandidateFindings").addEventListener("click", () => {
   const button = $("toggleCandidateFindings");
   if (button.disabled) return;
   state.candidateFindingsExpanded = !state.candidateFindingsExpanded;
-  renderCandidateFindings(false);
+  renderCandidateFindings();
 });
 $("artistArtEntry").addEventListener("click", () => {
   if (state.editorMode === "fallback") {
@@ -4834,7 +4902,10 @@ $("artistRadio").addEventListener("click", () => { state.radioArtist = !state.ra
 $("bannerRadio").addEventListener("click", () => { state.radioBanner = !state.radioBanner; state.radioCurrent = !state.radioArtist && !state.radioBanner; renderPanes(); renderReview(); });
 $("useArtist").addEventListener("click", () => { state.radioArtist = true; state.radioBanner = false; state.radioCurrent = false; renderPanes(); renderReview(); });
 $("useBanner").addEventListener("click", () => { state.radioBanner = true; state.radioArtist = false; state.radioCurrent = false; renderPanes(); renderReview(); });
-$("showAllAlbums").addEventListener("click", () => { const expanded = $("albumGrid").classList.toggle("expanded"); $("showAllAlbums").textContent = expanded ? "Show Less" : "Show All"; rememberScroll("albumGrid"); });
+$("showAllAlbums").addEventListener("click", () => {
+  state.overviewSongsAndGenresVisible = !state.overviewSongsAndGenresVisible;
+  renderOverviewSongsAndGenresVisibility();
+});
 $("albumGrid").addEventListener("wheel", event => {
   const grid = $("albumGrid");
   if (grid.classList.contains("expanded") || grid.scrollWidth <= grid.clientWidth) return;

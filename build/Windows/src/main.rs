@@ -945,6 +945,7 @@ struct ThumbnailAlbumTarget {
     path: String,
     album_mbid: String,
     release_year: String,
+    representative_file: String,
     cover_path: String,
 }
 
@@ -958,6 +959,7 @@ impl From<&MediaAlbumSnapshot> for ThumbnailAlbumTarget {
             path: album.path.clone(),
             album_mbid: album.album_mbid.clone(),
             release_year: album.release_year.clone(),
+            representative_file: album.representative_file.clone(),
             cover_path: album.cover_path.clone(),
         }
     }
@@ -1247,6 +1249,8 @@ struct LibraryUiModel {
     preview_size: u32,
     embed_locked_keys: HashSet<String>,
     status_colors: HashMap<String, Color>,
+    artist_count_colors: HashMap<String, Color>,
+    artist_album_fallback_colors: HashMap<String, Color>,
 }
 
 impl Model for LibraryUiModel {
@@ -1274,7 +1278,8 @@ impl Model for LibraryUiModel {
             track_album_key: SharedString::default(),
             primary: SharedString::from(row.primary.clone()),
             secondary: SharedString::from(row.secondary.clone()),
-            status_color: self
+            count_color: self.artist_count_colors.get(&row.key).copied().unwrap_or_default(),
+            status_color: self.artist_album_fallback_colors.get(&row.key).copied().or_else(|| self
                 .status_colors
                 .get(&format!(
                     "{}:{}",
@@ -1285,7 +1290,7 @@ impl Model for LibraryUiModel {
                     },
                     row.status
                 ))
-                .copied()
+                .copied())
                 .unwrap_or_else(|| {
                     if matches!(row.kind.as_str(), "album" | "album-child" | "fallback-album") {
                         Color::default()
@@ -1338,13 +1343,21 @@ fn apply_thumbnail_path_updates(
                 .focused_album_key
                 .as_ref()
                 .is_some_and(|focused| focused.eq_ignore_ascii_case(&album_key));
-        if let Some(album) = app.library.albums.iter_mut().find(|album| {
+        if let Some(index) = app.library.albums.iter().position(|album| {
             album.snapshot.album_key.eq_ignore_ascii_case(&album_key)
-                && !album.snapshot.album_mbid.trim().is_empty()
+                && !app.library.is_curated_fallback(album)
                 && path.parent() == Some(Path::new(&album.snapshot.path))
-        }) && album.snapshot.cover_path != value
-        {
-            let previous = std::mem::replace(&mut album.snapshot.cover_path, value.clone());
+                && (is_artwork_stem(&path, "cover") || is_artwork_stem(&path, &app.config.output.file_name)
+                    || album.snapshot.cover_path == value)
+                && path.extension().and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png"))
+                && (album.snapshot.cover_path != value || !album.snapshot.has_local_artwork)
+        }) {
+            let snapshot = &mut app.library.albums[index].snapshot;
+            let previous = std::mem::replace(&mut snapshot.cover_path, value.clone());
+            snapshot.has_local_artwork = true;
+            snapshot.cover_name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned();
+            app.library.mark_album_classification_evidence(index);
             if focused_idle_album && app.current_cover_path == previous {
                 app.current_cover_path = value.clone();
             }
@@ -1666,8 +1679,15 @@ fn publish_library_thumbnail_paths(
     for artist in verified_artists {
         evidence_changed |= app.library.set_artist_art_presence(&artist, true);
     }
+    let old_cover = app.current_cover_path.clone();
     let paths_changed =
         apply_thumbnail_path_updates(&mut app, artist_paths, album_paths, artist_ids);
+    if app.current_cover_path != old_cover {
+        drop(app);
+        refresh_weak(weak, state);
+        notify_ready_library_thumbnails(&ui, &ready_paths);
+        return;
+    }
     if let Some(keys) = fallback_albums
         && let Some(rows) = ui.get_library_rows().as_any().downcast_ref::<VecModel<UiLibraryRow>>()
     {
@@ -2309,6 +2329,7 @@ fn hydrate_navidrome_thumbnails(
         // Resolve and decode the indexed Artist's covers before any provider calls.
         // Profiles, related artists and remotely sourced thumbnails can arrive later.
         let mut local_album_paths = Vec::new();
+        let mut local_album_years = HashMap::new();
         if let Some(artist) = requested_artist.as_deref() {
             for album in albums.iter().filter(|album| {
                 let key = album.album_key.to_ascii_lowercase();
@@ -2330,6 +2351,11 @@ fn hydrate_navidrome_thumbnails(
                         native_card_albums.insert(album.album_key.clone(), entry);
                         Some(picture)
                     });
+                if saved.is_none() && album.release_year.trim().is_empty()
+                    && let Some(year) = representative_album_year(album)
+                {
+                    local_album_years.insert(album.album_key.clone(), year);
+                }
                 if let Some(path) = saved.unwrap_or_else(|| local_album_art_file(album, &config.output.file_name))
                     .or_else(|| {
                         retained_album_artwork
@@ -2583,6 +2609,7 @@ fn hydrate_navidrome_thumbnails(
                     // presentation. Navidrome hydration continues under its
                     // separate flag and must not hold the local UI hostage.
                     mark_local_artist_presentation_ready(&mut app);
+                    apply_album_year_updates(&mut app, &local_album_years);
                     if provider_absent {
                         app.artist_overview_hydrating = false;
                         if app.operation_status == COMPILATION_GATHERING_STATUS {
@@ -3612,6 +3639,7 @@ fn refresh_visible_navidrome_thumbnails(
                     path: album.snapshot.path.clone(),
                     album_mbid: album.snapshot.album_mbid.clone(),
                     release_year: album.snapshot.release_year.clone(),
+                    representative_file: album.snapshot.representative_file.clone(),
                     cover_path: album.snapshot.cover_path.clone(),
                 });
                 hydration_request_keys.push(request_key);
@@ -4284,6 +4312,18 @@ fn local_album_art_file(album: &ThumbnailAlbumTarget, configured_stem: &str) -> 
     newest
 }
 
+fn representative_album_year(album: &ThumbnailAlbumTarget) -> Option<String> {
+    let track = Path::new(&album.representative_file);
+    if !track.starts_with(&album.path) || track == Path::new(&album.path) {
+        return None;
+    }
+    let tags = splined_core::scan_tags::read_album_index_tags(track).ok()?;
+    let same_release = album.album_mbid.is_empty() || tags.musicbrainz_album_id.is_empty()
+        || album.album_mbid.eq_ignore_ascii_case(&tags.musicbrainz_album_id);
+    (same_release && normalized_overview_identity(&tags.album) == normalized_overview_identity(&album.title)
+        && !tags.year.is_empty()).then_some(tags.year)
+}
+
 fn materialize_album_card(
     album: &ThumbnailAlbumTarget,
     category: &str,
@@ -4324,12 +4364,14 @@ fn materialize_album_card(
         });
         (path, cover)
     });
-    let prior = prior.filter(|entry| !album.album_mbid.is_empty() && entry.mbid == album.album_mbid);
-    let year = if album.release_year.is_empty() {
-        prior.map_or_else(String::new, |entry| entry.year.clone())
+    let matching_card = prior.filter(|entry| entry.mbid == album.album_mbid && entry.title == album.title);
+    let year = if album.release_year.trim().is_empty() {
+        matching_card.filter(|entry| !entry.year.trim().is_empty()).map(|entry| entry.year.clone())
+            .or_else(|| representative_album_year(album)).unwrap_or_default()
     } else {
         album.release_year.clone()
     };
+    let prior = prior.filter(|entry| !album.album_mbid.is_empty() && entry.mbid == album.album_mbid);
     (artist_overview::CardAlbum {
         title: album.title.clone(),
         display_title: prior.filter(|entry| entry.title == album.title)
@@ -13068,6 +13110,8 @@ fn album_key_embed_locked(app: &ApplicationState, key: &str) -> bool {
     })
 }
 
+const ALBUM_STAGED_STATUS: &str = "Album staged · use Start Staged to embed";
+
 fn sync_embed_queue_locks(
     state: &Arc<Mutex<ApplicationState>>,
     database: &Path,
@@ -13077,6 +13121,11 @@ fn sync_embed_queue_locks(
     let mut app = state
         .lock()
         .map_err(|_| "The SPLINED application state is unavailable.".to_string())?;
+    if app.service_status == ALBUM_STAGED_STATUS
+        && !album_states.values().any(|state| state == "staged")
+    {
+        app.service_status.clear();
+    }
     app.embed_locked_album_paths = paths;
     app.embed_album_states = album_states;
     Ok(())
@@ -14260,7 +14309,7 @@ fn bind_embed_queue(
                 let _ = slint::invoke_from_event_loop(move || {
                     if result.is_ok() {
                         if let Ok(mut app) = state.lock() {
-                            app.service_status = "Album staged · use Start Staged to embed".to_string();
+                            app.service_status = ALBUM_STAGED_STATUS.to_string();
                         }
                         if let Some(ui) = main_weak.upgrade() {
                             sync_operation_status_ui(&ui, &state);
@@ -14348,7 +14397,7 @@ fn bind_embed_queue(
                 let _ = slint::invoke_from_event_loop(move || {
                     if result.is_ok() {
                         if let Ok(mut app) = state.lock() {
-                            app.service_status = "Album staged · use Start Staged to embed".to_string();
+                            app.service_status = ALBUM_STAGED_STATUS.to_string();
                         }
                         if let Some(ui) = main_weak.upgrade() {
                             sync_operation_status_ui(&ui, &state);
@@ -16793,16 +16842,6 @@ fn bind_callbacks(
     {
         let state = Arc::clone(&state);
         let weak = ui.as_weak();
-        ui.on_set_artist_overview_show_all(move |enabled| {
-            if let Ok(mut app) = state.lock() {
-                app.artist_overview_show_all = enabled;
-            }
-            refresh_weak(&weak, &state);
-        });
-    }
-    {
-        let state = Arc::clone(&state);
-        let weak = ui.as_weak();
         ui.on_load_artist_top_songs(move || {
             let prepared = state.lock().ok().and_then(|mut app| {
                 if app.config.storage().is_some() { return None; }
@@ -19052,6 +19091,29 @@ fn bind_callbacks(
         ui.on_musicbrainz_existing_selected(move |index| {
             if let Ok(mut app) = state.lock() {
                 app.select_musicbrainz_existing(index as usize);
+            }
+            refresh_weak(&weak, &state);
+        });
+    }
+    {
+        let state = Arc::clone(&state);
+        let weak = ui.as_weak();
+        ui.on_musicbrainz_existing_preferred(move |index| {
+            if let Ok(mut app) = state.lock() {
+                let album = app.musicbrainz_existing_artworks.get(index as usize)
+                    .filter(|item| item.kind.starts_with("artist-album-cover"))
+                    .and_then(|item| Path::new(&item.track_path).parent())
+                    .map(Path::to_path_buf);
+                if let Some(album) = album
+                    && !app.compilation_report_artist.is_empty()
+                    && app.phase == RunPhase::AwaitingMusicBrainz
+                {
+                    if app.compilation_preferred_album.as_ref() == Some(&album) {
+                        app.compilation_preferred_album = None;
+                    } else if app.select_musicbrainz_existing(index as usize) {
+                        app.compilation_preferred_album = Some(album);
+                    }
+                }
             }
             refresh_weak(&weak, &state);
         });
@@ -25098,7 +25160,6 @@ fn refresh_weak(weak: &slint::Weak<AppWindow>, state: &Arc<Mutex<ApplicationStat
     let count = UI_REFRESH_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
     let caller = std::panic::Location::caller();
     let started = Instant::now();
-    schedule_preview_image_loads(weak, state);
     cache_recent_runtime_compilation_track_completion(state);
     schedule_artist_compilation_report_preload(weak, state);
     schedule_artist_album_embedded_checks(weak, state);
@@ -25108,6 +25169,9 @@ fn refresh_weak(weak: &slint::Weak<AppWindow>, state: &Arc<Mutex<ApplicationStat
         sync_ui(&ui, state);
         schedule_completed_compilation_report_close(weak, state, &ui);
     }
+    // Rendering invalidates changed file-backed entries. Queue the replacement
+    // in the same refresh, even if there is no further interaction.
+    schedule_preview_image_loads(weak, state);
     let elapsed_ms = started.elapsed().as_millis();
     if (count <= 8 || count & 63 == 0 || elapsed_ms >= 75)
         && let Some(log) = UI_DEBUG_LOG_HANDLE.get()
@@ -25131,10 +25195,10 @@ fn refresh_compilation_report_preview(
     // A saved-thumb preview does not change processing state. Keep the image
     // preload, but do not start artist/album-wide embedded-art checks for a
     // single report-track click.
-    schedule_preview_image_loads(weak, state);
     if let Some(ui) = weak.upgrade() {
         sync_ui(&ui, state);
     }
+    schedule_preview_image_loads(weak, state);
 }
 
 fn schedule_completed_compilation_report_close(
@@ -25280,6 +25344,26 @@ fn schedule_preview_image_loads(
     }
 }
 
+fn current_album_preview_source(app: &ApplicationState) -> &str {
+    if !app.current_cover_path.trim().is_empty() {
+        return &app.current_cover_path;
+    }
+    // SQLite can republish a snapshot without cover fields after a write.
+    // Use only a verified local source from this Album's own directory.
+    let Some(path) = app.library.focused_album_key.as_ref()
+        .and_then(|key| app.library.album_artwork_paths.get(&key.to_ascii_lowercase()))
+    else {
+        return "";
+    };
+    if !app.current_album_path.is_empty()
+        && Path::new(path).parent() == Some(Path::new(&app.current_album_path))
+    {
+        path
+    } else {
+        ""
+    }
+}
+
 fn preview_image_source_paths(app: &ApplicationState) -> BTreeSet<String> {
     if app.compilation_report_preview_mode
         && !app.compilation_report_preview_track_path.trim().is_empty()
@@ -25299,7 +25383,7 @@ fn preview_image_source_paths(app: &ApplicationState) -> BTreeSet<String> {
         .filter(|index| app.musicbrainz_hover_preview_index == Some(*index))
         .map(|_| app.musicbrainz_hover_preview_path.as_str());
     [
-        app.current_cover_path.as_str(),
+        current_album_preview_source(app),
         app.edit_preview_path.as_str(),
         app.artist_portrait_preview_path.as_str(),
         app.artist_banner_preview_path.as_str(),
@@ -25629,6 +25713,10 @@ fn library_model_signature(state: &ApplicationState, rows: &[LibraryRow]) -> Str
         row.selected.hash(&mut signature);
         row.eligible.hash(&mut signature);
         row.album_count.hash(&mut signature);
+        if row.kind == "artist" {
+            state.artist_album_count_keys.get(&artist_projection_identity(&row.primary)).hash(&mut signature);
+            artist_album_fallback_key(state, row).hash(&mut signature);
+        }
     }
     let mut overrides = state
         .album_override_writers
@@ -26020,19 +26108,21 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
     ui.set_artist_portrait_radio_active(state.artist_portrait_radio_active);
     ui.set_artist_banner_radio_active(state.artist_banner_radio_active);
     ui.set_artist_current_radio_active(state.artist_current_radio_active);
-    ui.set_artist_portrait_preview(load_scaled_image(portrait_preview_path, PREVIEW_CACHE_DIMENSION));
-    ui.set_artist_package_portrait(load_scaled_image(&state.artist_artwork_draft_path,PREVIEW_CACHE_DIMENSION));
-    ui.set_artist_package_banner(load_scaled_image(&state.artist_banner_source_path,PREVIEW_CACHE_DIMENSION));
-    ui.set_artist_selected_portrait_preview(load_round_artist_preview(
+    let portrait = load_round_artist_preview(
         portrait_preview_path,
         PREVIEW_CACHE_DIMENSION,
         artist_portrait_fit(&state),
+    );
+    ui.set_artist_portrait_preview(portrait.clone());
+    ui.set_artist_selected_portrait_preview(portrait);
+    ui.set_artist_package_portrait(load_round_artist_preview(
+        &state.artist_artwork_draft_path, PREVIEW_CACHE_DIMENSION, (1.0, 0.0, 0.0),
     ));
+    ui.set_artist_package_banner(load_scaled_image(&state.artist_banner_source_path, PREVIEW_CACHE_DIMENSION));
     ui.set_artist_package_preview_active(package_active);
     ui.set_artist_theme_art_enabled(state.artist_theme_art_enabled);
     ui.set_artist_preview_focus(state.artist_preview_focus.clone().into());
     ui.set_artist_banner_preview_rendered(banner_preview_path.starts_with("memory-preview://"));
-    ui.set_artist_portrait_preview_rendered(portrait_preview_path.starts_with("memory-preview://"));
     let component_dimensions = |path: &str| {
         cached_preview_metadata(path)
             .map(|(width, height, _)| format!("{width} × {height}"))
@@ -26074,6 +26164,9 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .collect(),
     ));
     ui.set_artist_overview_genres(SharedString::from(state.artist_overview_genres.join(" · ")));
+    ui.set_artist_summary_genres(SharedString::from(
+        state.artist_overview_genres.iter().take(6).cloned().collect::<Vec<_>>().join(" · ")
+    ));
     ui.set_artist_overview_roles(SharedString::from(state.artist_overview_roles.join(" · ")));
     ui.set_artist_overview_top_songs(SharedString::from(
         state
@@ -26085,7 +26178,6 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .join("  ·  "),
     ));
     ui.set_artist_overview_top_songs_loading(state.artist_overview_top_songs_loading);
-    ui.set_artist_overview_show_all(state.artist_overview_show_all);
     let overview_albums = artist_overview_ui_model(&state);
     let (overview_legend, mut legend_counts) = artist_overview_classification(&overview_albums);
     legend_counts.extend(comp_report_counts);
@@ -26446,7 +26538,8 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
 
     let visible_musicbrainz = musicbrainz_visible_deduplicated_results(&state);
     let mut previous_match_section = None;
-    let musicbrainz = order_musicbrainz_review_results(visible_musicbrainz)
+    let comp_musicbrainz = compilation_artwork_context(&state);
+    let musicbrainz = order_musicbrainz_review_results(visible_musicbrainz, comp_musicbrainz)
         .into_iter()
         .map(|row| {
             let item = row.result;
@@ -26458,12 +26551,15 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
                 format!("{} · {group}", state.musicbrainz_advanced_artist)
             };
             let section_kind = row.section;
-            let section = if section_kind == 0 && !state.fallback_active && !state.musicbrainz_existing_artworks.is_empty() {
+            let section = if !comp_musicbrainz && section_kind == 0 && !state.fallback_active
+                && !state.musicbrainz_existing_artworks.is_empty()
+            {
                 ""
             } else if previous_match_section != Some(section_kind) {
-                match section_kind {
-                    0 => "BEST MATCH · 90–100%",
-                    1 => "ARTIST RELEASES · Same-artist albums below 90%",
+                match (comp_musicbrainz, section_kind) {
+                    (true, 0) => "ARTIST ALBUM RELEASE FAMILIES",
+                    (true, 1) | (false, 0) => "BEST MATCH · 90–100%",
+                    (false, 1) => "ARTIST RELEASES · Same-artist albums below 90%",
                     _ => "OTHER MATCHING RELEASES · Soundtracks, compilations & appearances",
                 }
             } else {
@@ -26575,16 +26671,20 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             index: index as i32,
             title: SharedString::from(item.title.clone()),
             detail: SharedString::from(if item.kind == "artist-album-cover-title" {
-                "Artist Album cover · Artist ID + exact title (different Recording ID)"
+                "Artist Album cover · Artist and title match"
             } else if item.kind == "artist-album-cover" {
                 "Artist Album cover · Recording + Artist IDs"
             } else {
-                "Verified embedded cover · Recording + Artist IDs"
+                "Embedded front artwork"
             }),
             source_path: SharedString::from(item.artwork_path.clone()),
             preview: load_cached_preview_image(&item.artwork_path, ""),
             loaded: cached_preview_metadata(&item.artwork_path).is_some(),
             selected: state.selected_musicbrainz_existing == Some(index),
+            can_prefer: !state.compilation_report_artist.is_empty()
+                && item.kind.starts_with("artist-album-cover"),
+            preferred: state.compilation_preferred_album.as_deref().is_some_and(|folder|
+                item.kind.starts_with("artist-album-cover") && Path::new(&item.track_path).parent() == Some(folder)),
         })
         .collect::<Vec<_>>();
     if !existing_ui_rows_equal(&ui.get_musicbrainz_existing_rows(), &existing_rows) {
@@ -26801,7 +26901,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         if suppress_fallback_cover || report_previewing || focus_changed_during_review {
             ""
         } else {
-            state.current_cover_path.as_str()
+            current_album_preview_source(&state)
         };
     let musicbrainz_preview_source = (state.phase == RunPhase::AwaitingMusicBrainz
         && active_musicbrainz_hover_preview)
@@ -27108,12 +27208,24 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
             .map(|album| album.snapshot.track_count.min(i64::from(i32::MAX)) as i32)
             .unwrap_or_default(),
     );
+    let overview_track_readout = matches!(&track_readout, SelectedArtworkTrackReadout::Ready(infos)
+        if focused_album.is_some_and(|album| infos.len() as i64 == album.snapshot.track_count))
+        && !report_previewing;
+    let overview_embedded_check = focused_album.and_then(|album| {
+        let side = state.config.output.embedded_thumbnail_size;
+        let key = album_embedded_check_key(&album.snapshot.path, side);
+        let check = album_embedded_check_cache().lock().ok()
+            .and_then(|cache| cache.get(&key).copied().flatten());
+        present_album_check(&state, album, &key, check)
+            .filter(|check| check.tracks as i64 == album.snapshot.track_count)
+    });
+    let embedded_count = if overview_track_readout {
+        Some(embedded_infos.iter().flatten().count())
+    } else {
+        overview_embedded_check.map(|check| check.tracks.saturating_sub(check.missing))
+    };
     ui.set_selected_album_embedded_count(
-        embedded_infos
-            .iter()
-            .filter(|info| info.is_some())
-            .count()
-            .min(i32::MAX as usize) as i32,
+        embedded_count.map_or(-1, |count| count.min(i32::MAX as usize) as i32),
     );
     ui.set_selected_artwork_embedded_info(if embed_available {
         format_existing_embedded_info(embedded_infos).into()
@@ -27764,12 +27876,41 @@ fn album_name_status_key(key: &str) -> &'static str {
     }
 }
 
+fn artist_album_fallback_key<'a>(state: &'a ApplicationState, row: &LibraryRow) -> Option<&'a str> {
+    if row.kind != "artist" || !row.status.is_empty() {
+        return None;
+    }
+    let identity = artist_projection_identity(&row.primary);
+    if state.library.artist_art_presence.get(&identity) != Some(&true)
+        || state.library.artist_classification_statuses.get(&identity).is_some_and(|status| status == "albumsComplete")
+    {
+        return None;
+    }
+    let key = state.artist_album_count_keys.get(&identity)?;
+    state.config.media_classification.types.get(key)
+        .filter(|kind| *kind == "ALBUM").map(|_| key.as_str())
+}
+
 fn library_ui_model_from_rows(
     state: &ApplicationState,
     rows: Vec<LibraryRow>,
 ) -> ModelRc<UiLibraryRow> {
+    let artist_count_colors = rows.iter().filter(|row| row.kind == "artist"
+        && !state.config.media_classification.disabled["key_name"])
+        .filter_map(|row| {
+            let key = state.artist_album_count_keys.get(&artist_projection_identity(&row.primary))?;
+            Some((row.key.clone(), configured_media_color(state, key, "key_name", 0)))
+        }).collect();
+    let artist_album_fallback_colors = rows.iter()
+        .filter(|_| !state.config.media_classification.disabled["key_name"])
+        .filter_map(|row| {
+            let key = artist_album_fallback_key(state, row)?;
+            Some((row.key.clone(), configured_media_color(state, key, "key_name", 0)))
+        }).collect();
     Rc::new(LibraryUiModel {
         rows,
+        artist_count_colors,
+        artist_album_fallback_colors,
         notify: ModelNotify::default(),
         preview_size: LIBRARY_THUMBNAIL_SIZE,
         embed_locked_keys: state
@@ -28014,17 +28155,21 @@ fn artist_name_evidence(
     evidence
 }
 
-fn artist_name_presentation(
-    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
-    evidence: ArtistNameEvidence,
-) -> (String, &'static str) {
-    let key = settings.name_choice("ARTIST", [
+fn artist_name_rule_keys(evidence: ArtistNameEvidence) -> impl Iterator<Item = &'static str> {
+    [
         evidence.missing_artist_art.then_some("artist_missing_art"),
         evidence.missing_album_art.then_some("album_name_missing_art"),
         evidence.embedding_issues.then_some("album_name_mismatched"),
         evidence.complete.then_some("artist_complete"),
         evidence.incomplete_tracks.then_some("album_name_error"),
-    ].into_iter().flatten()).unwrap_or_default();
+    ].into_iter().flatten()
+}
+
+fn artist_name_presentation(
+    settings: &splined_core::media_classification_settings::MediaClassificationSettings,
+    evidence: ArtistNameEvidence,
+) -> (String, &'static str) {
+    let key = settings.name_choice("ARTIST", artist_name_rule_keys(evidence)).unwrap_or_default();
     let status = if evidence.missing_artist_art || evidence.missing_album_art {
         "bypassed"
     } else if evidence.embedding_issues {
@@ -28209,6 +28354,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
     state.config.media_classification.ranks.hash(&mut presentation);
     state.config.media_classification.enabled.hash(&mut presentation);
     state.config.media_classification.sharing_enabled.hash(&mut presentation);
+    state.config.media_classification.webp.hash(&mut presentation);
     let context = (media_state_policy_generation(), side, coordinated, presentation.finish());
     let mut index = std::mem::take(&mut state.library.artist_classification_index);
 
@@ -28229,6 +28375,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         }
         state.library.artist_classification_statuses.retain(|artist, _| index.albums_by_artist.contains_key(artist));
         state.artist_indicator_keys.retain(|artist, _| index.albums_by_artist.contains_key(artist));
+        state.artist_album_count_keys.retain(|artist, _| index.albums_by_artist.contains_key(artist));
         index
             .dirty_artists
             .extend(index.albums_by_artist.keys().cloned());
@@ -28267,6 +28414,9 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         let art_present = state.library.artist_art_presence.get(&identity).copied();
         let mut verified = art_present.is_some() && !albums.is_empty();
         let mut unresolved_write = false;
+        let mut has_album_cover = false;
+        let mut has_album_without_webp = false;
+        let mut has_album_override = false;
         let evidence = artist_name_evidence(
             art_present,
             albums,
@@ -28329,7 +28479,7 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     } else {
                         check.tracks as i64 == album.snapshot.track_count
                     });
-                album_policy_conditions_from_evidence(
+                let conditions = album_policy_conditions_from_evidence(
                     state,
                     album,
                     Some(artist),
@@ -28337,7 +28487,16 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
                     *overridden,
                     progress,
                     embedded_check,
-                )
+                );
+                if !*fallback {
+                    let webp = canonical_webp_status(&album.snapshot).0;
+                    let settings = &state.config.media_classification;
+                    has_album_cover |= classification_static_cover(state, &album.snapshot)
+                        || (webp && settings.webp.get("album_name_cover_present") == Some(&true));
+                    has_album_without_webp |= !webp;
+                }
+                has_album_override |= conditions.contains(&"opposing_override");
+                conditions
             },
         );
         let mut members = albums.iter()
@@ -28366,6 +28525,20 @@ fn refresh_artist_classification_statuses(state: &mut ApplicationState) -> usize
         };
         let (key, status) = artist_name_presentation(&state.config.media_classification, published);
         state.artist_indicator_keys.insert(identity.clone(), key);
+        let settings = &state.config.media_classification;
+        let count_keys = artist_name_rule_keys(published).chain([
+            has_album_cover.then_some("album_name_cover_present"),
+            (has_album_without_webp && settings.webp.get("album_name_missing_art") == Some(&true))
+                .then_some("album_name_missing_art"),
+            (has_album_override && settings.sharing_enabled).then_some("album_name_override"),
+        ].into_iter().flatten()).filter(|key|
+            settings.types.get(*key).is_some_and(|kind| matches!(kind.as_str(), "ARTIST" | "ALBUM"))
+        );
+        if let Some(count_key) = settings.ranked_choice(count_keys, None) {
+            state.artist_album_count_keys.insert(identity.clone(), count_key);
+        } else {
+            state.artist_album_count_keys.remove(&identity);
+        }
         if status.is_empty() {
             state.library.artist_classification_statuses.remove(&identity);
         } else {
@@ -29067,7 +29240,7 @@ fn artist_overview_ui_model(state: &ApplicationState) -> ModelRc<UiArtistAlbumRo
 }
 
 fn materialized_album_year<'a>(album: &'a MediaAlbumSnapshot, card: Option<&'a artist_overview::CardAlbum>) -> &'a str {
-    if album.release_year.is_empty() && !album.album_mbid.is_empty()
+    if album.release_year.trim().is_empty()
         && let Some(card) = card.filter(|card| card.mbid == album.album_mbid && card.title == album.title)
     {
         return &card.year;
@@ -30594,6 +30767,7 @@ fn begin_artist_compilation_report(app: &mut ApplicationState) -> Result<(String
         .ok_or_else(|| "Select an Artist before compiling the COMP report.".to_string())?;
     if !app.compilation_report_artist.eq_ignore_ascii_case(&artist) {
         app.compilation_report_swap = None;
+        app.compilation_preferred_album = None;
     }
     app.operation_busy = true;
     app.compilation_report_collapsed_albums.clear();
@@ -31754,6 +31928,7 @@ fn close_artist_compilation_report(app: &mut ApplicationState) {
         app.operation_busy = false;
     }
     app.compilation_report_artist.clear();
+    app.compilation_preferred_album = None;
     app.compilation_report_summary.clear();
     app.compilation_report_checking = false;
     app.compilation_report_preview_mode = false;
@@ -32759,6 +32934,8 @@ fn existing_ui_rows_equal(
                     && actual.source_path == expected.source_path
                     && actual.loaded == expected.loaded
                     && actual.selected == expected.selected
+                    && actual.can_prefer == expected.can_prefer
+                    && actual.preferred == expected.preferred
             })
         })
 }
@@ -32851,11 +33028,11 @@ fn similar_artist_thumbnail(path: &str, available: bool) -> slint::Image {
 }
 
 fn load_round_artist_preview(path: &str, maximum: u32, framing: (f32, f32, f32)) -> slint::Image {
-    // The renderer frames the image once. Slint clips the portrait viewport.
-    if path.starts_with("memory-preview://") {
-        return load_scaled_image(path, maximum);
-    }
-    if !preload_scaled_image(path, maximum) {
+    // Render the circular alpha mask into the pixels for every preview pane.
+    // Memory previews already include fitment from the Artist Art renderer.
+    let rendered = path.starts_with("memory-preview://");
+    let framing = if rendered { (1.0, 0.0, 0.0) } else { framing };
+    if !rendered && !preload_scaled_image(path, maximum) {
         return slint::Image::default();
     }
     let source_key = format!("{path}\u{1f}{maximum}");
@@ -33711,6 +33888,8 @@ mod tests {
             notify: slint::ModelNotify::default(),
             embed_locked_keys: HashSet::new(),
             status_colors: HashMap::new(),
+            artist_count_colors: HashMap::new(),
+            artist_album_fallback_colors: HashMap::new(),
         };
 
         let decodes = super::IMAGE_FILE_DECODES.load(Ordering::Relaxed);
@@ -36336,9 +36515,11 @@ mod tests {
         ];
         let albums = specs
             .into_iter()
-            .map(|(key, title, year, status, folder, appearance)| {
+            .enumerate()
+            .map(|(index, (key, title, year, status, folder, appearance))| {
                 let mut album = base.clone();
                 album.album_key = key.into();
+                album.album_mbid = format!("00000000-0000-4000-8000-{index:012x}");
                 album.title = title.into();
                 album.release_year = year.into();
                 album.status = status.into();
@@ -37514,7 +37695,10 @@ mod tests {
         let unresolved_artist = unresolved_model.row_data(0).unwrap();
         assert_eq!(unresolved_artist.primary, "Alpha");
         assert!(unresolved_artist.status.is_empty());
-        assert_eq!(unresolved_artist.status_color, Color::default());
+        let fallback_key = app.artist_album_count_keys.get("alpha").unwrap();
+        assert_eq!(app.config.media_classification.types[fallback_key], "ALBUM");
+        assert_eq!(unresolved_artist.status_color, unresolved_artist.count_color);
+        assert_ne!(unresolved_artist.status_color, Color::default());
 
         app.library.albums[0].state = super::AlbumState::Incomplete;
         app.library.mark_album_classification_evidence(0);
@@ -37720,6 +37904,7 @@ mod tests {
             path: String::new(),
             album_mbid: String::new(),
             release_year: String::new(),
+            representative_file: String::new(),
             cover_path: String::new(),
         };
         let navidrome_artists = [
@@ -38027,6 +38212,7 @@ mod tests {
                     path: (*path).to_string(),
                     album_mbid: (*album_mbid).to_string(),
                     release_year: String::new(),
+                    representative_file: String::new(),
                     cover_path: String::new(),
                 },
             )
@@ -38095,6 +38281,7 @@ mod tests {
                     artist_mbid: artist_mbid.to_string(),
                     title: String::new(),
                     release_year: String::new(),
+                    representative_file: String::new(),
                     cover_path: String::new(),
                 },
             );
@@ -38161,6 +38348,7 @@ mod tests {
                 .into_owned(),
             album_mbid: "a-release-id".to_string(),
             release_year: String::new(),
+            representative_file: String::new(),
             cover_path: String::new(),
         }];
         let package = super::read_local_artist_artwork(super::artist_art_read_targets_for_albums(
@@ -38229,6 +38417,7 @@ mod tests {
             path: album_directory.to_string_lossy().into_owned(),
             album_mbid: "release-id".to_string(),
             release_year: "1980".to_string(),
+            representative_file: String::new(),
             cover_path: String::new(),
         }];
 
@@ -38343,6 +38532,7 @@ mod tests {
             path: album_dir.to_string_lossy().into_owned(),
             album_mbid: "release-id".to_string(),
             release_year: String::new(),
+            representative_file: String::new(),
             cover_path: old_cover.to_string_lossy().into_owned(),
         };
         assert_eq!(
@@ -38793,6 +38983,64 @@ mod tests {
     }
 
     #[test]
+    fn artist_overview_uses_the_local_cover_for_an_empty_indexed_preview() {
+        let directory = tempfile::tempdir().unwrap();
+        let cover = directory.path().join("cover.jpg");
+        image::RgbImage::from_pixel(1800, 1800, image::Rgb([20, 80, 160]))
+            .save(&cover).unwrap();
+        let mut app = ApplicationState::new(Config::default(), MediaSnapshot {
+            artist_catalog: None,
+            schema_version: splined_core::media_database::SCHEMA_VERSION,
+            database_path: String::new(),
+            canonical_root: String::new(),
+            local_root: String::new(),
+            albums: Vec::new(),
+        }).unwrap();
+        app.current_album_path = directory.path().to_string_lossy().into_owned();
+        app.library.focused_album_key = Some("medulla".into());
+        app.library.set_album_artwork_path("medulla", &cover);
+        let source = super::current_album_preview_source(&app);
+        assert_eq!(std::path::Path::new(source), cover);
+        assert!(super::preview_image_source_paths(&app).contains(source));
+        assert!(super::preload_scaled_image(source, super::PREVIEW_CACHE_DIMENSION));
+        assert_eq!(super::cached_preview_metadata(source).map(|(width, height, _)| (width, height)),
+            Some((1800, 1800)));
+
+        app.current_album_path = directory.path().join("another-album").to_string_lossy().into_owned();
+        assert!(super::current_album_preview_source(&app).is_empty());
+    }
+
+    #[test]
+    fn artist_overview_reads_a_blank_indexed_year_from_the_local_representative() {
+        let directory = tempfile::tempdir().unwrap();
+        let track = directory.path().join("representative.mp3");
+        let mut frames = Vec::new();
+        for (name, value) in [("TALB", "Medúlla"), ("TDRC", "2004-08-25")] {
+            let size = value.len() + 1;
+            frames.extend_from_slice(name.as_bytes());
+            frames.extend_from_slice(&[0, 0, 0, size as u8, 0, 0, 3]);
+            frames.extend_from_slice(value.as_bytes());
+        }
+        let mut id3 = vec![b'I', b'D', b'3', 4, 0, 0, 0, 0, 0, frames.len() as u8];
+        id3.extend_from_slice(&frames);
+        std::fs::write(&track, id3).unwrap();
+        let mut album = ThumbnailAlbumTarget {
+            album_key: "medulla".into(),
+            title: "Medúlla".into(),
+            artist: "Björk".into(),
+            artist_mbid: String::new(),
+            album_mbid: String::new(),
+            release_year: String::new(),
+            path: directory.path().to_string_lossy().into_owned(),
+            representative_file: track.to_string_lossy().into_owned(),
+            cover_path: String::new(),
+        };
+        assert_eq!(super::representative_album_year(&album).as_deref(), Some("2004"));
+        album.title = "Vespertine".into();
+        assert_eq!(super::representative_album_year(&album), None);
+    }
+
+    #[test]
     fn artist_overview_year_hydration_only_fills_blank_album_years() {
         let snapshot = MediaSnapshot {
             artist_catalog: None,
@@ -38856,6 +39104,7 @@ mod tests {
             path: r"C:\Music\Aaron Neville\Gold".to_string(),
             album_mbid: "gold-release-id".to_string(),
             release_year: String::new(),
+            representative_file: String::new(),
             cover_path: String::new(),
         };
         let remote = NavidromeAlbum {
@@ -40950,6 +41199,26 @@ mod tests {
     }
 
     #[test]
+    fn artist_preview_masks_file_and_prepared_portraits() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("portrait.png");
+        image::RgbaImage::from_pixel(160, 120, image::Rgba([217, 92, 42, 255]))
+            .save(&path).unwrap();
+        let prepared = "memory-preview://artist-portrait-mask-fixture";
+        let bytes = fs::read(&path).unwrap();
+        assert!(super::preload_scaled_image_bytes(prepared, &bytes, 120));
+        for source in [path.to_str().unwrap(), prepared] {
+            let preview = super::load_round_artist_preview(source, 120, (1.0, 0.0, 0.0));
+            let pixels = preview.to_rgba8().unwrap();
+            assert_eq!(pixels.width(), pixels.height());
+            assert_eq!(pixels.as_slice()[0].a, 0);
+            let side = pixels.width() as usize;
+            assert_eq!(pixels.as_slice()[(side / 2) * (side + 1)].a, 255);
+        }
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
+
+    #[test]
     fn similar_artist_thumbnail_has_real_transparent_round_corners() {
         let directory = tempfile::TempDir::new().unwrap();
         // Navidrome cache files use the generic .img extension even when the
@@ -41035,6 +41304,7 @@ mod tests {
             path: String::new(),
             album_mbid: "suzy-release-mbid".to_string(),
             release_year: "1994".to_string(),
+            representative_file: String::new(),
             cover_path: String::new(),
         };
 
@@ -41052,6 +41322,7 @@ mod tests {
             path: String::new(),
             album_mbid: String::new(),
             release_year: "1994".to_string(),
+            representative_file: String::new(),
             cover_path: String::new(),
         };
         assert_eq!(
@@ -41074,6 +41345,7 @@ mod tests {
             path: String::new(),
             album_mbid: String::new(),
             release_year: "1975".to_string(),
+            representative_file: String::new(),
             cover_path: String::new(),
         };
         assert_eq!(

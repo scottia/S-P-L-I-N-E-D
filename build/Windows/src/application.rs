@@ -4648,6 +4648,7 @@ pub struct ApplicationState {
     pub media_filter_locked: bool,
     pub media_indicator_exclusions: BTreeSet<String>,
     pub artist_indicator_keys: HashMap<String, String>,
+    pub artist_album_count_keys: HashMap<String, String>,
     pub candidate_filter_locked: bool,
     pub animate_webp_preview: bool,
     pub comparison_candidates: BTreeSet<usize>,
@@ -4667,6 +4668,7 @@ pub struct ApplicationState {
     pub musicbrainz_results: Vec<MusicBrainzResult>,
     pub musicbrainz_existing_artwork_path: String,
     pub musicbrainz_existing_artwork_kind: String,
+    pub compilation_preferred_album: Option<PathBuf>,
     pub musicbrainz_existing_artwork_title: String,
     pub musicbrainz_existing_artworks: Vec<MusicBrainzExistingArtwork>,
     pub selected_musicbrainz_existing: Option<usize>,
@@ -4971,6 +4973,7 @@ impl ApplicationState {
             musicbrainz_results: Vec::new(),
             musicbrainz_existing_artwork_path: String::new(),
             musicbrainz_existing_artwork_kind: String::new(),
+            compilation_preferred_album: None,
             musicbrainz_existing_artwork_title: String::new(),
             musicbrainz_existing_artworks: Vec::new(),
             selected_musicbrainz_existing: None,
@@ -5012,6 +5015,7 @@ impl ApplicationState {
             media_filter_locked: false,
             media_indicator_exclusions: BTreeSet::new(),
             artist_indicator_keys: HashMap::new(),
+            artist_album_count_keys: HashMap::new(),
             last_known_classification: LastKnownClassification::default(),
             candidate_filter_locked: false,
             animate_webp_preview: false,
@@ -6908,13 +6912,16 @@ impl ApplicationState {
                         title: string_field(item, "title"),
                         release_mbid: string_field(item, "release_mbid"),
                     })
-                    .filter(|item| !item.artwork_path.is_empty() && (!comp || item.kind == "embedded-track"))
+                    .filter(|item| !item.artwork_path.is_empty() && (!comp || matches!(
+                        item.kind.as_str(), "embedded-track" | "artist-album-cover" | "artist-album-cover-title"
+                    )))
                     .collect()
             })
             .unwrap_or_default();
         if self.musicbrainz_existing_artworks.is_empty()
             && !self.musicbrainz_existing_artwork_path.is_empty()
-            && (!comp || self.musicbrainz_existing_artwork_kind == "embedded-track")
+            && (!comp || matches!(self.musicbrainz_existing_artwork_kind.as_str(),
+                "embedded-track" | "artist-album-cover" | "artist-album-cover-title"))
         {
             self.musicbrainz_existing_artworks
                 .push(MusicBrainzExistingArtwork {
@@ -6931,10 +6938,15 @@ impl ApplicationState {
             self.musicbrainz_existing_artwork_title.clear();
             self.musicbrainz_local_first = false;
         }
+        let preferred = self.compilation_preferred_album.as_deref()
+            .filter(|_| comp && !self.compilation_report_artist.is_empty())
+            .and_then(|folder| self.musicbrainz_existing_artworks.iter().position(|item|
+                item.kind.starts_with("artist-album-cover") && Path::new(&item.track_path).parent() == Some(folder)
+            ));
         self.selected_musicbrainz_existing =
-            (!self.musicbrainz_existing_artworks.is_empty()).then_some(0);
+            preferred.or_else(|| (!self.musicbrainz_existing_artworks.is_empty()).then_some(0));
         self.hovered_musicbrainz_existing = None;
-        if let Some(first) = self.musicbrainz_existing_artworks.first() {
+        if let Some(first) = self.selected_musicbrainz_existing.and_then(|index| self.musicbrainz_existing_artworks.get(index)) {
             self.musicbrainz_existing_artwork_path
                 .clone_from(&first.artwork_path);
             self.musicbrainz_existing_artwork_kind
@@ -7340,7 +7352,15 @@ pub struct MusicBrainzReviewRow<'a> {
 /// edition score, and release ID. The browser COMP review uses this order too.
 pub fn order_musicbrainz_review_results(
     mut results: Vec<&MusicBrainzResult>,
+    artist_first: bool,
 ) -> Vec<MusicBrainzReviewRow<'_>> {
+    let section = |score, preferred| {
+        if artist_first {
+            if preferred { 0 } else if score >= 90 { 1 } else { 2 }
+        } else {
+            musicbrainz_match_section(score, preferred)
+        }
+    };
     let mut families = HashMap::<String, (u16, bool)>::new();
     for item in &results {
         let family = families.entry(musicbrainz_release_family_id(item)).or_default();
@@ -7352,8 +7372,7 @@ pub fn order_musicbrainz_review_results(
         let right_group = musicbrainz_release_family_id(right);
         let (left_score, left_preferred) = families[&left_group];
         let (right_score, right_preferred) = families[&right_group];
-        musicbrainz_match_section(left_score, left_preferred)
-            .cmp(&musicbrainz_match_section(right_score, right_preferred))
+        section(left_score, left_preferred).cmp(&section(right_score, right_preferred))
             .then_with(|| right_score.cmp(&left_score))
             .then_with(|| left_group.cmp(&right_group))
             .then_with(|| right.score.cmp(&left.score))
@@ -7366,7 +7385,7 @@ pub fn order_musicbrainz_review_results(
         let group_start = previous_group.as_ref() != Some(&group);
         previous_group = Some(group);
         MusicBrainzReviewRow {
-            result, section: musicbrainz_match_section(score, preferred), group_start,
+            result, section: section(score, preferred), group_start,
         }
     }).collect()
 }
@@ -9362,7 +9381,7 @@ mod tests {
         }));
         for (artist, expected) in [("All", "ordered"), ("Various Artists", "various_artists")] {
             state.set_musicbrainz_artist_filter(artist);
-            let ordered = order_musicbrainz_review_results(state.visible_musicbrainz_results());
+            let ordered = order_musicbrainz_review_results(state.visible_musicbrainz_results(), true);
             let rows = ordered.iter().map(|row| json!([
                 row.section, musicbrainz_release_family_id(row.result), row.result.release_mbid,
             ])).collect::<Vec<_>>();
@@ -9429,6 +9448,18 @@ mod tests {
         assert_eq!(state.musicbrainz_existing_artwork_title, "The Rarities");
         assert_eq!(state.musicbrainz_existing_decision().unwrap()["index"], 1);
         assert_eq!(state.phase, RunPhase::AwaitingMusicBrainz);
+
+        state.compilation_report_artist = "Mariah Carey".to_string();
+        state.compilation_preferred_album = Some(PathBuf::from("Rarities"));
+        state.apply_runtime_event(&json!({
+            "event": "musicbrainz_matches", "compilation_track": true,
+            "existing_artwork_items": [
+                {"track_path": "current.mp3", "artwork_path": first, "kind": "embedded-track"},
+                {"track_path": "Rarities/album-other-track.mp3", "artwork_path": second, "kind": "artist-album-cover"}
+            ], "items": []
+        }));
+        assert_eq!(state.selected_musicbrainz_existing, Some(1));
+        assert_eq!(state.musicbrainz_existing_decision().unwrap()["index"], 1);
     }
 
     #[test]

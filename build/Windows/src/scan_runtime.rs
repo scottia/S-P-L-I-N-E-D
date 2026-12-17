@@ -25,7 +25,7 @@ use crate::media_database::{
     CompilationArtworkApplication, RuntimeArtworkMaterial,
     cached_artist_musicbrainz_identity, cached_track_musicbrainz_identity,
     clear_album_bypass_from_runtime, compilation_resume_track, completed_compilation_track_paths,
-    find_existing_compilation_artworks, find_local_compilation_artwork,
+    find_existing_compilation_artworks, find_local_compilation_artwork, review_local_compilation_artworks,
     install_verified_compilation_thumbnail, persist_track_musicbrainz_identity,
     record_album_outcome_from_runtime, record_compilation_artwork_application,
     record_compilation_progress, record_compilation_resume_track,
@@ -252,6 +252,7 @@ pub async fn run_scan_library_read_report(
     };
 
     let mut compilation_match_cache = CompilationMatchCache::default();
+    let mut compilation_local_album_tracks = std::collections::HashMap::new();
     gui_events::emit(json!({
         "event": "comp_report_policy_pinned",
         "revision": compilation_match_cache.policy_revision()
@@ -389,6 +390,7 @@ pub async fn run_scan_library_read_report(
             match run_compilation_album(
                 &compilation_context,
                 &mut compilation_match_cache,
+                &mut compilation_local_album_tracks,
                 album,
                 &tracks,
             )
@@ -2268,7 +2270,7 @@ fn emit_compilation_existing_artwork(
     gui_events::emit(json!({
         "event": "compilation_existing_artwork",
         "track_path": track.path, "source_track_path": source_track,
-        "message": "Existing embedded front artwork is available for review."
+        "message": "Existing library artwork is available for review."
     }));
 }
 
@@ -2803,6 +2805,7 @@ fn emit_normal_musicbrainz_matches(
 async fn run_compilation_album(
     context: &CompilationRunContext<'_>,
     match_cache: &mut CompilationMatchCache,
+    local_album_tracks: &mut std::collections::HashMap<PathBuf, Vec<LocalTrackEvidence>>,
     album: &AlbumDirectory,
     tracks: &[LocalTrackEvidence],
 ) -> Result<CompilationRunResult, String> {
@@ -2931,9 +2934,29 @@ async fn run_compilation_album(
         );
 
         let (recording_mbid, artist_mbids) = resolved_track_authority(config, track);
-        let mut existing_sources = embedded_artwork_path.as_ref().map(|path| {
-            (track.path.clone(), path.clone(), "embedded-track")
-        }).into_iter().collect::<Vec<CompilationExistingSource>>();
+        let search_artist = focused_track_artist(&track.artist);
+        let local_albums = review_local_compilation_artworks(
+            config, recording_mbid.as_deref().unwrap_or(""), &artist_mbids,
+            &album.path, &search_artist, &track.title, local_album_tracks,
+        ).unwrap_or_else(|error| {
+            gui_events::emit(json!({"event": "compilation_lookup_warning",
+                "track_path": track.path, "message": format!("Artist Album lookup unavailable: {error}")}));
+            Vec::new()
+        });
+        let mut existing_sources = local_albums.into_iter().filter_map(|source| {
+            let kind = if source.recording_match { "artist-album-cover" } else { "artist-album-cover-title" };
+            let image = if source.cover_path.as_os_str().is_empty() {
+                embedded_front_candidate(&source.track_path, &embedded_preview_cache)
+                    .ok().flatten()?.path().to_path_buf()
+            } else {
+                source.cover_path
+            };
+            Some((source.track_path, image, kind))
+        }).collect::<Vec<CompilationExistingSource>>();
+        let local_album_found = !existing_sources.is_empty();
+        if let Some(path) = &embedded_artwork_path {
+            existing_sources.push((track.path.clone(), path.clone(), "embedded-track"));
+        }
         let embedded_existing = match recording_mbid.as_deref() {
             Some(recording) => match find_existing_compilation_artworks(
                 config,
@@ -2990,14 +3013,13 @@ async fn run_compilation_album(
             emit_compilation_existing_artwork(track, source);
         }
         let mut use_existing = false;
-        // Report launches pin a track and explicitly request replacement-artwork
-        // discovery. Existing art has already been published for that track.
+        // A matching Artist Album takes precedence over automatic provider
+        // discovery, including launches from a pinned COMP report.
         let mut lookup_pending = !pause_for_existing_artwork(
             &comp_policy,
             &existing_sources,
-            targeted_edit || gui_events::musicbrainz_requested(),
+            !local_album_found && (targeted_edit || gui_events::musicbrainz_requested()),
         );
-        let search_artist = focused_track_artist(&track.artist);
         let mut authority = MusicBrainzSessionAuthority::from_track(track);
         authority.recording_mbid = recording_mbid.clone();
         authority.artist_mbids = artist_mbids.clone();

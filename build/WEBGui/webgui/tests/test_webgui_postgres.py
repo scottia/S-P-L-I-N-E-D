@@ -4654,7 +4654,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 core,
                 "compilation_resolve_interactive_identity",
                 return_value=validated,
-            ),
+            ) as online,
         ):
             job = self.queue.enqueue(
                 "comp",
@@ -4670,8 +4670,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
             prompt = item["progress"]["prompt"]
             self.assertEqual(prompt["context"]["album_id"], row["album_key"])
             self.assertEqual(prompt["context"]["kind"], "musicbrainz-results")
-            self.assertFalse(prompt["context"]["local_first"])
-            self.assertEqual(item["progress"]["current"]["musicbrainz_existing"]["items"], [])
+            self.assertTrue(prompt["context"]["local_first"])
+            existing = item["progress"]["current"]["musicbrainz_existing"]["items"]
+            self.assertEqual([(choice["title"], choice["kind"]) for choice in existing],
+                             [("Test Album", "artist-album-cover")])
+            online.assert_not_called()
+            prompt = self.online_comp_prompt(job["id"], prompt)
+            online.assert_called_once()
             self.queue.action("decision", job["id"], "1", prompt["nonce"])
             item = self.wait_for_job(
                 job["id"],
@@ -6461,14 +6466,20 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     page.locator("#compReportButton").click()
                     page.locator("#fallbackReport .fallback-launch").click()
                     review = page.locator("#musicbrainzReview")
-                    expect(review.get_by_role("button", name="SELECT EXISTING")).to_be_visible()
-                    expect(review.locator(".musicbrainz-existing-card")).to_contain_text("Local First COMP")
-                    expect(review.get_by_role("button", name="Search MusicBrainz", exact=True)).to_have_count(0)
+                    existing = review.locator(".musicbrainz-existing-card")
+                    expect(existing).to_have_count(2)
+                    expect(existing.nth(0)).to_contain_text("Test Album")
+                    expect(existing.nth(1)).to_contain_text("Local First COMP")
+                    expect(existing.nth(0).get_by_role("button", name="SELECT EXISTING", exact=True)).to_be_visible()
                     families = review.locator(".musicbrainz-family")
+                    expect(families).to_have_count(0)
+                    online.assert_not_called()
+                    review.get_by_role("button", name="Search MusicBrainz", exact=True).click()
                     expect(families).to_have_count(2)
-                    expect(families.first).to_contain_text("Soundtrack Family")
-                    expect(families.last).to_contain_text("Artist Album Family")
-                    expect(families.last.locator(".musicbrainz-release-row")).to_have_count(2)
+                    expect(families.first).to_contain_text("Artist Album Family")
+                    expect(families.first.locator(".musicbrainz-release-row")).to_have_count(2)
+                    expect(families.last).to_contain_text("Soundtrack Family")
+                    expect(existing).to_have_count(2)
                     online.assert_called_once()
                     review.get_by_role("button", name="Keep Current", exact=True).click()
                     browser.close()
@@ -9660,7 +9671,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         }""",
                         compiled_cover,
                     ))
-                    # Artist information is a tiny, theme-driven pop-out over
+                    overview_details = page.locator("#showAllAlbums")
+                    overview_details.click()
+                    expect(overview_details).to_have_text("Show All")
+                    for selector in ("#topSongs", "#topGenres"):
+                        expect(page.locator(selector)).to_be_hidden()
+                    for selector in ("#similarArtists", "#albumGrid", "#artistBiography"):
+                        expect(page.locator(selector)).to_be_visible()
+                    overview_details.click()
+                    expect(page.locator("#topSongs")).to_be_visible()
+                    expect(page.locator("#topGenres")).to_be_visible()
+                    self.assertGreater(
+                        page.locator("#topGenres").bounding_box()["y"],
+                        page.locator("#topSongs").bounding_box()["y"],
+                    )
+                    page.evaluate("""() => {
+                        const genres = Array.from({length: 8}, (_, index) => "Genre " + (index + 1));
+                        state.artistMetadata = {...state.artistMetadata, artist: {...state.artistMetadata?.artist, genres}};
+                        renderHero();
+                    }""")
+                    expect(page.locator("#topGenres")).to_contain_text("Genre 8")
+                    page.locator("#artistInfoToggle").scroll_into_view_if_needed()
+                    # Artist information is a theme-driven pop-out over
                     # the five-line biography. It must preserve the circular
                     # portrait and never move the Album area or page layout.
                     expect(page.locator("#artistInfoRows")).to_be_hidden()
@@ -9726,11 +9758,16 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         album_grid_y,
                         delta=0.5,
                     )
+                    expect(page.locator("#artistInfoGenres")).to_have_text(
+                        "Genre 1 · Genre 2 · Genre 3 · Genre 4 · Genre 5 · Genre 6"
+                    )
                     info_cells = page.locator("#artistInfoRows > span")
                     self.assertEqual(info_cells.count(), 6)
-                    self.assertGreaterEqual(
-                        info_cells.nth(4).bounding_box()["height"],
-                        info_cells.nth(5).bounding_box()["height"],
+                    genre_box = info_cells.nth(5).bounding_box()
+                    popup_box = page.locator("#artistInfoRows").bounding_box()
+                    self.assertLess(
+                        genre_box["y"] + genre_box["height"],
+                        popup_box["y"] + popup_box["height"],
                     )
                     initial_theme = page.evaluate(
                         "document.documentElement.getAttribute('data-theme')"
@@ -9883,6 +9920,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     }""")
                     self.assertEqual(swap_style[:2], ["98px", "27px"])
                     self.assertEqual(swap_style, launch_style)
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    artist_launch_call_start = len(http_calls)
                     with page.expect_request(
                         lambda request: request.method == "POST"
                         and request.url.endswith("/api/jobs/comp-batch")
@@ -9906,12 +9946,18 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#sourceHeading")).to_have_text(
                         "Find Releases Containing This Recording"
                     )
-                    local_search = page.locator("#musicbrainzReview").get_by_role("button", name="Search MusicBrainz", exact=True)
+                    expect(page.locator("#candidateFindings")).to_be_hidden()
+                    expect(findings_toggle).to_be_enabled()
+                    findings_toggle.click()
+                    expect(page.locator("#candidateFindings")).to_be_visible()
+                    review = page.locator("#musicbrainzReview")
+                    local_search = review.get_by_role("button", name="Search MusicBrainz", exact=True)
+                    expect(review.locator(".musicbrainz-existing-card", has_text="Reference Album")).to_be_visible()
+                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
+                    self.assertEqual(http_calls[artist_launch_call_start:], [])
+                    local_search.click()
                     expect(local_search).to_have_count(0)
-                    expect(page.locator("#musicbrainzReview .musicbrainz-existing-card")).to_be_visible()
-                    expect(page.locator("#musicbrainzReview")).to_contain_text(
-                        "100% match · Release Family"
-                    )
+                    expect(review).to_contain_text("100% match · Release Family")
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "CURRENT ALBUM · SPLINED LIBRARY AUTHORITY"
                     )
@@ -9922,9 +9968,9 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#sourceStrip button", has_text="MusicBrainz")).to_contain_text(
                         "Album-Only"
                     )
-                    self.assertTrue(http_calls)
+                    self.assertTrue(http_calls[artist_launch_call_start:])
                     self.assertTrue(
-                        all(url.startswith(core.MB_BASE) for url in http_calls),
+                        all(url.startswith(core.MB_BASE) for url in http_calls[artist_launch_call_start:]),
                         "an artwork provider was queried before release selection",
                     )
                     page.locator(".musicbrainz-authority-editor summary").click()
@@ -10089,10 +10135,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(page.locator("#musicbrainzReview")).to_contain_text(
                         "Other Performer — Other Song", timeout=15000
                     )
+                    expect(review.locator(".musicbrainz-existing-card", has_text="Other Reference")).to_be_visible()
+                    expect(review.locator(".musicbrainz-family")).to_have_count(0)
+                    self.assertEqual(http_calls[full_launch_call_start:], [])
+                    local_search.click()
                     expect(local_search).to_have_count(0)
-                    expect(page.locator("#musicbrainzReview")).to_contain_text(
-                        "100% match · Release Family"
-                    )
+                    expect(review).to_contain_text("100% match · Release Family")
                     expect(page.locator("#candidateDock")).to_be_hidden()
                     unexpected_full_launch_calls = [
                         url

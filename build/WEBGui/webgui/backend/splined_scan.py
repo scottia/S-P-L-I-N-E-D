@@ -972,15 +972,23 @@ def _manual_emit_existing_artwork(
     rows: list[dict[str, Any]],
     cache: Path,
 ) -> list[dict[str, Any]]:
-    """Expose embedded front art beside MusicBrainz results."""
+    """Expose local Artist Albums and embedded front art beside MusicBrainz results."""
     items: list[dict[str, Any]] = []
     eligible_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in rows:
-        if not row.get("embedded_track"):
-            continue
-        candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache, front_only=True)
-        if candidate is None:
+        kind = row.get("kind", "embedded-track")
+        artist_album = kind in {"artist-album-cover", "artist-album-cover-title"}
+        if artist_album and row.get("cover_path"):
+            try:
+                candidate = inspect_candidate_file(Path(row["cover_path"]), "local-library", -3)
+            except (OSError, ValueError, core.SplinedError):
+                continue
+        elif row.get("embedded_track"):
+            candidate = embedded_candidate(Path(str(row.get("track_path") or "")), cache, front_only=True)
+            if candidate is None:
+                continue
+        else:
             continue
         cover = candidate.path
         digest = str(row.get("artwork_sha256") or "")
@@ -993,7 +1001,7 @@ def _manual_emit_existing_artwork(
             cover_width=int(candidate.width),
             cover_height=int(candidate.height),
         )
-        identity = str(cover).casefold()
+        identity = str(row.get("album_path") or cover).casefold()
         if not identity or identity in seen or not cover.is_file():
             continue
         seen.add(identity)
@@ -1007,7 +1015,8 @@ def _manual_emit_existing_artwork(
                 "release_group_id": str(
                     row.get("musicbrainz_releasegroupid") or ""
                 ),
-                "kind": "embedded-track",
+                "kind": kind,
+                "album_ref": hashlib.sha256(identity.encode("utf-8")).hexdigest() if artist_album else "",
                 "width": int(row.get("cover_width") or 0),
                 "height": int(row.get("cover_height") or 0),
                 "bytes": cover.stat().st_size,
@@ -1709,17 +1718,18 @@ def run_manual_compilation_album(
                     authority_track,
                     current_album_path=album.path,
                     release_mbid="",
+                    include_artist_albums=True,
+                    album_tracks=state.setdefault("comp_local_album_tracks", {}),
                 )
                 discovery_existing_rows = _manual_emit_existing_artwork(
                     discovery_existing_rows,
                     cache,
                 )
-                # A queued COMP launch pins its tracks and explicitly requests
-                # release discovery. Existing art is published above and can
-                # still be chosen in the same review.
+                local_album_found = any(row.get("kind", "").startswith("artist-album-cover")
+                                        for row in discovery_existing_rows)
                 local_first = (
                     musicbrainz_results_first and not remote_search_requested
-                    and target_track_paths is None
+                    and (target_track_paths is None or local_album_found)
                     and not discovery_results and bool(discovery_existing_rows)
                     and comp_report_policy()["existing_artwork"]["show_before_remote_search"]
                 )
@@ -1980,6 +1990,14 @@ def run_manual_compilation_album(
                     if decision in {"existing", "existing-embed"}:
                         selected_local_row = discovered_item
                         selected_release_item = None
+                        # Exact local matches corroborate the current track's own tags.
+                        # A title suggestion never supplies completion authority.
+                        authority_completion_validated |= (
+                            selected_local_row.get("kind") == "artist-album-cover"
+                            and len(recording_ids) == 1
+                            and authority["recording_id"] == recording_ids[0]
+                            and authority["artist_id"] in artist_ids
+                        )
                         direct_existing_embed = decision == "existing-embed"
                         selected_artwork_request = changes.get("webgui_artwork")
                         authority["release_id"] = str(
