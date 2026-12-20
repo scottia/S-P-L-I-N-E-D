@@ -251,7 +251,7 @@ class OutputFixture(WorkflowFixture):
         return True
 
 
-def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None):
+def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None, startup_timeout=4500):
     page = browser.new_page(viewport=dict(zip(("width", "height"), size)), has_touch=touch)
     data = workflow.data if workflow else fixtures()
     requests, errors = [], []
@@ -302,8 +302,8 @@ def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None
     page.goto("https://fixture.invalid/")
     page.set_default_timeout(4500)
     if workflow:
-        page.locator("#artistList [data-artist-id=one]").wait_for(state="attached")
-        page.locator(".album-card").first.wait_for(state="attached")
+        page.locator("#artistList [data-artist-id=one]").wait_for(state="attached", timeout=startup_timeout)
+        page.locator(".album-card").first.wait_for(state="attached", timeout=startup_timeout)
         return page, requests, errors
     page.wait_for_function("state.artist?.id === 'one' && document.querySelector('.album-card') !== null")
     # Let deferred metadata and queue hydration finish before testing DOM identity.
@@ -475,10 +475,13 @@ class DisplayTests(unittest.TestCase):
         result["artists"].extend(dict(id=f"extra{i}", name=f"Studio {i}", albums=1)
                                  for i in range(2419 - len(result["artists"])))
         result["artist_total"] = 2419
-        page, requests, errors = open_fixture(self.browser, (430, 932), touch=True, workflow=fixture)
+        # Initial catalog construction is separate from the typing path.
+        page, requests, errors = open_fixture(self.browser, (430, 932), touch=True, workflow=fixture,
+                                             startup_timeout=20000)
+        pending = []
         try:
             search = page.get_by_label("Artist Search")
-            search.tap()
+            search.tap(timeout=20000)
             # Wait for the corrected request, not a row count that could also
             # describe an intermediate result on a slower test machine.
             with page.expect_response("**/api/artists?include_total=true&q=Signal%20House"):
@@ -492,7 +495,6 @@ class DisplayTests(unittest.TestCase):
             expect(search).to_be_focused()
             page.locator("#artistList .library-row", has_text="Signal House").first.tap()
             page.get_by_role("button", name="Artist Art", exact=True).tap()
-            pending = []
             page.route("**/api/search/artist", lambda route: pending.append(route))
             with page.expect_request("**/api/search/artist"):
                 page.get_by_role("button", name="Find Images", exact=True).tap()
@@ -507,6 +509,9 @@ class DisplayTests(unittest.TestCase):
             self.assertFalse(fixture.commands)
             self.assertFalse(errors)
         finally:
+            # Resolve the deliberately held transport even after browser abort.
+            for route in pending:
+                route.abort()
             page.close()
 
     def test_apple_settings_fields_follow_pane(self):
