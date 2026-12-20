@@ -2323,7 +2323,7 @@ function renderHeroContents() {
   renderHeroPortrait(artist);
   $("artistArtEntry").disabled = !artist;
   $("artistArtEntry").title = "Open Artist Art Enhancements";
-  $("artistArtEntry").setAttribute("aria-label", "Open Artist Art Enhancements");
+  $("artistArtEntry").setAttribute("aria-label", $("partTabs") ? "Artist Art" : "Open Artist Art Enhancements");
   $("artistArtEntry").classList.toggle("active", !!artist && state.editorMode === "artist");
   const grid = $("albumGrid"), previousArtwork = albumGridArtwork(grid);
   clear(grid);
@@ -2755,6 +2755,8 @@ function appendCompReportGroups(report, groups, options) {
       row.append(node("span", "fallback-track-spacer"), node("span", "fallback-track-file", track.file),
         node("span", "fallback-track-status", "COMP status · " + compTrackStatusLabel(track)));
       const thumbnail = selected && options.thumbnail?.(track);
+    if (!thumbnail && track.image && typeof displayProfiles !== "undefined" && displayProfiles.adaptive())
+      row.append(image(track.image, "track-cover", "Track artwork"));
       if (thumbnail) row.append(image(thumbnail, "fallback-inline-thumb", "Existing track art"));
       report.append(row);
     }
@@ -3607,7 +3609,8 @@ function renderCandidates() {
     if (candidate.image) main.append(image(candidate.image, "", candidate.name));
     if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
     main.append(node("span", "candidate-source-label", candidate.source));
-    main.addEventListener("click", () => selectArtworkCandidate(candidate, kind === "banner" ? "banner" : "artist")); picture.append(main);
+    main.addEventListener("click", () => selectArtworkCandidate(candidate,
+      typeof artEditor !== "undefined" && artEditor.active() ? artEditor.target() : kind === "banner" ? "banner" : "artist")); picture.append(main);
     if (state.editorMode === "artist" && !decision) {
       // Provider labels describe where an image came from, not the only role
       // the operator may assign to it. Every Artist Art candidate can be
@@ -3641,6 +3644,8 @@ function renderCandidates() {
   }
 }
 function selectCandidate(candidate, target) {
+  const editing = typeof artEditor !== "undefined" && artEditor.active();
+  if (editing) artEditor.beforeCandidate(target);
   state.reviewCleared = false;
   state.upscalePreview = null; state.compThumbnailPreview = null; state.pendingCompWrite = null;
   state.renderedPreview = {};
@@ -3664,6 +3669,7 @@ function selectCandidate(candidate, target) {
     artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
+  if (editing) artEditor.afterCandidate(target, candidate);
   renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus();
   const role = state.editorMode === "album" && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
     ? "cover" : target === "banner" ? "banner" : "artist";
@@ -3859,6 +3865,12 @@ function selectedImage() {
     if (url && bannerOnly) frame.append(criticalImage(url, "selected-image", type));
     else if (url) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(url, "selected-image portrait", type)); frame.append(mask); }
   }
+  // The current Track is evidence, never a submitted choice.
+  if (!frame.childElementCount && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
+      && (state.editorMode === "fallback" || state.compReportVisible)) {
+    const track = state.compReportVisible ? state.compTrack : state.fallbackTrack;
+    if (track?.image) frame.append(criticalImage(track.image, "selected-image", "Current Track artwork"));
+  }
   if (!frame.childElementCount && state.editorMode !== "fallback" && !(state.compReportVisible && state.compTrack))
     frame.append(image("/assets/set-your-imagination-tv.jpg", "", "Set your imagination now"));
   const existing = state.editorMode === "album" ? state.album?.cover_meta
@@ -3926,7 +3938,7 @@ function embeddedResolutionStatusClass(embedded, embeddedCount, resolution) {
 function renderReview() {
   const artistEntry = state.editorMode === "artist" && state.workspace !== "enhance" && !state.compReportVisible && !state.selectedPortrait && !state.selectedBanner;
   const packageReady = state.editorMode === "artist" && state.workspace === "enhance" && state.radioArtist && state.radioBanner;
-  if (!packageReady) state.themedPackaging = false;
+  if (!packageReady && !(typeof artEditor !== "undefined" && artEditor.active())) state.themedPackaging = false;
   $("themedPackaging").disabled = !packageReady;
   $("themedPackaging").hidden = !packageReady;
   $("themedPackaging").classList.toggle("active", state.themedPackaging);
@@ -4668,7 +4680,8 @@ function enterArtistArt() {
   if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
     state.candidates = state.artist.local_candidates || [];
     updateSourceCounts("artist", state.candidates);
-    displayProfiles.resumeEdit();
+    const resumed = displayProfiles.resumeEdit();
+    artEditor.open(resumed);
   }
   renderAll();
   setStatus("Artist Art ready · edit the current package or press LAUNCH to search artist-image sources");
@@ -4959,7 +4972,11 @@ $("resetEnhancements").addEventListener("click", () => {
   $("resetEnhancements").classList.add("flash"); setTimeout(() => $("resetEnhancements").classList.remove("flash"), 350);
   setStatus("Preview adjustments reset · current files unchanged");
 });
-$("currentRadio").addEventListener("click", () => { state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false; renderPanes(); renderReview(); });
+$("currentRadio").addEventListener("click", () => {
+    if (typeof artEditor !== "undefined" && artEditor.active()) return artEditor.currentFiles();
+    state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false;
+    renderPanes(); renderReview();
+  });
 $("artistRadio").addEventListener("click", () => { state.radioArtist = !state.radioArtist; state.radioCurrent = !state.radioArtist && !state.radioBanner; renderPanes(); renderReview(); });
 $("bannerRadio").addEventListener("click", () => { state.radioBanner = !state.radioBanner; state.radioCurrent = !state.radioArtist && !state.radioBanner; renderPanes(); renderReview(); });
 $("useArtist").addEventListener("click", () => { state.radioArtist = true; state.radioBanner = false; state.radioCurrent = false; renderPanes(); renderReview(); });
@@ -5120,7 +5137,7 @@ installSplitter("librarySplitter", "x", 1,
   () => [200, Math.min(480, availablePaneWidth() - $("review").getBoundingClientRect().width - 380)],
   value => workspaceElement.style.setProperty("--library-width", value + "px"));
 installSplitter("reviewSplitter", "x", -1,
-  () => $("review").getBoundingClientRect().width,
+  () => ($("taskChoices") || $("review")).getBoundingClientRect().width,
   reviewWidthLimits,
   value => workspaceElement.style.setProperty("--review-width", value + "px"));
 installSplitter("candidateSplitter", "y", -1,
@@ -5140,6 +5157,7 @@ function fitGestureTarget(host, event) {
   if (host.id === "artistPane") return state.radioArtist ? "artist" : null;
   if (host.id === "bannerPane") return state.radioBanner ? "banner" : null;
   if (state.radioArtist && state.radioBanner) {
+    if (typeof artEditor !== "undefined" && artEditor.active()) return artEditor.target();
     if (!state.themedPackaging) return null;
     return event.target.closest(".portrait-art") ? "artist" : "banner";
   }

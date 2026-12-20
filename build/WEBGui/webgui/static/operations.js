@@ -774,7 +774,8 @@ async function writeArtwork() {
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
   const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
   const artwork = selectedArtistPreviewComponents(artistPreviewSnapshot());
-  if (!state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage
+  const editingParts = typeof artEditor !== "undefined" && artEditor.active();
+  if (!editingParts && !state.selectedPortrait && !state.selectedBanner && !editingCurrentPackage && !editingThemedPackage
       && !artwork.some(component => component.upscale)) {
     enterArtistArt(); return;
   }
@@ -783,7 +784,9 @@ async function writeArtwork() {
   const artistId = state.artist.id;
   const artistName = state.artist.name;
   setStatus("Writing selected Artist Art…", "busy");
+  const committed = editingParts ? await artEditor.prepare(components) : null;
   const result = await post("/api/artwork/artist", {artist_id: artistId, components});
+  committed?.();
   const savedArtist = await api("/api/artist?id=" + encodeURIComponent(artistId));
   // A completed write belongs to the Artist captured when WRITE was pressed.
   // Navigation may continue while network storage flushes the package; never
@@ -798,6 +801,12 @@ async function writeArtwork() {
   if (listedArtist) {
     listedArtist.portrait = state.artist.portrait;
     listedArtist.status = state.artist.status;
+  }
+  if (editingParts) {
+    artistPreviewSignature = "";
+    refreshLibraryArtistRow(artistId); renderHero(); renderPanes(); renderReview();
+    setStatus("Written: " + result.written.join(", "));
+    return;
   }
   state.selectedPortrait = null; state.selectedBanner = null; state.renderedPreview = {};
   state.artistUpscaleSources = {};
@@ -4741,12 +4750,12 @@ function uploadedCompArtwork() {
     ? state.compUpload.candidate : null;
 }
 function useUploadedArtwork(candidate) {
-  // An upload is neutral Artist Art. Start it in the blue portrait role and
-  // let the card's pink radio explicitly opt the same image into banner use.
-  candidate.kind = state.editorMode === "artist" ? "artist" : "cover";
+  // The active Apple component supplies the initial role for a neutral upload.
+  const role = typeof artEditor !== "undefined" && artEditor.active() ? artEditor.target() : "artist";
+  candidate.kind = state.editorMode === "artist" ? role : "cover";
   state.candidates.unshift(candidate);
   renderCandidates();
-  selectCandidate(candidate, candidate.kind === "cover" ? "album" : "artist");
+  selectCandidate(candidate, candidate.kind === "cover" ? "album" : role);
 }
 function useReviewUploadedArtwork(candidate) {
   const decision = activeArtworkDecision();
