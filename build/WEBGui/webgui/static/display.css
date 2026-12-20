@@ -709,6 +709,11 @@
   }
   & #taskEditor #taskCommit button { min-width:0; padding:0; white-space:nowrap; font-size:13px; font-weight:500; flex:none; }
   & #taskEditor #taskCommit #writeButton { background:var(--accent); color:#071618; padding:0 14px; border-radius:30px; min-height:34px; font-weight:700; }
+  /* Retain the compact pill with a larger hit area. */
+  & #taskEditor #taskCommit #writeButton, & #taskOverview #artistActions button { position:relative; }
+  & #taskEditor #taskCommit #writeButton::after, & #taskOverview #artistActions button::after {
+    content:""; position:absolute; inset:-4px 0;
+  }
   & #taskCommit #revertArt { color:var(--sub); }
   & #taskCommit #overrideNotice { position:absolute; left:0; bottom:100%; background:var(--studio); }
   & #taskChoices .group-head { min-height:50px; font-size:15px; gap:5px; }
@@ -744,13 +749,24 @@
     }
     & #review .selected-frame-shell { max-width:min(100%,calc(var(--visible-height) - 245px)); }
     & #taskEditor #reviewSplitter { display:block; position:static; width:12px; height:auto; grid-area:2/1/4; justify-self:end; margin-right:-15px; touch-action:none; background:none; }
+    &[data-phone=false][data-subject=artist] #review .selected-frame-shell {
+      max-width:min(100%,51dvh,504px);
+    }
+    &[data-phone=false]:is([data-subject=package],[data-subject=banner]) #review .selected-frame-shell {
+      max-width:100%; max-height:min(490px,48dvh);
+    }
     & #taskChoices .effect-rail { gap:14px 9px; }
     &[data-profile=ipad11] #taskChoices .effect-rail { grid-template-columns:repeat(5,minmax(0,1fr)); }
     &[data-profile=ipad11] .effect-thumb { height:50px; }
     &[data-profile=ipad11][data-subject=artist] .effect-thumb { width:50px; }
   }
   &[data-phone=false][data-split=false] {
-    & #taskChoices .effect-rail { grid-template-columns:repeat(auto-fit,minmax(93px,1fr)); }
+    &[data-subject=artist] #review .selected-frame-shell { max-width:min(52vw,46dvh,475px); }
+    &[data-profile=ipad11][data-subject=artist] #review .selected-frame-shell { max-width:min(45vw,31dvh); }
+    & #taskChoices .effect-rail { grid-template-columns:repeat(7,minmax(0,1fr)); }
+    @media (max-width:780px) {
+      & #taskChoices .effect-rail { grid-template-columns:repeat(5,minmax(0,1fr)); }
+    }
     & #taskChoices #candidateGrid { grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); }
     & #taskEditor { padding-bottom:20px; }
     & #individualFiles { display:flex; align-items:center; gap:35px; }
@@ -947,7 +963,6 @@
     & #taskReport #trackList .fallback-report-summary { order:3; }
     & #taskReport:has(#taskEditor:not([hidden])) #trackList .fallback-toolbar { order:2; }
     & #taskReport #reportHeading { gap:10px; padding:12px 0; }
-    & #taskReport #reportHeading:only-child { margin-bottom:10px; }
     & #taskReport #taskEditor { flex-basis:clamp(355px,47dvh,440px); }
     & #taskReport #taskEditor #liveArtwork { max-height:15dvh; }
     & #taskReport #taskEditor #taskTitle { font-size:16px; }
