@@ -2834,6 +2834,7 @@ async function openArtistCompReport(albumId = "") {
     state.compGroups = compGroups;
     state.compReportLoading = false;
     if (!state.compGroups.length) { state.compReportVisible = false; setStatus("This Artist has no indexed COMP tracks", "error"); renderHero(); return; }
+    if (typeof displayProfiles !== "undefined") displayProfiles.enter("report");
     // Opening COMP from an Album edit returns to the Artist-scoped report.
     // Clear only Album-local presentation state; the selected Artist and its
     // hydrated COMP projection remain authoritative.
@@ -3663,7 +3664,10 @@ function selectCandidate(candidate, target) {
     artistPreviewSignature = "";
     state.fx.artist = {}; state.fit.artist = {zoom: 1, x: 0, y: 0};
   }
-  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus(); setStatus(candidate.name + " selected for " + (target === "banner" ? "banner" : "artist") + " preview");
+  renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus();
+  const role = state.editorMode === "album" && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
+    ? "cover" : target === "banner" ? "banner" : "artist";
+  setStatus(candidate.name + " selected for " + role + " preview");
 }
 
 function selectArtworkCandidate(candidate, target) {
@@ -3867,6 +3871,10 @@ function selectedImage() {
     : state.editorMode === "album" ? state.renderedPreview.album
     : state.radioBanner && !state.radioArtist ? state.renderedPreview.banner : state.renderedPreview.artist;
   const metadata = preparedComp || rendered || upscale || candidate || existing;
+  if ($("review")?.dataset) {
+    const range = !packageParts && metadata?.width && metadata.height ? candidateRange(metadata) : "";
+    $("review").dataset.quality = [quality, range].filter(Boolean).join(" · ");
+  }
   renderSelectedArtworkMetadata({
     source, type,
     dimensions: metadata ? metadata.width + " × " + metadata.height : "—",
@@ -4408,6 +4416,7 @@ async function chooseArtist(id, select = true, announce = true) {
   const request = ++state.selectionRequest;
   // Own the explicit selection before yielding. Library refreshes can see
   // the empty overview below while its Albums are still loading.
+  if (select && typeof displayProfiles !== "undefined") displayProfiles.enter("artist");
   const pending = select ? {request, selectAlbums: true} : null;
   if (pending) state.pendingArtistSelection = pending;
   try {
@@ -4468,6 +4477,7 @@ async function chooseAlbum(id, toggleFallback = false) {
     return;
   }
   const request = ++state.selectionRequest;
+  if (typeof displayProfiles !== "undefined") displayProfiles.enter("album");
   const pending = {id, request, ready: loadSelectedAlbum(id, toggleFallback, request)};
   state.pendingAlbumSelection = pending;
   try {
@@ -4523,6 +4533,7 @@ async function loadSelectedAlbum(id, toggleFallback, request) {
     state.candidates = fallback ? [] : album.candidates || [];
     resetCandidateFilters();
     if (!fallback) updateSourceCounts("cover", state.candidates);
+    if (!fallback && typeof displayProfiles !== "undefined") displayProfiles.resumeEdit();
     renderAll();
     auditEvent("selection-change", fallback ? "comp-album" : "album", {scope: {artist_id: state.artist?.id || album.artist_id, album_id: album.id}, details: {library_mode: state.libraryMode}});
     setStatus(fallback ? `COMP ready · ${tracks.length} tracks · ${tracks.filter(item => !item.completed).length} pending · validating recorded thumbnails`
@@ -4643,6 +4654,7 @@ function enterArtistArt() {
   if (!state.artist) return;
   ++state.selectionRequest;
   ++state.searchRequest;
+  if (typeof displayProfiles !== "undefined") displayProfiles.enter("art");
   $("artistArtEntry").classList.add("flash");
   setTimeout(() => $("artistArtEntry").classList.remove("flash"), 350);
   state.editorMode = "artist";
@@ -4653,6 +4665,11 @@ function enterArtistArt() {
   }
   clearFocusCandidates(); resetFocusAdjustments();
   state.radioCurrent = true; state.radioArtist = false; state.radioBanner = false; state.themedPackaging = false;
+  if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
+    state.candidates = state.artist.local_candidates || [];
+    updateSourceCounts("artist", state.candidates);
+    displayProfiles.resumeEdit();
+  }
   renderAll();
   setStatus("Artist Art ready · edit the current package or press LAUNCH to search artist-image sources");
 }
@@ -4855,6 +4872,12 @@ $("themedPackaging").addEventListener("click", () => { state.themedPackaging = !
 $("compareButton").addEventListener("click", () => {
   const choices = state.candidates.filter(candidate => state.compare.has(candidate.image));
   showDialog("Candidate comparison", choices.map(candidate => candidate.source + " · " + candidate.name + " · " + candidate.width + " × " + candidate.height));
+  if (displayProfiles.adaptive()) {
+    const rows = [...$("dialogBody").children];
+    choices.forEach((choice, i) => {
+      if (choice.image) rows[i].prepend(image(choice.image, "compare-preview", choice.name));
+    });
+  }
 });
 function upscalePreviewStatus(preview, prepared = null, compContext = false) {
   const result = "Upscale preview · " + (preview.reason || (preview.width + " × " + preview.height));
@@ -4904,7 +4927,18 @@ $("removeAllStaged").addEventListener("click", () => runAction(() => runProcessi
   "Clearing staged Albums…", () => queueAction("clear", null, null, null, "embed-album"))));
 $("collapseLibrary").addEventListener("click", () => { const collapsed = document.querySelector(".workspace").classList.toggle("library-collapsed"); $("collapseLibrary").textContent = collapsed ? "+" : "−"; $("collapseLibrary").title = collapsed ? "Expand Media Library" : "Collapse Media Library"; fitReviewToViewport(); });
 for (const [buttonId, panelId, otherId] of [["mediaFilterToggle", "mediaFilter", "candidateFilter"], ["candidateFilterToggle", "candidateFilter", "mediaFilter"]]) {
-  $(buttonId).addEventListener("click", () => { const open = $(panelId).hidden; $(panelId).hidden = !open; $(otherId).hidden = true; for (const [id, panel] of [["mediaFilterToggle", "mediaFilter"], ["candidateFilterToggle", "candidateFilter"]]) { const active = !$(panel).hidden; $(id).classList.toggle("active", active); $(id).setAttribute("aria-expanded", String(active)); $(id).querySelector("b").textContent = active ? "−" : "+"; } });
+  $(buttonId).addEventListener("click", () => {
+    if (displayProfiles.adaptive()) return displayProfiles.sheet(panelId === "mediaFilter" ? "media" : "candidate");
+    const open = $(panelId).hidden;
+    $(panelId).hidden = !open;
+    $(otherId).hidden = true;
+    for (const [id, panel] of [["mediaFilterToggle", "mediaFilter"], ["candidateFilterToggle", "candidateFilter"]]) {
+      const active = !$(panel).hidden;
+      $(id).classList.toggle("active", active);
+      $(id).setAttribute("aria-expanded", String(active));
+      $(id).querySelector("b").textContent = active ? "−" : "+";
+    }
+  });
 }
 for (const button of document.querySelectorAll(".group-toggle")) button.addEventListener("click", () => {
   const panel = $(button.dataset.group + "Group"), opening = panel.hidden;

@@ -57,20 +57,9 @@
     <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><button id="themeButton" type="button">▣ Theme</button><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
   </header>
   <nav class="display-nav" aria-label="Workspace navigation">
-    <div class="display-primary">
-      <button id="displayBack" type="button">‹ Back</button>
-      <button id="displayLibrary" type="button" aria-controls="libraryBody">Library</button>
-      <button id="displayArtwork" type="button">Artwork</button>
-      <button id="displayQueue" type="button" aria-controls="embedView" aria-label="Processing and Queue">Queue</button>
-      <button id="displaySettings" type="button">Settings</button>
-    </div>
-    <div class="display-secondary">
-      <button id="displayMain" type="button">Workspace</button>
-      <button id="displayCandidates" type="button" aria-controls="candidateDock">Candidates</button>
-      <button id="displayReview" type="button" aria-controls="review">Selected</button>
-      <button id="displayFocus" type="button">Focus</button>
-      <button id="displayTools" type="button" aria-label="Header controls" aria-expanded="false">Tools</button>
-    </div>
+    <button id="displayBack" type="button">‹ Back</button>
+    <button id="displayLibrary" type="button" aria-controls="libraryBody">Library</button>
+    <button id="displayQueue" type="button" aria-controls="embedView">Queue</button>
   </nav>
   <div class="workspace">
     <aside class="library panel" aria-label="Media Library">
@@ -116,6 +105,36 @@
     <div id="reviewSplitter" class="pane-splitter review-splitter" role="separator" aria-label="Resize Selected Artwork" aria-orientation="vertical" tabindex="0"></div>
     <div id="candidateSplitter" class="pane-splitter candidate-splitter" role="separator" aria-label="Resize Candidate Artwork" aria-orientation="horizontal" tabindex="0"></div>
   </div>
+  <template id="taskLayout">
+    <section id="taskBody" aria-label="Current work">
+      <div id="taskOverview"></div>
+      <section id="taskReport" aria-label="COMP Report">
+        <h2 id="reportScope"></h2>
+        <div id="trackList"></div>
+      </section>
+      <section id="taskEditor" aria-labelledby="taskTitle">
+        <header id="taskIdentity"><h2 id="taskTitle"></h2></header>
+        <div id="liveArtwork"></div>
+        <section id="taskChoices" aria-label="Artwork choices">
+          <div id="adjustmentBar"></div>
+          <div id="candidateActions"></div>
+        </section>
+        <footer id="taskCommit" class="review-actions"></footer>
+      </section>
+    </section>
+    <div id="listSearch"></div>
+    <div id="artistActions" class="overview-actions-primary"></div>
+    <div id="libraryActions" class="header-actions"></div>
+    <dialog id="filterSheet" aria-labelledby="filterTitle">
+      <header><h2 id="filterTitle"></h2><button id="filterDone" type="button">Done</button></header>
+      <div id="mediaScope"></div>
+      <div id="mediaActions">
+        <button type="button" aria-pressed="false">Include</button>
+        <button type="button" aria-pressed="false">Disregard</button>
+        <button type="button">Reset</button>
+      </div>
+    </dialog>
+  </template>
   <dialog id="workspaceDialog" class="workspace-dialog"><div class="dialog-heading"><h2 id="dialogTitle">Workspace information</h2><button id="settingsFullscreen" type="button" aria-pressed="false" hidden>Full Screen</button><button id="closeDialog" type="button" aria-label="Close dialog">×</button></div><div id="dialogActivity" class="activity-status dialog-activity" role="status"><span class="status-current"></span><span class="status-workspace"></span><span class="status-outcome"></span><span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span></div><div id="dialogBody"></div></dialog>
 </body>
 </html>

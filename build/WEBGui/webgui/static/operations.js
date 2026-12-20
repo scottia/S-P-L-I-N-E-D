@@ -4699,11 +4699,18 @@ $("workspaceDialog").addEventListener("close", () => {
   }
 });
 $("musicbrainzButton").addEventListener("click", () => runAction(chooseMusicBrainz));
-$("clearBypassButton").addEventListener("click", () => runAction(async () => {
-  if (!state.album) return;
-  await post("/api/bypass", {album_id: state.album.id, enabled: false});
-  state.album.status = "unprocessed"; renderHero(); setStatus("Album bypass removed");
-}));
+async function changeAlbumBypass(enabled) {
+  const album = state.album;
+  if (!album || state.editorMode !== "album" || state.writePending) return;
+  if (enabled && (state.server?.mode !== "write" || activeArtworkDecision()
+      || !window.confirm("Bypass " + album.name + " in automatic Album selection?"))) return;
+  const result = await post("/api/bypass", {album_id: album.id, enabled});
+  if (album !== state.album || result.bypassed !== enabled) return;
+  album.status = enabled ? "bypassed" : "unprocessed";
+  renderHero(); renderReview();
+  setStatus(enabled ? "Album bypassed" : "Album bypass removed");
+}
+$("clearBypassButton").addEventListener("click", () => runAction(() => changeAlbumBypass(false)));
 async function stageAllArtistAlbums() {
   const albumOverview = singleAlbumOverviewActive();
   if (!state.artist && !albumOverview) return;
