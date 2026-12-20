@@ -193,12 +193,10 @@
 
 /* Short and narrow workspaces have one primary view and two compact nav rows. */
 :root[data-layout=single] {
-  & .app-header { grid-template-columns: minmax(0,1fr); }
-  & .app-header .brand { display: none; }
-  & .app-header #status { grid-column: 1; padding-inline: 5px; }
+  & .app-header .brand { grid-row: 1; height: auto; align-self: stretch; }
+  & .app-header #status { padding-inline: 5px; }
   & .app-header .status-workspace, & .app-header .status-outcome { grid-template-columns: 84px minmax(0,1fr); }
   & .app-header .status-current { grid-template-columns: 84px minmax(0,1fr) auto; }
-  &.display-tools .app-header .brand { display: flex; grid-row: 2; }
   & body.authenticated .display-nav { flex-direction: column; gap: 3px; }
   & .display-nav button { font-size: clamp(11px,3.3vw,14px); }
   & .workspace-tabs button { font-size: 12px; }
@@ -230,9 +228,6 @@
 :root[data-layout=single][data-orientation=landscape] {
   & body.authenticated .display-nav { flex-direction: row; }
   & .display-primary { flex-grow: 1.2; }
-  & .app-header { grid-template-columns: auto minmax(0,1fr); }
-  & .app-header .brand { display: flex; grid-row: 1; }
-  & .app-header #status { grid-column: 2; }
   &[data-panel=review] .workspace #review { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-content: start; gap: 6px; }
   & .workspace #review > * { grid-column: 2; }
   & #review .selected-frame-shell { grid-area: 1/1/9; }
@@ -265,11 +260,12 @@
   }
 }
 @media (max-width: 699px) {
+  :root[data-layout=single] {
+    & .app-header .brand-type { display: none; }
+    & .app-header { column-gap: var(--gutter); }
+  }
   :root[data-layout=single][data-orientation=landscape] {
     & body.authenticated .display-nav { flex-direction: column; }
-    & .app-header .brand { display: none; }
-    & .app-header { grid-template-columns: minmax(0,1fr); }
-    & .app-header #status { grid-column: 1; }
   }
 }
 

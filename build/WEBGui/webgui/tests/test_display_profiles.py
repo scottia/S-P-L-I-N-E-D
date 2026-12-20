@@ -164,6 +164,23 @@ class DisplayTests(unittest.TestCase):
                 self.assertFalse(errors)
                 page.close()
 
+    def test_header_progress_beside_brand(self):
+        page, _, errors = open_fixture(self.browser, (1280, 800))
+        page.evaluate("""() => Object.assign(document.querySelector('#status').dataset,
+            {position: 'bottom', size: 'large', intensity: 'off'})""")
+        for width in (1280, 480, 375):
+            with self.subTest(width=width):
+                page.set_viewport_size(dict(width=width, height=800))
+                page.wait_for_function("mode => document.documentElement.dataset.layout === mode",
+                                       arg="desktop" if width == 1280 else "single")
+                brand = page.locator(".app-header .brand").bounding_box()
+                rail = page.locator("#status .status-rail").bounding_box()
+                self.assertTrue(page.locator(".app-header .brand-icon").is_visible())
+                self.assertLess(brand["x"] + brand["width"], rail["x"])
+                self.assertLess(rail["y"], brand["y"] + brand["height"])
+        self.assertFalse(errors)
+        page.close()
+
     def test_automatic_rotation_and_reduced_windows(self):
         page, requests, errors = open_fixture(self.browser, (1024, 1366), touch=True)
         cases = {
