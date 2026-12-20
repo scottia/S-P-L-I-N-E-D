@@ -150,16 +150,19 @@
             <button data-tool="detailed" role="tab">Detailed</button>
             <button data-tool="upscale" role="tab">Upscale</button>
           </nav>
-          <div id="componentChoice"><b>Source image</b><button data-component="artist">Portrait</button><button data-component="banner">Banner</button></div>
+          <div id="componentChoice"><b>Tap image for</b><button data-component="artist">Portrait</button><button data-component="banner">Banner</button></div>
           <div id="choicesTitle"><strong>Cover options</strong><button id="adjustArt">Adjust</button></div>
           <div id="effectPanel"></div>
           <div id="adjustmentBar"></div>
           <section id="coverSliders"></section>
           <div id="candidateActions"></div>
+          <div id="packageOptions"></div>
           <div id="sourceArea"></div>
+          <details id="sourceDetails"><summary>Candidate Findings</summary></details>
           <details id="artInfo"><summary>Artwork details</summary></details>
         </section>
         <footer id="taskCommit" class="review-actions">
+          <strong id="writeScope"></strong>
           <button id="revertArt">↶ Revert</button>
           <button id="previewFiles">Preview files</button>
         </footer>
@@ -170,7 +173,12 @@
       <div id="listSearch"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><button id="searchKind" title="Change search scope">Artist</button></div>
       <section id="recents"><h2>Recently viewed</h2><div class="album-rail"></div></section>
     </div>
-    <div id="artistActions" class="overview-actions-primary"></div>
+    <div id="artistActions" class="overview-actions-primary">
+      <div id="artistLinks"></div>
+      <div id="albumActions"></div>
+    </div>
+    <aside id="artistHighlights"></aside>
+    <details id="artistFacts"><summary>Artist details</summary></details>
     <div id="libraryActions" class="header-actions"></div>
     <section id="overviewRecent"><h2>Recently viewed</h2><div class="album-rail"></div></section>
       <section id="catalogHome"><h1>Recently viewed</h1><div class="album-rail"></div><h2>Albums</h2><div class="home-grid"></div></section>

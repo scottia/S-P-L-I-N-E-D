@@ -1102,7 +1102,7 @@ function renderLibraryContents() {
       applyArtistFileListName(button, artist);
       button.append(artistLibraryThumbnail(artist, portraits.get(String(artist.id))));
       const copy = node("span", "row-copy");
-      const count = node("small", "", "(" + artist.albums + " Albums)");
+      const count = node("small", "", "(" + artist.albums + ($("artistSummary") && artist.albums === 1 ? " Album)" : " Albums)"));
       const countRule = artistFileListName(artist, activeMediaClassification(), ["ARTIST", "ALBUM"]);
       if (countRule.hex) count.style.color = countRule.hex;
       copy.append(node("strong", "", artist.name), count);
@@ -2087,6 +2087,12 @@ function renderMediaClassificationTable(host, key, settings, counts) {
 
 function updateBiographyToggle() {
   const biography = $("artistBiography"), text = $("biographyText"), toggle = $("biographyToggle");
+  if ($("overviewScene")) {
+    biography.classList.remove("collapsed", "expanded");
+    toggle.hidden = true;
+    if (text.textContent !== state.biographyText) text.textContent = state.biographyText;
+    return;
+  }
   if (!biography.clientWidth) return;
   const lineHeight = parseFloat(getComputedStyle(biography).lineHeight);
   const maximumHeight = lineHeight * 5 + 1;
@@ -2127,7 +2133,9 @@ function renderArtistBiography(artist, metadata) {
   state.biographyText = !artist ? "" : metadata?.biography
     || (!metadata || metadata.pending ? "Loading Artist biography…" : "No Artist biography available for " + artist.name + ".");
   $("biographyText").textContent = state.biographyText;
-  const block = $("artistBiography").parentElement;
+  // The full biography moves onto the Apple banner. Related links stay with Artist details.
+  const block = $("overviewScene") ? $("overviewContent").querySelector(".artist-biography-block")
+    : $("artistBiography").parentElement;
   block.querySelector(".biography-related")?.remove();
   if (artist && metadata?.biography_related_id && metadata.biography_related_name) {
     const related = node("p", "biography-related", metadata.biography_related_name + "’s Artist profile can be found ");
@@ -2173,10 +2181,15 @@ function renderHeroPortrait(artist) {
   current.replaceWith(replacement);
 }
 function renderArtistInfoVisibility(artist = state.artist) {
-  $("artistInfoRows").hidden = !state.artistInfoExpanded;
-  $("artistInfoToggle").disabled = !artist;
-  $("artistInfoToggle").setAttribute("aria-expanded", String(state.artistInfoExpanded));
-  $("artistInfoToggle").setAttribute("aria-label", state.artistInfoExpanded ? "Hide Artist information" : "Show Artist information");
+  const banner = !!$("overviewScene");
+  const toggle = $("artistInfoToggle");
+  $("artistInfoRows").hidden = !banner && !state.artistInfoExpanded;
+  $("artistBiography").hidden = banner && !state.artistInfoExpanded;
+  toggle.disabled = !artist;
+  toggle.setAttribute("aria-controls", banner ? "artistBiography" : "artistInfoRows");
+  toggle.setAttribute("aria-expanded", String(state.artistInfoExpanded));
+  toggle.setAttribute("aria-label", (state.artistInfoExpanded ? "Hide " : "Show ") +
+    (banner ? "Artist biography" : "Artist information"));
 }
 function renderCompReportButtonState() {
   const button = $("compReportButton");
@@ -2688,7 +2701,7 @@ function renderArtistCompReport() {
     compReportSwapButton(tracks, processing), launch, close); report.append(toolbar);
   const summary = node("div", "fallback-report-summary comp-report-counts");
   summary.append(
-    node("span", "comp-count-albums", `${state.compGroups.length} Albums`),
+    node("span", "comp-count-albums", $("taskReport") && state.compGroups.length === 1 ? "1 Album" : `${state.compGroups.length} Albums`),
     node("span", "comp-count-green", `Completed: ${green}`),
     node("span", "comp-count-purple", `Needs thumbnail repair: ${purple}`),
     compPendingCount(report, pending, renderArtistCompReport),
@@ -3498,7 +3511,8 @@ function renderQueuedCompTools() {
     button.addEventListener("click", () => runAction(() => submitQueuedDecision(value))); controls.append(button); return button;
   };
   if (decision.kind === "musicbrainz-results") decisionButton("Back to Candidates", "__manual_candidates__");
-  else decisionButton(decision.context?.musicbrainz_back ? "MusicBrainz Results" : "Search MusicBrainz", decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m");
+  else decisionButton(decision.context?.musicbrainz_back ? "MusicBrainz Results" : "Search MusicBrainz",
+    decision.context?.musicbrainz_back ? "__manual_mb_results__" : "m").classList.add("comp-music-search");
   decisionButton("Keep Current", "b");
   const details = node("details", "comp-authority-editor"), summary = node("summary", "", "Advanced IDs / Apply IDs");
   details.append(summary);
@@ -3598,7 +3612,9 @@ function renderCandidates() {
   renderCandidateTypeChips();
   if (!visible.length) { grid.append(node("p", "empty-copy", artistCompLaunch ? "Use LAUNCH COMP to review this Artist's pending and Windows-overridden compilation tracks."
     : state.editorMode === "fallback" ? "Select a COMP track above to inspect its embedded artwork. Use LAUNCH COMP to review track artwork in queued work."
-    : candidateItems.length ? "No candidates match the filter." : "Press LAUNCH to search artist art, or select an album to inspect folder art.")); return; }
+    : candidateItems.length ? "No candidates match the filter."
+    : $("partTabs") && artistArtworkActive() ? "Choose Find Images or Upload Art to add a portrait or banner."
+    : "Press LAUNCH to search artist art, or select an album to inspect folder art.")); return; }
   for (const candidate of visible) {
     const kind = candidateKind(candidate);
     const active = !!(decision?.selected && candidateSelectionKey(decision.selected) === candidateSelectionKey(candidate)
@@ -3615,10 +3631,18 @@ function renderCandidates() {
       // Provider labels describe where an image came from, not the only role
       // the operator may assign to it. Every Artist Art candidate can be
       // staged as the blue portrait, the pink banner, or both.
-      const portrait = node("button", "candidate-radio artist" + (state.selectedPortrait === candidate ? " active" : "")); portrait.type = "button"; portrait.setAttribute("aria-label", "Preview as artist image: " + candidate.name);
-      portrait.addEventListener("click", () => selectCandidate(candidate, "artist")); picture.append(portrait);
-      const banner = node("button", "candidate-radio banner" + (state.selectedBanner === candidate ? " active" : "")); banner.type = "button"; banner.setAttribute("aria-label", "Preview as artist banner: " + candidate.name);
-      banner.addEventListener("click", () => selectCandidate(candidate, "banner")); picture.append(banner);
+      const addRole = (button, role, label, selected) => {
+        // Restoring an editor draft copies the candidate object. The original image still identifies its role.
+        const chosen = selected === candidate || !!($("partTabs") && selected?.image && selected.image === candidate.image);
+        button.classList.toggle("active", chosen);
+        button.type = "button";
+        button.setAttribute("aria-label", "Preview as " + label + ": " + candidate.name);
+        button.setAttribute("aria-pressed", String(chosen));
+        button.addEventListener("click", () => selectCandidate(candidate, role));
+        picture.append(button);
+      };
+      addRole(node("button", "candidate-radio artist"), "artist", "artist image", state.selectedPortrait);
+      addRole(node("button", "candidate-radio banner"), "banner", "artist banner", state.selectedBanner);
     }
     if (active) picture.append(node("span", "candidate-recommended", "●"));
     card.append(picture);
@@ -4684,7 +4708,8 @@ function enterArtistArt() {
     artEditor.open(resumed);
   }
   renderAll();
-  setStatus("Artist Art ready · edit the current package or press LAUNCH to search artist-image sources");
+  setStatus($("partTabs") ? "Artist Art ready · edit the current package or choose Find Images"
+    : "Artist Art ready · edit the current package or press LAUNCH to search artist-image sources");
 }
 
 async function stageUnknownArtistProfile() {

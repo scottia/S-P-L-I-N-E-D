@@ -297,7 +297,10 @@ const displayProfiles = (() => {
         toggle.querySelector("b").textContent = "+";
       }
     }
-    if (next === "artist") $("taskOverview").scrollTop = 0;
+    if (next === "artist") {
+      $("taskOverview").scrollTop = 0;
+      $("artistFacts").open = false;
+    }
     if (next !== "report") lastTrack = "";
     sync();
   }
@@ -329,6 +332,10 @@ const displayProfiles = (() => {
   });
 
   function back() {
+    if (task === "artist" && !queueOpen && !libraryOpen && !home && state.artistInfoExpanded) {
+      $("artistInfoToggle").click();
+      return;
+    }
     if (home && !queueOpen && !libraryOpen) { home = false; sync(); return; }
     if (queueOpen || libraryOpen && !hasSide()) {
       if (queueOpen) queueOpen = false;
@@ -507,9 +514,17 @@ const displayProfiles = (() => {
     bindSheet();
     place($("taskOverview"), "overviewSection");
     $("overviewContent").prepend($("overviewScene"));
-    place($("overviewScene"), query(".portrait-launch"), "overviewIdentity", "artistActions");
-    $("overviewIdentity").append($("artistSummary"));
-    place($("artistActions"), "artistArtEntry", "compReportButton", "embedAllAlbums");
+    place($("overviewScene"), query(".portrait-launch"), "overviewIdentity", "artistBiography");
+    place($("artistFacts"), "artistInfoRows");
+    place(query(".hero-copy"), "artistFacts");
+    place(query(".hero-lower"), "artistHighlights");
+    place($("artistHighlights"), "topSongs", "topGenres");
+    place($("overviewContent"), "artistActions");
+    $("overviewScene").after($("artistActions"));
+    place($("overviewIdentity"), "artistSummary");
+    place($("artistLinks"), "artistArtEntry", "compReportButton");
+    renderArtistInfoVisibility();
+    updateBiographyToggle();
     $("artistArtEntry").textContent = "Artist Art";
     $("artistArtEntry").setAttribute("aria-label", "Artist Art");
     const albumSort = extra(query(".overview-meta"), "Newest first ⌄", "albumOrder");
@@ -534,18 +549,15 @@ const displayProfiles = (() => {
     $("taskChoices").append($("coverSliders"), $("candidateActions"), $("sourceArea"), $("artInfo"));
     place($("sourceArea"), "candidateFindings", "toggleCandidateFindings", "reviewChoice", "singleAlbumOverviewFacts");
     place($("candidateActions"), $("candidateFilterToggle").parentElement, "musicbrainzButton", "uploadArtwork",
-      "clearBypassButton", "currentRadio", "unknownArtist", "themedPackaging");
+      "clearBypassButton");
+    place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
     $("currentRadio").textContent = "Current Package";
+    $("unknownArtist").textContent = "Unknown Artist";
     place(shell, "embedView");
     place($("taskEditor"), "reviewSplitter");
     const bypass = extra($("candidateActions"), "BYPASS", "taskBypass");
     bypass.dataset.processingControl = "";
     bypass.onclick = () => runAction(() => changeAlbumBypass(true));
-    const all = extra($("candidateActions"), "All candidates", "allComponents");
-    all.onclick = () => {
-      all.setAttribute("aria-pressed", String(all.getAttribute("aria-pressed") !== "true"));
-      sync();
-    };
     for (const [id, delta] of [["previousAlbum", -1], ["nextAlbum", 1]])
       $(id).onclick = () => {
         const albums = state.artist?.albums || [];
@@ -562,6 +574,8 @@ const displayProfiles = (() => {
     $("artistArtEntry").textContent = "";
     $("artistArtEntry").setAttribute("aria-label", "Open Artist Art Enhancements");
     $("currentRadio").textContent = "";
+    $("unknownArtist").textContent = "UNKNOWN";
+    $("musicbrainzButton").textContent = "MusicBrainz";
     $("mediaFilterToggle").removeAttribute("aria-label");
     $("mediaFilterToggle").removeAttribute("title");
     $("albumGrid").classList.remove("list-view");
@@ -582,6 +596,9 @@ const displayProfiles = (() => {
     parts.forEach(el => el.remove());
     $("embedView").hidden = state.workspace !== "embed";
     mobileOnly.append(...parts);
+    renderArtistInfoVisibility();
+    updateBiographyToggle();
+    if (["Review Albums", "Find Images"].includes($("searchButton").textContent)) $("searchButton").textContent = "LAUNCH";
     // The template retains its elements between profile changes.
     library.inert = false;
     delete root.dataset.task;
@@ -596,15 +613,13 @@ const displayProfiles = (() => {
     // the selected row here, after the authoritative report has rendered.
     const row = $("fallbackReport").querySelector(".fallback-track.selected");
     if (!row) return;
-    if (!phone() || horizontal()) row.scrollIntoView({block: "nearest"});
-    else {
-      const report = $("taskReport");
-      const focus = current.height < 540 ? $("taskEditor") : row;
-      const editor = $("taskEditor").getBoundingClientRect();
-      const region = report.getBoundingClientRect();
-      if (editor.bottom > region.bottom || row.getBoundingClientRect().top < region.top)
-        report.scrollTop += focus.getBoundingClientRect().top - region.top - 46;
-    }
+    const report = $("taskReport");
+    const region = report.getBoundingClientRect();
+    const top = row.getBoundingClientRect().top;
+    const toolbar = query("#fallbackReport .fallback-toolbar");
+    const inset = toolbar && getComputedStyle(toolbar).position === "sticky" ? toolbar.offsetHeight : 0;
+    if (top < region.top + inset || $("taskEditor").getBoundingClientRect().bottom > region.bottom)
+      report.scrollTop += top - region.top - inset;
   }
   function albumTiles(host, albums, title) {
     const key = JSON.stringify(albums.map(a => [a.id, a.name, a.cover]));
@@ -683,7 +698,8 @@ const displayProfiles = (() => {
     const prior = history.at(-1);
     setText($("backLabel"), queueOpen || home ? "Back" : task === "artist" || prior?.libraryOpen ? "Library" :
       phone() ? "Artist" : who || "Back");
-    setText($("artistSummary"), [(artist?.albums?.length || 0) + " albums",
+    const count = artist?.albums?.length || 0;
+    setText($("artistSummary"), [count + (count === 1 ? " album" : " albums"),
       (artist?.genres || state.artistMetadata?.genres || []).slice(0,2).join?.(" · ")].filter(Boolean).join(" · "));
     $("overviewScene").style.backgroundImage = $("hero").style.backgroundImage;
     const report = task === "report";
@@ -691,9 +707,6 @@ const displayProfiles = (() => {
     const byline = task === "album" ? [album?.artist_name || who, album?.year].filter(Boolean).join(" · ") : "";
     setText($("taskTitle"), name);
     $("taskTitle").title = name;
-    const banner = $("selectedFrame").querySelector(".banner-art, .selected-image");
-    if (banner?.naturalWidth && ["package","banner"].includes(root.dataset.subject))
-      $("review").style.setProperty("--banner-ratio", banner.naturalWidth / banner.naturalHeight);
     setText($("editorByline"), byline);
     const listAlbums = artist?.albums || [];
     const idx = listAlbums.findIndex(a => a.id === album?.id);
@@ -768,9 +781,19 @@ const displayProfiles = (() => {
     const parent = report ? $("taskReport") : $("taskBody");
     if ($("taskEditor").parentElement !== parent) parent.append($("taskEditor"));
     const launching = $("searchButton").textContent.includes("STOP");
-    place(task === "artist" ? $("artistActions") : launching ? $("taskIdentity") : $("candidateActions"), "searchButton");
+    if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
+      setText($("searchButton"), task === "artist" ? "Review Albums" : "Find Images");
+    place(task === "artist" ? $("albumActions") : launching ? $("taskIdentity") : $("candidateActions"), "searchButton");
     $("artistActions").hidden = !state.artist;
-    place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") : $("artistActions"), "embedAllAlbums");
+    place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") : $("albumActions"), "embedAllAlbums");
+    const disclose = task === "art" || task === "report";
+    const options = $("packageOptions");
+    if (split) {
+      if (options.parentElement !== $("liveArtwork")) $("liveArtwork").append(options);
+    } else if (options.parentElement !== $("taskChoices")) $("candidateActions").after(options);
+    $("sourceDetails").hidden = !disclose;
+    place(disclose ? $("sourceDetails") : $("sourceArea"), "candidateFindings");
+    if (changed) $("sourceDetails").open = false;
     const keyHost = state.editorMode === "fallback" ? $("trackList") : query(".hero-lower");
     if ($("albumStatusKey").parentElement !== keyHost) {
       place(keyHost, query(".overview-meta"), "albumStatusKey");
@@ -783,15 +806,12 @@ const displayProfiles = (() => {
     if (full || side || drawer || home || task === "artist") browsing();
     else if (task === "album" && changed) browsing();
     const music = decision?.kind === "musicbrainz-results";
+    setText($("musicbrainzButton"), report && decision?.context?.musicbrainz_back ? "MusicBrainz Results" : "MusicBrainz");
     $("taskChoices").classList.toggle("results", music);
     $("taskChoices").classList.toggle("show-findings", $("toggleCandidateFindings").disabled);
     $("candidateActions").hidden = music;
     $("taskBypass").hidden = task !== "album" || state.album?.status === "bypassed";
     $("taskBypass").disabled = state.server?.mode !== "write" || !!decision || state.writePending || !state.album;
-    const all = $("allComponents");
-    if (changed) all.setAttribute("aria-pressed", "false");
-    all.hidden = task !== "art";
-    $("candidateGrid").dataset.component = task === "art" && all.getAttribute("aria-pressed") !== "true" ? artEditor.target() : "";
     const selected = state.libraryMode === "artists" && state.artist && selectedMedia(state.artist);
     setText($("mediaScope"), selected ? "Selected Artist · " + state.artist.name : "Media Library · No Artist selected");
     for (const button of $("mediaActions").children) {
@@ -854,6 +874,13 @@ const displayProfiles = (() => {
       window.history.pushState({splined: true}, "");
   });
   $("displayBack").addEventListener("click", back);
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape" && mounted && state.artistInfoExpanded && $("artistInfoToggle").offsetWidth &&
+        !query("dialog[open]") && !$("taskBody").inert) {
+      event.preventDefault();
+      $("artistInfoToggle").click();
+    }
+  });
   $("displayQueue").addEventListener("click", () => {
     queueOpen = !queueOpen;
     if (queueOpen) { guardBack(); renderQueue(); }
@@ -875,8 +902,9 @@ const displayProfiles = (() => {
     } else if (event.target.closest(".fallback-close") && history.length) {
       event.stopPropagation();
       back();
-    } else if (task === "report" && event.target.closest(".candidate-image-button,.musicbrainz-release-row")) {
-      revealTrack();
+    } else if (task === "report" && event.target.closest(".candidate-image-button")) {
+      // Restore the Track after the decision DOM and status rail have changed height.
+      requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     } else if (event.target.closest(".group-toggle")) {
       requestAnimationFrame(() => {
         if (mounted && current.mode === "single" && current.width < 700) $("taskChoices").scrollTop = 0;
@@ -884,8 +912,6 @@ const displayProfiles = (() => {
     } else if (event.target.closest("#resumeArtistReview")) {
       queueOpen = false;
       sync();
-    } else if (event.target.closest("#currentRadio,#artistRadio,#bannerRadio")) {
-      $("allComponents").setAttribute("aria-pressed", "false");
     }
   }, true);
 

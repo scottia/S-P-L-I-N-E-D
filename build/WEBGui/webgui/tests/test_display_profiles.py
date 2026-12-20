@@ -399,6 +399,95 @@ class DisplayTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_apple_banner_biography_and_image_roles(self):
+        from playwright.sync_api import expect
+        for size in ((393, 852), (1194, 834)):
+            with self.subTest(size=size):
+                fixture = WorkflowFixture()
+                text = "First paragraph.\n\n" + "A long biography with several lines. " * 35 + "Final sentence."
+                fixture.data["/api/artist/overview"]["metadata"]["biography"] = text
+                fixture.data["/api/artist/metadata"]["biography"] = text
+                page, _, errors = open_fixture(self.browser, size, touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+                    bio = page.locator("#overviewScene #artistBiography")
+                    expect(bio).to_be_hidden()
+                    page.get_by_role("button", name="Show Artist biography").tap()
+                    expect(bio).to_be_visible()
+                    self.assertEqual(bio.locator("#biographyText").text_content(), text)
+                    expect(bio.locator("#biographyToggle")).to_be_hidden()
+                    self.assertLessEqual(bio.evaluate("el => el.scrollHeight - el.clientHeight"), 1)
+                    expect(page.locator("#artistInfoRows")).to_be_hidden()
+                    expect(page.locator("#artistName")).to_be_hidden()
+                    page.keyboard.press("Escape")
+                    expect(bio).to_be_hidden()
+                    expect(page.locator("#artistName")).to_have_text("Signal House")
+                    page.locator("#artistFacts summary").tap()
+                    expect(page.locator("#artistInfoRows")).to_be_visible()
+                    page.get_by_role("button", name="Artist Art", exact=True).tap()
+                    page.get_by_role("tab", name="Banner", exact=True).tap()
+                    expect(page.get_by_role("button", name="Find Images")).to_be_visible()
+                    # Both provider types stay available on either tab.
+                    portrait = page.get_by_role("button", name="Preview as artist image: Nocturne")
+                    banner = page.get_by_role("button", name="Preview as artist banner: Nocturne")
+                    expect(portrait).to_be_visible()
+                    expect(banner).to_be_visible()
+                    page.get_by_role("tab", name="Portrait", exact=True).tap()
+                    page.get_by_role("button", name="Preview as artist image: Studio banner").tap()
+                    expect(page.locator("#selectedFrame img")).to_have_attribute("src", "/fixture/studio.svg")
+                    page.get_by_role("tab", name="Package", exact=True).tap()
+                    portrait.tap()
+                    banner.tap()
+                    for button in (portrait, banner):
+                        expect(button).to_have_attribute("aria-pressed", "true")
+                        self.assertGreaterEqual(button.bounding_box()["height"], 44)
+                    expect(page.locator("#writeScope")).to_have_text("Portrait + Banner")
+                    page.get_by_role("tab", name="Fitment", exact=True).tap()
+                    page.locator("#componentChoice [data-component=banner]").tap()
+                    page.get_by_role("button", name="Right", exact=True).tap()
+                    self.assertEqual(fixture.commands, [])
+                    page.get_by_role("button", name="WRITE Artist Art").tap()
+                    expect(page.locator("#statusText")).to_contain_text("Written")
+                    self.assertEqual(len(fixture.commands), 1)
+                    endpoint, request = fixture.commands[0]
+                    self.assertEqual(endpoint, "/api/artwork/artist")
+                    self.assertEqual([(part["kind"], part["image"], part["fit"]["x"])
+                                      for part in request["components"]],
+                                     [("artist", "/fixture/0.svg", 0), ("banner", "/fixture/0.svg", 2)])
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_apple_comp_review_follows_selected_track(self):
+        from playwright.sync_api import expect
+        for size in ((1366, 1024), (430, 932), (852, 393)):
+            with self.subTest(size=size):
+                fixture = WorkflowFixture()
+                page, _, errors = open_fixture(self.browser, size, touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+                    page.get_by_role("button", name="COMP Report", exact=True).tap()
+                    expect(page.get_by_role("button", name="LAUNCH COMP", exact=True)).to_have_count(1)
+                    page.locator(".fallback-track", has_text="Evening Lines").tap()
+                    page.get_by_role("button", name="Preview Nocturne", exact=True).tap()
+                    expect(page.locator("#writeButton")).to_be_enabled()
+                    expect(page.locator("#taskReport .fallback-launch")).to_have_text("STOP PROCESS")
+                    expect(page.locator("#taskReport #searchButton")).to_be_hidden()
+                    row = page.locator(".fallback-track.selected")
+                    expect(row).to_contain_text("Evening Lines")
+                    r, editor = row.bounding_box(), page.locator("#taskEditor").bounding_box()
+                    self.assertAlmostEqual(r["y"] + r["height"], editor["y"], delta=2)
+                    self.assertAlmostEqual(r["width"], editor["width"], delta=2)
+                    self.assertGreaterEqual(page.locator(".fallback-track").last.bounding_box()["y"],
+                                            editor["y"] + editor["height"] - 1)
+                    for sel in ("#taskEditor", "#taskChoices", "#liveArtwork"):
+                        self.assertNotIn(page.locator(sel).evaluate("e => getComputedStyle(e).overflowY"),
+                                         ("scroll", "auto"))
+                    self.assertEqual(len(fixture.commands), 1)
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
     def test_package_and_bypass_boundaries(self):
         from playwright.sync_api import expect
         fixture = WorkflowFixture()

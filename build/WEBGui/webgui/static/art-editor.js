@@ -74,7 +74,7 @@ const artEditor = (() => {
       component = "artist";
       selectPart(document.documentElement.dataset.phone === "true" ? "artist" : "package", false);
     }
-    tool = session.tool || "filters";
+    tool = session.tool || "images";
     currentKey = "art:" + state.artist.id;
     viewKey = "";
   }
@@ -319,6 +319,9 @@ const artEditor = (() => {
     update();
   }
   function sizes() {
+    const banner = $("selectedFrame").querySelector(".banner-art, .selected-image:not(.portrait)");
+    if (banner?.naturalWidth && ["package", "banner"].includes(scope()))
+      $("review").style.setProperty("--banner-ratio", banner.naturalWidth / banner.naturalHeight);
     const list = $("fileSizes");
     const parts = targets().map(kind => {
       const selected = state[selection[kind]];
@@ -389,9 +392,10 @@ const artEditor = (() => {
     for (const b of $("artTools").children) b.setAttribute("aria-selected", String(b.dataset.tool === tool));
     for (const b of $("componentChoice").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.component === component));
-    if (art) $("candidateGrid").dataset.component = $("allComponents").getAttribute("aria-pressed") === "true" ? "" : component;
+    const outputs = art ? targets().filter(source).map(kind => names[kind]) : [];
+    $("writeScope").textContent = outputs.join(" + ");
     $("componentChoice").hidden = part !== "package" || !["images","fitment"].includes(tool);
-    $("componentChoice").firstChild.textContent = tool === "fitment" ? "Fitment" : "Source image";
+    $("componentChoice").firstChild.textContent = tool === "fitment" ? "Fitment" : "Tap image for";
     $("artTools").hidden = !art && tool === "images";
     $("partTabs").hidden = !art;
     $("fileSizes").hidden = !art;
