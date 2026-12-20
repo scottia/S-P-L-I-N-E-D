@@ -91,8 +91,11 @@ def open_fixture(browser, size, root=ROOT, touch=False, init=None):
         if path.startswith("/api/"):
             requests.append(path)
             query = parse_qs(urlsplit(route.request.url).query)
-            if path == "/api/albums" and query.get("view") == ["fallback"] or (
-                    path == "/api/album" and query.get("id") == ["mix"]):
+            if path == "/api/preview/render":
+                # A presentation fixture echoes the selected image. It does not process media.
+                return route.fulfill(json={"image": route.request.post_data_json["image"]})
+            if ((path == "/api/albums" and query.get("view") == ["fallback"]) or
+                    (path == "/api/album" and query.get("id") == ["mix"])):
                 group = data["/api/artist/comp-report"][0]
                 fallback = dict(group, fallback=True, library_group="fallback", tracks=len(group["tracks"]))
                 return route.fulfill(json=[fallback] if path == "/api/albums" else fallback)
@@ -383,7 +386,10 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(page.evaluate("state.selectedCover.id"), "c0")
         page.tap("#displayMain")
         page.tap("#enhanceTab")
+        page.wait_for_function("""state.renderedPreview.album?.image === '/fixture/0.svg' &&
+            document.querySelector('#albumPane img')?.naturalWidth > 0""")
         self.assertTrue(page.locator("#albumPane").is_visible())
+        self.assertGreater(page.locator("#albumPane").bounding_box()["width"], 400)
         page.tap("#displayLibrary")
         page.tap("#fallbackTab")
         page.tap(".library-row[data-album-id=mix]")
