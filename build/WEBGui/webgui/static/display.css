@@ -823,6 +823,8 @@
   &[data-phone=false][data-split=false] {
     &[data-subject=artist] #review .selected-frame-shell { max-width:min(52vw,46dvh,475px); }
     &[data-profile=ipad11][data-subject=artist] #review .selected-frame-shell { max-width:min(45vw,31dvh); }
+    /* Leave the first pair of role buttons fully exposed when the Banner source is square. */
+    &[data-profile=ipad11][data-subject=package][data-panel=images] #review .selected-frame-shell { --limit:30dvh; }
     & #taskChoices .effect-rail { grid-template-columns:repeat(7,minmax(0,1fr)); }
     @media (max-width:780px) {
       & #taskChoices .effect-rail { grid-template-columns:repeat(5,minmax(0,1fr)); }

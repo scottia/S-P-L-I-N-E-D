@@ -401,7 +401,7 @@ class DisplayTests(unittest.TestCase):
 
     def test_apple_banner_biography_and_image_roles(self):
         from playwright.sync_api import expect
-        for size in ((393, 852), (1194, 834)):
+        for size in ((393, 852), (834, 1194), (1194, 834)):
             with self.subTest(size=size):
                 fixture = WorkflowFixture()
                 text = "First paragraph.\n\n" + "A long biography with several lines. " * 35 + "Final sentence."
@@ -440,7 +440,9 @@ class DisplayTests(unittest.TestCase):
                     banner.tap()
                     for button in (portrait, banner):
                         expect(button).to_have_attribute("aria-pressed", "true")
-                        self.assertGreaterEqual(button.bounding_box()["height"], 44)
+                        bounds = button.bounding_box()
+                        self.assertGreaterEqual(bounds["height"], 44)
+                        self.assertLessEqual(bounds["y"] + bounds["height"], page.locator("#taskCommit").bounding_box()["y"])
                     expect(page.locator("#writeScope")).to_have_text("Portrait + Banner")
                     page.get_by_role("tab", name="Fitment", exact=True).tap()
                     page.locator("#componentChoice [data-component=banner]").tap()
