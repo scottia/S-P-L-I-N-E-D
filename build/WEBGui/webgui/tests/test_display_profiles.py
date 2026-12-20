@@ -204,6 +204,8 @@ class DisplayTests(unittest.TestCase):
                 JSON.stringify({library:270,review:395,candidates:234}));
         """)
         page.click("#settingsButton")
+        title = page.locator(".settings-content-header h3")
+        self.assertEqual(title.inner_text(), "Library & Files")
         page.locator(".settings-content input:not([type=hidden])").first.evaluate(
             "input => {window.originalInput = input; input.value = 'draft'}")
         page.click(".display-selected")
@@ -228,7 +230,10 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(page.locator("#review").bounding_box()["width"], 395)
         self.assertEqual(page.locator(".library").bounding_box()["width"], 270)
         self.assertEqual(page.locator("#candidateDock").bounding_box()["height"], 234)
+        page.locator(".settings-nav button", has_text="Library & Files").first.click()
+        self.assertEqual(title.inner_text(), "Library & Files")
         self.assertTrue(page.evaluate("originalInput.isConnected && originalInput.value === 'draft'"))
+        page.click(".display-selected")
         self.assertEqual(requests.count("/api/artists"), 1)
         page.click(".display-actions button:first-child")
         self.assertIsNone(page.evaluate("key => localStorage.getItem(key)", key))

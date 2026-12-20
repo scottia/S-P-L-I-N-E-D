@@ -91,8 +91,8 @@ const displayProfiles = (() => {
 
   function settings(workspace, content) {
     const panel = node("section", "settings-content display-settings");
-    panel.hidden = true;
-    workspace.append(panel);
+    // Mount this panel only on demand so ordinary Settings keep a single
+    // section heading and no extra radio controls in the form subtree.
     const header = node("header", "settings-content-header");
     const info = node("div"), status = node("p");
     status.id = "displayEffective";
@@ -166,7 +166,8 @@ const displayProfiles = (() => {
     button.type = "button";
     function show(open) {
       content.hidden = open;
-      panel.hidden = !open;
+      if (open) workspace.append(panel);
+      else panel.remove();
       button.classList.toggle("active", open);
       workspace.classList.toggle("display-open", open);
       if (open) { update(); reflect(); }
@@ -174,7 +175,7 @@ const displayProfiles = (() => {
     button.addEventListener("click", () => show(true));
     return {
       addButton(nav) { nav.append(button); },
-      close() { if (panel.hidden) return false; show(false); return true; },
+      close() { if (!panel.isConnected) return false; show(false); return true; },
     };
   }
 
