@@ -510,7 +510,8 @@
 }
 @media (max-height: 540px) and (min-width: 684px) {
   :root:not([data-layout=desktop]) {
-    & .workspace #taskEditor { grid-template-rows: auto minmax(146px,1fr) auto; }
+    & .workspace #taskEditor { grid-template-rows: auto minmax(118px,1fr) auto; }
+    & #taskReport #taskEditor { flex-basis: 100%; min-height: 0; }
     & .app-header .brand-type, & .library .panel-title { display: none; }
     & .workspace .library-body { display: grid; grid-template-columns: minmax(220px,34%) minmax(0,1fr);
       grid-template-rows: repeat(4,auto) minmax(0,1fr); align-content: start; }

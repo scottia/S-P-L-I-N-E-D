@@ -4704,7 +4704,10 @@ async function changeAlbumBypass(enabled) {
   if (!album || state.editorMode !== "album" || state.writePending) return;
   if (enabled && (state.server?.mode !== "write" || activeArtworkDecision()
       || !window.confirm("Bypass " + album.name + " in automatic Album selection?"))) return;
-  const result = await post("/api/bypass", {album_id: album.id, enabled});
+  const payload = enabled
+    ? {album_id: album.id, enabled: true}
+    : {album_id: state.album.id, enabled: false};
+  const result = await post("/api/bypass", payload);
   if (album !== state.album || result.bypassed !== enabled) return;
   album.status = enabled ? "bypassed" : "unprocessed";
   renderHero(); renderReview();

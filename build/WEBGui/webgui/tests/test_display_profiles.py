@@ -384,11 +384,13 @@ class DisplayTests(unittest.TestCase):
 
                     def visible(selector):
                         # Check actual screen intersection and occlusion, including nested scrollers.
-                        self.assertTrue(page.locator(selector).first.evaluate("""el => {
+                        page.wait_for_function("""selector => {
+                            const el = document.querySelector(selector);
+                            if (!el) return false;
                             const b = el.getBoundingClientRect();
                             const top = document.elementFromPoint(b.x + b.width/2, b.y + b.height/2);
                             return b.width > 12 && b.height > 12 && top && (el.contains(top) || top.contains(el));
-                        }"""), selector)
+                        }""", arg=selector)
 
                     def library():
                         if not page.locator("#artistList").is_visible():
@@ -632,14 +634,17 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(page.evaluate("localStorage.getItem('splined.browser-preview.theme')"), "chalk")
         self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('splined.browser-preview.layout')).review"), 395)
         apply("phone")
+        page.wait_for_function("!jobsPolling")
         page.reload()
         page.wait_for_selector("#displayLibrary")
+        page.wait_for_function("state.jobs.length === 3 && !jobsPolling")
         self.assertEqual(page.locator("html").get_attribute("data-profile"), "phone")
         page.click("#settingsButton")
         page.click(".display-selected")
         page.uncheck(".display-settings input[type=checkbox]")
         apply("ipad11")
         self.assertIsNone(page.evaluate("key => localStorage.getItem(key)", key))
+        page.wait_for_function("!jobsPolling")
         page.reload()
         page.wait_for_selector("#settingsButton")
         self.assertEqual(page.locator("html").get_attribute("data-profile"), "desktop")

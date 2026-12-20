@@ -520,6 +520,19 @@ const displayProfiles = (() => {
     delete root.dataset.columns;
   }
   function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
+  function revealTrack() {
+    if (!mounted || task !== "report" || queueOpen) return;
+    // A probe can replace every row between selection and paint. Resolve
+    // the selected row here, after the authoritative report has rendered.
+    const row = $("fallbackReport").querySelector(".fallback-track.selected");
+    if (!row) return;
+    if (current.mode === "wide") row.scrollIntoView({block: "nearest"});
+    else {
+      const report = $("taskReport");
+      const focus = current.height < 540 ? $("taskEditor") : row;
+      report.scrollTop += focus.getBoundingClientRect().top - report.getBoundingClientRect().top;
+    }
+  }
   function sync() {
     if (!mounted) return;
     const wide = current.mode === "wide";
@@ -560,6 +573,13 @@ const displayProfiles = (() => {
     const launchHost = task === "artist" ? $("artistActions") : $("taskIdentity");
     if ($("searchButton").parentElement !== launchHost) place(launchHost, "searchButton");
     if (task === "artist") $("artistActions").hidden = !state.artist;
+    const singleAlbum = task === "album" && state.libraryMode === "albums";
+    place(singleAlbum ? $("candidateActions") : $("artistActions"), "embedAllAlbums");
+    const keyHost = state.editorMode === "fallback" ? $("trackList") : query(".hero-lower");
+    if ($("albumStatusKey").parentElement !== keyHost) {
+      place(keyHost, query(".overview-meta"), "albumStatusKey");
+      keyHost.prepend(query(".overview-meta"), $("albumStatusKey"));
+    }
     const who = state.artist?.name || "";
     const album = state.album;
     const scope = state.compReportVisible ? who + " · Artist COMP Report" : (album?.name || "") + " · Full Album COMP Report";
@@ -594,13 +614,8 @@ const displayProfiles = (() => {
       button.disabled = state.mediaFilterLocked;
       button.setAttribute("aria-pressed", String(button.textContent === sheetMode));
     }
-    const key = report && track ? JSON.stringify([state.artist?.id, track.albumId || album?.id, track.key]) : "";
-    if (key && lastTrack !== key) {
-      const row = $("fallbackReport").querySelector(".fallback-track.selected");
-      if (row) requestAnimationFrame(() => {
-        if (mounted && row.isConnected) row.scrollIntoView({block: wide ? "nearest" : "start"});
-      });
-    }
+    const key = report && track ? JSON.stringify([state.artist?.id, track.albumId || album?.id, track.key, decision?.nonce]) : "";
+    if (key && lastTrack !== key) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     lastTrack = key;
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
       $("taskChoices").scrollTop = 0;
@@ -657,6 +672,8 @@ const displayProfiles = (() => {
     } else if (event.target.closest(".fallback-close") && history.length) {
       event.stopPropagation();
       back();
+    } else if (task === "report" && event.target.closest(".candidate-image-button,.musicbrainz-release-row")) {
+      revealTrack();
     } else if (event.target.closest(".group-toggle")) {
       requestAnimationFrame(() => {
         if (mounted && current.mode === "single" && current.width < 700) $("taskChoices").scrollTop = 0;
