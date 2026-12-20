@@ -744,9 +744,6 @@ class DisplayTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             fixture = OutputFixture(Path(directory))
             page, _, errors = open_fixture(self.browser, (1194, 834), touch=True, workflow=fixture)
-            renders = []
-            page.on("request", lambda request: renders.append(request.post_data_json)
-                    if request.url.endswith("/api/preview/render") else None)
             try:
                 page.locator("#artistList .library-row", has_text="Signal House").first.tap()
                 page.get_by_role("button", name="Artist Art", exact=True).tap()
@@ -762,12 +759,16 @@ class DisplayTests(unittest.TestCase):
                 for label in ("Vivid Color", "Brightness"):
                     page.get_by_role("button", name=label, exact=True).tap()
                     slider = page.get_by_role("slider", name=label, exact=True)
-                    with page.expect_response("**/api/preview/render") as reply:
+                    # A fit-only response can still be in flight when the
+                    # operator starts adjusting the first filter.
+                    with page.expect_response(lambda response: response.url.endswith("/api/preview/render")
+                                              and label in response.request.post_data_json["adjustments"]) as reply:
                         slider.press("PageUp")
                     adjustments[label] = 20
                     expected = reply.value.json()["image"]
-                    self.assertEqual(renders[-1]["fit"], fit)
-                    self.assertEqual(renders[-1]["adjustments"], adjustments)
+                    payload = reply.value.request.post_data_json
+                    self.assertEqual(payload["fit"], fit)
+                    self.assertEqual(payload["adjustments"], adjustments)
                     page.wait_for_function("""src => [...document.querySelectorAll(
                         '#selectedFrame .selected-image, #effectPanel img.effect-banner'
                     )].every(img => img.complete && img.naturalWidth && new URL(img.src).pathname === src)""",
@@ -775,8 +776,23 @@ class DisplayTests(unittest.TestCase):
                     expect(preview).to_be_in_viewport()
                     expect(page.locator("#fileSizes")).to_contain_text("1.07× · X -2% · Y 2%")
                     self.assertEqual(preview.evaluate("img => getComputedStyle(img).transform"), "none")
-                page.get_by_role("button", name="WRITE Artist Art").tap()
+                # Hold the post-write render of the retained original. A new
+                # source URL must not temporarily replace the fitted pixels.
+                pending = []
+                page.route("**/api/preview/render", lambda route: pending.append(route))
+                with page.expect_request("**/api/preview/render"):
+                    page.get_by_role("button", name="WRITE Artist Art").tap()
                 expect(page.locator("#statusText")).to_contain_text("Written")
+                held = urlsplit(preview.get_attribute("src")).path
+                transform = preview.evaluate("img => getComputedStyle(img).transform")
+                with page.expect_response("**/api/preview/render") as replacement:
+                    pending.pop().fallback()
+                self.assertEqual(held, expected)
+                self.assertEqual(transform, "none")
+                page.wait_for_function("""src => {
+                    const img = document.querySelector('#selectedFrame .selected-image');
+                    return img.complete && img.naturalWidth && new URL(img.src).pathname === src;
+                }""", arg=replacement.value.json()["image"])
                 row, = fixture.commands[-1][1]["components"]
                 self.assertEqual(row["fit"], fit)
                 self.assertEqual(row["adjustments"], adjustments)

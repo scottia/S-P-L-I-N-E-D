@@ -100,17 +100,28 @@ const artEditor = (() => {
   }
   async function prepare(components) {
     const artist = state.artist.id, generation = state.selectionRequest;
-    const session = book(), entries = {};
+    const session = book(), entries = {}, originals = {};
     const theme = state.themedPackaging, packageFx = copy(state.fx.package);
-    for (const row of components) entries[row.kind] = capture(row.kind);
+    for (const row of components) {
+      entries[row.kind] = capture(row.kind);
+      originals[row.kind] = row.image;
+    }
     for (const row of components) {
       row.image = await preserve(row.image);
       entries[row.kind].candidate.image = row.image;
     }
     if (artist !== state.artist?.id || generation !== state.selectionRequest || !artistArtworkActive())
       throw new Error("Artist changed before writing. Review the current selection.");
-    // Retain the pre-write pixels even if a later component fails.
-    for (const [kind, entry] of Object.entries(entries)) install(kind, entry);
+    // Retain the pre-write pixels even if a later component fails. A new
+    // upload URL refers to the same source. Keep the fitted preview visible
+    // across this handoff, but leave its renderKey unchanged so a new source
+    // is still rendered and decoded before it replaces the current preview.
+    for (const row of components) {
+      const kind = row.kind, preview = state.renderedPreview[kind];
+      install(kind, entries[kind]);
+      if (preview?.fitKey === artistPreviewFitKey({...row, source: originals[kind]}))
+        state.renderedPreview[kind] = {...preview, fitKey: artistPreviewFitKey({...row, source: row.image})};
+    }
     return () => {
       for (const [kind, entry] of Object.entries(entries)) {
         session.saved[kind] = entry;
