@@ -3215,6 +3215,11 @@ function renderMusicBrainzWorkspace() {
   const trackTitle = identity.friendly_title || decision.context?.track_title || authority.track || "Unknown recording";
   const heading = node("div", "musicbrainz-review-heading"), copy = node("div");
   const directAlbum = decision.jobKind === "direct-musicbrainz";
+  // A synthetic hover/focus precedes a tap in Safari. Opening an empty
+  // inline COMP preview then would move the action out from under the tap.
+  // The first explicit selection opens it. Hover still works once open.
+  const canPreviewInPlace = () => decision.jobKind !== "comp"
+    || typeof displayProfiles === "undefined" || !displayProfiles.adaptive() || $("selectedFrame").childElementCount > 0;
   copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
   const info = node("a", "musicbrainz-info-link", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
@@ -3295,6 +3300,7 @@ function renderMusicBrainzWorkspace() {
         card.addEventListener("click", () => { decision.selectedExisting = index; decision.selectedResult = null; renderMusicBrainzWorkspace(); renderReview(); });
       }
       const previewExisting = () => {
+        if (!canPreviewInPlace()) return;
         if (decision.hoveredExisting !== index) clearCompDerivedPreview();
         decision.hoveredExisting = index; renderReview();
       };
@@ -3352,7 +3358,7 @@ function renderMusicBrainzWorkspace() {
           rowCopy.append(node("small", "musicbrainz-release-state", `Verified Recording ID ${option.recording_id}`));
         row.append(rowCopy);
         const previewResult = () => {
-          if (decision.hoveredResult !== resultIndex) previewMusicBrainzResult(decision, resultIndex);
+          if (canPreviewInPlace() && decision.hoveredResult !== resultIndex) previewMusicBrainzResult(decision, resultIndex);
         };
         row.addEventListener("pointerenter", previewResult);
         row.addEventListener("mouseenter", previewResult);
@@ -4209,9 +4215,10 @@ function coalescedLibraryApi(path) {
 function scheduleLibrarySearch(kind, query) {
   if (state.mediaFilterLocked) return;
   const value = String(query || "");
+  // Invalidate the previous read immediately. Keep the published File-List
+  // intact until a response for the new text is ready, even during debounce.
   if (kind === "artist") {
     state.artistQuery = value;
-    renderLibrary();
     window.clearTimeout(artistSearchTimer);
     artistSearchTimer = window.setTimeout(() => {
       artistSearchTimer = null;
@@ -4221,13 +4228,9 @@ function scheduleLibrarySearch(kind, query) {
   }
   window.clearTimeout(albumSearchTimer);
   if (state.libraryMode === "artists") {
-    if (!value.trim()) {
-      void loadAlbumLibraryMatches("");
-      return;
-    }
-    state.albumLibraryLoading = true;
-    renderLibrary();
-  }
+    ++state.albumLibraryRequest;
+    state.albumLibraryLoading = !!value.trim();
+  } else ++state.listRequest;
   const mode = state.libraryMode;
   albumSearchTimer = window.setTimeout(() => {
     albumSearchTimer = null;
@@ -4359,7 +4362,6 @@ async function loadAlbumLibraryMatches(query) {
     return;
   }
   state.albumLibraryLoading = true;
-  renderLibrary();
   try {
     const matches = await coalescedLibraryApi("/api/albums?view=search&q=" + encodeURIComponent(value));
     if (request !== state.albumLibraryRequest || state.libraryMode !== "artists") return;
@@ -4768,7 +4770,12 @@ function showDialog(title, lines) {
   $("workspaceDialog").showModal();
 }
 
-$("artistSearch").addEventListener("input", event => {
+function onSearchInput(field, callback) {
+  // Safari may finish composition with or without a final input event.
+  field.addEventListener("compositionend", callback);
+  field.addEventListener("input", event => { if (!event.isComposing) callback(event); });
+}
+onSearchInput($("artistSearch"), event => {
   if (state.libraryMode === "artists") scheduleLibrarySearch("artist", event.target.value);
 });
 $("biographyToggle").addEventListener("click", () => {
@@ -4781,10 +4788,17 @@ $("artistInfoToggle").addEventListener("click", () => {
   renderArtistInfoVisibility();
 });
 window.addEventListener("resize", () => requestAnimationFrame(updateBiographyToggle));
-$("albumSearch").addEventListener("input", event => {
+onSearchInput($("albumSearch"), event => {
   scheduleLibrarySearch("album", event.target.value);
 });
-$("candidateSearch").addEventListener("input", renderCandidates);
+let candidateSearchTimer;
+onSearchInput($("candidateSearch"), event => {
+  const query = event.target.value, selection = state.selectionRequest;
+  window.clearTimeout(candidateSearchTimer);
+  candidateSearchTimer = window.setTimeout(() => {
+    if (selection === state.selectionRequest && query === $("candidateSearch").value) renderCandidates();
+  }, 140);
+});
 $("clearCandidateFilter").addEventListener("click", () => {
   if (state.candidateFilterLocked) return;
   $("candidateSearch").value = ""; state.activeSource = ""; state.quickCandidateSource = null;

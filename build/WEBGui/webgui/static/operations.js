@@ -4953,6 +4953,11 @@ applyPreviewEffects=function () {
       selectors.artist.push('#selectedFrame .portrait-art');selectors.banner.push('#selectedFrame .banner-art');
     } else selectors[state.radioBanner?'banner':'artist'].push('#selectedFrame .selected-image');
     if (signature===artistPreviewSignature) {
+      // An editor refresh can rebuild the image while the first fitted
+      // rendition is still in flight. Keep the live crop on the new node.
+      if (typeof artEditor !== "undefined" && artEditor.active()
+          && snapshot.components.some(c => c.source && artistComponentEdited(c) && !state.renderedPreview[c.kind]))
+        quickPreview();
       for (const component of snapshot.components) {
         if (!artistComponentEdited(component) || state.renderedPreview[component.kind])
           for (const selector of selectors[component.kind]) clearArtistPreviewStyle(selector);

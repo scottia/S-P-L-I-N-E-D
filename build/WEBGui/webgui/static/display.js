@@ -17,7 +17,7 @@ const displayProfiles = (() => {
         orientation: choice(orientations, saved?.orientation, "auto"),
         density: choice(densities, saved?.density, "adaptive"),
       };
-      for (const pane of ["library", "review", "candidates"]) {
+      for (const pane of ["library", "review", "candidates", "track"]) {
         if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, 620);
       }
     }
@@ -400,9 +400,17 @@ const displayProfiles = (() => {
     const right = clamp(current.layout.review ?? Math.round(remaining * .40), 336, Math.min(620, remaining * .55));
     shell.style.setProperty("--tablet-library", left + "px");
     shell.style.setProperty("--tablet-review", right + "px");
+    shell.style.setProperty("--track-preview", current.layout.track ? current.layout.track + "px" : "30%");
   }
   function resizePane(id, size) {
     if (phone()) return;
+    if (id === "reviewSplitter" && task === "report") {
+      const preview = $("liveArtwork").getBoundingClientRect().width;
+      const choices = $("taskChoices").getBoundingClientRect().width;
+      current.layout.track = Math.round(clamp(preview + choices - size, 160, (preview + choices) * .4));
+      dimensions();
+      return;
+    }
     const name = id === "librarySplitter" ? "library" : "review";
     current.layout[name] = Math.round(size);
     dimensions();
@@ -492,7 +500,11 @@ const displayProfiles = (() => {
       expand.setAttribute("aria-pressed", String(open));
       expand.textContent = open ? "Hide Albums" : "Albums";
     };
-    order.onclick = () => { sort = (sort + 1) % 3; sync(); };
+    order.onclick = () => {
+      sort = (sort + 1) % 3;
+      if (!sort) for (const row of $("artistList").children) row.style.removeProperty("order");
+      sync();
+    };
     $("searchKind").onclick = () => {
       const oldSearch = $(albumScope ? "albumSearch" : "artistSearch");
       if (oldSearch.value) {
@@ -576,6 +588,7 @@ const displayProfiles = (() => {
     $("currentRadio").textContent = "";
     $("unknownArtist").textContent = "UNKNOWN";
     $("musicbrainzButton").textContent = "MusicBrainz";
+    $("searchButton").classList.remove("stop-in-nav");
     $("mediaFilterToggle").removeAttribute("aria-label");
     $("mediaFilterToggle").removeAttribute("title");
     $("albumGrid").classList.remove("list-view");
@@ -647,15 +660,19 @@ const displayProfiles = (() => {
     $("sortList").hidden = !artists;
     $("albumChildren").hidden = !artists || !state.artist || !!$("albumSearch").value;
     setText($("sortList"), ["Sort  ⇅", "Name  ⇅", "Albums  ⇅"][sort]);
-    const rows = [...$("artistList").querySelectorAll("[data-artist-id]")];
-    if (sort === 1) rows.sort((a,b) => a.innerText.localeCompare(b.innerText));
-    if (sort === 2) {
-      const counts = new Map(state.artists.map(a => [String(a.id), a.albums]));
-      rows.sort((a,b) => counts.get(b.dataset.artistId) - counts.get(a.dataset.artistId));
+    // The default order is already in the DOM. Avoid a full catalog walk
+    // (and innerText layout flushes) on every preview and progress update.
+    if (sort && artists && !$("albumSearch").value) {
+      const rows = [...$("artistList").querySelectorAll("[data-artist-id]")];
+      if (sort === 1) rows.sort((a,b) => a.textContent.localeCompare(b.textContent));
+      else {
+        const counts = new Map(state.artists.map(a => [String(a.id), a.albums]));
+        rows.sort((a,b) => counts.get(b.dataset.artistId) - counts.get(a.dataset.artistId));
+      }
+      rows.forEach((row, i) => { row.style.order = i * 2; });
+      const active = rows.findIndex(row => row.dataset.artistId === state.artist?.id);
+      for (const child of $("artistList").querySelectorAll(".album-child-shell")) child.style.order = active * 2 + 1;
     }
-    rows.forEach((row, i) => { row.style.order = i * 2; });
-    const active = rows.findIndex(row => row.dataset.artistId === state.artist?.id);
-    for (const child of $("artistList").querySelectorAll(".album-child-shell")) child.style.order = active * 2 + 1;
     const albums = (state.artist?.albums || []).filter(item => artistFileListAlbum(item) && mediaMatches(item, "album", state.artist));
     const selected = state.album;
     if (selected?.id && task === "album" && !selected.fallback) {
@@ -733,6 +750,31 @@ const displayProfiles = (() => {
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : ($("review").dataset.quality || "Saved cover"));
     setText(query("#choicesTitle strong"), report ? "Track artwork" : "Cover options");
   }
+  // Skip only advances an Album. Stop remains available even while reviewing
+  // that Album, scrolling through a report or looking at the Queue.
+  function stopAction() {
+    if (artistArtworkActive() && state.artistArtSearch) return activateCandidateWork;
+    if (state.launchActive || activeLaunchJobs().length ||
+        ["scan","comp","direct-musicbrainz"].includes(activeArtworkDecision()?.jobKind)) return stopCandidateWork;
+    return null;
+  }
+  let stopping = false;
+  $("displayStop").addEventListener("click", async () => {
+    const action = stopAction();
+    if (!action || stopping || state.launchStopping) return;
+    stopping = true;
+    syncStop();
+    try { await runAction(action); }
+    finally { stopping = false; syncStop(); }
+  });
+  function syncStop() {
+    const button = $("displayStop");
+    const action = stopAction();
+    button.disabled = stopping || state.launchStopping;
+    button.hidden = !action && !button.disabled;
+    button.title = state.artistArtSearch ? "Stop Artist Art search" : "Stop Album or COMP processing";
+    setText(button, button.disabled ? "STOPPING" : phone() ? "STOP" : "STOP PROCESS");
+  }
   function sync() {
     if (!mounted) return;
     const decision = activeArtworkDecision();
@@ -781,9 +823,11 @@ const displayProfiles = (() => {
     const parent = report ? $("taskReport") : $("taskBody");
     if ($("taskEditor").parentElement !== parent) parent.append($("taskEditor"));
     const launching = $("searchButton").textContent.includes("STOP");
+    syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
       setText($("searchButton"), task === "artist" ? "Review Albums" : "Find Images");
-    place(task === "artist" ? $("albumActions") : launching ? $("taskIdentity") : $("candidateActions"), "searchButton");
+    place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
+    $("searchButton").classList.toggle("stop-in-nav", launching);
     $("artistActions").hidden = !state.artist;
     place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") : $("albumActions"), "embedAllAlbums");
     const disclose = task === "art" || task === "report";
@@ -902,7 +946,7 @@ const displayProfiles = (() => {
     } else if (event.target.closest(".fallback-close") && history.length) {
       event.stopPropagation();
       back();
-    } else if (task === "report" && event.target.closest(".candidate-image-button")) {
+    } else if (task === "report" && event.target.closest(".candidate-image-button, .musicbrainz-existing-select, .musicbrainz-release-row")) {
       // Restore the Track after the decision DOM and status rail have changed height.
       requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     } else if (event.target.closest(".group-toggle")) {

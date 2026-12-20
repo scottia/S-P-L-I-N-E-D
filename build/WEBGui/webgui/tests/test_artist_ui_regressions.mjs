@@ -180,7 +180,7 @@ const librarySearchFunctions = between(
 
 test("Artist search debounces input and coalesces an identical request", async () => {
   const timers = new Map();
-  let nextTimer = 0, calls = 0, release;
+  let nextTimer = 0, calls = 0, paints = 0, release;
   const response = new Promise(resolve => { release = resolve; });
   const state = {
     libraryMode: "artists", artistQuery: "", listRequest: 0, libraryLoading: false,
@@ -190,7 +190,7 @@ test("Artist search debounces input and coalesces an identical request", async (
   const context = load(librarySearchFunctions, {
     state,
     api: async () => { calls += 1; return response; },
-    renderLibrary() {}, chooseArtist: async () => {}, setStatus() {},
+    renderLibrary() { paints++; }, chooseArtist: async () => {}, setStatus() {},
     window: {
       setTimeout(callback) { nextTimer += 1; timers.set(nextTimer, callback); return nextTimer; },
       clearTimeout(id) { timers.delete(id); },
@@ -200,6 +200,7 @@ test("Artist search debounces input and coalesces an identical request", async (
   context.scheduleLibrarySearch("artist", "a");
   context.scheduleLibrarySearch("artist", "ab");
   context.scheduleLibrarySearch("artist", "abba");
+  assert.equal(paints, 0, "a keystroke must not rebuild the previously published list");
   assert.equal(timers.size, 1);
   const callback = [...timers.values()][0];
   callback();
@@ -209,6 +210,30 @@ test("Artist search debounces input and coalesces an identical request", async (
   await first;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.artistQuery, "abba");
+  assert.equal(paints, 1);
+});
+
+test("Album input supersedes stale results before debounce without rebuilding the list", async () => {
+  for (const mode of ["artists", "albums", "fallback"]) {
+    const state = {libraryMode: mode, listRequest: 0, albumLibraryRequest: 0,
+      albumLibraryMatches: [], albumsIndex: [], libraryReady: true};
+    let finish, tick, paints = 0;
+    const context = load(librarySearchFunctions, {
+      state, api: () => new Promise(resolve => { finish = resolve; }),
+      renderLibrary() { paints++; }, renderHero() {}, setStatus() {},
+      window: {setTimeout(callback) { tick = callback; }, clearTimeout() {}},
+    });
+    const first = mode === "artists" ? context.loadAlbumLibraryMatches("B") : context.loadLibrary("B");
+    context.scheduleLibrarySearch("album", "Beacon");
+    finish([{id: "stale"}]);
+    await first;
+    assert.equal(paints, 0, mode);
+    tick();
+    finish([{id: "latest"}]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(paints, 1, mode);
+    assert.equal((mode === "artists" ? state.albumLibraryMatches : state.albumsIndex)[0].id, "latest");
+  }
 });
 
 test("a refresh of the published library preserves its completion notice", async () => {

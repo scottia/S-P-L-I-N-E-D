@@ -181,8 +181,20 @@ const artEditor = (() => {
     row.querySelector("output").textContent = text;
   }
   function thumb(kind) {
-    const url = source(kind);
+    const url = state.renderedPreview[kind]?.image || source(kind);
     return url ? image(url, "effect-" + kind, "", true) : node("span", "", "—");
+  }
+  function refreshThumbs() {
+    // Follow the decoded fit, including renders that arrive after opening
+    // Filters. These images are display-only, never the next render input.
+    for (const kind of roles) {
+      const url = state.renderedPreview[kind]?.image || source(kind);
+      if (!url) continue;
+      const src = imageSource(url);
+      for (const img of $("taskEditor").querySelectorAll("img.effect-" + kind)) {
+        if (img.getAttribute("src") !== src) img.src = src;
+      }
+    }
   }
   // The three tablet shortcuts edit the same values as Filters and Detailed.
   const quick = ["Brightness", "High/Low Contrast", "Vivid Color"];
@@ -210,21 +222,26 @@ const artEditor = (() => {
     }
     quick.forEach((name, i) => updateRange(panel.children[i + 1], state.fx.album[name] || 0));
   }
-  function effects(host) {
-    const detail = tool === "detailed";
-    const labels = detail ? DETAIL_ROWS : FILTER_ROWS;
+  function effects(host, group) {
+    const detail = group === "detailed";
+    // Default is one shared setting. Show it once when the sections coexist.
+    const rows = detail ? DETAIL_ROWS : FILTER_ROWS;
+    const labels = detail && active() ? rows.filter(key => key !== "Default") : rows;
     const kinds = active() ? targets() : [activeFxTarget()];
-    const focus = focused[tool];
+    let focus = labels.includes(focused[group]) ? focused[group] : labels[0];
+    const section = node("section", "effect-group");
+    section.dataset.group = group;
     const heading = node("div", "group-head");
     const title = node("strong", "", detail ? "Detailed" : "Filters");
+    section.setAttribute("aria-label", title.textContent);
     const subtitle = node("small");
     const rail = node("div", "effect-rail");
     const line = node("div", "effect-line");
     const clear = toolButton("↶ Clear all", () => change(labels, 0));
     clear.setAttribute("aria-label", "Clear all " + title.textContent + " for " + kinds.join(" and "));
     const reset = toolButton("Reset", () => change([focus], 0));
-    reset.setAttribute("aria-label", "Reset " + focus);
     const row = range(focus, value => change([focus], value));
+    const preset = toolButton("Default values ↗", () => runAction(() => openSettings(true)), "preset-settings");
     heading.append(title, subtitle, clear);
     line.append(row, reset);
     function change(keys, value) {
@@ -238,9 +255,14 @@ const artEditor = (() => {
       saveLabel();
     }
     function refresh() {
+      row.firstElementChild.textContent = focus;
+      row.querySelector("input").setAttribute("aria-label", focus);
+      reset.setAttribute("aria-label", "Reset " + focus);
+      preset.hidden = !active() || focus !== "Default";
       let count = 0;
       for (const tile of rail.children) {
         const key = tile.dataset.effect;
+        tile.setAttribute("aria-pressed", String(key === focus));
         const values = kinds.map(kind => state.fx[kind]?.[key] || 0);
         const mixed = values.some(v => v !== values[0]);
         const amount = mixed ? "Mixed" : (values[0] > 0 ? "+" : "") + values[0];
@@ -260,15 +282,11 @@ const artEditor = (() => {
     }
     for (const label of labels) {
       const tile = toolButton("", () => {
-        const x = rail.scrollLeft;
-        focused[tool] = label;
-        setTool(tool);
-        const list = $("effectPanel").querySelector(".effect-rail");
-        list.scrollLeft = x;
-        list.querySelector('[aria-pressed=true]').focus({preventScroll: true});
+        focus = focused[group] = label;
+        refresh();
+        line.scrollIntoView({block:"nearest", inline:"nearest"});
       });
       tile.dataset.effect = label;
-      tile.setAttribute("aria-pressed", String(label === focus));
       tile.setAttribute("aria-label", label);
       const pic = node("span", "effect-thumb");
       if (active()) {
@@ -280,9 +298,8 @@ const artEditor = (() => {
       tile.append(pic, node("span", "effect-name", label));
       rail.append(tile);
     }
-    host.append(heading, rail, line);
-    if (active() && focus === "Default")
-      host.append(toolButton("Default values ↗", () => runAction(() => openSettings(true)), "preset-settings"));
+    section.append(heading, rail, line, preset);
+    host.append(section);
     refresh();
   }
   function fitment(host) {
@@ -298,7 +315,7 @@ const artEditor = (() => {
     function change(key, value) {
       startArtistFitAdjustment(kind);
       fit()[key] = key === "zoom" ? fitZoom(value) : clamp(value, -100, 100);
-      update(); applyPreviewEffects(); saveLabel();
+      update(); applyPreviewEffects(); sizes(); saveLabel();
     }
     for (const [key, label] of [["zoom", "Zoom"], ["x", "Horizontal"], ["y", "Vertical"]]) {
       rows[key] = range(label, value => change(key, value));
@@ -314,7 +331,7 @@ const artEditor = (() => {
     drag.setAttribute("aria-pressed", String(workspaceElement.classList.contains("touch-position")));
     host.append(controls, drag, toolButton("↶ Reset fitment", () => {
       state.fit[kind] = pristine();
-      update(); applyPreviewEffects(); saveLabel();
+      update(); applyPreviewEffects(); sizes(); saveLabel();
     }));
     update();
   }
@@ -328,7 +345,10 @@ const artEditor = (() => {
       const meta = state.renderedPreview[kind] || selected || state.artist[kind === "artist" ? "portrait_meta" : "banner_meta"];
       const img = $(kind === "artist" ? "artistPane" : "bannerPane").querySelector("img");
       const w = meta?.width || img?.naturalWidth, h = meta?.height || img?.naturalHeight;
-      return [kind, w && h ? w + " × " + h : "—"];
+      const fit = state.fit[kind];
+      const placement = scope() !== "package" && artistFitEdited(fit)
+        ? " · " + fit.zoom.toFixed(2) + "× · X " + Math.round(fit.x) + "% · Y " + Math.round(fit.y) + "%" : "";
+      return [kind, (w && h ? w + " × " + h : "—") + placement];
     });
     const key = JSON.stringify(parts);
     if (list.dataset.key === key) return;
@@ -389,7 +409,10 @@ const artEditor = (() => {
     root.dataset.panel = tool;
     if (tool !== "fitment") workspaceElement.classList.remove("touch-position");
     for (const b of $("partTabs").children) b.setAttribute("aria-selected", String(b.dataset.part === part));
-    for (const b of $("artTools").children) b.setAttribute("aria-selected", String(b.dataset.tool === tool));
+    for (const b of $("artTools").children) {
+      if (b.dataset.tool === "detailed") b.hidden = art;
+      b.setAttribute("aria-selected", String(b.dataset.tool === tool));
+    }
     for (const b of $("componentChoice").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.component === component));
     const outputs = art ? targets().filter(source).map(kind => names[kind]) : [];
@@ -409,7 +432,10 @@ const artEditor = (() => {
     $("adjustArt").textContent = tool === "images" ? "Adjust" : "Done";
     const selected = art ? roles.map(source) : [editableArtworkSource()];
     const signature = JSON.stringify([key, tool, part, component, selected, state.themedPackaging, activeArtworkDecision()?.nonce]);
-    if (signature === viewKey) return;
+    if (signature === viewKey) {
+      if (art) refreshThumbs();
+      return;
+    }
     viewKey = signature;
     const host = $("effectPanel");
     host.replaceChildren();
@@ -436,7 +462,10 @@ const artEditor = (() => {
       });
       host.append(node("h3", "", art && part === "package" ? "Both images" : "Output size"), original,
         node("p", "", "Upscale Preview uses the configured resolution and quality limits."));
-    } else if (["filters", "detailed"].includes(tool)) effects(host);
+    } else if (["filters", "detailed"].includes(tool)) {
+      effects(host, tool);
+      if (art && tool === "filters") effects(host, "detailed");
+    }
   }
   function bind() {
     const bound = $("partTabs");
