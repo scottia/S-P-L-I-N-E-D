@@ -453,7 +453,12 @@ async function checkLibraryChanges() {
   try { return await task; }
   finally { if (libraryChangePolling === task) libraryChangePolling = null; }
 }
+function reconcileVisibleJobs() {
+  if (!document.hidden && state.libraryReady && document.body.classList.contains("authenticated") && !jobsPolling)
+    runAction(() => pollJobs(false));
+}
 document.addEventListener("visibilitychange", () => {
+  reconcileVisibleJobs();
   // Refresh immediately when returning to the workspace while retaining the
   // background completion poll as the authoritative busy-state cleanup.
   if (!document.hidden && state.libraryChanges?.checking) {
@@ -2906,7 +2911,15 @@ function renderGraphicalEnhancement(host, draft, rerender, mediaContract, select
           row.addEventListener("dragstart", event => event.dataTransfer.setData("text/plain", definition.key));
           row.addEventListener("dragover", event => event.preventDefault());
           row.addEventListener("drop", event => { event.preventDefault(); moveClassificationRank(classification, group, event.dataTransfer.getData("text/plain"), insertionIndex); rerender(); });
-          row.append(drag);
+          const up = node("button", "touch-action rank-up", "↑");
+          up.type = "button";
+          up.setAttribute("aria-label", "Move " + definition.label + " up");
+          up.disabled = insertionIndex === 0;
+          up.addEventListener("click", () => {
+            moveClassificationRank(classification, group, definition.key, insertionIndex - 1);
+            rerender();
+          });
+          row.append(drag, up);
         } else row.append(node("span", "classification-fixed", group.id === "album_dot" ? String(index + 1) : "n/a"));
         const label = node("div", "classification-label", definition.label);
         const enabled = node("input", "classification-enable"); enabled.type = "checkbox"; enabled.checked = classification.enabled[definition.key] !== false; enabled.title = "Enable presentation condition"; enabled.setAttribute("aria-label", `Enable ${definition.label}`); enabled.addEventListener("change", () => { classification.enabled[definition.key] = enabled.checked; refreshKeyPreview(); }); row.append(enabled, label);
@@ -4194,6 +4207,8 @@ async function openSettings(resetDefault = false) {
   const body = dialog(saved.setup_required ? "Set Up WebGUI" : "Settings · WebGUI / PostgreSQL", "settings");
   const workspace = node("div", "settings-workspace"), nav = node("nav", "settings-nav"), content = node("section", "settings-content");
   workspace.append(nav, content); body.append(workspace);
+  // Keep the active server Settings section, its bindings and unsaved inputs mounted.
+  const display = saved.setup_required ? null : displayProfiles.settings(workspace, content);
   const classificationView = {};
   let active = resetDefault && !saved.setup_required ? "artwork-enhancement" : "library";
   let advanced = false, sourceProvider = contract.providers[0], credentialProvider = "navidrome", draft = null, bindings = [], setupFile = null;
@@ -4221,8 +4236,13 @@ async function openSettings(resetDefault = false) {
     for (const section of available) {
       if (saved.setup_required && section.id !== "library") continue;
       const button = node("button", section.id === active ? "active" : "", section.icon + "  " + section.label); button.type = "button";
-      button.addEventListener("click", () => renderSection(section.id)); nav.append(button);
+      button.addEventListener("click", () => {
+        if (display?.close() && section.id === active) return;
+        renderSection(section.id);
+      });
+      nav.append(button);
     }
+    display?.addButton(nav);
     const helpLink = node("a", "settings-help-link", "Settings HELP");
     helpLink.href = "https://github.com/scottia/S-P-L-I-N-E-D/blob/main/docs/config-v5-reference.md"; helpLink.target = "_blank"; helpLink.rel = "noopener"; nav.append(helpLink);
     const advancedButton = node("button", "settings-advanced" + (advanced ? " active" : ""), advanced ? "Advanced ON · All Sections" : "Advanced OFF · All Sections");
@@ -4802,6 +4822,7 @@ $("passwordRecoveryForm").addEventListener("submit", event => {
     token: $("recoveryToken").value,
   });
 });
+window.addEventListener("pageshow", event => { if (event.persisted) reconcileVisibleJobs(); });
 setInterval(() => {
   // A slow NAS/database poll can legitimately take longer than this timer.
   // Periodic ticks must never extend the shared poll promise indefinitely:

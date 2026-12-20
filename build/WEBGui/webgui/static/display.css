@@ -1,0 +1,457 @@
+/* Browser-local Settings use the existing Settings palette and controls. */
+.settings-nav { min-height: 0; overflow: auto; }
+.display-open .settings-nav button.active:not(.display-selected, .settings-advanced) {
+  background: transparent; border-color: transparent;
+}
+.display-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 12px; }
+.display-settings fieldset {
+  min-width: 0; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;
+}
+.display-settings legend { color: var(--cyan); font-weight: 800; padding: 4px; }
+.display-settings label { display: flex; align-items: center; min-height: 40px; gap: 9px; cursor: pointer; }
+.display-settings input[type=radio] { width: 17px; height: 17px; accent-color: var(--green); }
+.display-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-block: 12px; }
+.display-actions button {
+  padding: 8px 16px; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); background: var(--panel); font-weight: 800;
+}
+.display-actions button.active { border-color: var(--green); background: var(--selected); }
+
+.display-nav { display: none; }
+
+/* Keep the original grid and its inline sizes intact outside adaptive modes. */
+:root:is([data-layout=wide],[data-layout=drawer],[data-layout=single]) {
+  --target: 44px;
+  --gutter: 6px;
+  --card-min: 154px;
+  &[data-density=compact] { --target: 38px; --gutter: 4px; --card-min: 136px; }
+  &[data-density=comfortable] { --target: 48px; --gutter: 9px; --card-min: 176px; }
+  & body.authenticated {
+    display: grid; grid-template-rows: auto auto minmax(0,1fr);
+    height: var(--visible-height,100dvh); min-height: 0; overflow: hidden;
+    grid-template-columns: minmax(0,1fr);
+  }
+  & .app-header {
+    grid-template-columns: auto minmax(0,1fr); height: auto; min-height: 0;
+    position: relative; padding: 3px var(--gutter);
+  }
+  & .app-header::before { display: none; }
+  & .app-header .header-actions {
+    display: none; grid-column: 1/-1; flex-wrap: wrap; max-height: 30dvh; overflow: auto; margin: 0;
+  }
+  &.display-tools .header-actions { display: flex; }
+  & .app-header #status { grid-column: 2; grid-row: 1; margin: 0; min-width: 0; }
+  & body.authenticated .display-nav {
+    display: flex; gap: var(--gutter); padding: 2px var(--gutter);
+    align-items: stretch; background: var(--window);
+  }
+  & .display-nav > div { display: flex; min-width: 0; flex: 1; gap: 3px; }
+  & .display-nav button {
+    flex: 1; padding: 3px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--line); border-radius: 5px; font-weight: 700; min-width: 0;
+  }
+  & .display-nav button[aria-pressed=true], & #displayTools[aria-expanded=true] {
+    border-color: var(--cyan); color: var(--cyan); background: var(--selected);
+  }
+  & .display-nav button:disabled { opacity: .5; }
+  & :is(.display-nav,.header-actions,.library-tabs,.filter-tabs,.filter-actions,.workspace-tabs,
+        .overview-actions,.review-actions,.review-choice,.candidate-toolbar,.embed-actions,
+        .settings-nav,.display-actions,.dialog-heading,.embed-queue) button,
+  & :is(.filter-chip,.display-settings label,.launch-button,.group-toggle,.minor-button) {
+    min-height: var(--target); height: auto; font-size: 13px; white-space: normal; overflow-wrap: anywhere;
+  }
+  & .workspace { height: auto; min-height: 0; display: grid; gap: var(--gutter); padding: var(--gutter); }
+  & .workspace > :is(.work-area,.library,.review,.candidate-dock) { min-width: 0; min-height: 0; height: auto; }
+  & .workspace.library-collapsed .library-body { display: flex; }
+  & .workspace.library-collapsed .library > .panel-title h2 { display: block; }
+  & .library-body { flex: 1; min-height: 0; overflow: auto; }
+  & .library-list { min-height: 132px; max-height: none; }
+  & .filter-body { max-height: 45dvh; overflow: auto; flex: none; }
+  & .filter-tabs { height: auto; flex-wrap: wrap; gap: 3px; }
+  & .filter-tab { min-width: min(100%,165px); }
+  & .filter-tab .filter-lock { flex-basis: 44px; padding: 0; }
+  & .library-tabs { height: auto; }
+  & .library-row { min-height: 54px; }
+  & .workspace-tabs { height: auto; flex-wrap: wrap; }
+  & .workspace-tabs button { flex: 1; min-width: 0; padding: 4px; }
+  & #toggleCandidateFindings { flex: 0 0 44px; }
+  & #findView { display: flex; flex-direction: column; overflow: auto; }
+  & #candidateFindings { flex: none; }
+  & #overviewSection { flex: 1 0 340px; }
+  & .hero { height: auto; min-height: 0; max-height: none; }
+  & .overview-content { grid-template-columns: minmax(0,1fr); }
+  & .hero-lower { min-width: 0; }
+  & .overview-actions, & .embed-actions, & .review-actions, & .candidate-toolbar { flex-wrap: wrap; }
+  & .overview-actions button { flex: 1 1 120px; }
+  & #albumGrid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,var(--card-min)),1fr)); }
+  & #albumGrid .album-card.windows-card { width: 100%; min-width: 0; height: auto; }
+  & .album-card-picture { height: auto; aspect-ratio: 1; }
+  & .review { overflow: auto; }
+  & .selected-frame-shell { min-height: 205px; }
+  & .review-actions button { flex-basis: 72px; }
+  & .candidate-dock { display: flex; flex-direction: column; overflow: auto; }
+  & .candidate-heading { flex: none; height: auto; flex-wrap: wrap; gap: 4px; }
+  & .candidate-hint { white-space: normal; }
+  & #candidateGrid { flex: 1 0 142px; height: auto; }
+  & #candidateGrid .candidate-card { width: 154px; }
+  & .candidate-result-controls, & .comp-decision-tools { flex-wrap: wrap; height: auto; }
+  & .pane-splitter { display: none; }
+}
+
+/* The main area always has a usable center column, even after a resize. */
+:root[data-layout=wide][data-panel=main] {
+  & .workspace {
+    --left: var(--tablet-library,258px); --right: var(--tablet-review,350px); --lower: var(--tablet-dock,254px);
+    grid-template-columns: var(--left) minmax(0,1fr) var(--right);
+    grid-template-rows: minmax(0,1fr) var(--lower); gap: 12px;
+  }
+  & .workspace.display-hide-library { --left: 0px; }
+  & .display-hide-library :is(.library,.library-splitter) { display: none; }
+  & .workspace:is(.display-focus,.embed-active) { --right: 0px; --lower: 0px; }
+  & .workspace:is(.display-focus,.embed-active) .work-area { grid-area: 1/2/3/4; }
+  & .display-focus :is(.candidate-dock,.review) { display: none; }
+  & .workspace.musicbrainz-active { --lower: 0px; }
+  & .workspace:not(.display-hide-library) #librarySplitter,
+  & .workspace:not(.display-focus,.embed-active) #reviewSplitter,
+  & .workspace:not(.display-focus,.embed-active,.musicbrainz-active) #candidateSplitter {
+    display: block; background: linear-gradient(var(--line),var(--line)) center / 4px 64px no-repeat;
+    border-radius: 5px;
+  }
+  & #librarySplitter { left: calc(var(--left) + var(--gutter)); width: 12px; }
+  & #reviewSplitter { right: calc(var(--right) + var(--gutter)); width: 12px; bottom: calc(var(--lower) + 18px); }
+  & .workspace #candidateSplitter { left: calc(var(--left) + 18px); bottom: calc(var(--lower) + var(--gutter)); height: 12px; background-size: 64px 4px; }
+  & .workspace .pane-splitter.dragging { background-color: var(--selected); }
+  & .candidate-heading { flex-wrap: nowrap; overflow: auto; }
+  & .candidate-heading > * { flex: none; }
+  & .candidate-toolbar { flex-wrap: nowrap; }
+  & .candidate-toolbar button { white-space: nowrap; }
+}
+
+/* Portrait drawers and expanded panes use the same live DOM as the dock. */
+:root:is([data-layout=drawer],[data-layout=single],[data-layout=wide]:not([data-panel=main])) {
+  & .workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  & .workspace > :is(.work-area,.library,.review,.candidate-dock) { display: none; grid-area: 1/1; }
+  &[data-panel=main] .workspace .work-area,
+  &[data-panel=library] .workspace .library,
+  &[data-panel=review] .workspace .review,
+  &[data-panel=candidates] .workspace .candidate-dock { display: flex; }
+  & #collapseLibrary { display: none; }
+  & .selected-frame-shell { min-height: min(80vw,55dvh); }
+  & #candidateGrid {
+    display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,var(--card-min)),1fr));
+    overflow: auto; align-content: start; grid-auto-rows: minmax(212px,auto);
+  }
+  & #candidateGrid .candidate-card { width: auto; min-width: 0; }
+  & #candidateGrid .candidate-picture { aspect-ratio: 1; flex: none; }
+  & #candidateGrid .candidate-card.banner { grid-column: 1/-1; }
+  & #candidateGrid .banner .candidate-picture { aspect-ratio: 4/1; }
+}
+:root[data-layout=drawer][data-panel=library] {
+  & .workspace .work-area { display: flex; }
+  & .workspace .library { width: min(440px,80vw); z-index: 9; box-shadow: 8px 0 22px #0009; }
+}
+
+:root:not([data-layout=desktop]) {
+  & .review .quality-pill { width: auto; min-width: 72px; }
+  & .library-list .row-copy strong { white-space: normal; overflow-wrap: anywhere; }
+  & .workspace :is(.filter-body input,.artist-search,.library-tabs button) { height: var(--target); }
+  & .workspace input:not([type=checkbox],[type=radio]), & .workspace-dialog :is(input,select,textarea) { font-size: 16px; }
+  & .workspace-dialog[open] {
+    position: fixed; top: calc(var(--visible-top,0px) + 5px); bottom: auto;
+    margin: 0 auto; width: min(96vw,1100px); min-width: 0; max-width: 98vw;
+    max-height: calc(var(--visible-height,100dvh) - 10px); min-height: 0; overflow: auto;
+  }
+  & .workspace-dialog.settings-dialog[open] {
+    width: calc(100% - 10px); padding: 7px; resize: none;
+    height: calc(var(--visible-height,100dvh) - 10px);
+    display: flex; flex-direction: column;
+  }
+  & .settings-dialog.settings-fullscreen[open] { top: var(--visible-top,0px); max-width: 100%; max-height: var(--visible-height,100dvh); }
+  & .dialog-heading { flex: none; gap: 5px; padding: 0; margin-bottom: 3px; height: auto; }
+  & #closeDialog { min-width: 44px; font-size: 24px; }
+  & .dialog-activity { flex: none; }
+  & .settings-dialog #dialogBody { flex: 1; height: auto; min-height: 235px; overflow: auto; }
+  & .settings-workspace { grid-template-columns: 192px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  & .settings-nav > * { flex: none; }
+  & .settings-content { min-height: 0; }
+  & .settings-content-header { flex: none; flex-wrap: wrap; }
+  & .settings-fields { padding: 8px; }
+  & .settings-fields :is(.backup-layout,.runtime-settings-layout,.enhancement-defaults-layout) { grid-template-columns: minmax(0,1fr); }
+  & .settings-fields :is(.setting-field,.settings-provider-picker):not(.boolean-setting) {
+    grid-template-columns: minmax(0,1fr); gap: 5px; min-width: 0; width: 100%;
+  }
+  & .settings-fields :is(.setting-input-shell,.setting-label,select,textarea) { min-width: 0; max-width: 100%; }
+  & .settings-fields :is(.classification-group,.classification-banners) { overflow: auto; }
+  & .classification-row { min-height: 42px; }
+  & .settings-fields-media-classification .graphical-layout { height: auto; min-width: 0; }
+  & .settings-fields-media-classification .graphical-palette-column { overflow: visible; }
+  & .embed-actions { display: flex; gap: 6px; }
+  & .queue-card { flex-wrap: wrap; }
+  & .queue-card .row-copy { flex: 1 1 180px; }
+  & .queue-card .row-copy :is(small,strong) { white-space: normal; overflow-wrap: anywhere; }
+}
+
+/* Short and narrow workspaces have one primary view and two compact nav rows. */
+:root[data-layout=single] {
+  & .app-header { grid-template-columns: minmax(0,1fr); }
+  & .app-header .brand { display: none; }
+  & .app-header #status { grid-column: 1; padding-inline: 5px; }
+  & .app-header .status-workspace, & .app-header .status-outcome { grid-template-columns: 84px minmax(0,1fr); }
+  & .app-header .status-current { grid-template-columns: 84px minmax(0,1fr) auto; }
+  &.display-tools .app-header .brand { display: flex; grid-row: 2; }
+  & body.authenticated .display-nav { flex-direction: column; gap: 3px; }
+  & .display-nav button { font-size: clamp(11px,3.3vw,14px); }
+  & .workspace-tabs button { font-size: 12px; }
+  & .workspace-tabs { flex: none; }
+  & .work-area { overflow: auto; }
+  & .workspace-view { min-height: 176px; }
+  & #findView { display: block; }
+  & #overviewSection { display: block; }
+  & .section-heading { height: auto; flex-wrap: wrap; }
+  & .section-end { margin-left: 0; white-space: normal; }
+  & #hero { overflow: visible; }
+  & .hero-main { gap: 8px; padding: 8px; }
+  & .hero-details, & .hero-lower { margin-inline: 6px; }
+  & .artist-info-rows { display: flex; flex-direction: column; gap: 6px; }
+  & .artist-info-rows > span { min-width: 0; overflow-wrap: anywhere; }
+  & .overview-meta { flex-wrap: wrap; height: auto; }
+  & #albumGrid { grid-template-columns: repeat(auto-fit,minmax(min(100%,var(--card-min)),1fr)); }
+  & .overview-actions { position: static; flex-wrap: wrap; }
+  & .candidate-heading { justify-content: space-between; }
+  & .candidate-toolbar { margin: 0; flex: 1 0 100%; }
+  & .candidate-toolbar button { flex: 1 1 auto; }
+  & #candidateGrid { grid-auto-rows: max-content; }
+  & #candidateGrid .candidate-card { min-height: 0; }
+  & .review { padding: var(--gutter); }
+  & .art-metadata { grid-template-columns: 1fr 1fr; gap: 6px; }
+  & .art-metadata span { white-space: normal; }
+  & .review-actions button { flex-basis: 96px; }
+}
+:root[data-layout=single][data-orientation=landscape] {
+  & body.authenticated .display-nav { flex-direction: row; }
+  & .display-primary { flex-grow: 1.2; }
+  & .app-header { grid-template-columns: auto minmax(0,1fr); }
+  & .app-header .brand { display: flex; grid-row: 1; }
+  & .app-header #status { grid-column: 2; }
+  &[data-panel=review] .workspace #review { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); align-content: start; gap: 6px; }
+  & .workspace #review > * { grid-column: 2; }
+  & #review .selected-frame-shell { grid-area: 1/1/9; }
+  & .workspace #review .panel-title { grid-column: 2; }
+  & #albumGrid { grid-template-columns: repeat(auto-fill,minmax(min(100%,var(--card-min)),1fr)); }
+  & .workspace #review:not([hidden]) { min-height: 0; }
+}
+@media (max-width: 799px), (max-height: 540px) {
+  :root:not([data-layout=desktop]) {
+    & .settings-workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 4px; }
+    & .settings-workspace .settings-nav { display: flex; flex-direction: row; overflow: auto; gap: 5px; padding: 3px; }
+    & .settings-nav .settings-nav-title { display: none; }
+    & .settings-nav :is(button,.settings-help-link) { flex: none; width: auto; white-space: nowrap; margin: 0; }
+    & .settings-content-header { display: flex; padding: 6px; }
+    & .settings-content-header h3 { font-size: 15px; }
+    & .settings-content-header p { font-size: 12px; }
+    & .settings-dialog .dialog-heading h2 { font-size: 14px; }
+    & .settings-content { overflow: auto; }
+    & .settings-fields { flex: 1 0 auto; }
+    & .graphical-wheel-column { grid-template-columns: minmax(0,1fr); }
+    & .settings-fields-media-classification .classification-row { min-width: 480px; }
+  }
+}
+@media (max-height: 540px) {
+  :root:not([data-layout=desktop]) {
+    & .settings-dialog .dialog-activity { max-height: 42px; overflow: auto; }
+    & body.authenticated { overflow: auto; grid-template-rows: auto auto minmax(180px,1fr); }
+    & .app-header .header-actions { max-height: 90px; }
+    & .settings-dialog #dialogBody { min-height: 190px; }
+  }
+}
+@media (max-width: 699px) {
+  :root[data-layout=single][data-orientation=landscape] {
+    & body.authenticated .display-nav { flex-direction: column; }
+    & .app-header .brand { display: none; }
+    & .app-header { grid-template-columns: minmax(0,1fr); }
+    & .app-header #status { grid-column: 1; }
+  }
+}
+
+.touch-action { display: none; }
+:root:not([data-layout=desktop]) {
+  & .touch-action { display: inline-flex; align-items: center; justify-content: center; }
+  & button.touch-action {
+    min-height: 38px; min-width: 44px; background: var(--panel); color: var(--cyan);
+    border: 1px solid var(--line); border-radius: 4px; padding: 5px;
+  }
+  & .touch-action[aria-pressed=true] { background: var(--selected); border-color: var(--cyan); }
+  & #fitmentGroup[hidden] + button, & #fitmentGroup:not(:has(.position-controls)) + button, & .pointer-note { display: none; }
+  & .position-controls { display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; margin-bottom: 8px; }
+  & .workspace:not(.touch-position) :is(.selected-frame,.pane-content) { touch-action: auto; }
+  & .touch-position :is(#artistPane,#bannerPane,#selectedFrame) { touch-action: pinch-zoom; }
+  & input[type=range] { min-height: 35px; touch-action: pan-y pinch-zoom; }
+  & .classification-row { --classification-controls: 40px 86px 72px 54px; }
+  & .classification-drag { justify-self: end; width: 44px; height: 42px; font-size: 13px; }
+  & .classification-row .rank-up { grid-area: rank; justify-self: start; min-width: 38px; }
+  & .classification-row .graphical-color-input { height: 32px; width: 32px; }
+  & .classification-group { container-type: inline-size; }
+  & .classification-group .classification-row { min-width: 540px; }
+  & .classification-wheel-resize { flex-basis: 32px; }
+  & .workspace .candidate-radio { width: 28px; height: 28px; }
+  & .workspace .candidate-compare { font-size: 12px; min-height: 32px; }
+  & .workspace .candidate-card-line { flex: none; }
+  & .workspace .candidate-result-controls button { min-height: 34px; }
+  & .portrait-launch :is(.artist-info-toggle,.artist-art-entry) { width: 32px; height: 32px; font-size: 14px; }
+  & .portrait-launch .artist-info-toggle { left: auto; right: 0; top: 0; }
+  & .portrait-launch .artist-art-entry { top: auto; bottom: 0; left: 0; }
+  & .album-status-help { min-width: 36px; min-height: 36px; }
+  & #enhanceView { overflow: auto; container-type: inline-size; }
+  & .enhance-layout {
+    height: auto; min-height: 100%; grid-template-columns: minmax(230px,30%) minmax(0,1fr); align-items: start;
+  }
+  & .enhance-layout.collapsed { grid-template-columns: 46px minmax(0,1fr); }
+  & .enhancements { min-height: 0; height: auto; overflow: visible; }
+  & .enhancements .group-body {
+    position: static; height: auto; max-height: 45dvh; width: 100%; padding: 6px;
+    overflow: auto; box-shadow: none; margin-block: 4px;
+  }
+  & .enhancements .panel-title, & .pane-heading { height: auto; min-height: 44px; }
+  & .pane-heading strong { white-space: normal; font-size: 12px; }
+  & .pane-radio, & #resetEnhancements { width: 28px; height: 28px; }
+  & .pane-grid {
+    grid-template-columns: repeat(2,minmax(0,1fr)); grid-template-rows: minmax(244px,38cqw) minmax(190px,28cqw);
+  }
+  & .pane-grid.album-layout { grid-template-rows: minmax(288px,60cqw); }
+  & .enhancements #unknownArtist { position: static; margin: 6px; min-height: 44px; }
+  & .enhancements .collapse-toggle { min-width: 36px; height: 40px; }
+  @container (max-width: 785px) {
+    & .enhance-layout, & .enhance-layout.collapsed { grid-template-columns: minmax(0,1fr); }
+    & .enhancement-menu { display: flex; flex-wrap: wrap; gap: 4px; }
+    & .enhance-group { flex: 1 1 92px; min-width: 0; }
+    & .enhance-group:has(.group-body:not([hidden])) { flex-basis: 100%; order: 1; }
+    & .enhance-note { flex-basis: 100%; }
+    & .enhancements .group-body { max-height: 38dvh; }
+    & .pane-grid { grid-template-rows: minmax(214px,44cqw) minmax(164px,30cqw); }
+  }
+  @container (max-width: 388px) {
+    & .pane-grid:not(.album-layout) { grid-template-columns: minmax(0,1fr); grid-template-rows: 240px 240px 170px; }
+    & .pane-grid .art-pane { grid-column: 1; grid-row: auto; }
+  }
+  & .workspace :is(.fallback-track,.fallback-report-album) {
+    height: auto; min-height: 46px; font-size: 13px; padding-block: 6px;
+  }
+  & .fallback-track-status { display: block; font-size: 11px; }
+  & .fallback-report :is(.fallback-track-file,.fallback-report-album strong,.fallback-report-album span) {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  & .fallback-report { overflow: auto; min-width: 0; }
+  & .fallback-report button, & .musicbrainz-review :is(button,a,select), & .comp-decision-tools button {
+    min-height: 40px; height: auto; white-space: normal; overflow-wrap: anywhere;
+  }
+  & .musicbrainz-review { flex: 1 0 320px; overflow: auto; }
+  & .musicbrainz-review :is(.musicbrainz-results-controls,.musicbrainz-filters,.musicbrainz-review-actions,
+     .musicbrainz-identity,.musicbrainz-current-heading,.musicbrainz-review-heading) { flex-wrap: wrap; }
+  & .musicbrainz-review :is(strong,small,span,h2,h4) { white-space: normal; overflow-wrap: anywhere; }
+  & .musicbrainz-existing-card { grid-template-columns: 54px minmax(0,1fr) 94px; }
+  & .workspace-dialog :is(button,select,summary) { min-height: 38px; }
+  & .workspace-dialog :is(.dialog-heading,.operation-actions,.dialog-actions) { flex-wrap: wrap; }
+  & .workspace-dialog :is(input,textarea,select,img) { max-width: 100%; }
+  & .display-settings .settings-content-header > div { display: block; }
+}
+:root:not([data-layout=desktop])[data-panel=candidates] {
+  & .workspace #candidateGrid { grid-auto-rows: max-content; }
+  & .workspace #candidateGrid .candidate-card { height: auto; max-height: none; overflow: visible; }
+  & .workspace #candidateGrid .candidate-picture { width: 100%; height: auto; min-height: 0; }
+  & .workspace #candidateGrid .candidate-card-line { flex-wrap: wrap; }
+  & .workspace #candidateGrid .candidate-card-line strong { white-space: normal; overflow-wrap: anywhere; }
+}
+:root[data-layout=single] {
+  & .musicbrainz-review { height: auto; max-height: none; }
+  & .musicbrainz-authority-fields { grid-template-columns: minmax(0,1fr); }
+  & .fallback-report-album { grid-template-columns: 26px minmax(0,1fr); }
+  & .fallback-report-album > :last-child { grid-column: 2; }
+  & .fallback-track { grid-template-columns: 20px minmax(0,1fr) 40px; }
+  & .fallback-track-status { grid-column: 2; grid-row: 2; white-space: normal; }
+  & .fallback-track :last-child { grid-column: 3; grid-row: 1; }
+  & .fallback-report-columns { display: none; }
+  & .fallback-track .fallback-track-status:last-child { grid-column: 2; grid-row: 2; }
+  & .workspace .candidate-hint { margin: 0; }
+  & .workspace .candidate-heading h2 { white-space: normal; }
+  & .workspace .artist-info-rows > span { display: flex; flex-wrap: wrap; }
+}
+
+/* Safari toolbars, virtual keyboard and standalone windows. */
+:root:not([data-layout=desktop]) {
+  --safe-top: env(safe-area-inset-top,0px);
+  --safe-right: env(safe-area-inset-right,0px);
+  --safe-bottom: env(safe-area-inset-bottom,0px);
+  --safe-left: env(safe-area-inset-left,0px);
+  & body { padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }
+  & .auth-screen { min-height: var(--visible-height,100dvh); overflow: auto; }
+  & .auth-form input { font-size: 16px; }
+  & .workspace-dialog[open], & .workspace-dialog.settings-dialog[open] {
+    top: calc(var(--visible-top,0px) + var(--safe-top) + 4px);
+    left: var(--safe-left); right: var(--safe-right);
+    max-height: calc(var(--visible-height,100dvh) - var(--safe-top) - var(--safe-bottom) - 8px);
+    max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 8px);
+    margin-inline: auto;
+  }
+}
+/* Changes to desktop density are opt-in. Standard Adaptive has no overrides. */
+:root[data-layout=desktop][data-density=compact] .workspace { --ui-font-sm: 12px; --ui-font-xs: 10px; }
+:root[data-layout=desktop][data-density=comfortable] .workspace { --ui-font-sm: 15px; --ui-font-xs: 13px; }
+:root[data-layout=desktop][data-density=comfortable] .library-row { min-height: 74px; }
+
+:root:not([data-layout=desktop]) {
+  & .fallback-toolbar, & .comp-report-counts { flex-wrap: wrap; gap: 6px; }
+  & .fallback-toolbar strong { flex: 1 0 70%; white-space: normal; overflow-wrap: anywhere; }
+  & .fallback-toolbar button:not(.fallback-preview-radio) { flex: 1 1 104px; min-height: var(--target); }
+  & .fallback-toolbar .fallback-preview-radio { width: 36px; min-height: 36px; height: 36px; }
+  & .comp-report-counts > * { flex: 1 1 128px; font-size: 12px; }
+  & .musicbrainz-release-copy :is(small,strong) { font-size: 13px; line-height: 1.35; }
+  & .musicbrainz-review .musicbrainz-filter { font-size: 13px; }
+  & .workspace .artist-info-rows { position: static; }
+  & .app-header .status-current { grid-template-columns: min(115px,32%) minmax(0,1fr) fit-content(32%); }
+  &.display-tools #status { height: auto; max-height: 25dvh; justify-content: flex-start; overflow: auto; }
+  &.display-tools #status .workspace-status-row { flex: none; white-space: normal; }
+  &.display-tools #status .workspace-status-row > span { white-space: normal; overflow-wrap: anywhere; }
+  & .workspace .library-body > :is(.filter-tabs,.library-tabs,.library-list-header) { flex: none; }
+  & .workspace .library-body .filter-body { max-height: min(42dvh,390px); }
+  & .workspace .library-row { height: auto; }
+  & .workspace .library-row .row-copy { min-width: 0; }
+  & .workspace .library-row .row-copy strong { overflow: visible; }
+  & .settings-dialog .settings-fields input.classification-type { font-size: 13px; }
+  @container (max-width: 540px) {
+    & .settings-fields-media-classification .classification-group .classification-row:not(.classification-disable-row) {
+      min-width: 300px; grid-template-columns: 36px 86px 1fr 50px 48px;
+      grid-template-areas: "label label label type type" "enable rank color reset webp";
+      gap: 4px; border-bottom: 1px solid var(--line); padding: 7px 0;
+    }
+    & .classification-column-header :nth-child(1) { grid-area: enable; }
+    & .classification-column-header :nth-child(2) { grid-area: rank; }
+    & .classification-column-header :nth-child(3) { grid-area: color; }
+    & .classification-column-header :nth-child(4) { grid-area: reset; }
+    & .classification-has-type .classification-column-header :nth-child(5) { grid-area: type; }
+    & .classification-has-type .classification-column-header :nth-child(6),
+    & .classification-group:not(.classification-has-type) .classification-column-header :nth-child(5) { grid-area: label; }
+    & .classification-column-header .classification-webp-heading { grid-area: webp; }
+    & .classification-row .classification-label { font-weight: 700; }
+  }
+}
+
+/* Taller portrait tablets can use the landscape preference with a compact
+   dock even when three simultaneous columns would crowd the overview. */
+@media (min-width: 760px) and (min-height: 700px) {
+  :root[data-layout=drawer][data-orientation=landscape][data-panel=main] {
+    & .workspace:not(.embed-active,.musicbrainz-active) {
+      grid-template-rows: minmax(0,1fr) 260px;
+    }
+    & .workspace:not(.embed-active,.musicbrainz-active) #candidateDock {
+      display: flex; grid-area: 2/1;
+    }
+    & .workspace #candidateGrid { display: flex; overflow-x: auto; }
+    & .workspace #candidateGrid .candidate-card { width: 168px; }
+    & .workspace #candidateGrid .candidate-picture { flex: 1; aspect-ratio: auto; }
+    & .workspace .candidate-heading { flex-wrap: nowrap; overflow-x: auto; }
+    & .workspace .candidate-heading > *, & .workspace .candidate-toolbar button { flex: none; }
+  }
+}
+@media (max-width: 599px) {
+  :root[data-layout=single][data-orientation=landscape][data-panel=review] .workspace #review { display: flex; }
+}

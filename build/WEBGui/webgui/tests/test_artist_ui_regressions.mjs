@@ -6097,3 +6097,64 @@ test("Artist Overview actions use a stable non-sticky footer row", () => {
   assert.match(appSource, /restoringScroll\.add\("hero"\)[\s\S]*renderWorkspace\(\)/);
   assert.match(appSource, /hero\.scrollTop = 0/);
 });
+
+const displaySource = readFileSync(new URL("../static/display.js", import.meta.url), "utf8");
+function displayPolicy(storage) {
+  const context = vm.createContext({localStorage: storage});
+  return vm.runInContext(
+    between(appSource, "function clamp(", "function setDockSize(")
+    + between(displaySource, "const key =", "const root = document.documentElement")
+    + "\n({read, detect, prefs, persist, key})", context);
+}
+
+test("display detection respects tablet touch alongside a trackpad and desktop resizing", () => {
+  const {detect} = displayPolicy();
+  for (const fine of [true, false]) {
+    const device = {fine, hover: fine, coarse: !fine, touch: 5, dpr: 2};
+    assert.equal(detect({...device, width: 1366, height: 1024}), "ipad13");
+    assert.equal(detect({...device, width: 1194, height: 834}), "ipad11");
+    assert.equal(detect({...device, width: 932, height: 430}), "phone");
+    assert.equal(detect({...device, width: 480, height: 1000}), "phone");
+  }
+  const mouse = {hover: true, fine: true, touch: 0, dpr: 2};
+  assert.equal(detect({...mouse, width: 1366, height: 1024}), "desktop");
+  assert.equal(detect({...mouse, width: 3440, height: 1440}), "desktop");
+  assert.equal(detect({...mouse, width: 820, height: 900}), "ipad11");
+});
+
+test("display records whitelist layout values and recover from denied storage", () => {
+  const {read, prefs, persist} = displayPolicy();
+  assert.equal(prefs.profile, "auto");
+  assert.doesNotThrow(() => persist());
+  const loaded = read({profile: "__proto__", layouts: {
+    phone: {density: "compact", orientation: "unknown", candidates: Infinity},
+    ipad13: {library: 320, review: -5, density: "comfortable"},
+  }});
+  assert.equal(loaded.profile, "auto");
+  assert.equal(loaded.layouts.phone.density, "compact");
+  assert.equal(loaded.layouts.phone.orientation, "auto");
+  assert.equal(loaded.layouts.phone.candidates, undefined);
+  assert.equal(loaded.layouts.ipad13.library, 320);
+  assert.equal(loaded.layouts.ipad13.review, 160);
+  assert.equal(loaded.layouts.desktop.density, "adaptive");
+});
+
+test("display apply, forget and reset leave desktop, theme and other browser records alone", () => {
+  const desktop = "splined.browser-preview.layout", theme = "splined.browser-preview.theme";
+  const old = new Map([[desktop, '{"library":288}'], [theme, "light"], ["unrelated", "unchanged"]]);
+  const store = new Map(old);
+  const {key, prefs, persist} = displayPolicy({
+    getItem: k => store.get(k), setItem: (k, value) => store.set(k, value), removeItem: k => store.delete(k),
+  });
+  prefs.profile = "phone";
+  prefs.layouts.phone.orientation = "landscape";
+  persist();
+  assert.equal(JSON.parse(store.get(key)).layouts.phone.orientation, "landscape");
+  prefs.remember = false;
+  persist();
+  assert.deepEqual(store, old);
+  prefs.remember = true;
+  persist();
+  persist(true);
+  assert.deepEqual(store, old);
+});

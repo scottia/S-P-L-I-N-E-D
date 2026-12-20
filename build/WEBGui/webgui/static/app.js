@@ -4023,7 +4023,14 @@ function sliderRow(host, label, target, field, minimum = -100, maximum = 100, in
     } else state.fx[target][label] = Number(range.value);
     updateLabel(); applyPreviewEffects();
   });
-  range.addEventListener("dblclick", () => { range.value = String(initial); range.dispatchEvent(new Event("input")); });
+  function resetValue() { range.value = String(initial); range.dispatchEvent(new Event("input")); }
+  range.addEventListener("dblclick", resetValue);
+  const reset = node("button", "touch-action", "Reset");
+  reset.type = "button";
+  reset.disabled = !target;
+  reset.setAttribute("aria-label", "Reset " + label);
+  reset.addEventListener("click", resetValue);
+  top.append(reset);
   row.append(top, range); host.append(row);
 }
 function renderEnhancementMenus() {
@@ -4041,8 +4048,26 @@ function renderEnhancementMenus() {
   if (state.editorMode !== "artist") { fitment.append(node("p", "menu-note", "Artist and banner fitment is available in Artist Art.")); return; }
   const targets = target === "package" ? ["artist", "banner"] : target === "artist" || target === "banner" ? [target] : [];
   if (!targets.length) { fitment.append(node("p", "menu-note", "Select Artist Image or Artist Banner to adjust fitment.")); return; }
-  fitment.append(node("p", "menu-note", "Wheel over the preview to zoom; drag the image to position."));
-  for (const component of targets) sliderRow(fitment, component === "artist" ? "Artist" : "Banner", component, "fit", -100, 100, 0);
+  fitment.append(node("p", "menu-note pointer-note", "Wheel over the preview to zoom; drag the image to position."));
+  for (const component of targets) {
+    const name = component === "artist" ? "Artist" : "Banner";
+    sliderRow(fitment, name, component, "fit", -100, 100, 0);
+    const controls = node("div", "touch-action position-controls");
+    controls.setAttribute("role", "group");
+    controls.setAttribute("aria-label", "Position " + name);
+    for (const [text, axis, step] of [["Left", "x", -2], ["Right", "x", 2], ["Up", "y", -2], ["Down", "y", 2]]) {
+      const button = node("button", "minor-button", text);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        startArtistFitAdjustment(component);
+        const fit = state.fit[component];
+        fit[axis] = clamp(fit[axis] + step, -100, 100);
+        applyPreviewEffects();
+      });
+      controls.append(button);
+    }
+    fitment.append(controls);
+  }
   const reset = node("button", "minor-button", "Reset fitment"); reset.type = "button"; reset.addEventListener("click", () => { for (const component of targets) state.fit[component] = {zoom: 1, x: 0, y: 0}; renderEnhancementMenus(); applyPreviewEffects(); }); fitment.append(reset);
 }
 function renderCandidateFindings() {
@@ -5000,12 +5025,14 @@ function reviewWidthLimits() {
   return [250, availablePaneWidth() - $("libraryBody").parentElement.getBoundingClientRect().width - 380];
 }
 function fitReviewToViewport() {
+  if (document.documentElement.dataset.layout && document.documentElement.dataset.layout !== "desktop") return;
   if (window.innerWidth <= 800 || workspaceElement.classList.contains("embed-active")) return;
   const width = $("review").getBoundingClientRect().width;
   const fitted = clamp(width, ...reviewWidthLimits());
   if (Math.abs(fitted - width) > 0.5) workspaceElement.style.setProperty("--review-width", fitted + "px");
 }
 function saveLayout() {
+  if (displayProfiles.adaptive()) return displayProfiles.savePanes();
   try {
     const previous = JSON.parse(localStorage.getItem(layoutStorageKey) || "{}") || {};
     localStorage.setItem(layoutStorageKey, JSON.stringify({
@@ -5016,6 +5043,7 @@ function saveLayout() {
   } catch { /* The layout still works if browser storage is unavailable. */ }
 }
 function restoreLayout() {
+  if (displayProfiles.adaptive()) return;
   try {
     const values = JSON.parse(localStorage.getItem(layoutStorageKey) || "null");
     if (!values || typeof values !== "object") return;
@@ -5026,6 +5054,10 @@ function restoreLayout() {
 }
 function installSplitter(id, axis, direction, measure, limit, apply) {
   const handle = $(id);
+  function changeSize(size) {
+    if (displayProfiles.adaptive()) displayProfiles.resizePane(id, size);
+    else apply(clamp(size, ...limit()));
+  }
   let drag = null;
   handle.addEventListener("pointerdown", event => {
     if (event.button !== 0) return;
@@ -5037,7 +5069,7 @@ function installSplitter(id, axis, direction, measure, limit, apply) {
   handle.addEventListener("pointermove", event => {
     if (!drag) return;
     const coordinate = axis === "x" ? event.clientX : event.clientY;
-    apply(clamp(drag.size + direction * (coordinate - drag.coordinate), ...limit()));
+    changeSize(drag.size + direction * (coordinate - drag.coordinate));
   });
   function finish() { if (!drag) return; drag = null; handle.classList.remove("dragging"); saveLayout(); }
   handle.addEventListener("pointerup", finish);
@@ -5046,7 +5078,7 @@ function installSplitter(id, axis, direction, measure, limit, apply) {
     const step = event.shiftKey ? 40 : 15;
     const delta = axis === "x" ? (event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0) : (event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0);
     if (!delta) return;
-    apply(clamp(measure() + direction * delta * step, ...limit())); saveLayout(); event.preventDefault();
+    changeSize(measure() + direction * delta * step); saveLayout(); event.preventDefault();
   });
 }
 installSplitter("librarySplitter", "x", 1,
@@ -5063,7 +5095,8 @@ installSplitter("candidateSplitter", "y", -1,
   setDockSize);
 window.addEventListener("resize", () => requestAnimationFrame(fitReviewToViewport));
 $("candidateGrid").addEventListener("wheel", event => {
-  if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+  if (event.ctrlKey || $("candidateGrid").scrollHeight > $("candidateGrid").clientHeight + 1
+    || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
   $("candidateGrid").scrollLeft += event.deltaY;
   event.preventDefault();
 }, {passive: false});
@@ -5084,7 +5117,7 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   host.addEventListener("dragstart", event => event.preventDefault());
   host.addEventListener("wheel", event => {
     const target = fitGestureTarget(host, event);
-    if (!target) return;
+    if (!target || event.ctrlKey) return;
     startArtistFitAdjustment(target);
     const old = state.fit[target].zoom;
     state.fit[target].zoom = clamp(old + (event.deltaY < 0 ? .1 : -.1) * Math.max(1, old / 2), .5, 8);
@@ -5092,7 +5125,8 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   }, {passive: false});
   host.addEventListener("pointerdown", event => {
     const target = fitGestureTarget(host, event);
-    if (!target || event.button !== 0) return;
+    if (!target || event.button !== 0 || event.isPrimary === false) return;
+    if (event.pointerType === "touch" && displayProfiles.adaptive() && !workspaceElement.classList.contains("touch-position")) return;
     drag = {target, x: event.clientX, y: event.clientY, startX: state.fit[target].x, startY: state.fit[target].y, pointerId: event.pointerId};
     host.setPointerCapture(event.pointerId);
     event.preventDefault();

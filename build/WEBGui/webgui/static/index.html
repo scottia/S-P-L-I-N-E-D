@@ -1,11 +1,20 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121619">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="SPLINED">
+  <link rel="manifest" href="/manifest.webmanifest">
   <title>S.P.L.I.N.E.D. · Artwork Workspace</title>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="apple-touch-icon" href="/assets/splined-dashboard-icon.png">
-  <link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script><script src="/operations.js" defer></script>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/display.css">
+  <script src="/app.js" defer></script>
+  <script src="/display.js" defer></script>
+  <script src="/operations.js" defer></script>
 </head>
 <body class="auth-pending">
   <section id="authScreen" class="auth-screen" aria-labelledby="authTitle">
@@ -47,6 +56,22 @@
     </div>
     <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><button id="themeButton" type="button">▣ Theme</button><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
   </header>
+  <nav class="display-nav" aria-label="Workspace navigation">
+    <div class="display-primary">
+      <button id="displayBack" type="button">‹ Back</button>
+      <button id="displayLibrary" type="button" aria-controls="libraryBody">Library</button>
+      <button id="displayArtwork" type="button">Artwork</button>
+      <button id="displayQueue" type="button" aria-controls="embedView" aria-label="Processing and Queue">Queue</button>
+      <button id="displaySettings" type="button">Settings</button>
+    </div>
+    <div class="display-secondary">
+      <button id="displayMain" type="button">Workspace</button>
+      <button id="displayCandidates" type="button" aria-controls="candidateDock">Candidates</button>
+      <button id="displayReview" type="button" aria-controls="review">Selected</button>
+      <button id="displayFocus" type="button">Focus</button>
+      <button id="displayTools" type="button" aria-label="Header controls" aria-expanded="false">Tools</button>
+    </div>
+  </nav>
   <div class="workspace">
     <aside class="library panel" aria-label="Media Library">
       <div class="panel-title"><h2>Media Library</h2><button id="collapseLibrary" class="collapse-toggle" type="button" aria-label="Collapse Media Library" title="Collapse Media Library">−</button></div>
