@@ -746,9 +746,11 @@ const displayProfiles = (() => {
     root.dataset.phone = String(phone());
     root.dataset.queue = String(queueOpen);
     root.dataset.home = String(home);
-    const first = full ? brand : $("displayLibrary");
-    if ($("navLeft").firstElementChild !== first) $("navLeft").prepend(first);
-    if (!full && $("libraryHead").firstElementChild !== brand) $("libraryHead").prepend(brand);
+    // A narrowed Desktop browser keeps its live status beside the brand.
+    // Manual Apple profiles and touch devices use the Library brand instead.
+    const desktopBar = prefs.profile === "auto" && phone() && !navigator.maxTouchPoints && !coarse.matches;
+    const brandHost = desktopBar ? query(".app-header") : full ? $("navLeft") : $("libraryHead");
+    if (brandHost.firstElementChild !== brand) brandHost.prepend(brand);
     $("taskBody").inert = drawer || queueOpen;
     $("taskBody").hidden = queueOpen || full || home;
     $("catalogHome").hidden = !home || queueOpen || full;

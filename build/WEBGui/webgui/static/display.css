@@ -286,10 +286,26 @@
   & .app-header #status {
     min-height:0; height:auto; margin:0; width:100%; background:var(--surface);
   }
-  & .app-header #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
+  & .app-header:not(:has(> .brand)) #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
     position:absolute; clip-path:inset(50%); height:1px; width:1px; overflow:hidden;
   }
-  & .app-header #status.notice:not(.busy,.error) {
+  & .app-header:has(> .brand) {
+    display:grid; grid-template-columns:37% minmax(0,1fr); gap:4px 10px;
+    padding:3px 7px; align-items:stretch;
+    & .brand { height:auto; min-height:46px; min-width:0; }
+    & .brand-type { min-width:0; }
+    & .brand-type img { display:none; }
+    & .brand-type strong { font-size:clamp(11px,3vw,17px); }
+    & .header-actions { grid-column:1/-1; flex-wrap:wrap; }
+    & #status:is(.activity-status) {
+      position:static; grid-column:2; grid-row:1; clip-path:none;
+      height:auto; width:auto; min-width:0; overflow:hidden;
+    }
+    @media (max-width:420px) {
+      & .brand-type { display:none; }
+    }
+  }
+  & .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
     position:fixed; top:calc(var(--safe-top) + var(--bar)); right:var(--pad);
     max-width:min(510px,92vw); z-index:28; pointer-events:none;
   }

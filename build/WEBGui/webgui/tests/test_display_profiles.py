@@ -347,11 +347,9 @@ class DisplayTests(unittest.TestCase):
                 page.wait_for_function("mode => document.documentElement.dataset.layout === mode",
                                        arg="desktop" if width == 1280 else "single")
                 if width != 1280:
-                    page.evaluate("document.querySelector('#status').classList.add('busy')")
                     self.assertTrue(page.locator("#status .status-rail").is_visible())
                     self.assertTrue(page.locator("#settingsButton").is_visible())
                     self.assertLessEqual(page.locator("#status").bounding_box()["width"], width)
-                    continue
                 brand = page.locator(".app-header .brand").bounding_box()
                 rail = page.locator("#status .status-rail").bounding_box()
                 self.assertTrue(page.locator(".app-header .brand-icon").is_visible())
