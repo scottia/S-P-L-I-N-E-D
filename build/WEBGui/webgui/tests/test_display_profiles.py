@@ -575,6 +575,45 @@ class DisplayTests(unittest.TestCase):
             finally:
                 page.close()
 
+    def test_apple_avif_framing_and_staging(self):
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from playwright.sync_api import expect
+
+        # Windows WebKit can select an AVIF without being able to decode it.
+        # The application's existing image reader handles that selection.
+        with TemporaryDirectory() as directory:
+            fixture = OutputFixture(Path(directory))
+            page, _, errors = open_fixture(self.browser, (1194, 834), touch=True, workflow=fixture)
+            try:
+                page.locator("#artistList [data-artist-id=one]").tap()
+                page.locator("#albumGrid .album-card", has_text="Beacon").tap()
+                photo = BytesIO()
+                Image.new("RGB", (720, 540), (66, 145, 207)).save(photo, "AVIF")
+                with page.expect_file_chooser() as picker:
+                    page.tap("#uploadArtwork")
+                with page.expect_response("**/api/artwork/upload") as response:
+                    picker.value.set_files(dict(name="Library.avif", mimeType="image/avif", buffer=photo.getvalue()))
+                url = response.value.json()["image"]
+                expect(page.locator("#statusText")).to_contain_text("Uploaded artwork selected")
+                page.tap("#toggleFit")
+                page.get_by_role("slider", name="Cropping").press("PageUp")
+                page.get_by_role("button", name="Down", exact=True).tap()
+                with page.expect_response("**/api/preview/render") as preview:
+                    page.tap("#previewFiles")
+                expect(page.locator("#statusText")).to_contain_text("File preview ready")
+                source = preview.value.request.post_data_json["image"]
+                self.assertNotEqual(source, url)
+                page.tap("#embedBatchButton")
+                expect(page.locator("#statusText")).to_contain_text("album staged")
+                job, = fixture.jobs
+                self.assertEqual(job["state"], "staged")
+                self.assertEqual(job["payload"]["image"], source)
+                self.assertFalse(errors)
+            finally:
+                page.close()
+
     def test_upload_controls_in_musicbrainz_and_comp(self):
         from tempfile import TemporaryDirectory
         from playwright.sync_api import expect

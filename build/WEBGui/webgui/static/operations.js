@@ -4831,8 +4831,9 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
     setStatus("Opening photo…", "busy");
     // Safari can deliver either a compatible JPEG or the original photo.
     // Data URLs respect the existing img-src policy even on WebKit.
-    const convert = /^image\/(hei[cf]|avif)/i.test(file.type) ||
-      (!file.type && /\.(hei[cf]|avif)$/i.test(file.name));
+    // Leave AVIF and other supported formats to the normal upload decoder.
+    const convert = /^image\/hei[cf]/i.test(file.type) ||
+      (!file.type && /\.hei[cf]$/i.test(file.name));
     const body = convert ? await artEditor.rasterPng(await readPhoto(file)) : file;
     const candidate = await uploadImageFile(body, file.name);
     if (scope() !== target) {
