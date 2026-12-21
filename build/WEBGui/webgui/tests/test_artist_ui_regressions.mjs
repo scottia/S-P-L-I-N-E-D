@@ -1111,8 +1111,7 @@ const lowerLaunchFunction = between(
   "async function launchCandidateWork",
   "async function stageAlbum",
 );
-const queuedMusicBrainzFunction = between(operationsSource, "function checkPreferredCompTrack",
-  "async function selectExistingMusicBrainzArtwork") + between(
+const queuedMusicBrainzFunction = between(
   operationsSource,
   "async function presentQueuedMusicBrainz",
   "function renderQueue",

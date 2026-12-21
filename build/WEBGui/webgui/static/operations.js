@@ -1580,15 +1580,6 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }
-// An Album preference selects pixels, never a previous Track's identity.
-// Local-first title matches need the current prompt's MusicBrainz check before
-// applying that preference. The worker retains the same local artwork rows.
-function checkPreferredCompTrack(decision, index) {
-  const item = decision.existingArtwork?.[index], preferred = state.compPreferredAlbum;
-  return decision.jobKind === "comp" && decision.context?.local_first
-    && item?.kind === "artist-album-cover-title" && preferred?.artistId
-    && preferred.artistId === decision.payload?.artist_id && preferred.albumRef === item.album_ref;
-}
 async function selectExistingMusicBrainzArtwork(index) {
   const decision = activeArtworkDecision();
   if (decision?.kind !== "musicbrainz-results" || decision.jobKind !== "comp")
@@ -1772,6 +1763,15 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     if (index >= 0 && preferredIndex < 0) previewMusicBrainzResult(decision, index, true);
     else if (preferredIndex >= 0 && !pendingIdentity) autoCompThumbnail(decision);
   }
+}
+// An Album preference selects pixels, never a previous Track's identity.
+// Local-first title matches need the current prompt's MusicBrainz check before
+// applying that preference. The worker retains the same local artwork rows.
+function checkPreferredCompTrack(decision, index) {
+  const item = decision.existingArtwork?.[index], preferred = state.compPreferredAlbum;
+  return decision.jobKind === "comp" && decision.context?.local_first
+    && item?.kind === "artist-album-cover-title" && preferred?.artistId
+    && preferred.artistId === decision.payload?.artist_id && preferred.albumRef === item.album_ref;
 }
 function renderQueue() {
   const host = $("embedQueue"); clear(host);
