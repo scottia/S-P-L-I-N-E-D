@@ -18,7 +18,8 @@ const displayProfiles = (() => {
         density: choice(densities, saved?.density, "adaptive"),
       };
       for (const pane of ["library", "review", "candidates", "track", "drawer", "trackHeight"]) {
-        if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, 620);
+        const max = id === "desktop" && pane === "review" ? 1800 : 620;
+        if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, max);
       }
     }
     return prefs;
@@ -44,6 +45,10 @@ const displayProfiles = (() => {
     } catch { unavailable = true; }
   }
 
+  // Seed the new Desktop panes from the user's previous splitter widths.
+  // Leave the old record and vertical dock size available to older clients.
+  let desktopPanes;
+  try { desktopPanes = JSON.parse(localStorage.getItem(layoutStorageKey)); } catch { /* optional */ }
   const root = document.documentElement;
   const matches = query => window.matchMedia(query);
   const coarse = matches("(any-pointer: coarse)"), fine = matches("(any-pointer: fine)");
@@ -63,8 +68,7 @@ const displayProfiles = (() => {
     const physical = width > previous.height ? "landscape" : "portrait";
     const orientation = layout.orientation === "auto" ? physical : layout.orientation;
     const single = id === "phone" || id === "pro" || width < 700 || (width < 1060 && previous.height < 540);
-    const adaptive = single || id !== "desktop" || width < 1000 || previous.height < 540 || layout.orientation === "portrait";
-    const mode = !adaptive ? "desktop" : single ? "single"
+    const mode = single ? "single"
       : orientation === "landscape" && width >= 1000 ? "wide" : "drawer";
     return {id, layout, automatic, width, height, physical, orientation, mode};
   }
@@ -186,21 +190,11 @@ const displayProfiles = (() => {
   let libraryOpen = false, queueOpen = false, mounted = false, sidebar = true;
   let task = "", lastTrack = "", sheetMode = "", returning = false;
   let previousMode, previousDecision;
-  const origins = new Map();
-  const extras = [];
-  const mobileOnly = $("taskLayout").content.cloneNode(true);
-  const parts = [...mobileOnly.children];
-  // Move the original controls, including their bindings and any open inputs.
-  // Markers also restore siblings in their exact original order on Desktop.
+  // Every profile now shares the same controls and their existing handlers.
   function place(host, ...items) {
     for (const item of items) {
       const el = typeof item === "string" ? $(item) : item;
       if (el.parentNode === host) continue;
-      if (!origins.has(el)) {
-        const origin = document.createComment("desktop");
-        el.before(origin);
-        origins.set(el, origin);
-      }
       host.append(el);
     }
   }
@@ -209,7 +203,6 @@ const displayProfiles = (() => {
     button.type = "button";
     button.id = id;
     host.append(button);
-    extras.push(button);
     return button;
   }
 
@@ -396,12 +389,16 @@ const displayProfiles = (() => {
   function dimensions() {
     const width = shell.clientWidth;
     const drawer = root.dataset.library === "drawer";
+    const desktop = current.id === "desktop";
+    const legacy = pane => desktop && Number.isFinite(desktopPanes?.[pane]) ? desktopPanes[pane] : null;
+    const library = desktop ? clamp(Math.round(width * .17), 306, 430) : width >= 1280 ? 306 : 275;
     const left = drawer ? clamp(current.layout.drawer ?? 355, 246, width * .86)
-      : clamp(current.layout.library ?? (width >= 1280 ? 306 : 275), 246, Math.min(460, width * .40));
+      : clamp(current.layout.library ?? legacy("library") ?? library, 246, Math.min(desktop ? 620 : 460, width * .40));
     const remaining = width - (root.dataset.library === "side" ? left : 0);
     const right = phone()
       ? clamp(current.layout.review ?? Math.round((remaining - 54) * .56), 280, remaining * .62)
-      : clamp(current.layout.review ?? Math.round(remaining * .40), 336, Math.min(620, remaining * .55));
+      : clamp(current.layout.review ?? legacy("review") ?? Math.round(remaining * .40),
+          336, Math.min(desktop ? 1800 : 620, remaining * .55));
     shell.style.setProperty("--tablet-library", left + "px");
     shell.style.setProperty("--tablet-review", right + "px");
     shell.style.setProperty("--track-preview", current.layout.track ? current.layout.track + "px" : "30%");
@@ -477,11 +474,11 @@ const displayProfiles = (() => {
   const phone = () => current.mode === "single";
   const horizontal = () => current.orientation === "landscape" && current.width >= 640;
   const hasSide = () => !phone() && (current.width >= (current.id === "ipad11" ? 805 : 890))
-    && (task === "artist" || home || (current.id === "ipad13" && current.width >= 1220 && horizontal()));
+    && (task === "artist" || home || (["ipad13", "desktop"].includes(current.id) && current.width >= 1220 && horizontal()));
   const brand = query(".app-header .brand");
   function mount() {
     mounted = true;
-    shell.append(...parts);
+    shell.append($("taskLayout").content.cloneNode(true));
     place(shell, query(".display-nav"));
     place($("navRight"), "settingsButton");
     place($("libraryHead"), brand);
@@ -601,50 +598,6 @@ const displayProfiles = (() => {
       };
     artEditor.bind();
     sheet("");
-  }
-  function unmount() {
-    sheet("");
-    mounted = false;
-    reviewUpscale.remove();
-    $("mediaStatusChips").removeEventListener("click", disposition, true);
-    $("artistArtEntry").textContent = "";
-    $("artistArtEntry").setAttribute("aria-label", "Open Artist Art Enhancements");
-    $("currentRadio").textContent = "";
-    $("unknownArtist").textContent = "UNKNOWN";
-    $("musicbrainzButton").textContent = "MusicBrainz";
-    $("searchButton").classList.remove("stop-in-nav");
-    $("mediaFilterToggle").removeAttribute("aria-label");
-    $("mediaFilterToggle").removeAttribute("title");
-    $("albumGrid").classList.remove("list-view");
-    for (const row of document.querySelectorAll("#albumGrid > *, #artistList > *")) row.style.removeProperty("order");
-    for (const id of ["artistSearch", "albumSearch"]) {
-      $(id).hidden = false;
-      $(id).removeAttribute("aria-label");
-    }
-    $("selectedQuality").removeAttribute("tabindex");
-    $("selectedQuality").onkeydown = null;
-    $("taskChoices").inert = false;
-    $("taskEditor").querySelectorAll("[inert]").forEach(el => el.inert = false);
-    home = false;
-    for (const id of ["mediaFilterLock", "candidateFilterLock"]) $(id).hidden = false;
-    for (const [el, origin] of origins) origin.replaceWith(el);
-    origins.clear();
-    extras.splice(0).forEach(el => el.remove());
-    parts.forEach(el => el.remove());
-    $("embedView").hidden = state.workspace !== "embed";
-    mobileOnly.append(...parts);
-    renderArtistInfoVisibility();
-    updateBiographyToggle();
-    $("upscaleButton").textContent = "Upscale Preview";
-    $("embedAllAlbums").textContent = state.libraryMode === "albums" ? "EMBED Album" : "EMBED All Albums";
-    renderOverviewSongsAndGenresVisibility();
-    if (["Artist Albums", "Find Images"].includes($("searchButton").textContent)) $("searchButton").textContent = "LAUNCH";
-    // The template retains its elements between profile changes.
-    library.inert = false;
-    delete root.dataset.task;
-    delete root.dataset.library;
-    delete root.dataset.queue;
-    delete root.dataset.columns;
   }
   function setText(el, value) { if (el.textContent !== value) el.textContent = value; }
   function revealTrack() {
@@ -973,13 +926,6 @@ const displayProfiles = (() => {
     dimensions();
   }
   function updateWorkspace({mode}, old) {
-    if (mode === "desktop") {
-      if (mounted) {
-        unmount();
-        if (shell.clientWidth) { restoreLayout(); fitReviewToViewport(); }
-      }
-      return;
-    }
     if (!mounted) {
       libraryOpen = !old && mode === "single";
       queueOpen = state.workspace === "embed";
@@ -1103,5 +1049,5 @@ const displayProfiles = (() => {
     back();
     if (taskName === "album") drafts.delete(key);
   }
-  return {settings, enter, resumeEdit, written, finishBatch, showStaged, sheet, adaptive: () => current.mode !== "desktop", resizePane, savePanes: () => persist()};
+  return {settings, enter, resumeEdit, written, finishBatch, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
 })();

@@ -1111,7 +1111,8 @@ const lowerLaunchFunction = between(
   "async function launchCandidateWork",
   "async function stageAlbum",
 );
-const queuedMusicBrainzFunction = between(
+const queuedMusicBrainzFunction = between(operationsSource, "function checkPreferredCompTrack",
+  "async function selectExistingMusicBrainzArtwork") + between(
   operationsSource,
   "async function presentQueuedMusicBrainz",
   "function renderQueue",
@@ -3401,6 +3402,40 @@ test("Album navigation cannot replace an active COMP batch", async () => {
 
   assert.equal(cancelled, false);
   assert.match(statuses[0], /STOP PROCESS/);
+});
+
+test("matching Album preference verifies each new COMP Track before offering a title match", async () => {
+  const state = {compPreferredAlbum: {artistId: "artist", albumRef: "local-A"}, compare: new Set()};
+  const commands = [], scheduled = [];
+  const context = load(queuedMusicBrainzFunction, {
+    state, $: () => ({open:false}), resetCandidateFilters() {}, focusQueuedAlbum: async () => {},
+    renderWorkspace() {}, renderSources() {}, renderCandidates() {}, renderReview() {}, setStatus() {},
+    setTimeout: cb => scheduled.push(cb), activeArtworkDecision: () => state.queuedDecision,
+    runAction: cb => cb(), submitQueuedDecision: value => commands.push([value,state.queuedDecision.nonce]),
+  });
+  const cover = {kind:"artist-album-cover-title",album_ref:"local-A",image:"local"};
+  const other = {...cover,album_ref:"local-B"};
+  const show = async (album, track, nonce, status, items, artist="artist") => {
+    const job = {id:album, kind:"comp", payload:{artist_id:artist,album_id:album,track_keys:[track]},
+      progress:{current:{musicbrainz_existing:{items}}}};
+    const prompt = {nonce,context:{album_id:album,track_key:track,track_title:track,
+      local_first:!status, identity:{status, recording_status:status, artist_status:status}}};
+    await context.presentQueuedMusicBrainz(job,prompt,[]);
+    return state.queuedDecision.selectedExisting;
+  };
+  for (const [album,track] of [["2019","single"],["2018","single"],["2017","another song"]]) {
+    assert.equal(await show(album,track,album,null,[other,cover]),null);
+    scheduled.shift()();
+    assert.equal(await show(album,track,album+"-checked","valid",[cover,other]),0);
+  }
+  assert.equal(await show("unconfirmed","single","failed","unresolved",[cover]),null);
+  assert.equal(await show("different","single","no-match",null,[other]),null);
+  assert.equal(await show("different","single","wrong-artist",null,[cover],"other"),null);
+  assert.equal(scheduled.length,0);
+  await show("abandoned","single","stale",null,[cover]);
+  await show("new","different","current",null,[other]);
+  scheduled.shift()();
+  assert.deepEqual(commands,[["m","2019"],["m","2018"],["m","2017"]]);
 });
 
 test("MusicBrainz release prompt stays on the Artist COMP track", async () => {

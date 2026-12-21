@@ -47,7 +47,11 @@
 #workspaceDialog .rating-stars ~ button { min-height:44px; border-radius:10px; }
 #workspaceDialog .rating-stars ~ button:last-child { background:var(--cyan); color:var(--window); font-weight:700; }
 html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card-foot .album-stars {
-  font-size:18px; letter-spacing:1px; padding:5px 1px; min-height:38px; color:var(--yellow);
+  display:inline-flex; align-items:center; font:inherit; letter-spacing:0;
+  padding:4px 1px; min-height:40px; color:var(--yellow);
+}
+html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card-foot .album-stars.no-release {
+  color:var(--cyan);
 }
 
 /* Keep the original grid and its inline sizes intact outside adaptive modes. */
@@ -322,7 +326,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     --selected:#22252e; --cyan:#63e3da; --line:#ffffff16; --surface:#15161d;
   }
   &[data-phone=true] { --pad: clamp(16px,4.9vw,21px); --bar: 50px; }
-  &[data-profile=ipad13] { --bar:64px; --pad:23px; }
+  &:is([data-profile=ipad13],[data-profile=desktop]) { --bar:64px; --pad:23px; }
   &[data-phone=true][data-split=true] { --bar:47px; --pad:18px; --dock:48px; }
   & body.authenticated {
     position:fixed; inset:var(--visible-top,0px) 0 auto; height:var(--visible-height,100dvh);
@@ -510,7 +514,22 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #artistList:not(.expanded) .album-child-shell { display:none; }
   & .library-body .album-child-shell { flex:none; }
   & #libraryHead .album-rail .recent-tile, & #catalogHome .album-rail .recent-tile { max-width:min(29.5vw,180px); }
-  & #libraryHead .library-tabs button { min-width:0; }
+  & .workspace #libraryHead .library-tabs {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch;
+    gap:6px; border:0; margin:12px 0 0;
+  }
+  & .workspace #libraryHead .library-tabs button {
+    min-width:0; width:100%; height:auto; min-height:44px; padding:6px 2px; margin:0;
+    font:600 clamp(11px,4cqw,14px)/1.2 var(--face); color:var(--accent);
+    background:color-mix(in srgb,currentColor 10%,var(--studio)); border-radius:12px;
+    border:1px solid color-mix(in srgb,currentColor 34%,transparent);
+  }
+  & .workspace #libraryHead .library-tabs #albumsTab { color:var(--yellow); }
+  & .workspace #libraryHead .library-tabs #fallbackTab { color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
+  & .workspace #libraryHead .library-tabs button.active {
+    border-color:currentColor; background:color-mix(in srgb,currentColor 22%,var(--studio));
+    box-shadow:inset 0 -3px currentColor;
+  }
   & .workspace #candidateDock::after { display:none; }
   & #taskEditor .selected-frame-shell #selectedFrame { background:transparent; }
   & #taskEditor .selected-frame-shell #selectedFrame:empty { display:none; }
@@ -689,7 +708,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left;
     font:500 16px/1.25 var(--face); margin:9px 0 0; height:auto; padding:0; color:var(--ink);
   }
-  & #albumGrid .album-card .album-card-foot { font-size:13px; margin-top:4px; color:var(--sub); font-weight:400; }
+  & #albumGrid .album-card .album-card-foot {
+    display:flex; gap:6px; align-items:center; justify-content:flex-start; flex-wrap:wrap;
+    margin-top:2px; font:700 clamp(15px,2.5cqw,18px)/1.2 var(--face); color:var(--sub);
+  }
+  &[data-profile=desktop][data-layout=wide] {
+    & #taskOverview #albumGrid:not(.list-view) { grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr)); }
+    & #overviewScene { max-width:105dvh; margin-inline:auto; }
+    & #taskChoices #candidateGrid { grid-template-columns:repeat(auto-fill,minmax(min(168px,100%),1fr)); }
+  }
   & #taskOverview #albumGrid.list-view { grid-template-columns:1fr; }
   & #albumGrid.list-view .album-card .album-card-picture { width:90px; float:left; margin-right:14px; }
   & #taskOverview :is(.hero-main,.hero-details,.overview-actions) {

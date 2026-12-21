@@ -2203,24 +2203,15 @@ const recentOverviewArtwork = new Map();
 // Keep only the visible overview's rating state. The server resolves the
 // remote Album again on save and checks the configured account's previous rating.
 const albumRatings = (() => {
-  let scope, reading = 0;
-  const records = new Map(), pending = new Set();
+  let scope;
+  const records = new Map();
   const stars = value => "★".repeat(value) + "☆".repeat(5 - value);
-  let visible;
-  function observeRatings(entries) {
-    for (const {target, isIntersecting} of entries) {
-      const record = records.get(target.dataset.ratingFor);
-      if (record?.button !== target) continue;
-      if (isIntersecting) pending.add(record);
-      else pending.delete(record);
-    }
-    drain();
-  }
+  const enabled = () => !!state.server?.navidrome_ratings;
 
   function show(record) {
     const {button, value, name} = record;
     button.textContent = stars(value?.rating || 0);
-    button.title = "Navidrome · " + (value ? value.rating + " of 5" : record.error || "Check Album rating");
+    button.title = (record.noRelease ? "Whole Album · " : "") + "Navidrome · " + (value ? value.rating + " of 5" : record.error || "Check Album rating");
     button.setAttribute("aria-label", "Rate " + name + " · " + button.title);
   }
   async function read(record) {
@@ -2231,18 +2222,6 @@ const albumRatings = (() => {
     show(record);
     return value;
   }
-  function drain() {
-    while (reading < 2 && pending.size) {
-      const [record] = pending;
-      pending.delete(record);
-      if (!record.button.isConnected || record.value || record.error || record.loading) continue;
-      reading++;
-      record.loading = read(record).catch(error => {
-        record.error = error.message;
-        show(record);
-      }).finally(() => { reading--; record.loading = null; drain(); });
-    }
-  }
   async function open(record) {
     const host = dialog("Navidrome · " + record.name);
     const message = node("p", "subcopy", "Checking the configured account…");
@@ -2251,13 +2230,12 @@ const albumRatings = (() => {
     const current = () => message.isConnected && $("workspaceDialog").open;
     let original;
     try {
-      if (record.loading) await record.loading;
-      if (!current()) return;
       original = await read(record);
     } catch (error) { message.textContent = error.message; return; }
     if (!current()) return;
     const write = state.server?.mode === "write";
-    const account = write ? "Shared Navidrome account" : "Navidrome · Read only";
+    const account = (record.noRelease ? "Whole Album · " : "") +
+      (write ? "Shared Navidrome account" : "Navidrome · Read only");
     const options = node("div", "rating-stars");
     host.append(options);
     let selected = original.rating;
@@ -2302,26 +2280,31 @@ const albumRatings = (() => {
     pick(selected);
   }
   function foot(album) {
-    const configured = state.server?.navidrome_ratings;
-    const footer = node("span", "album-card-foot", (album.year || "—") + (configured ? "   " : "   ☆☆☆☆☆"));
-    if (!configured) return footer;
-    visible ??= new IntersectionObserver(observeRatings);
-    const button = node("button", "album-stars");
+    const footer = node("span", "album-card-foot", (album.year || "—").toString());
+    const noRelease = !validMusicBrainzId(album.album_mbid);
+    const style = noRelease ? "album-stars no-release" : "album-stars";
+    if (!enabled()) {
+      const outline = node("span", style, stars(0));
+      outline.title = "Navidrome is not configured";
+      outline.setAttribute("aria-label", outline.title);
+      footer.append(outline);
+      return footer;
+    }
+    const button = node("button", style);
     button.type = "button";
     button.dataset.ratingFor = String(album.id);
     const owner = state.artist || state.album;
-    if (scope !== owner) { scope = owner; records.clear(); pending.clear(); visible.disconnect(); }
+    if (scope !== owner) { scope = owner; records.clear(); }
     const record = records.get(String(album.id)) || {id:album.id, name:album.name};
-    if (record.button) visible.unobserve(record.button);
     record.button = button;
+    record.noRelease = noRelease;
     records.set(String(album.id), record);
     button.onclick = () => runAction(() => open(record));
     footer.append(button);
     show(record);
-    visible.observe(button);
     return footer;
   }
-  return {foot};
+  return {foot, enabled};
 })();
 
 function albumGridArtwork(grid) {
@@ -2474,7 +2457,7 @@ function renderHeroContents() {
   }
   for (const album of albums) {
     // Separate native controls let keyboard users focus the Album and its rating independently.
-    const rated = state.server?.navidrome_ratings;
+    const rated = albumRatings.enabled();
     const button = node(rated ? "div" : "button", "album-card windows-card");
     const open = rated ? node("button", "open-album") : button;
     open.type = "button";
@@ -3367,6 +3350,12 @@ function renderMusicBrainzWorkspace() {
       : `Artist ID · ${identity.artist_status || "unresolved"} · Recording ID · ${identity.recording_status || "unresolved"}`),
     node("span", "", identity.message || (decision.context?.local_first
       ? "Review matching library artwork or search MusicBrainz." : "MusicBrainz identity lookup completed."))); host.append(identityBand);
+  if (decision.jobKind === "comp" && !decision.context?.local_first && identity.status !== "valid"
+      && state.compPreferredAlbum?.artistId && state.compPreferredAlbum.artistId === decision.payload?.artist_id
+      && decision.existingArtwork?.some(item => item?.kind === "artist-album-cover-title"
+        && item.album_ref === state.compPreferredAlbum.albumRef)) {
+    identityBand.append(node("span", "", "Check this Track’s Artist and Recording IDs or choose a MusicBrainz release. Reusing the cover alone will leave this Track pending."));
+  }
   if (decision.context?.advanced_search && identity.verified_recording_id)
     identityBand.append(node("span", "", `Verified Track Recording ID ${identity.verified_recording_id}`));
   const current = decision.context?.current_album || {}, authorityCard = node("section", "musicbrainz-current-album");
@@ -4907,7 +4896,7 @@ async function searchArtist(signal = null) {
     setStatus("Online artist search failed · local art remains available", "error");
   }
 }
-function enterArtistArt() {
+function enterArtistArt(findMissing = false) {
   if (!state.artist) return;
   ++state.selectionRequest;
   ++state.searchRequest;
@@ -4927,6 +4916,11 @@ function enterArtistArt() {
     updateSourceCounts("artist", state.candidates);
     const resumed = displayProfiles.resumeEdit();
     artEditor.open(resumed);
+    if (findMissing && !resumed && !state.artistArtSearch && !state.queuedDecisionPending
+        && artistDisplayNameRule(state.artist).key === "artist_missing_art") {
+      renderAll();
+      return runAction(activateCandidateWork);
+    }
   }
   renderAll();
   setStatus($("partTabs") ? "Artist Art ready · edit the current package or choose Find Images"
@@ -5122,7 +5116,7 @@ $("artistArtEntry").addEventListener("click", () => {
   if (state.editorMode === "fallback") {
     const key = state.fallbackTrack?.key || state.fallbackTracks[0]?.key;
     if (key) selectFallbackTrack(key, true);
-  } else enterArtistArt();
+  } else enterArtistArt(true);
 });
 $("unknownArtist").addEventListener("click", () => runAction(stageUnknownArtistProfile));
 $("refreshArtistInfo").addEventListener("click", () => state.artist && runAction(async () => {

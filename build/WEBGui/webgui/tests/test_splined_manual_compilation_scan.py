@@ -384,6 +384,14 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         self.assertEqual(changes["webgui_artwork"], payload["artwork"])
 
     def test_webgui_comp_launch_keeps_existing_embed_available_without_artwork_provider_search(self) -> None:
+        self._existing_comp_choice(local_first=False, verified=False)
+
+    def test_preferred_album_search_checks_the_current_recording_before_local_embed(self) -> None:
+        for verified in (True, False):
+            with self.subTest(verified=verified):
+                self._existing_comp_choice(local_first=True, verified=verified)
+
+    def _existing_comp_choice(self, *, local_first, verified):
         track = SimpleNamespace(
             path=Path("Good for Me.flac"),
             artist="Amy Grant",
@@ -400,6 +408,8 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             "cover_path": "embedded-previews/front.jpg",
             "embedded_track": True,
         }
+        if local_first:
+            existing["kind"] = "artist-album-cover-title"
         release = scan.core.Release(release_id, "Heart in Motion", "Amy Grant", None, None)
         candidate = SimpleNamespace(
             source="local-library", path=Path(existing["cover_path"]), width=1200, height=1200,
@@ -408,6 +418,8 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             candidates=(), warnings=(), error="", identity_status="unresolved",
             recording_status="missing", artist_status="valid",
         )
+        if verified:
+            identity.identity_status = identity.recording_status = "valid"
         summary = SimpleNamespace(unresolved=0, installed=0, failed=0, selected=0, resolved=0)
         request = {
             "image": "/api/image/existing",
@@ -428,9 +440,9 @@ class ManualCompilationDecisionTests(unittest.TestCase):
             mock.patch.object(scan.core, "compilation_resolve_interactive_identity", return_value=identity, create=True) as discover,
             mock.patch.object(scan.core, "compilation_local_artwork_rows", return_value=[existing], create=True),
             mock.patch.object(scan.core, "compilation_release_from_local", return_value=release, create=True),
-            mock.patch.object(scan.core, "read_input", return_value=json.dumps({
+            mock.patch.object(scan.core, "read_input", side_effect=(["m"] if local_first else []) + [json.dumps({
                 "action": "webgui-embed-existing", "number": 1, "artwork": request,
-            })) as read,
+            })]) as read,
             mock.patch.object(scan, "_manual_musicbrainz_options", return_value=object()),
             mock.patch.object(scan, "_manual_emit_existing_artwork", return_value=[existing]),
             mock.patch.object(scan, "_manual_local_candidates", return_value=[candidate]) as local,
@@ -455,12 +467,14 @@ class ManualCompilationDecisionTests(unittest.TestCase):
         local.assert_called_once_with([existing])
         discover.assert_called_once()
         remote.assert_not_called()
-        self.assertFalse(read.call_args.kwargs["local_first"])
+        self.assertEqual([call.kwargs["local_first"] for call in read.call_args_list],
+                         [True, False] if local_first else [False])
+        self.assertEqual(discover.call_args.args[3].recording_mbid, track.recording_mbid)
         self.assertEqual(policy.call_args.args[0], [candidate])
         prepare.assert_called_once_with(request)
         write.assert_called_once_with(track.path, b"artwork", "jpeg", info)
         verify.assert_called_once_with(track, b"artwork", info)
-        self.assertFalse(record.call_args.kwargs["authority_validated"])
+        self.assertEqual(record.call_args.kwargs["authority_validated"], verified)
         self.assertEqual(summary.installed, 1)
 
     def test_webgui_release_choice_can_embed_exact_release_artwork(self) -> None:

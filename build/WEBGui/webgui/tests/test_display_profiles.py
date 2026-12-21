@@ -313,6 +313,7 @@ class StagingFixture(WorkflowFixture):
         self.albums["a5"].update(library_group="various-artists")
         self.ratings = {"a4": 2}
         self.changes = []
+        self.lookups = []
 
     def respond(self, request, path, query):
         if path == "/api/album/rating":
@@ -323,6 +324,7 @@ class StagingFixture(WorkflowFixture):
                 self.ratings[key] = payload["rating"]
             else:
                 key = query["id"][0]
+                self.lookups.append(key)
             return dict(rating=self.ratings.get(key, 0), target="remote-" + key)
         return super().respond(request, path, query)
 
@@ -348,6 +350,46 @@ class ReleaseReviewFixture(TrackEditorFixture):
         context.update(track_key=key, track_title=self.tracks[int(key)]["file"])
         if music and key != "2":
             context["options"] = list(reversed(context["options"]))
+
+
+class PreferredAlbumFixture(ReleaseReviewFixture):
+    """Two compilations offer the same source Album, with different option order."""
+    def __init__(self, directory):
+        super().__init__(directory)
+        self.service._comp_target = lambda payload: (
+            {"artist_id": "one", "album_id": payload["album_id"]},
+            {"album_key": payload["album_id"]}, {"track_key": payload["track_key"]}, None)
+        self.tracks[1].update(file="02 — Signal House — Evening Lines (second compilation).flac")
+        groups = [dict(id=album, name=name, year=year, tracks=[self.tracks[index]],
+                       comp_thumbnail="/fixture/2.svg")
+                  for album, name, year, index in (("mix", "First Collection", 2019, 2),
+                                                    ("mix2", "Second Collection", 2018, 1))]
+        self.data["/api/artist/overview"]["comp_albums"] = groups
+        self.data["/api/artist/comp-report"] = groups
+
+    def prompt(self, job, music=False):
+        super().prompt(job, music)
+        album = job["payload"]["album_id"]
+        prompt = job["progress"]["prompt"]
+        context = prompt["context"]
+        context["album_id"] = album
+        if not music:
+            return
+        checked = self.commands[-1][1].get("value") == "m" and self.commands[-1][1].get("nonce") == album+"-local"
+        prompt["nonce"] = album + ("-verified" if checked else "-local")
+        status = "valid" if checked else "pending"
+        context.update(local_first=not checked, identity=dict(status=status, artist_status=status,
+                       recording_status=status), options=self.releases if checked else [])
+        sources = [dict(kind="artist-album-cover-title", album_ref="source-"+str(i), artist="Signal House",
+                        title=title, image=f"/api/image/{i}") for i, title in enumerate(["Original Album", "Deluxe"])]
+        if (album == "mix2") == checked:
+            sources.reverse()
+        job["progress"]["current"]["musicbrainz_existing"] = dict(items=sources)
+
+    def respond(self, request, path, query):
+        if path == "/api/fallback/track-status":
+            return self.tracks[int(query["key"][0])]
+        return super().respond(request, path, query)
 
 
 def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None, startup_timeout=4500):
@@ -429,10 +471,17 @@ class DisplayTests(unittest.TestCase):
                     localStorage.setItem('splined.browser-preview.layout',
                         JSON.stringify({library:285, review:415, candidates:240}));
                 """)
-                page.wait_for_function("document.querySelector('#review').offsetWidth === 415")
-                self.assertEqual(page.locator("html").get_attribute("data-layout"), "desktop")
+                self.assertEqual(page.locator("html").get_attribute("data-profile"), "desktop")
+                self.assertEqual(page.locator("html").get_attribute("data-layout"), "wide")
                 self.assertEqual(page.locator(".library").bounding_box()["width"], 285)
-                self.assertEqual(page.locator("#candidateDock").bounding_box()["height"], 240)
+                page.locator("#artistList .library-row", has_text="Signal House").first.click()
+                page.locator("#albumGrid .album-card").first.wait_for()
+                columns = page.locator("#albumGrid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
+                self.assertGreaterEqual(columns, size[0] // 320)
+                page.click("#artistArtEntry")
+                page.wait_for_function("document.querySelector('#taskChoices').offsetWidth === 415")
+                self.assertTrue(page.locator("#artistList").is_visible())
+                self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('splined.browser-preview.layout')).candidates"), 240)
                 self.assertFalse(errors)
                 page.close()
 
@@ -444,11 +493,15 @@ class DisplayTests(unittest.TestCase):
             with self.subTest(width=width):
                 page.set_viewport_size(dict(width=width, height=800))
                 page.wait_for_function("mode => document.documentElement.dataset.layout === mode",
-                                       arg="desktop" if width == 1280 else "single")
+                                       arg="wide" if width == 1280 else "single")
                 if width != 1280:
                     self.assertTrue(page.locator("#status .status-rail").is_visible())
                     self.assertTrue(page.locator("#settingsButton").is_visible())
                     self.assertLessEqual(page.locator("#status").bounding_box()["width"], width)
+                if width == 1280:
+                    self.assertTrue(page.locator("#libraryHead .brand-icon").is_visible())
+                    self.assertTrue(page.locator("#settingsButton").is_visible())
+                    continue
                 brand = page.locator(".app-header .brand").bounding_box()
                 rail = page.locator("#status .status-rail").bounding_box()
                 self.assertTrue(page.locator(".app-header .brand-icon").is_visible())
@@ -1004,8 +1057,11 @@ class DisplayTests(unittest.TestCase):
                     page.tap("#albumOrder")
                     page.tap("#albumOrder")
                     stars = page.locator('[data-rating-for="a4"]')
-                    expect(stars).to_have_text("★★☆☆☆")
+                    expect(stars).to_have_text("☆☆☆☆☆")
+                    self.assertEqual(fixture.lookups, [])
                     stars.tap()
+                    expect(stars).to_have_text("★★☆☆☆")
+                    self.assertEqual(fixture.lookups, ["a4"])
                     page.get_by_role("button", name="4 stars").tap()
                     self.assertFalse(fixture.changes)
                     page.get_by_role("button", name="Save to Navidrome").tap()
@@ -1023,6 +1079,47 @@ class DisplayTests(unittest.TestCase):
                         "el => getComputedStyle(el).backgroundColor"), before)
                     page.tap("#displayQueue")
                     expect(page.locator(".queue-card.state-staged")).to_be_visible()
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_click_only_comp_rating_and_artist_art_search(self):
+        from playwright.sync_api import expect
+        for size, missing in [((430, 932), True), ((1280, 960), False), ((3440, 1440), True)]:
+            with self.subTest(size=size):
+                fixture = StagingFixture()
+                fixture.artist["missing_artist_art"] = missing
+                page, requests, errors = open_fixture(self.browser, size, touch=size[0] < 1500, workflow=fixture)
+                try:
+                    tabs = page.locator(".library-tabs button")
+                    widths = [el.bounding_box()["width"] for el in tabs.all()]
+                    self.assertEqual(len(widths), 3)
+                    self.assertLess(max(widths)-min(widths), 1)
+                    page.locator("#artistList .library-row", has_text="Signal House").first.click()
+                    stars = page.locator('[data-rating-for="mix"]')
+                    expect(page.locator("#statusText")).to_contain_text("Loaded Signal House")
+                    expect(stars).to_have_class("album-stars no-release")
+                    self.assertNotEqual(stars.evaluate("el=>getComputedStyle(el).color"),
+                                        page.locator('[data-rating-for="a4"]').evaluate("el=>getComputedStyle(el).color"))
+                    self.assertTrue(stars.evaluate("""el => {
+                        const star = getComputedStyle(el), year = getComputedStyle(el.parentNode);
+                        return star.fontSize === year.fontSize && star.fontFamily === year.fontFamily && year.fontWeight === '700';
+                    }"""))
+                    page.locator("#taskOverview").hover()
+                    page.mouse.wheel(0, 950)
+                    self.assertFalse(fixture.lookups)
+                    stars.click()
+                    page.get_by_role("button", name="5 stars").click()
+                    page.get_by_role("button", name="Save to Navidrome").click()
+                    expect(stars).to_have_text("★★★★★")
+                    self.assertEqual(fixture.lookups, ["mix"])
+                    self.assertEqual(fixture.changes, [dict(id="mix", target="remote-mix", previous=0, rating=5)])
+                    page.click("#artistArtEntry")
+                    if missing:
+                        expect(page.locator("#statusText")).to_contain_text("online candidates found")
+                    else:
+                        expect(page.get_by_role("button", name="Find Images")).to_be_visible()
+                    self.assertEqual(requests.count("/api/search/artist"), int(missing))
                     self.assertFalse(errors)
                 finally:
                     page.close()
@@ -1060,6 +1157,43 @@ class DisplayTests(unittest.TestCase):
                     self.assertFalse(errors)
                 finally:
                     page.close()
+
+    def test_use_album_checks_identity_per_compilation(self):
+        from tempfile import TemporaryDirectory
+        from playwright.sync_api import expect
+        with TemporaryDirectory() as folder:
+            fixture = PreferredAlbumFixture(Path(folder))
+            page, _, errors = open_fixture(self.browser, (1280, 960), touch=True, workflow=fixture)
+            try:
+                page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+                page.tap("#compReportButton")
+                for i, album in enumerate(("mix", "mix2")):
+                    title = "second compilation" if i else "03 — Signal House"
+                    page.locator(".fallback-track", has_text=title).tap()
+                    if i:
+                        page.tap("#musicbrainzButton")
+                    page.locator("#candidateGrid .candidate-image-button").first.wait_for()
+                    page.tap("#musicbrainzButton")
+                    original = page.locator(".musicbrainz-existing-card", has_text="Original Album")
+                    if not i:
+                        original.get_by_role("button", name="USE ALBUM FOR MATCHING TRACKS").tap()
+                    expect(page.locator(".musicbrainz-identity-states")).to_contain_text("Recording ID · valid")
+                    expect(original.get_by_role("button", name="SELECTED", exact=True)).to_be_visible()
+                    expect(page.locator("#fileSizes")).to_contain_text("800 × 800")
+                    self.assertEqual(fixture.prepared[-1][0]["image"], "/api/image/0")
+                    self.assertEqual(fixture.prepared[-1][0]["album_id"], album)
+                    checks = [cmd for path, cmd in fixture.commands if cmd.get("nonce") == album+"-local"]
+                    self.assertEqual([cmd["value"] for cmd in checks], ["m"])
+                    self.assertFalse(any(cmd.get("nonce") == album+"-verified" for path, cmd in fixture.commands))
+                    page.tap("#writeButton")
+                    expect(page.locator("#statusText")).to_contain_text("COMP track artwork work complete")
+                    choice = json.loads(fixture.commands[-1][1]["value"])
+                    self.assertEqual(choice["action"], "webgui-embed-existing")
+                    self.assertEqual(choice["number"], i+1)
+                self.assertEqual([job["kind"] for job in fixture.jobs], ["comp", "comp"])
+                self.assertFalse(errors)
+            finally:
+                page.close()
 
     def test_apple_musicbrainz_automatic_thumbnail_and_matching_release(self):
         from tempfile import TemporaryDirectory
@@ -1899,9 +2033,9 @@ class DisplayTests(unittest.TestCase):
         apply("pro", "portrait", "compact")
         self.assertEqual(page.locator("html").get_attribute("data-profile"), "pro")
         apply("desktop")
-        self.assertEqual(page.locator("#review").bounding_box()["width"], 395)
         self.assertEqual(page.locator(".library").bounding_box()["width"], 270)
-        self.assertEqual(page.locator("#candidateDock").bounding_box()["height"], 234)
+        self.assertEqual(page.locator("html").get_attribute("data-layout"), "wide")
+        self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('splined.browser-preview.layout')).candidates"), 234)
         page.locator(".settings-nav button", has_text="Library & Files").first.click()
         self.assertEqual(title.inner_text(), "Library & Files")
         self.assertTrue(page.evaluate("originalInput.isConnected && originalInput.value === 'draft'"))

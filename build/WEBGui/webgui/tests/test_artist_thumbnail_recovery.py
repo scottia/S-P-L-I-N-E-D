@@ -470,6 +470,33 @@ class ArtistThumbnailRecoveryTests(unittest.TestCase):
             self.catalog.album_rating(row)
         self.assertNotIn("private-auth-url", str(error.exception))
 
+    def test_comp_rating_without_release_uses_verified_whole_navidrome_album(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TABLE artist_album_appearances (album_key TEXT, navidrome_album_id TEXT)")
+            db.commit()
+        self.catalog._read_thumbnail_credential = mock.Mock(return_value={"server_url": "https://example.invalid"})
+        row = dict(album_key="tag:fixture", album_name="Year Collection", musicbrainz_albumid="",
+                   path=str(self.music / "Curated" / "Year Collection"))
+        remote = dict(id="collection", name="Year Collection", userRating=1,
+                      song=[dict(id="track", path="Curated/Year Collection/01.flac")])
+        writes = []
+
+        def respond(account, method, params):
+            if method == "search3":
+                self.assertEqual(params["query"], row["album_name"])
+                return {"searchResult3": {"album": [remote]}}
+            if method == "getAlbum":
+                return {"album": remote}
+            self.assertEqual(method, "setRating")
+            writes.append(params)
+            remote["userRating"] = int(params["rating"])
+            return {}
+
+        self.catalog._navidrome_call = mock.Mock(side_effect=respond)
+        result = self.catalog.album_rating(row, change=dict(target="collection", previous=1, rating=4))
+        self.assertEqual(result, dict(target="collection", rating=4))
+        self.assertEqual(writes, [dict(id="collection", rating="4")])
+
     def test_rating_requires_matching_path_without_release_id(self):
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("CREATE TABLE artist_album_appearances (album_key TEXT, navidrome_album_id TEXT)")

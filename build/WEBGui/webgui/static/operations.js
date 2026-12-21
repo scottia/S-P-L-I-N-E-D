@@ -1580,12 +1580,22 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }
+// An Album preference selects pixels, never a previous Track's identity.
+// Local-first title matches need the current prompt's MusicBrainz check before
+// applying that preference. The worker retains the same local artwork rows.
+function checkPreferredCompTrack(decision, index) {
+  const item = decision.existingArtwork?.[index], preferred = state.compPreferredAlbum;
+  return decision.jobKind === "comp" && decision.context?.local_first
+    && item?.kind === "artist-album-cover-title" && preferred?.artistId
+    && preferred.artistId === decision.payload?.artist_id && preferred.albumRef === item.album_ref;
+}
 async function selectExistingMusicBrainzArtwork(index) {
   const decision = activeArtworkDecision();
   if (decision?.kind !== "musicbrainz-results" || decision.jobKind !== "comp")
     throw new Error("Open a COMP MusicBrainz result before selecting existing artwork");
   const existing = decision.existingArtwork?.[index];
   if (!existing) throw new Error("That existing library artwork is no longer available");
+  if (checkPreferredCompTrack(decision, index)) return submitQueuedDecision("m");
   clearCompDerivedPreview();
   decision.selectedExisting = index;
   decision.selectedResult = null;
@@ -1715,6 +1725,11 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     authority: {...authority, ...(context.authority || {})},
     diagnostics: job.progress?.current?.diagnostics?.items || [], authoritySaved: job.progress?.current?.authority_saved || null,
   };
+  const review = state.queuedDecision;
+  const verifyPreferred = !samePrompt && preferredIndex >= 0 && checkPreferredCompTrack(review, preferredIndex);
+  const pendingIdentity = preferredIndex >= 0 && existingArtwork[preferredIndex].kind === "artist-album-cover-title"
+    && !context.local_first && context.identity?.status !== "valid";
+  if (verifyPreferred || (!samePrompt && pendingIdentity)) review.selectedExisting = null;
   state.workspace = "find";
   state.candidates = [];
   state.sourceDiagnostics = state.queuedDecision.diagnostics;
@@ -1738,13 +1753,24 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
       + ` · ${familyCount} release ${familyCount === 1 ? "family" : "families"}`
     : "MusicBrainz identity review" + (track ? " · " + track : "")
       + (familyCount ? ` · ${familyCount} release ${familyCount === 1 ? "family" : "families"}` : " · no selectable release families");
+  if (verifyPreferred) {
+    setStatus("Checking MusicBrainz for this Track before reusing Album artwork…", "busy");
+    // Let the current poll and any prior decision settle first. Do not replay
+    // a stale prompt or submit an embed as part of checking a preference.
+    setTimeout(() => {
+      if (activeArtworkDecision() !== review || state.queuedDecisionPending || state.launchStopping
+          || !checkPreferredCompTrack(review, preferredIndex) || review.selectedExisting !== null) return;
+      runAction(() => submitQueuedDecision("m"));
+    }, 0);
+    return;
+  }
   setStatus(message, context.local_first ? "ready" : familyCount ? "busy" : "error");
   if (!samePrompt && job.kind === "comp" && typeof compReleaseHistory === "function" && $("taskReport")) {
     const decision = state.queuedDecision;
     const release = compReleaseHistory(decision).preferred;
     const index = release ? decision.options.findIndex(option => option.id === release) : -1;
     if (index >= 0 && preferredIndex < 0) previewMusicBrainzResult(decision, index, true);
-    else if (preferredIndex >= 0) autoCompThumbnail(decision);
+    else if (preferredIndex >= 0 && !pendingIdentity) autoCompThumbnail(decision);
   }
 }
 function renderQueue() {
