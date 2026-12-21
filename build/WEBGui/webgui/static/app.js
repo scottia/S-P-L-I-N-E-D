@@ -3214,7 +3214,8 @@ function renderMusicBrainzWorkspace() {
   // inline COMP preview then would move the action out from under the tap.
   // The first explicit selection opens it. Hover still works once open.
   const canPreviewInPlace = () => decision.jobKind !== "comp"
-    || typeof displayProfiles === "undefined" || !displayProfiles.adaptive() || $("selectedFrame").childElementCount > 0;
+    || typeof displayProfiles === "undefined" || !displayProfiles.adaptive()
+    || ($("selectedFrame").childElementCount > 0 && !editableArtworkSource());
   copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
   const info = node("a", "musicbrainz-info-link", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
@@ -3620,7 +3621,7 @@ function renderCandidates() {
     const kind = candidateKind(candidate);
     const active = !!(decision?.selected && candidateSelectionKey(decision.selected) === candidateSelectionKey(candidate)
       || state.selectedCover === candidate || state.selectedPortrait === candidate || state.selectedBanner === candidate
-      || $("partTabs") && candidate.image && (state.editorMode === "album" ? state.selectedCover?.image === candidate.image
+      || $("partTabs") && candidate.image && (state.editorMode === "album" ? editableArtworkSource() === candidate.image
         : state.selectedPortrait?.image === candidate.image || state.selectedBanner?.image === candidate.image));
     const card = node("div", "candidate-card" + (kind === "banner" ? " banner" : "") + (decision ? " queued" : "") + (active ? " active" : ""));
     const picture = node("div", "candidate-picture");
@@ -3825,7 +3826,8 @@ function selectedImage() {
     candidate = {image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
       width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0), bytes: Number(option.artwork_preview_bytes || 0)};
     if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
-    url = upscale?.image || candidate.image || "";
+    url = ($("artFit") && candidate.image === editableArtworkSource() && state.renderedPreview[activeFxTarget()]?.image)
+      || upscale?.image || candidate.image || "";
     type = "MusicBrainz Release Cover"; source = "MusicBrainz / Cover Art Archive";
     quality = upscale ? "Upscale Preview" : "Release Preview";
     if (url) {
@@ -3845,7 +3847,8 @@ function selectedImage() {
   } else if (musicBrainzExistingCandidate(decision)) {
     candidate = musicBrainzExistingCandidate(decision);
     if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
-    url = upscale?.image || candidate.image;
+    url = ($("artFit") && candidate.image === editableArtworkSource() && state.renderedPreview[activeFxTarget()]?.image)
+      || upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
     source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
     if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
@@ -4011,7 +4014,7 @@ function effectFilter(values = {}) {
   return `brightness(${brightness}) contrast(${contrast}) saturate(${saturation}) hue-rotate(${hue}deg) sepia(${sepia}) blur(${blur}px)`;
 }
 function transformFor(target) {
-  const fit = state.fit[target];
+  const fit = state.fit[target]?.owner ? artEditor.placement(target) : state.fit[target];
   return fit ? `translate(${fit.x}%, ${fit.y}%) scale(${fit.crop ? artEditor.outputFit(fit).zoom : fit.zoom})` : "";
 }
 function fitZoom(value) {
@@ -4031,7 +4034,8 @@ function applyPreviewEffects() {
   styleImage($("bannerPane").querySelector("img"), "banner");
   styleImage($("albumPane").querySelector("img"), "album");
   const frame = $("selectedFrame");
-  if (state.editorMode === "artist" && state.compReportVisible) styleImage(frame.querySelector(".selected-image"), "comp");
+  if (state.editorMode === "artist" && state.compReportVisible || state.editorMode === "fallback" && $("artFit"))
+    styleImage(frame.querySelector(".selected-image"), "comp");
   else if (state.editorMode === "album") styleImage(frame.querySelector(".selected-image"), "album");
   else if (state.radioCurrent) {
     for (const element of frame.querySelectorAll(".selected-package img")) styleImage(element, "current");
@@ -4961,7 +4965,7 @@ async function showUpscalePreview() {
   setStatus("Preparing upscale preview…", "busy");
   try {
     const output = JSON.parse(payload);
-    if (kind === "cover" && output.fit) await artEditor.fitCover(output);
+    if (output.fit) await artEditor.fitCover(output);
     if (!isCurrent()) return;
     const preview = await post("/api/preview/upscale", output);
     if (!isCurrent()) return;

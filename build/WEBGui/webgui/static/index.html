@@ -114,6 +114,11 @@
   </div>
   <template id="taskLayout">
     <section id="taskBody" aria-label="Current work">
+      <section id="batchTransition" hidden aria-label="Artist Album review">
+        <img id="batchPortrait" alt="">
+        <h2></h2>
+        <p role="status"></p>
+      </section>
       <div id="taskOverview"></div>
       <section id="taskReport" aria-label="COMP Report">
         <header id="reportHeading">
@@ -150,13 +155,10 @@
           <nav id="artTools" class="studio-tabs" aria-label="Adjust artwork" role="tablist">
             <button data-tool="images" role="tab">Images</button>
             <button data-tool="filters" role="tab">Filters</button>
-            <button data-tool="detailed" role="tab">Detailed</button>
-            <button data-tool="upscale" role="tab">Upscale</button>
           </nav>
           <div id="componentChoice"><b>Tap image for</b><button data-component="artist">Portrait</button><button data-component="banner">Banner</button></div>
           <div id="choicesTitle"><strong>Cover options</strong><button id="adjustArt">Adjust</button></div>
           <div id="effectPanel"></div>
-          <div id="adjustmentBar"></div>
           <section id="coverSliders"></section>
           <div id="candidateActions"></div>
           <div id="packageOptions"></div>

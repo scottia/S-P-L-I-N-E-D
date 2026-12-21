@@ -172,6 +172,29 @@ class WorkflowFixture:
         return job
 
 
+class AlbumBatchFixture(WorkflowFixture):
+    """Hold the worker between decisions until the test releases it."""
+    def __init__(self):
+        super().__init__()
+        self.scan = None
+
+    def respond(self, request, path, query):
+        if request.method == "POST" and path == "/api/jobs/action" and self.scan:
+            body = request.post_data_json
+            self.commands.append((path, body))
+            self.scan.update(state="running", progress=dict(completed=1, total=2,
+                             message="Searching artwork sources · Transit"))
+            return self.scan
+        result = super().respond(request, path, query)
+        if path == "/api/jobs" and request.method == "POST" and result["kind"] == "scan":
+            self.scan = result
+            album = self.albums[result["payload"]["album_ids"][0]]
+            context = dict(kind="normal-picker", album_id=album["id"], album=album["name"],
+                           artist=self.artist["name"], options=self.covers[:4])
+            result.update(state="waiting", progress=dict(prompt=dict(nonce="first", context=context)))
+        return result
+
+
 class OutputFixture(WorkflowFixture):
     """Use the real preview, allocator and file writer with an isolated catalog boundary."""
 
@@ -250,6 +273,33 @@ class OutputFixture(WorkflowFixture):
         else:
             return False
         return True
+
+
+class TrackEditorFixture(OutputFixture):
+    """Real configured thumbnail preparation with a disposable Track and no audio."""
+    def __init__(self, directory):
+        super().__init__(directory)
+        self.service.runtime.cache = directory
+        self.service.runtime.cfg["output"].update(embedded_thumbnail_size=800, upscale_below_ideal=True)
+        self.service._comp_target = lambda payload: (
+            {"artist_id": "one", "album_id": "mix"}, {"album_key": "mix"}, {"track_key": "2"}, None)
+        self.prepared = []
+
+    def prompt(self, job, music=False):
+        super().prompt(job, music)
+        if music:
+            job["progress"]["prompt"]["context"].update(local_first=True, options=[])
+            job["progress"]["current"]["musicbrainz_existing"] = dict(items=[
+                dict(kind="artist-album-cover", album_ref="a2", artist="Signal House",
+                     title="Evening Lines", image=self.artist["portrait"])])
+
+    def respond(self, request, path, query):
+        if path == "/api/artist/comp-thumbnail-preview":
+            payload = request.post_data_json
+            result = self.service.prepare_comp_thumbnail(payload)
+            self.prepared.append((payload, result))
+            return result
+        return super().respond(request, path, query)
 
 
 def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None, startup_timeout=4500):
@@ -652,6 +702,49 @@ class DisplayTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_artist_art_uses_credited_artist_not_album_owner(self):
+        from playwright.sync_api import expect
+
+        class Credits(WorkflowFixture):
+            def respond(self, request, path, query):
+                if path == "/api/artists" and query.get("q"):
+                    return dict(artists=[row for row in self.data[path]["artists"]
+                                         if row["name"] == query["q"][0]], artist_total=2)
+                if path == "/api/artist/overview" and query.get("id") == ["credit:camille"]:
+                    return dict(artist={**self.artist, **self.camille, "local_candidates": [],
+                                        "albums": [self.albums["a0"]]}, comp_albums=[])
+                if path == "/api/search/artist":
+                    identity = request.post_data_json["id"]
+                    self.commands.append((path, identity))
+                    name, index = ("Camille", 4) if identity == "credit:camille" else ("Prince", 5)
+                    return dict(candidates=[dict(self.covers[index], name=name, kind="artist", source="Fanart")],
+                                warnings=[], page_sizes=dict(artist=10, banner=10))
+                return super().respond(request, path, query)
+
+        fixture = Credits()
+        fixture.artist.update(name="Prince", local_candidates=[])
+        fixture.albums["a0"].update(artist_name="Prince", featured=True)
+        fixture.camille = dict(id="credit:camille", name="Camille", albums=1, portrait="/fixture/4.svg")
+        rows = fixture.data["/api/artists"]["artists"]
+        rows[0].update(name="Prince")
+        rows[1:] = [fixture.camille]
+        page, _, errors = open_fixture(self.browser, (1280, 960), touch=True, workflow=fixture)
+        try:
+            for name, identity in [("Prince", "one"), ("Camille", "credit:camille")]:
+                with page.expect_response("**/api/artists?include_total=true&q=" + name):
+                    page.get_by_label("Artist Search").fill(name)
+                page.locator("#artistList .library-row", has_text=name).first.tap()
+                expect(page.locator("#albumGrid")).to_contain_text("Nocturne")
+                page.get_by_role("button", name="Artist Art", exact=True).tap()
+                page.get_by_role("button", name="Find Images", exact=True).tap()
+                expect(page.locator("#candidateGrid .candidate-image-button")).to_have_accessible_name("Preview " + name)
+                self.assertEqual(fixture.commands[-1], ("/api/search/artist", identity))
+                page.tap("#displayBack")
+            self.assertEqual(len(fixture.commands), 2)
+            self.assertFalse(errors)
+        finally:
+            page.close()
+
     def test_apple_search_and_artist_stop(self):
         from playwright.sync_api import expect
 
@@ -729,6 +822,147 @@ class DisplayTests(unittest.TestCase):
             self.assertFalse(errors)
         finally:
             page.close()
+
+    def test_apple_batch_transition_and_destination(self):
+        from playwright.sync_api import expect
+
+        for width, height, outcome in [(1280, 960, "stage"), (430, 932, "write"),
+                                       (932, 430, "skip"), (834, 1194, "failed")]:
+            with self.subTest(outcome=outcome):
+                fixture = AlbumBatchFixture()
+                page, _, errors = open_fixture(self.browser, (width, height), touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+                    page.get_by_role("button", name="Artist Albums", exact=True).tap()
+                    page.locator("#candidateGrid .candidate-image-button").first.tap()
+                    expect(page.locator("#previewFiles")).to_be_enabled()
+                    if outcome == "write":
+                        page.tap("#adjustArt")
+                        expect(page.get_by_role("tab", name="Detailed")).to_have_count(0)
+                        for effect in ("Vivid Color", "Gamma"):
+                            page.locator(f'#effectPanel [data-effect="{effect}"]').tap()
+                            page.get_by_role("slider", name=effect, exact=True).press("ArrowRight")
+                        page.tap("#previewFiles")
+                        expect(page.locator("#statusText")).to_contain_text("File preview ready")
+                        page.tap("#writeButton")
+                    elif outcome == "stage":
+                        page.tap("#embedBatchButton")
+                    else:
+                        page.get_by_role("button", name="SKIP ALBUM", exact=True).tap()
+                    expect(page.locator("#batchPortrait")).to_be_visible()
+                    expect(page.locator("#batchTransition")).to_contain_text("Transit")
+                    expect(page.locator("#taskEditor")).to_be_hidden()
+                    expect(page.locator("#displayStop")).to_be_visible()
+                    self.assertEqual(page.locator("#batchPortrait").get_attribute("src"), fixture.artist["portrait"])
+                    decision = fixture.commands[-1][1]
+                    self.assertEqual(decision["nonce"], "first")
+                    self.assertEqual(decision["value"], "__batch_return__" if outcome in ("stage", "write") else "k")
+                    if outcome == "write":
+                        cover, = [body for path, body in fixture.commands if path == "/api/artwork/cover"]
+                        self.assertEqual(cover["adjustments"], {"Vivid Color": 1, "Gamma": 1})
+                    status = "failed" if outcome == "failed" else "done"
+                    fixture.scan.update(state=status, result=dict(total=2), progress={}, error="Fixture failure")
+                    expect(page.locator("#batchTransition")).to_be_hidden()
+                    if outcome == "stage":
+                        expect(page.locator(".queue-card.state-staged")).to_be_visible()
+                        self.assertEqual(len(fixture.jobs), 2)
+                        page.tap("#displayBack")
+                    if outcome == "failed":
+                        expect(page.locator("#statusText")).to_contain_text("Fixture failure")
+                        expect(page.locator("#taskEditor")).to_be_visible()
+                    else:
+                        expect(page.locator("#overviewScene")).to_be_visible()
+                    expect(page.locator("#embedView")).to_be_hidden()
+                    self.assertFalse(any(body.get("action") == "start" for _, body in fixture.commands))
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_apple_album_review_invalidated_before_write(self):
+        from playwright.sync_api import expect
+
+        fixture = AlbumBatchFixture()
+        page, _, errors = open_fixture(self.browser, (430, 932), touch=True, workflow=fixture)
+        try:
+            page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+            page.get_by_role("button", name="Artist Albums", exact=True).tap()
+            page.locator("#candidateGrid .candidate-image-button").first.tap()
+            page.tap("#adjustArt")
+            page.locator('#effectPanel [data-effect="Gamma"]').tap()
+            page.get_by_role("slider", name="Gamma", exact=True).press("ArrowRight")
+            # Another operator has moved this review to its next prompt.
+            fixture.scan["progress"]["prompt"]["nonce"] = "replacement"
+            page.tap("#writeButton")
+            expect(page.locator("#writeButton")).to_be_disabled()
+            expect(page.locator("#candidateGrid")).to_be_visible()
+            self.assertEqual([path for path, _ in fixture.commands], ["/api/jobs"])
+            self.assertFalse(errors)
+        finally:
+            page.close()
+
+    def test_apple_comp_inline_editor(self):
+        from tempfile import TemporaryDirectory
+        from playwright.sync_api import expect
+
+        for width, height in [(1280, 960), (430, 932), (852, 393)]:
+            with self.subTest(width=width), TemporaryDirectory() as folder:
+                fixture = TrackEditorFixture(Path(folder))
+                page, _, errors = open_fixture(self.browser, (width, height), touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList .library-row", has_text="Signal House").first.tap()
+                    page.get_by_role("button", name="COMP Report", exact=True).tap()
+                    page.locator(".fallback-track", has_text="Evening Lines").tap()
+                    page.locator("#candidateGrid .candidate-image-button").first.wait_for()
+                    page.tap("#musicbrainzButton")
+                    page.get_by_role("button", name="SELECT EXISTING", exact=True).tap()
+                    shortcut = page.get_by_role("button", name="Upscale", exact=True)
+                    search = page.get_by_role("button", name="Search MusicBrainz", exact=True)
+                    expect(shortcut).to_be_enabled()
+                    self.assertLessEqual(shortcut.bounding_box()["x"], search.bounding_box()["x"])
+                    expect(page.locator("#saveState")).to_have_text("(Unsaved)")
+                    frame = page.locator("#selectedFrame").bounding_box()
+                    self.assertAlmostEqual(frame["height"], frame["width"], delta=1)
+                    page.tap("#revertArt")
+                    expect(page.locator("#writeButton")).to_be_disabled()
+                    page.get_by_role("button", name="SELECT EXISTING", exact=True).tap()
+                    page.tap("#toggleFit")
+                    expect(page.get_by_role("button", name="Drag to position")).to_have_attribute("aria-pressed", "true")
+                    page.get_by_role("slider", name="Cropping").press("PageUp")
+                    page.get_by_role("button", name="Right", exact=True).tap()
+                    page.tap("#toggleFit")
+                    page.get_by_role("tab", name="Filters", exact=True).tap()
+                    for effect in ("Vivid Color", "Brightness"):
+                        page.locator(f'#effectPanel [data-effect="{effect}"]').tap()
+                        page.get_by_role("slider", name=effect, exact=True).press("ArrowRight")
+                    page.tap("#previewFiles")
+                    expect(page.locator("#statusText")).to_contain_text("Embedded Thumb Ready")
+                    expect(page.locator("#fileSizes")).to_contain_text("800 × 800")
+                    self.assertEqual(urlsplit(page.locator("#selectedFrame img").get_attribute("src")).path,
+                                     fixture.prepared[-1][1]["image"])
+                    page.get_by_role("tab", name="Images", exact=True).tap()
+                    shortcut.tap()
+                    expect(page.locator("#undoUpscale")).to_be_visible()
+                    first, (payload, ready) = fixture.prepared
+                    self.assertTrue(payload["upscale"])
+                    self.assertEqual(payload["image"], first[0]["image"])
+                    self.assertNotEqual(payload["image"], fixture.artist["portrait"])
+                    self.assertEqual(payload["adjustments"], {"Vivid Color": 1, "Brightness": 1})
+                    self.assertEqual(ready["target"], dict(artist_id="one", album_id="mix", track_key="2"))
+                    self.assertFalse(ready["audio_written"])
+                    page.get_by_role("button", name="EMBED Comp", exact=True).tap()
+                    expect(page.locator("#statusText")).to_contain_text("COMP track artwork work complete")
+                    expect(page.locator("#saveState")).to_have_text("(Saved)")
+                    expect(page.locator("#revertArt")).to_be_disabled()
+                    choice = json.loads(fixture.commands[-1][1]["value"])
+                    self.assertEqual(choice["action"], "webgui-embed-existing")
+                    self.assertEqual(choice["number"], 1)
+                    self.assertEqual(choice["artwork"]["image"], payload["image"])
+                    self.assertEqual(choice["artwork"]["prepared_sha256"], ready["sha256"])
+                    self.assertEqual(choice["artwork"]["prepared_id"], ready["prepared_id"])
+                    self.assertEqual([job["kind"] for job in fixture.jobs], ["comp"])
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
 
     def test_apple_comp_musicbrainz_reflow_and_stop(self):
         from playwright.sync_api import expect
@@ -1612,7 +1846,9 @@ class DisplayTests(unittest.TestCase):
         page.tap(".candidate-image-button")
         self.assertEqual(page.evaluate("state.selectedCover.id"), "c0")
         page.get_by_role("button", name="Adjust", exact=True).first.tap()
-        self.assertTrue(page.locator("#effectPanel .effect-rail").is_visible())
+        rails = page.locator("#effectPanel .effect-rail")
+        self.assertEqual(rails.count(), 2)
+        self.assertTrue(all(rail.is_visible() for rail in rails.all()))
         self.assertTrue(page.locator("#selectedFrame img").is_visible())
         page.tap("#displayLibrary")
         page.tap("#fallbackTab")

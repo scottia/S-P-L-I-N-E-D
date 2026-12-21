@@ -570,7 +570,8 @@ async function refreshLibraryAfterReconciliation(options) {
 }
 function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
-  const fit = target === "album" && state.fit.album && activeArtworkDecision() ? undefined : state.fit[target];
+  const fit = (target === "album" || target === "comp") && state.fit[target] && typeof artEditor !== "undefined"
+    ? artEditor.placement(target) : state.fit[target];
   return {kind, image: imageURL, adjustments: state.fx[target] || {},
     package_adjustments: state.themedPackaging ? state.fx.package : {}, fit, ...extra};
 }
@@ -614,6 +615,7 @@ function compThumbnailOwner() {
     job: decision?.jobId || "",
     nonce: decision?.nonce || "",
     candidate: compCandidateSource() || "",
+    fit: state.fit?.comp && artEditor.placement("comp"),
     adjustments: state.fx.comp || {},
     upscale: !!state.upscalePreview,
   });
@@ -627,7 +629,14 @@ function invalidateCompThumbnail() {
   state.compThumbnailPreview = null;
 }
 function finishQueuedCompWrite(job) {
-  if (state.pendingCompWrite?.jobId === job.id) clearCompDerivedPreview();
+  if (state.pendingCompWrite?.jobId !== job.id) return;
+  if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive() &&
+      (job.state === "done" || job.state === "waiting" &&
+       job.progress?.prompt?.nonce !== state.pendingCompWrite.nonce)) {
+    state.fx.comp = {};
+    delete state.fit.comp;
+  }
+  clearCompDerivedPreview();
 }
 async function prepareCompThumbnail({announce = true} = {}) {
   if (!compContextActive()) throw new Error("Choose a COMP track first");
@@ -636,7 +645,10 @@ async function prepareCompThumbnail({announce = true} = {}) {
   const owner = compThumbnailOwner();
   const endpoint = scope.artist_id ? "/api/artist/comp-thumbnail-preview" : "/api/comp/thumbnail-preview";
   if (announce) setStatus("Preparing configured COMP thumbnail…", "busy");
-  const result = await post(endpoint, componentPayload("comp", source, {...scope, upscale: !!state.upscalePreview}));
+  const payload = componentPayload("comp", source, {...scope, upscale: !!state.upscalePreview});
+  if (payload.fit) await artEditor.fitCover(payload);
+  if (owner !== compThumbnailOwner()) return null;
+  const result = await post(endpoint, payload);
   if (owner !== compThumbnailOwner()) return null;
   state.compThumbnailPreview = {...result, owner};
   state.pendingCompWrite = null;
@@ -651,10 +663,58 @@ function coverPayload() {
   return componentPayload("cover", source,
     {album_id: state.album.id, upscale: !!state.upscalePreview});
 }
+// A numbered scan answer writes the original candidate. Edited artwork
+// uses the existing cover writer once, then returns to that same prompt
+// just as staging does, without enqueueing an embed or replaying a write.
+async function writeReviewedCover(decision) {
+  const request = state.selectionRequest, payload = coverPayload();
+  // A direct MusicBrainz lookup can overlay a durable scan prompt.
+  const scan = albumScanReview(decision, payload.album_id);
+  const current = () => request === state.selectionRequest && state.album?.id === payload.album_id &&
+    activeArtworkDecision() === decision && state.server?.mode === "write";
+  if (payload.fit) await artEditor.fitCover(payload);
+  if (scan) {
+    const jobs = await api("/api/jobs");
+    const job = jobs.find(item => item.id === scan.jobId);
+    const prompt = job?.progress?.prompt;
+    if (!current() || job?.state !== "waiting" || job.decision || !prompt?.nonce ||
+        prompt.nonce !== scan.nonce ||
+        prompt.context?.album_id !== payload.album_id) {
+      await pollJobs();
+      throw new Error("Album review changed. Check the current Album before writing.");
+    }
+  }
+  if (!current()) return;
+  await post("/api/artwork/cover", payload);
+  if (!current()) return;
+  if (scan) {
+    state.queuedDecision = scan;
+    state.reviewJobId = scan.jobId;
+    return submitQueuedDecision("__batch_return__");
+  }
+  clearQueuedDecision();
+  await refreshQueuedAlbumAfterSave();
+  if (request !== state.selectionRequest || state.album?.id !== payload.album_id) return;
+  setStatus("Cover written · " + state.album.name);
+  return "album";
+}
 async function writeArtwork() {
   if (!artistArtworkSelection() && state.pendingCompWrite?.jobId) return;
   const decision = activeArtworkDecision();
   if (decision) {
+    if (typeof artEditor !== "undefined" && state.editorMode === "album" && ($("artFit") || state.fit.album)) {
+      const editedScan = decision.jobKind === "scan" && decision.selected &&
+        (decision.selected.uploaded || artEditor.squareEdited("album"));
+      const directCover = decision.jobKind === "direct-musicbrainz" && editableArtworkSource();
+      if (editedScan || directCover) return writeReviewedCover(decision);
+    }
+    let fitted;
+    if (decision.jobKind === "comp" && state.fit?.comp && artEditor.placement("comp")) {
+      const payload = componentPayload("comp", editableArtworkSource());
+      await artEditor.fitCover(payload);
+      if (activeArtworkDecision() !== decision) throw new Error("COMP review changed. Check the current Track.");
+      fitted = payload.image;
+    }
     if (decision.selected?.uploaded) {
       if (decision.jobKind !== "comp") {
         if (decision.jobKind === "scan") return stageAlbumOnce();
@@ -668,7 +728,7 @@ async function writeArtwork() {
       const value = JSON.stringify({
         action: release ? "webgui-embed-release" : "webgui-embed-upload",
         ...(release ? {number: decision.selectedResult + 1} : {}),
-        artwork: {image: decision.selected.image, uploaded: true,
+        artwork: {image: fitted || decision.selected.image, uploaded: true,
           adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
@@ -687,7 +747,7 @@ async function writeArtwork() {
       const prepared = typeof activeCompPrepared === "function" ? activeCompPrepared() : null;
       const value = JSON.stringify({
         action: "webgui-embed-existing", number: decision.selectedExisting + 1,
-        artwork: {image: existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+        artwork: {image: fitted || existing.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
       state.pendingCompWrite = {preview: prepared, owner: prepared?.owner, jobId: decision.jobId, nonce: decision.nonce};
@@ -702,7 +762,7 @@ async function writeArtwork() {
       const prepared = typeof activeCompPrepared === "function" ? activeCompPrepared() : null;
       const value = JSON.stringify({
         action: "webgui-embed-release", number: decision.selectedResult + 1,
-        artwork: {image: releaseArtwork,
+        artwork: {image: fitted || releaseArtwork,
           adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       });
@@ -716,7 +776,7 @@ async function writeArtwork() {
     const value = decision.jobKind === "comp"
       ? JSON.stringify({
         action: "webgui-embed-track", number: candidate.queueValue,
-        artwork: {image: candidate.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
+        artwork: {image: fitted || candidate.image, adjustments: state.fx.comp || {}, upscale: !!state.upscalePreview,
           ...(prepared ? {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256} : {})},
       })
       : candidate.queueValue;
@@ -742,7 +802,9 @@ async function writeArtwork() {
     if (prepared) Object.assign(scope, {prepared_id: prepared.prepared_id, prepared_sha256: prepared.sha256});
     if (prepared) state.pendingCompWrite = {preview: prepared, owner: prepared.owner};
     setStatus("Embedding selected COMP artwork…", "busy");
-    const result = await post(endpoint, componentPayload("comp", image, scope));
+    const payload = componentPayload("comp", image, scope);
+    if (payload.fit) await artEditor.fitCover(payload);
+    const result = await post(endpoint, payload);
     state.compUpload = null;
     assignVisibleCompTrackStatus(scope.album_id, scope.track_key, result);
     if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
@@ -750,6 +812,7 @@ async function writeArtwork() {
     refreshCompLibraryStatus(); renderHero(); renderReview();
     await refreshQueuedAlbumAfterSave();
     state.upscalePreview = null; state.renderedPreview.comp = null; state.fx.comp = {};
+    if (state.fit) delete state.fit.comp;
     state.compThumbnailPreview = null; state.pendingCompWrite = null;
     if (typeof renderPanes === "function") renderPanes();
     if (typeof renderReview === "function") renderReview();
@@ -1221,20 +1284,24 @@ async function stageAlbumOnce() {
     renderCandidateLaunchControl();
   }
 }
+function albumScanReview(decision, albumId) {
+  if (decision?.jobKind === "scan") return decision;
+  // A direct MusicBrainz lookup can replace the visible decision while the
+  // Artist scan still owns a durable prompt for this Album.
+  const waiting = (state.jobs || []).find(job => job.kind === "scan" && job.state === "waiting"
+    && job.progress?.prompt?.nonce && job.progress.prompt.context?.album_id === albumId);
+  return waiting ? {
+    jobKind: "scan", jobId: waiting.id, nonce: waiting.progress.prompt.nonce,
+    context: waiting.progress.prompt.context,
+  } : null;
+}
 async function stageAlbum() {
   if (!state.album) throw new Error("Choose an album first");
   const albumId = state.album.id, albumName = state.album.name;
   let refreshRequest = state.selectionRequest;
   const decision = activeArtworkDecision();
-  // A direct MusicBrainz lookup can replace the visible decision while the
-  // Artist scan still owns a durable prompt for this Album.
-  const waitingScan = (state.jobs || []).find(job => job.kind === "scan" && job.state === "waiting"
-    && job.progress?.prompt?.nonce && job.progress.prompt.context?.album_id === albumId);
   const visibleScan = decision?.jobKind === "scan";
-  const scanReview = visibleScan ? decision : waitingScan ? {
-    jobKind: "scan", jobId: waitingScan.id, nonce: waitingScan.progress.prompt.nonce,
-    context: waitingScan.progress.prompt.context,
-  } : null;
+  const scanReview = albumScanReview(decision, albumId);
   if (scanReview && scanReview.context?.album_id !== albumId)
     throw new Error("Open the current Artist Album review before staging its artwork");
   const selectionIsCurrent = () => state.selectionRequest === refreshRequest && state.album?.id === albumId;
@@ -1508,6 +1575,10 @@ async function selectExistingMusicBrainzArtwork(index) {
   clearCompDerivedPreview();
   decision.selectedExisting = index;
   decision.selectedResult = null;
+  if (typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
+    decision.selected = null;
+    decision.hoveredResult = null;
+  }
   decision.hoveredExisting = null;
   renderMusicBrainzWorkspace();
   renderReview();
@@ -1563,7 +1634,18 @@ async function presentQueuedCandidates(job, prompt, options) {
     if (!state.candidateFilterLocked) state.activeSource = "";
     state.compare.clear(); resetCandidateFilters();
   }
-  if (!samePrompt) await focusQueuedAlbum(state.queuedDecision);
+  if (!samePrompt) {
+    if (job.kind === "scan" && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()) {
+      cancelArtworkPreviewRender();
+      state.selectedCover = null;
+      state.reviewCleared = false;
+      state.fx.album = {};
+      delete state.fit.album;
+      state.renderedPreview.album = null;
+      state.upscalePreview = null;
+    }
+    await focusQueuedAlbum(state.queuedDecision);
+  }
   if (!state.queuedDecision || state.queuedDecision.jobId !== job.id) return;
   if (existingCandidate) state.pendingMusicBrainzExisting = null;
   if (state.pendingCompWrite?.jobId === job.id && state.pendingCompWrite.nonce !== prompt.nonce)
@@ -2413,6 +2495,8 @@ async function performJobsPoll() {
           finally {
             finishQueuedCompWrite(job);
             if (job.kind === "comp") { renderPanes(); renderReview(); }
+            if (job.kind === "scan" && typeof displayProfiles !== "undefined")
+              displayProfiles.finishBatch(job);
           }
           const scopeArtistId = job.kind === "comp" ? String(job.payload?.artist_id || "") : "";
           const nextComp = scopeArtistId ? state.jobs.filter(item => item.kind === "comp" && item.id !== job.id
@@ -4736,6 +4820,7 @@ async function changeAlbumBypass(enabled) {
 $("clearBypassButton").addEventListener("click", () => runAction(() => changeAlbumBypass(false)));
 async function stageAllArtistAlbums() {
   const albumOverview = singleAlbumOverviewActive();
+  const request = state.selectionRequest;
   if (!state.artist && !albumOverview) return;
   let staged = 0, existing = 0, failed = 0;
   const albums = (albumOverview ? [state.album] : state.artist.albums)
@@ -4752,6 +4837,8 @@ async function stageAllArtistAlbums() {
     }
   }
   await pollJobs();
+  if (!albumOverview && request === state.selectionRequest && !failed && (staged || existing)
+      && typeof displayProfiles !== "undefined") displayProfiles.showStaged();
   setStatus(`${staged} Albums staged${existing ? ` · ${existing} already queued` : ""}${failed ? ` · ${failed} failed` : ""}`, failed ? "error" : "ready");
 }
 $("embedAllAlbums").addEventListener("click", () => runAction(() => runProcessingCommand(
@@ -5053,7 +5140,8 @@ applyPreviewEffects=function () {
   cancelArtworkPreviewRender();
   const generation=previewGeneration;
   quickPreview();
-  if (state.editorMode === "album" && state.fit.album && state.renderedPreview.album)
+  if ((state.editorMode === "album" && state.fit.album && state.renderedPreview.album)
+      || (state.fit.comp && state.renderedPreview.comp && compContextActive()))
     clearArtistPreviewStyle("#selectedFrame .selected-image");
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{
@@ -5062,7 +5150,7 @@ applyPreviewEffects=function () {
       const elements=[...document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')];if (!elements.length || !url) return;
       requests.push((async()=>{
         const payload = componentPayload(kind,url,extra);
-        if (kind === "cover" && payload.fit) await artEditor.fitCover(payload);
+        if (payload.fit) await artEditor.fitCover(payload);
         if (generation !== previewGeneration) return;
         const result=await post('/api/preview/render',payload);
         if (generation!==previewGeneration || !elements.some(element=>element.isConnected)) return;
@@ -5076,6 +5164,13 @@ applyPreviewEffects=function () {
     // MusicBrainz rows and SELECT EXISTING cards own the live Selected
     // Artwork preview. Do not let this delayed renderer replace that image
     // 220ms later with the track's currently embedded thumbnail.
+    if (decision?.jobKind === "comp" && decision.kind === "musicbrainz-results" &&
+        $("artFit") && editableArtworkSource() && compCandidateSource() === editableArtworkSource()
+        && artEditor.squareEdited("comp")) {
+      add("comp", editableArtworkSource(), {upscale: !!state.upscalePreview});
+      await Promise.all(requests);
+      return;
+    }
     if (decision?.jobKind==='comp'
       && (musicBrainzPreviewOption(decision) || musicBrainzExistingCandidate(decision))) return;
     const savedCompPreview = !decision?.jobKind && (state.editorMode==='fallback' && state.fallbackPreviewMode
