@@ -2302,9 +2302,9 @@ const albumRatings = (() => {
     pick(selected);
   }
   function foot(album) {
-    const year = (album.year || "—") + "   ";
-    if (!state.server?.navidrome_ratings) return node("span", "album-card-foot", year + "☆☆☆☆☆");
-    const footer = node("span", "album-card-foot", year);
+    const configured = state.server?.navidrome_ratings;
+    const footer = node("span", "album-card-foot", (album.year || "—") + (configured ? "   " : "   ☆☆☆☆☆"));
+    if (!configured) return footer;
     visible ??= new IntersectionObserver(observeRatings);
     const button = node("button", "album-stars");
     button.type = "button";
