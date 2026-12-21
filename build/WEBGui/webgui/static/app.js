@@ -104,7 +104,6 @@ const state = {
   compReportSwap: null,
   statusRevision: 0, statusType: "ready",
   statusBar: {intensity: "Full", position: "Top", size: "Small"},
-  candidateFindingsExpanded: true,
   indexStatus: null, indexJobId: null, indexActionPending: "", indexStatusRevision: null, submittedIndexJobId: null, publishedIndexJobId: null,
   mediaStatePolicy: null,
 };
@@ -3105,43 +3104,16 @@ function renderSources() {
   for (const [key, source] of sourceByKey) {
     if (!seen.has(key)) { orderedSources.push(source); seen.add(key); }
   }
-  const sourceEmoji = key => ({
-    "": "⊘", local: "📁", itunes: "🍎", fanarttv: "🎨",
-    amazon: "📦", coverartarchive: "🖼️", musicbrainz: "🧠",
-    discogs: "💿", lastfm: "📻", navidrome: "🧑‍🎨", deezer: "🎧",
-  })[key] || "✨";
+  // The sheet selects a source for Include / Disregard. The results keep
+  // their independent quick filter, including when the sheet is locked.
   for (const [label, key] of orderedSources.filter(Boolean)) {
-    const currentCount = candidates.filter(candidate => key && candidateFromSource(candidate, key)).length;
-    const artistCount = Number(state.sourceCounts.artist?.[key] || 0);
-    const coverCount = Number(state.sourceCounts.cover?.[key] || 0);
-    const navidromeMetadata = key === "navidrome" && state.artistMetadata?.source === "Navidrome";
-    const configured = key === "local" || (state.enabledSources || []).includes(key === "fanart" ? "fanarttv" : key);
-    const artistEnabled = artistSourceConfigured(key === "fanart" ? "fanarttv" : key) || navidromeMetadata;
-    const searchable = state.editorMode === "album" ? configured : artistEnabled;
+    if (!key) continue;
+    const currentCount = candidates.filter(candidate => candidateFromSource(candidate, key)).length;
+    const selected = (state.quickCandidateSource ?? state.activeSource) === key;
+    const button = node("button", selected ? "active" : "", label);
+    button.type = "button";
     const runtime = sourceDiagnosticStatus(diagnostics, key);
-    const runtimeClass = !currentCount && runtime.status ? " " + runtime.status : "";
-    const selected = !!key && (state.quickCandidateSource ?? state.activeSource) === key;
-    const button = node("button", "source-card" + runtimeClass + (selected ? " active" : "")); button.type = "button";
-    button.title = currentCount ? "Show " + label + " candidates"
-      : runtime.message ? label + " · " + runtime.message
-      : label + (searchable ? " · ready for artist search" : " · unavailable for this selection");
-    button.append(node("span", "source-symbol source-emoji", sourceEmoji(key)));
-    const mode = artistEnabled && configured ? "Artist / Album" : artistEnabled ? "Artist-Only" : configured ? "Album-Only" : "Deactivated";
-    const modeClass = artistEnabled && configured ? "artist-album" : artistEnabled ? "artist-only" : configured ? "album-only" : "deactivated";
-    const modeTitle = artistEnabled && configured ? "Artist and Album artwork source"
-      : artistEnabled ? "Artist artwork source only"
-      : configured ? "Album artwork source only"
-      : "Deactivated Artist or Album Source. Neither source is active in Settings.";
-    button.append(node("strong", "", label));
-    const counts = node("span", "source-counts");
-    counts.append(node("span", "source-search-glyph", "🔍"));
-    const countRows = node("span", "source-count-rows");
-    countRows.append(node("small", artistEnabled ? "" : "inactive", `${artistCount} Artist`));
-    countRows.append(node("small", configured ? "" : "inactive", `${coverCount} Cover`));
-    counts.append(countRows); button.append(counts);
-    const status = node("span", `source-status mode-${modeClass}`); status.title = modeTitle;
-    const radio = node("span", "source-status-radio"); radio.setAttribute("aria-hidden", "true");
-    status.append(radio, node("span", "source-state", mode)); button.append(status);
+    button.title = runtime.message || label;
     const canQuickFilter = currentCount > 0 && ["artist", "album"].includes(state.editorMode) && !artistCompPreviewActive();
     button.setAttribute("aria-disabled", String(state.candidateFilterLocked && !canQuickFilter));
     button.setAttribute("aria-pressed", String(selected));
@@ -3913,7 +3885,7 @@ function paneImage(frame, src, label, portrait = false) {
   if (portrait) { const mask = node("span", "portrait-viewport"); mask.append(criticalImage(src, "portrait-preview", label)); frame.append(mask); }
   else frame.append(criticalImage(src, "", label));
 }
-function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric, packageParts}) {
+function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prepared, preview, existing, candidate, originSource, metric, packageParts, previewType}) {
   const host = $("artMetadata"); clear(host);
   const cell = (text, className = "", id = "") => {
     const value = node("div", className, text);
@@ -3951,11 +3923,12 @@ function renderSelectedArtworkMetadata({source, type, dimensions, fileSize, prep
     ["Before", "Track(s) (1)", existing?.width && existing?.height ? `${existing.width} × ${existing.height}` : "No embedded art", existing?.bytes ? size(existing.bytes) : "0 B", "meta-before"],
     ["After", "Embedded Thumb", `${prepared.width} × ${prepared.height}`, `~${size(prepared.bytes)}`, "meta-after"],
     ["Source", "Type", "Dimensions", "File Size", "meta-heading"],
-    [originSource || "Enhancement", "Upscale Preview", `${preview.width} × ${preview.height}`, size(preview.bytes), "meta-origin"],
+    [originSource || "Enhancement", previewType || "Upscale Preview",
+      preview.width && preview.height ? `${preview.width} × ${preview.height}` : "—", size(preview.bytes), "meta-origin"],
   ];
   rows.forEach(([stage, rowType, rowDimensions, rowSize, className]) => {
-    cell(stage, className);
-    cell(rowType, className, className === "meta-origin" ? "selectedSource" : stage === "After" ? "selectedType" : "");
+    cell(stage, className, className === "meta-origin" ? "selectedSource" : "");
+    cell(rowType, className, stage === "After" ? "selectedType" : "");
     cell(rowDimensions, className, stage === "After" ? "selectedDimensions" : "");
     cell(rowSize, className, stage === "After" ? "selectedSize" : "");
   });
@@ -3996,7 +3969,18 @@ function selectedImage() {
   const preparedComp = activeCompPrepared();
   const decision = activeArtworkDecision();
   const queuedComp = decision?.jobKind === "comp";
+  function releaseArtwork(option) {
+    return {
+      image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
+      width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0),
+      bytes: Number(option.artwork_preview_bytes || 0),
+    };
+  }
+  let releaseCover = null;
   if (preparedComp) {
+    // Keep the release source visible alongside its prepared thumbnail.
+    const original = !upscale && !decision?.selected?.uploaded && musicBrainzPreviewOption(decision);
+    if (original) releaseCover = releaseArtwork(original);
     candidate = preparedComp;
     url = preparedComp.image;
     type = "Embedded Thumb";
@@ -4005,8 +3989,7 @@ function selectedImage() {
     if (url) frame.append(criticalImage(url, "selected-image", "Prepared COMP thumbnail"));
   } else if (musicBrainzPreviewOption(decision) && !decision.selected?.uploaded) {
     const option = musicBrainzPreviewOption(decision);
-    candidate = {image: musicBrainzArtworkSource(option), source: "MusicBrainz / Cover Art Archive", name: option.title || "MusicBrainz release",
-      width: Number(option.artwork_preview_width || 0), height: Number(option.artwork_preview_height || 0), bytes: Number(option.artwork_preview_bytes || 0)};
+    candidate = releaseArtwork(option);
     if (upscale?.sourceImage && upscale.sourceImage !== candidate.image) upscale = null;
     url = ($("artFit") && candidate.image === editableArtworkSource() && state.renderedPreview[activeFxTarget()]?.image)
       || upscale?.image || candidate.image || "";
@@ -4107,9 +4090,10 @@ function selectedImage() {
     source, type,
     dimensions: metadata ? metadata.width + " × " + metadata.height : "—",
     fileSize: metadata ? size(metadata.bytes) : "—",
-    prepared: preparedComp, preview: upscale, existing,
+    prepared: preparedComp, preview: upscale || releaseCover, existing,
+    previewType: releaseCover ? "Release Cover" : "Upscale Preview",
     candidate: preparedComp ? decision?.selected : candidate,
-    originSource: upscale ? "Enhancement" : decision?.selected?.source || (existing?.image ? "Embedded track" : source),
+    originSource: upscale ? "Enhancement" : releaseCover?.source || decision?.selected?.source || (existing?.image ? "Embedded track" : source),
     metric: metadata, packageParts,
   });
   applyDatabaseMonitor(state.databaseMonitor);
@@ -4307,16 +4291,6 @@ function renderEnhancementMenus() {
   }
   const reset = node("button", "minor-button", "Reset fitment"); reset.type = "button"; reset.addEventListener("click", () => { for (const component of targets) state.fit[component] = {zoom: 1, x: 0, y: 0}; renderEnhancementMenus(); applyPreviewEffects(); }); fitment.append(reset);
 }
-function renderCandidateFindings() {
-  const button = $("toggleCandidateFindings");
-  const expanded = state.candidateFindingsExpanded;
-  $("candidateFindings").hidden = !expanded;
-  button.disabled = state.workspace !== "find";
-  button.textContent = expanded ? "−" : "+";
-  button.title = (expanded ? "Collapse" : "Expand") + " Candidate Findings";
-  button.setAttribute("aria-label", button.title);
-  button.setAttribute("aria-expanded", String(expanded));
-}
 function renderWorkspace() {
   SCROLL_SURFACES.forEach(rememberScroll);
   $("unknownArtist").hidden = state.editorMode !== "artist" || !state.artist;
@@ -4332,11 +4306,6 @@ function renderWorkspace() {
   document.querySelector(".workspace").classList.toggle("musicbrainz-active", musicBrainz);
   $("overviewSection").hidden = musicBrainz;
   $("musicbrainzReview").hidden = !musicBrainz;
-  renderCandidateFindings();
-  $("sourceHeading").textContent = musicBrainz ? "Find Releases Containing This Recording" : "Candidate Findings";
-  $("sourceSubcopy").textContent = musicBrainz
-    ? [decision?.context?.current_album?.artist || "Various Artists", decision?.context?.current_album?.title || state.album?.name || "COMP Album"].join(" › ")
-    : "Search multiple sources to find the best artwork for your music.";
   if (musicBrainz) renderMusicBrainzWorkspace();
   renderPanes(); renderReview();
   requestAnimationFrame(() => { fitReviewToViewport(); updateBiographyToggle(); });
@@ -5106,12 +5075,6 @@ for (const [buttonId, name] of [["findTab", "find"], ["enhanceTab", "enhance"], 
   });
 }
 $("searchButton").addEventListener("click", () => runAction(activateCandidateWork));
-$("toggleCandidateFindings").addEventListener("click", () => {
-  const button = $("toggleCandidateFindings");
-  if (button.disabled) return;
-  state.candidateFindingsExpanded = !state.candidateFindingsExpanded;
-  renderCandidateFindings();
-});
 $("artistArtEntry").addEventListener("click", () => {
   if (state.editorMode === "fallback") {
     const key = state.fallbackTrack?.key || state.fallbackTracks[0]?.key;

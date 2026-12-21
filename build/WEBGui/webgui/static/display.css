@@ -17,6 +17,14 @@
 }
 .display-actions button.active { border-color: var(--green); background: var(--selected); }
 
+#filterSheet #sourceStrip button {
+  min-height:44px; border:1px solid var(--line); border-radius:8px;
+  background:var(--card); color:var(--text); white-space:normal;
+}
+#filterSheet #sourceStrip button[aria-pressed=true] {
+  border-color:var(--cyan); color:var(--cyan); background:var(--selected);
+}
+#filterSheet #sourceStrip button[aria-disabled=true] { opacity:.55; }
 .display-nav { display: none; }
 /* The Album opener and the rating are independent native buttons. */
 #albumGrid .album-card { position:relative; }
@@ -102,7 +110,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .settings-fields .setting-field:not(.boolean-setting) > small {
     grid-column: 1; margin-top: 0; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
   }
-  & .settings-fields.settings-fields-library { max-width: none; padding: 12px 16px; }
+  & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding,.settings-fields-connections) {
+    max-width:none; padding:12px 16px;
+  }
   & .settings-fields-library .setting-field { margin: 13px 0; }
   & .settings-fields-library .setting-input-shell { gap: 9px; }
   & .settings-fields-library .setting-input-shell :is(input:not([type=checkbox]),button) {
@@ -110,9 +120,11 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & .settings-fields-library .setting-label { font-size: 14px; }
   @container (min-width: 590px) {
+    & .settings-fields .connection-editor > .setting-field:not(.boolean-setting),
     & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding) > .setting-field:not(.boolean-setting) {
       grid-template-columns: clamp(154px, 22%, 208px) minmax(0,1fr); gap: 4px 14px;
     }
+    & .settings-fields .connection-editor > .setting-field:not(.boolean-setting) > small,
     & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding) > .setting-field:not(.boolean-setting) > small {
       grid-column: 2;
     }
@@ -234,6 +246,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 8px);
     margin-inline: auto;
   }
+  &[data-profile=desktop] .workspace-dialog.settings-dialog.settings-fullscreen[open] {
+    top:var(--visible-top,0px); max-width:100%; max-height:var(--visible-height,100dvh);
+  }
 }
 /* Changes to desktop density are opt-in. Standard Adaptive has no overrides. */
 :root[data-layout=desktop][data-density=compact] .workspace { --ui-font-sm: 12px; --ui-font-xs: 10px; }
@@ -301,9 +316,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #filterSheet .media-status { height: auto; }
   & .workspace button:is(:disabled,[aria-disabled=true]) { opacity: .54; }
   &[data-library=closed] .workspace .library, &[data-queue=true] .workspace .library { display: none; }
-  & #taskChoices.show-findings:not(.results) #candidateFindings { display: block !important; }
-  & #taskChoices #toggleCandidateFindings { background: var(--card); border: 1px solid var(--line);
-    color: var(--cyan); min-width: 44px; height: 40px; }
   & #taskChoices #reviewChoice { flex-wrap: wrap; }
   & #taskChoices #reviewChoice button { min-width: 130px; }
   & #taskChoices .candidate-compare { line-height: 1.2; }
@@ -340,7 +352,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .app-header #status {
     min-height:0; height:auto; margin:0; width:100%; background:var(--surface);
   }
-  & .app-header:not(:has(> .brand)) #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
+  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
     position:absolute; clip-path:inset(50%); height:1px; width:1px; overflow:hidden;
   }
   & .app-header:has(> .brand) {
@@ -359,7 +371,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
       & .brand-type { display:none; }
     }
   }
-  & .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
+  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
     position:fixed; top:calc(var(--safe-top) + var(--bar)); right:var(--pad);
     max-width:min(510px,92vw); z-index:28; pointer-events:none;
   }
@@ -534,7 +546,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskEditor .selected-frame-shell #selectedFrame { background:transparent; }
   & #taskEditor .selected-frame-shell #selectedFrame:empty { display:none; }
   & .workspace #albumChildren { min-height:38px; font-size:13px; }
-  & .app-header #status.busy .status-outcome, & .app-header #status.busy .status-workspace { display:none; }
+  &:not([data-profile=desktop][data-layout=wide]) .app-header #status.busy :is(.status-outcome,.status-workspace) { display:none; }
   & .app-header #status.busy { padding:2px 6px; }
   & .app-header #status.busy .status-current { min-height:19px; }
   & #taskReport #taskEditor #candidateDock #compDecisionTools { position:static; overflow:auto; }
@@ -724,7 +736,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     margin:0; height:auto; width:100%; max-height:none; min-height:0; overflow:visible; background:none;
   }
   & #taskOverview .hero-copy { height:auto; min-height:0; width:100%; overflow:visible; }
-  & #artistFacts summary, & #sourceDetails summary {
+  & #artistFacts summary {
     font-weight:500; color:var(--accent); cursor:pointer; font-size:14px; padding:13px 0; min-height:44px;
   }
   & #taskOverview #artistFacts .artist-info-rows {
@@ -983,10 +995,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskChoices #candidateActions button { min-height:40px; height:auto; display:block; font-size:13px; position:static; width:auto; transform:none; }
   & #taskChoices #candidateActions .filter-tab { width:auto; flex:none; }
   & #packageOptions #currentRadio:before { display:none; }
-  & #taskChoices #candidateFindings { max-height:none; width:100%; }
   &:not([data-task=art]) #packageOptions, &:not([data-panel=images]) #taskChoices #packageOptions,
   &:not([data-subject=package]) #packageOptions #themedPackaging { display:none !important; }
-  &[data-panel=images] #taskChoices.results > :not(#musicbrainzReview,#artTools),
+  &[data-panel=images] #taskChoices.results > :not(#musicbrainzReview,#artTools,#artInfo),
   &[data-panel=filters] #taskChoices #musicbrainzReview { display:none !important; }
   & #taskChoices.results #artTools { justify-content:start; gap:22px; }
   & #taskChoices #musicbrainzReview .musicbrainz-review-actions .review-upscale { margin-right:auto; }
@@ -1028,7 +1039,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
       & button + button { grid-column:4; }
     }
   }
-  & #taskChoices #toggleCandidateFindings { width:auto; }
   & #taskCommit {
     grid-area:commit; border-top:1px solid var(--hair); min-height:var(--dock); flex-wrap:nowrap;
     margin:0; background:var(--panel); padding:5px 14px; border-radius:0 0 16px 16px;
@@ -1183,16 +1193,13 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   &:is([data-task=art],[data-task=report]) {
     & #taskChoices #candidateActions { margin-top:5px; gap:4px 12px; }
     & #taskChoices #candidateDock { order:1; }
-    & #taskChoices #sourceArea, & #taskChoices #artInfo, & #taskChoices #sourceDetails { order:2; }
+    & #taskChoices #sourceArea, & #taskChoices #artInfo { order:2; }
     & #taskEditor #taskChoices #sourceArea { margin:0; }
-    & #taskChoices #toggleCandidateFindings { display:none; }
-    & #taskChoices #sourceDetails #candidateFindings { display:block !important; }
-    & #taskChoices #sourceDetails, & #taskChoices #artInfo { padding:0; margin-top:5px; border-top:1px solid var(--hair); }
+    & #taskChoices #artInfo { padding:0; margin-top:5px; border-top:1px solid var(--hair); }
     & #taskChoices #artInfo summary { min-height:44px; padding:13px 0; }
     & #taskChoices #candidateResultControls { flex-wrap:wrap; height:auto; max-width:100%; }
     & #taskChoices #candidateResultControls button { min-height:40px; }
   }
-  &:not([data-panel=images]) #taskChoices #sourceDetails { display:none; }
   & #taskCommit #writeScope:empty { display:none; }
   & #taskCommit #writeScope { margin-right:auto; font-weight:500; color:var(--sub); font-size:13px; }
   &[data-task=art] {
@@ -1200,7 +1207,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #taskEditor #packageOptions { display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; }
     & #taskEditor #taskChoices #packageOptions { order:1; }
     & #taskEditor #taskChoices #candidateDock { order:2; }
-    & #taskEditor #taskChoices :is(#sourceArea,#sourceDetails,#artInfo) { order:3; }
+    & #taskEditor #taskChoices :is(#sourceArea,#artInfo) { order:3; }
     & #taskEditor #liveArtwork #packageOptions { margin-top:12px; border-top:1px solid var(--hair); padding-top:8px; gap:4px 22px; }
     &[data-phone=true] #taskEditor #liveArtwork #packageOptions { margin-top:2px; padding-top:0; gap:4px 10px; }
     &[data-phone=true][data-split=true] #taskEditor #candidateGrid .candidate-card .candidate-image-button { aspect-ratio:2.5; }

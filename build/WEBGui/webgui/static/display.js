@@ -579,7 +579,7 @@ const displayProfiles = (() => {
     place($("outputLine"), "upscaleButton");
     place($("taskChoices"), "musicbrainzReview", "candidateDock");
     $("taskChoices").append($("coverSliders"), $("candidateActions"), $("sourceArea"), $("artInfo"));
-    place($("sourceArea"), "candidateFindings", "toggleCandidateFindings", "reviewChoice", "singleAlbumOverviewFacts");
+    place($("sourceArea"), "reviewChoice", "singleAlbumOverviewFacts");
     place($("candidateActions"), $("candidateFilterToggle").parentElement, "musicbrainzButton", "uploadArtwork",
       "clearBypassButton");
     place($("packageOptions"), "currentRadio", "unknownArtist", "themedPackaging");
@@ -879,14 +879,10 @@ const displayProfiles = (() => {
       if ($("albumActions").firstElementChild !== $("searchButton")) $("albumActions").prepend($("searchButton"));
     }
     setText($("upscaleButton"), "Apply Upscale");
-    const disclose = task === "art" || task === "report";
     const options = $("packageOptions");
     if (split) {
       if (options.parentElement !== $("liveArtwork")) $("liveArtwork").append(options);
     } else if (options.parentElement !== $("taskChoices")) $("candidateActions").after(options);
-    $("sourceDetails").hidden = !disclose;
-    place(disclose ? $("sourceDetails") : $("sourceArea"), "candidateFindings");
-    if (changed) $("sourceDetails").open = false;
     const keyHost = state.editorMode === "fallback" ? $("trackList") : query(".hero-lower");
     if ($("albumStatusKey").parentElement !== keyHost) {
       place(keyHost, query(".overview-meta"), "albumStatusKey");
@@ -906,7 +902,6 @@ const displayProfiles = (() => {
       if (actions.firstElementChild !== reviewUpscale) actions.prepend(reviewUpscale);
       reviewUpscale.disabled = $("upscaleButton").disabled;
     }
-    $("taskChoices").classList.toggle("show-findings", $("toggleCandidateFindings").disabled);
     $("candidateActions").hidden = music;
     $("taskBypass").hidden = task !== "album" || state.album?.status === "bypassed";
     $("taskBypass").disabled = state.server?.mode !== "write" || !!decision || state.writePending || !state.album;

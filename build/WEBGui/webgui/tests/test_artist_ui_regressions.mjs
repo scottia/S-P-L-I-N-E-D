@@ -1483,16 +1483,19 @@ test("COMP artwork source labels map to the Windows source counters", () => {
   assert.equal(context.sourceDiagnosticStatus([["amazon", "Amazon Store search returned HTTP 503"]], "amazon").status, "unavailable");
   assert.equal(context.sourceDiagnosticStatus([["discogs", "policy-filtered: Short side is below the global minimum"]], "discogs").status, "filtered");
   assert.equal(context.sourceDiagnosticStatus(["Fanart.tv: request failed (ConnectionError)"], "fanart").status, "unavailable");
-  assert.match(appSource, /const runtimeClass = !currentCount && runtime\.status \? " " \+ runtime\.status : ""/);
-  assert.match(appSource, /artistEnabled && configured \? "Artist \/ Album"/);
-  assert.match(appSource, /artistEnabled \? "Artist-Only" : configured \? "Album-Only" : "Deactivated"/);
-  assert.match(appSource, /node\("span", "source-search-glyph", "🔍"\)/);
-  assert.match(appSource, /node\("span", "source-status-radio"\)/);
-  assert.match(cssSource, /\.source-card strong\{font-size:11px;color:#fff/);
-  assert.match(cssSource, /\.source-status\.mode-artist-album\{color:var\(--green\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-artist-only\{color:var\(--pink\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-album-only\{color:color-mix\(in srgb,var\(--yellow\) 72%,var\(--danger\)\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-deactivated\{color:var\(--danger\)\}/);
+  // The existing Settings order cards are the single source of counts and modes.
+  assert.match(operationsSource, /configuredArtist && albumEnabled \? "Artist \/ Album"/);
+  assert.match(operationsSource, /configuredArtist \? "Artist-Only" : albumEnabled \? "Album-Only" : "Deactivated"/);
+  assert.match(operationsSource, /node\("span", "settings-search-glyph", "🔍"\)/);
+  assert.match(operationsSource, /node\("span", "source-status-radio"\)/);
+  assert.match(operationsSource, /state\.sourceCounts\.artist\?\.\[key\]/);
+  assert.match(operationsSource, /state\.sourceCounts\.cover\?\.\[key\]/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-artist-album\{color:var\(--green\)/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-artist-only\{color:var\(--pink\)/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-album-only\{color:#ff9738/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-deactivated\{color:var\(--danger\)/);
+  assert.match(appSource, /button\.title = runtime\.message \|\| label/);
+  assert.doesNotMatch(indexSource, /id="(?:sourceDetails|candidateFindings|toggleCandidateFindings)"/);
 });
 
 test("Chalk theme reaches library and action surfaces through palette variables", () => {

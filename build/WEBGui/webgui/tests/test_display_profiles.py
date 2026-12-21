@@ -478,12 +478,48 @@ class DisplayTests(unittest.TestCase):
                 page.locator("#albumGrid .album-card").first.wait_for()
                 columns = page.locator("#albumGrid").evaluate("el => getComputedStyle(el).gridTemplateColumns.split(' ').length")
                 self.assertGreaterEqual(columns, size[0] // 320)
+                grid = page.locator("#albumGrid").bounding_box()
+                self.assertLessEqual(size[0] - grid["x"] - grid["width"], 56)
                 page.click("#artistArtEntry")
                 page.wait_for_function("document.querySelector('#taskChoices').offsetWidth === 415")
                 self.assertTrue(page.locator("#artistList").is_visible())
                 self.assertEqual(page.evaluate("JSON.parse(localStorage.getItem('splined.browser-preview.layout')).candidates"), 240)
                 self.assertFalse(errors)
                 page.close()
+
+    def test_source_filter_stays_with_candidates_and_settings_have_one_source_list(self):
+        from playwright.sync_api import expect
+        for width, height in [(393, 852), (932, 430), (834, 1194), (1366, 1024), (3440, 1440)]:
+            with self.subTest(width=width):
+                fixture = StagingFixture()
+                page, requests, errors = open_fixture(self.browser, (width, height), touch=width < 1500, workflow=fixture)
+                try:
+                    page.locator("#artistList .library-row", has_text="Signal House").first.click()
+                    page.click("#artistArtEntry")
+                    page.get_by_role("button", name="Find Images").click()
+                    all_sources = page.get_by_role("radio", name="All Sources")
+                    expect(all_sources).to_be_visible()
+                    cards = page.locator("#candidateGrid .candidate-card")
+                    expect(page.get_by_role("button", name="Preview Navidrome portrait", exact=True)).to_be_visible()
+                    count = cards.count()
+                    self.assertGreater(count, 1)
+                    page.get_by_label("Navidrome", exact=True).check()
+                    expect(cards).to_have_count(1)
+                    expect(page.locator("#candidateFindings, #sourceDetails")).to_have_count(0)
+                    page.click("#settingsButton")
+                    page.locator(".settings-nav").get_by_role("button", name="Artwork Sources").click()
+                    sources = page.locator(".settings-source-strip")
+                    expect(sources).to_have_count(1)
+                    expect(sources.locator(".settings-source-card", has_text="Navidrome")).to_be_visible()
+                    expect(page.locator("#candidateFindings, #sourceDetails")).to_have_count(0)
+                    page.click("#closeDialog")
+                    expect(page.get_by_label("Navidrome", exact=True)).to_be_checked()
+                    all_sources.check()
+                    expect(cards).to_have_count(count)
+                    self.assertEqual(requests.count("/api/search/artist"), 1)
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
 
     def test_progress_and_responsive_header(self):
         page, _, errors = open_fixture(self.browser, (1280, 800))
