@@ -69,6 +69,7 @@ const artEditor = (() => {
   function open(resumed) {
     const session = book();
     if (!resumed) {
+      $("toggleFit").setAttribute("aria-expanded", "false");
       for (const kind of roles) install(kind, session.saved[kind]);
       state.fx.package = copy(session.packageFx);
       component = "artist";
@@ -88,13 +89,7 @@ const artEditor = (() => {
     if (!response.ok) throw new Error("Cannot retain original artwork. Reselect the source.");
     const file = await response.blob();
     if (file.size > 25 * 1024 * 1024) throw new Error("Original exceeds the 25 MB editable upload limit. Choose a smaller source or use Desktop.");
-    const data = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(",")[1]);
-      reader.onerror = reject;
-      reader.readAsDataURL(file);
-    });
-    const result = await post("/api/artwork/upload", {name: "Artist Art source", data});
+    const result = await uploadImageFile(file, "Artist Art source");
     if (!result.image) throw new Error("Original artwork could not be retained");
     return result.image;
   }
@@ -108,6 +103,7 @@ const artEditor = (() => {
     }
     for (const row of components) {
       row.image = await preserve(row.image);
+      entries[row.kind].candidate.originalImage ||= originals[row.kind];
       entries[row.kind].candidate.image = row.image;
     }
     if (artist !== state.artist?.id || generation !== state.selectionRequest || !artistArtworkActive())
@@ -155,6 +151,8 @@ const artEditor = (() => {
       }
     } else if (state.editorMode === "album" && !activeArtworkDecision()) {
       state.selectedCover = null;
+      delete state.fit.album;
+      state.reviewCleared = false;
       state.fx.album = {};
       state.upscalePreview = null;
       state.renderedPreview.album = null;
@@ -188,7 +186,7 @@ const artEditor = (() => {
     const slider = row.querySelector("input");
     slider.value = value;
     slider.setAttribute("aria-valuetext", text);
-    slider.style.setProperty("--fill", (value + 100) / 2 + "%");
+    slider.style.setProperty("--fill", 100 * (value - slider.min) / (slider.max - slider.min) + "%");
     row.querySelector("output").textContent = text;
   }
   function thumb(kind) {
@@ -313,60 +311,170 @@ const artEditor = (() => {
     host.append(section);
     refresh();
   }
-  function fitment(host) {
-    const kind = component;
-    const fit = () => state.fit[kind];
+  // Cropping trims the same fraction from both axes without changing the
+  // configured output shape. Combine it with Zoom only at the render boundary.
+  function outputFit({zoom, x, y, crop = 0}) {
+    return {zoom: Math.min(8, zoom / (1 - crop / 100)), x, y};
+  }
+  async function rasterPng(url, placement) {
+    const img = criticalImage(url);
+    try { await img.decode(); }
+    catch { throw new Error("This photo could not be decoded. Choose a JPEG or PNG from Photos."); }
+    const canvas = document.createElement("canvas");
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const side = Math.min(w, h);
+    if (!side || (placement ? side * side : w * h) > 64 * 1024 * 1024)
+      throw new Error("Photo is outside the supported pixel range.");
+    canvas.width = placement ? side : w;
+    canvas.height = placement ? side : h;
+    try {
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("Not enough space to prepare this photo. Choose a smaller image.");
+      context.imageSmoothingQuality = "high";
+      const {zoom, x, y} = placement || pristine();
+      context.drawImage(img, (canvas.width - w * zoom) / 2 + side * x / 100,
+        (canvas.height - h * zoom) / 2 + side * y / 100, w * zoom, h * zoom);
+      const png = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      if (!png) throw new Error("Photo could not be prepared at full resolution. Choose a smaller image.");
+      return png;
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
+  }
+  // Cover rendering doesn't support Artist fit parameters. Prepare just the
+  // operator's explicit placement as a temporary full-resolution input.
+  // Preview, WRITE and staging then use the same standard cover pipeline.
+  let preparedCover;
+  async function fitCover(payload) {
+    if (!payload.fit) return;
+    const fit = outputFit(payload.fit);
+    delete payload.fit;
+    if (!artistFitEdited(fit)) return;
+    const request = state.selectionRequest;
+    const source = payload.image;
+    const key = JSON.stringify([request, source, fit]);
+    if (preparedCover?.key !== key) {
+      const result = rasterPng(source, fit).then(file => uploadImageFile(file, "Fitted cover.png"));
+      preparedCover = {key, result};
+      result.catch(() => { if (preparedCover?.result === result) preparedCover = null; });
+    }
+    const {image} = await preparedCover.result;
+    if (!image || request !== state.selectionRequest || source !== editableArtworkSource()
+        || activeArtworkDecision() || !state.fit.album ||
+        key !== JSON.stringify([request, source, outputFit(state.fit.album)]))
+      throw new Error("Cover changed during fitment. Review the current selection.");
+    payload.image = image;
+  }
+  let fitKey = "", fitUpdate, dragEnabled = true;
+  function gestureTarget(event) {
+    if (!dragEnabled || state.artistArtWritePending || state.writePending || activeArtworkDecision()) return null;
+    if (active()) {
+      if (scope() === "package") {
+        const role = event.target.closest(".portrait-viewport") ? "artist" : "banner";
+        if (!source(role)) return null;
+        if (component !== role) {
+          component = role;
+          sync("art");
+        }
+      }
+      return source(component) ? component : null;
+    }
+    if (state.editorMode === "album" && editableArtworkSource()) {
+      state.fit.album ||= pristine();
+      return "album";
+    }
+    return null;
+  }
+  function refreshFit() {
+    if (!$("artFit")) return;
+    if (!active() && state.editorMode !== "album") return;
+    fitUpdate?.();
+    if (active()) saveLabel();
+    if (state.editorMode === "album" && !activeArtworkDecision()) {
+      const fit = state.fit.album;
+      const edited = !!fit && artistFitEdited(outputFit(fit));
+      $("selectedFrame").classList.toggle("fitted-cover", edited);
+      const key = JSON.stringify([editableArtworkSource(), fit]);
+      if ($("selectedFrame").dataset.fit !== key) {
+        $("selectedFrame").dataset.fit = key;
+        state.renderedPreview.album = null;
+        if (editableArtworkSource()) restoreArtistPreviewSource("#selectedFrame .selected-image", editableArtworkSource());
+      }
+    }
+  }
+  function fitment(host, kind) {
+    const fit = () => state.fit[kind] || pristine();
     const rows = {};
-    function update() {
-      const {zoom, x, y} = fit();
+    if (active() && scope() === "package") {
+      const rolesBar = node("div", "fit-roles");
+      for (const role of roles) {
+        const button = toolButton(names[role], () => { component = role; sync("art"); });
+        button.dataset.component = role;
+        button.setAttribute("aria-pressed", String(role === component));
+        rolesBar.append(button);
+      }
+      host.append(rolesBar);
+    }
+    fitUpdate = () => {
+      const {zoom, x, y, crop = 0} = fit();
       updateRange(rows.zoom, fitSlider(zoom), zoom.toFixed(2) + "×");
       updateRange(rows.x, x, Math.round(x) + "%");
       updateRange(rows.y, y, Math.round(y) + "%");
-    }
+      updateRange(rows.crop, crop, crop + "%");
+    };
     function change(key, value) {
       startArtistFitAdjustment(kind);
-      fit()[key] = key === "zoom" ? fitZoom(value) : clamp(value, -100, 100);
-      update(); applyPreviewEffects(); sizes(); saveLabel();
+      const entry = state.fit[kind] ||= pristine();
+      if (key === "crop" && !value) delete entry.crop;
+      else entry[key] = key === "zoom" ? fitZoom(value) : clamp(value, -100, 100);
+      applyPreviewEffects(); sizes();
     }
-    for (const [key, label] of [["zoom", "Zoom"], ["x", "Horizontal"], ["y", "Vertical"]]) {
+    for (const [key, label] of [["zoom", "Zoom"], ["x", "Horizontal"], ["y", "Vertical"], ["crop", "Cropping"]]) {
       rows[key] = range(label, value => change(key, value));
+      if (key === "crop") {
+        const slider = rows[key].querySelector("input");
+        slider.min = 0; slider.max = 75;
+      }
       host.append(rows[key]);
     }
     const controls = node("div", "position-controls");
     for (const [label, key, step] of [["Left","x",-2],["Right","x",2],["Up","y",-2],["Down","y",2]])
       controls.append(toolButton(label, () => change(key, fit()[key] + step)));
     const drag = toolButton("Drag to position", () => {
-      const enabled = workspaceElement.classList.toggle("touch-position");
-      drag.setAttribute("aria-pressed", String(enabled));
+      dragEnabled = !dragEnabled;
+      workspaceElement.classList.toggle("touch-position", dragEnabled);
+      drag.setAttribute("aria-pressed", String(dragEnabled));
     });
-    drag.setAttribute("aria-pressed", String(workspaceElement.classList.contains("touch-position")));
+    drag.setAttribute("aria-pressed", String(dragEnabled));
     host.append(controls, drag, toolButton("↶ Reset fitment", () => {
-      state.fit[kind] = pristine();
-      update(); applyPreviewEffects(); sizes(); saveLabel();
+      if (kind === "album") delete state.fit.album;
+      else state.fit[kind] = pristine();
+      applyPreviewEffects(); sizes();
     }));
-    update();
+    fitUpdate();
   }
   function sizes() {
-    const banner = $("selectedFrame").querySelector(".banner-art, .selected-image:not(.portrait)");
-    if (banner?.naturalWidth && ["package", "banner"].includes(scope()))
-      $("review").style.setProperty("--banner-ratio", banner.naturalWidth / banner.naturalHeight);
+    const art = active();
+    if (!art && state.editorMode !== "album") return;
     const list = $("fileSizes");
-    const parts = targets().map(kind => {
-      const selected = state[selection[kind]];
-      const meta = state.renderedPreview[kind] || selected || state.artist[kind === "artist" ? "portrait_meta" : "banner_meta"];
-      const img = $(kind === "artist" ? "artistPane" : "bannerPane").querySelector("img");
-      const w = meta?.width || img?.naturalWidth, h = meta?.height || img?.naturalHeight;
+    const parts = (art ? targets() : ["album"]).map(kind => {
+      const selected = art ? state[selection[kind]] : state.selectedCover;
+      const saved = art ? state.artist[kind === "artist" ? "portrait_meta" : "banner_meta"] : state.album?.cover_meta;
+      const meta = state.renderedPreview[kind] || (!art && state.upscalePreview) || selected || saved;
+      const img = $(kind + "Pane").querySelector("img");
+      const width = meta?.width || img?.naturalWidth, height = meta?.height || img?.naturalHeight;
       const fit = state.fit[kind];
-      const placement = scope() !== "package" && artistFitEdited(fit)
+      const placement = art && scope() !== "package" && artistFitEdited(fit)
         ? " · " + fit.zoom.toFixed(2) + "× · X " + Math.round(fit.x) + "% · Y " + Math.round(fit.y) + "%" : "";
-      return [kind, (w && h ? w + " × " + h : "—") + placement];
+      return [kind, width && height ? width + " × " + height : "—", artworkRangeClass({width,height}), placement];
     });
     const key = JSON.stringify(parts);
     if (list.dataset.key === key) return;
     list.dataset.key = key;
-    list.replaceChildren(...parts.map(([kind, size]) => {
+    list.replaceChildren(...parts.map(([kind, size, metric, placement]) => {
       const label = node("span");
-      label.append(node("strong", "", kind + ".png"), "  " + size);
+      label.append(node("strong", "", kind === "album" ? "Cover" : kind + ".png"),
+        " ", node("b", metric, size), placement);
       return label;
     }));
   }
@@ -379,24 +487,36 @@ const artEditor = (() => {
         : node("p", "", "No saved " + names[kind] + "."));
     }
   }
-  function previewFiles() {
-    showDialog("Preview files", []);
-    for (const kind of targets()) {
-      const item = state.renderedPreview[kind];
-      const url = item?.image || source(kind);
-      if (!url) continue;
-      const picture = criticalImage(url, "file-preview", kind);
-      const title = node("h3", "", kind + ".png");
-      picture.addEventListener("load", () => {
-        title.textContent = kind + ".png · " + picture.naturalWidth + " × " + picture.naturalHeight;
-      });
-      $("dialogBody").append(title, picture);
+  async function previewFiles() {
+    const art = active(), request = state.selectionRequest;
+    const snapshot = art ? selectedArtistPreviewComponents(artistPreviewSnapshot()) : [];
+    const current = () => art ? selectedArtistPreviewComponents(artistPreviewSnapshot()) : coverPayload();
+    const key = JSON.stringify(current());
+    cancelArtworkPreviewRender();
+    const generation = previewGeneration;
+    setStatus("Preparing file preview…", "busy");
+    const rendered = art ? await Promise.all(snapshot.map(async item =>
+      [item.kind, await renderArtistPreview("/api/preview/render", item)])) : [];
+    if (!art) {
+      const payload = coverPayload();
+      await fitCover(payload);
+      const result = await post("/api/preview/render", payload);
+      await criticalImage(result.image).decode();
+      rendered.push(["album", result]);
     }
+    if (generation !== previewGeneration || request !== state.selectionRequest ||
+        art !== active() || key !== JSON.stringify(current())) return;
+    for (const [kind, result] of rendered) state.renderedPreview[kind] = result;
+    renderPanes(); renderReview();
+    if (!art) clearArtistPreviewStyle("#selectedFrame .selected-image");
+    setStatus("File preview ready", "ready");
   }
   function saveLabel() {
     if (!active()) return;
     const changed = dirty();
-    $("saveState").textContent = changed ? "Unsaved" : "Saved";
+    const status = state.artistArtWritePending ? "Writing" : changed ? "Unsaved" : "Saved";
+    $("saveState").textContent = "(" + status + ")";
+    $("saveState").dataset.status = status;
     $("revertArt").disabled = !changed || state.artistArtWritePending;
   }
   function sync(task) {
@@ -404,6 +524,7 @@ const artEditor = (() => {
     const root = document.documentElement;
     const key = task + ":" + (art ? state.artist?.id : state.album?.id);
     if (key !== currentKey) {
+      $("toggleFit").setAttribute("aria-expanded", "false");
       currentKey = key;
       tool = art && state.artist ? book().tool || "filters" : "images"; viewKey = "";
     }
@@ -418,27 +539,46 @@ const artEditor = (() => {
     }
     root.dataset.subject = part;
     root.dataset.panel = tool;
-    if (tool !== "fitment") workspaceElement.classList.remove("touch-position");
+    const canFit = art || album && !activeArtworkDecision();
+    const available = art ? targets().some(source) : !!editableArtworkSource();
+    const busy = !!(state.writePending || state.artistArtWritePending);
+    workspaceElement.classList.toggle("touch-position", canFit && dragEnabled);
+    $("outputLine").hidden = !art && !album;
+    $("artFit").hidden = !canFit;
+    $("toggleFit").disabled = busy || !available;
+    $("fitControls").inert = busy;
+    $("fitControls").hidden = !canFit || !available || $("toggleFit").getAttribute("aria-expanded") !== "true";
+    $("undoUpscale").hidden = art ? !targets().some(k => state.artistUpscaleSources[k]) : !state.upscalePreview;
+    if (album) sizes();
+    const fitSignature = JSON.stringify([key, part, component, canFit, available]);
+    if (fitKey !== fitSignature) {
+      fitKey = fitSignature;
+      fitUpdate = null;
+      $("fitControls").replaceChildren();
+      if (canFit && available) fitment($("fitControls"), art ? component : "album");
+    } else fitUpdate?.();
     for (const b of $("partTabs").children) b.setAttribute("aria-selected", String(b.dataset.part === part));
     for (const b of $("artTools").children) {
       if (b.dataset.tool === "detailed") b.hidden = art;
+      if (b.dataset.tool === "upscale") b.hidden = art || album;
       b.setAttribute("aria-selected", String(b.dataset.tool === tool));
     }
     for (const b of $("componentChoice").querySelectorAll("button"))
       b.setAttribute("aria-pressed", String(b.dataset.component === component));
     const outputs = art ? targets().filter(source).map(kind => names[kind]) : [];
     $("writeScope").textContent = outputs.join(" + ");
-    $("componentChoice").hidden = part !== "package" || !["images","fitment"].includes(tool);
-    $("componentChoice").firstChild.textContent = tool === "fitment" ? "Fitment" : "Tap image for";
+    $("componentChoice").hidden = part !== "package" || tool !== "images";
     $("artTools").hidden = !art && tool === "images";
     $("partTabs").hidden = !art;
-    $("fileSizes").hidden = !art;
+    $("fileSizes").hidden = !art && !album;
     $("saveState").hidden = !art;
     $("individualFiles").hidden = part !== "package";
-    $("previewFiles").hidden = !art;
+    $("previewFiles").hidden = !canFit;
+    $("previewFiles").disabled = !available || busy;
     $("revertArt").hidden = !(art || album && !activeArtworkDecision());
     $("revertArt").disabled = !!(state.writePending || state.artistArtWritePending || art && !dirty());
-    $("taskChoices").inert = !!(art && state.artistArtWritePending);
+    $("taskChoices").inert = canFit && busy;
+    $("liveArtwork").inert = canFit && busy;
     $("effectPanel").hidden = tool === "images";
     $("adjustArt").textContent = tool === "images" ? "Adjust" : "Done";
     const selected = art ? roles.map(source) : [editableArtworkSource()];
@@ -462,8 +602,7 @@ const artEditor = (() => {
       host.append(node("p", "", "Choose artwork first."));
       return;
     }
-    if (tool === "fitment" && art) fitment(host);
-    else if (tool === "upscale") {
+    if (tool === "upscale") {
       const original = toolButton("Original", () => {
         if (art) for (const k of targets()) {
           delete state.artistUpscaleSources[k]; delete state.renderedPreview[k];
@@ -493,12 +632,24 @@ const artEditor = (() => {
     $("resetEnhancements").addEventListener("click", () => {
       if ($("effectPanel")) { viewKey = ""; sync(document.documentElement.dataset.task); }
     });
-    $("previewFiles").onclick = previewFiles;
-    $("selectedFrame").addEventListener("load", () => { if (active()) sizes(); }, true);
-    $("selectedFrame").addEventListener("pointerup", () => {
-      if (active() && tool === "fitment") setTool(tool);
-    });
+    $("previewFiles").onclick = () => runAction(previewFiles);
+    $("undoUpscale").onclick = () => {
+      if (active()) for (const k of targets()) {
+        delete state.artistUpscaleSources[k]; delete state.renderedPreview[k];
+      }
+      else { state.upscalePreview = null; state.renderedPreview.album = null; }
+      artistPreviewSignature = "";
+      renderPanes(); renderReview();
+    };
+    $("toggleFit").onclick = () => {
+      const opening = $("fitControls").hidden;
+      $("toggleFit").setAttribute("aria-expanded", String(opening));
+      $("fitControls").hidden = !opening;
+      if (opening) $("fitControls").scrollTop = 0;
+    };
+    $("selectedFrame").addEventListener("load", () => { if ($("fileSizes")) sizes(); }, true);
   }
   return {sync, open, bind, prepare, beforeCandidate, afterCandidate, active,
+    refreshFit, rasterPng, outputFit, fitCover, gestureTarget,
     target: () => component, currentFiles};
 })();

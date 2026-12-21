@@ -526,16 +526,22 @@ const displayProfiles = (() => {
     bindSheet();
     place($("taskOverview"), "overviewSection");
     $("overviewContent").prepend($("overviewScene"));
-    place($("overviewScene"), query(".portrait-launch"), "overviewIdentity", "artistBiography");
+    place($("overviewScene"), query(".portrait-launch"), "overviewIdentity");
     place($("artistFacts"), "artistInfoRows");
-    place(query(".hero-copy"), "artistFacts");
+    const footer = query(".overview-actions");
+    place(footer, "artistFacts");
+    footer.prepend($("artistFacts"));
     place(query(".hero-lower"), "artistHighlights");
     place($("artistHighlights"), "topSongs", "topGenres");
     place($("overviewContent"), "artistActions");
     $("overviewScene").after($("artistActions"));
     place($("overviewIdentity"), "artistSummary");
+    place($("artistActions"), "similarArtists");
+    $("artistActions").prepend($("similarArtists"));
     place($("artistLinks"), "artistArtEntry", "compReportButton");
+    $("artistLinks").prepend($("artistArtEntry"));
     renderArtistInfoVisibility();
+    renderOverviewSongsAndGenresVisibility();
     updateBiographyToggle();
     $("artistArtEntry").textContent = "Artist Art";
     $("artistArtEntry").setAttribute("aria-label", "Artist Art");
@@ -553,7 +559,7 @@ const displayProfiles = (() => {
       };
     }
     place($("liveArtwork"), "review");
-    $("liveArtwork").append($("fileSizes"), $("individualFiles"));
+    $("liveArtwork").append($("outputLine"), $("artFit"), $("individualFiles"));
     place($("previewLine"), "compareButton");
     place($("taskCommit"), "embedBatchButton", "writeButton", "overrideNotice");
     place($("adjustmentBar"), "upscaleButton");
@@ -611,7 +617,10 @@ const displayProfiles = (() => {
     mobileOnly.append(...parts);
     renderArtistInfoVisibility();
     updateBiographyToggle();
-    if (["Review Albums", "Find Images"].includes($("searchButton").textContent)) $("searchButton").textContent = "LAUNCH";
+    $("upscaleButton").textContent = "Upscale Preview";
+    $("embedAllAlbums").textContent = state.libraryMode === "albums" ? "EMBED Album" : "EMBED All Albums";
+    renderOverviewSongsAndGenresVisibility();
+    if (["Artist Albums", "Find Images"].includes($("searchButton").textContent)) $("searchButton").textContent = "LAUNCH";
     // The template retains its elements between profile changes.
     library.inert = false;
     delete root.dataset.task;
@@ -746,7 +755,7 @@ const displayProfiles = (() => {
       $("trackMeter").max = tracks.length || 1;
       $("trackMeter").value = done;
     }
-    setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist package" :
+    setText(query("#previewLine strong"), task === "art" ? (root.dataset.subject === "package" ? "Artist Package" :
       root.dataset.subject === "banner" ? "Banner" : "Portrait") : ($("review").dataset.quality || "Saved cover"));
     setText(query("#choicesTitle strong"), report ? "Track artwork" : "Cover options");
   }
@@ -798,6 +807,10 @@ const displayProfiles = (() => {
     const split = horizontal() && (phone() || current.width >= 960);
     root.dataset.library = side ? "side" : front ? (drawer ? "drawer" : "full") : "closed";
     root.dataset.split = String(split);
+    // In stacked and short windows keep the preview in view by borrowing
+    // the results space for the expanded controls.
+    const fitHost = split && current.height > 600 ? $("artFit") : $("taskEditor");
+    if ($("fitControls").parentElement !== fitHost) fitHost.append($("fitControls"));
     root.dataset.phone = String(phone());
     root.dataset.queue = String(queueOpen);
     root.dataset.home = String(home);
@@ -825,11 +838,18 @@ const displayProfiles = (() => {
     const launching = $("searchButton").textContent.includes("STOP");
     syncStop();
     if ($("searchButton").textContent === "LAUNCH" && (task === "artist" || task === "art"))
-      setText($("searchButton"), task === "artist" ? "Review Albums" : "Find Images");
+      setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
     $("searchButton").classList.toggle("stop-in-nav", launching);
     $("artistActions").hidden = !state.artist;
     place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") : $("albumActions"), "embedAllAlbums");
+    if (task === "artist") {
+      setText($("embedAllAlbums"), "Embedding");
+      if ($("albumActions").firstElementChild !== $("searchButton")) $("albumActions").prepend($("searchButton"));
+    }
+    const output = task === "art" || task === "album";
+    place(output ? $("outputLine") : $("adjustmentBar"), "upscaleButton");
+    setText($("upscaleButton"), output ? "Apply Upscale" : "Upscale Preview");
     const disclose = task === "art" || task === "report";
     const options = $("packageOptions");
     if (split) {
@@ -986,5 +1006,20 @@ const displayProfiles = (() => {
   // Let the keyboard finish closing before reclassifying a height-only resize.
   document.addEventListener("focusout", () => setTimeout(schedule, 300));
   update();
-  return {settings, enter, resumeEdit, sheet, adaptive: () => current.mode !== "desktop", resizePane, savePanes: () => persist()};
+  function written(taskName, request) {
+    if (!mounted || task !== taskName || request !== state.selectionRequest || queueOpen ||
+        libraryOpen || home || activeArtworkDecision() || state.launchActive) return;
+    const prior = history.at(-1);
+    // A cover can also be opened from the Album File-List without an Artist.
+    // Only unwind this editor to its own Artist. Retain other drafts.
+    if (!state.artist || !prior) return;
+    let index = history.length - 1;
+    while (index >= 0 && history[index].task === "album" && history[index].artist === state.artist.id) index--;
+    if (history[index]?.task !== "artist" || history[index].artist !== state.artist.id) return;
+    history.length = index + 1;
+    const key = editKey();
+    back();
+    if (taskName === "album") drafts.delete(key);
+  }
+  return {settings, enter, resumeEdit, written, sheet, adaptive: () => current.mode !== "desktop", resizePane, savePanes: () => persist()};
 })();

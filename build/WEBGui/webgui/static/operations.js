@@ -570,8 +570,9 @@ async function refreshLibraryAfterReconciliation(options) {
 }
 function componentPayload(kind, imageURL, extra = {}) {
   const target = kind === "cover" ? "album" : kind;
+  const fit = target === "album" && state.fit.album && activeArtworkDecision() ? undefined : state.fit[target];
   return {kind, image: imageURL, adjustments: state.fx[target] || {},
-    package_adjustments: state.themedPackaging ? state.fx.package : {}, fit: state.fit[target], ...extra};
+    package_adjustments: state.themedPackaging ? state.fx.package : {}, fit, ...extra};
 }
 function compContextActive() {
   return activeArtworkDecision()?.jobKind === "comp" || state.editorMode === "fallback"
@@ -759,8 +760,12 @@ async function writeArtwork() {
   }
   if (state.editorMode === "album") {
     setStatus("Writing selected cover…", "busy");
-    await post("/api/artwork/cover", coverPayload());
-    state.album = await api("/api/album?id=" + encodeURIComponent(state.album.id));
+    const albumId = state.album.id, request = state.selectionRequest, payload = coverPayload();
+    if (payload.fit) await artEditor.fitCover(payload);
+    await post("/api/artwork/cover", payload);
+    const updated = await api("/api/album?id=" + encodeURIComponent(albumId));
+    if (request !== state.selectionRequest || state.album?.id !== albumId) return;
+    state.album = updated;
     if (state.artist?.albums) {
       state.artist.albums = state.artist.albums.map(album =>
         album.id === state.album.id ? {...album, ...state.album} : album);
@@ -769,7 +774,7 @@ async function writeArtwork() {
     }
     clearAlbumSearchSession(false);
     state.candidates = state.album.candidates || []; resetCandidateFilters();
-    renderHero(); renderCandidates(); renderReview(); setStatus("Cover written · " + state.album.name); return;
+    renderHero(); renderCandidates(); renderReview(); setStatus("Cover written · " + state.album.name); return "album";
   }
   const editingCurrentPackage = state.editorMode === "artist" && state.workspace === "enhance" && state.radioCurrent;
   const editingThemedPackage = state.editorMode === "artist" && state.themedPackaging && state.radioArtist && state.radioBanner;
@@ -806,7 +811,7 @@ async function writeArtwork() {
     artistPreviewSignature = "";
     refreshLibraryArtistRow(artistId); renderHero(); renderPanes(); renderReview();
     setStatus("Written: " + result.written.join(", "));
-    return;
+    return "art";
   }
   state.selectedPortrait = null; state.selectedBanner = null; state.renderedPreview = {};
   state.artistUpscaleSources = {};
@@ -822,13 +827,16 @@ async function writeArtworkOnce() {
   }
   state[pending] = true;
   renderReview();
-  try { await writeArtwork(); }
+  const request = state.selectionRequest;
+  let written;
+  try { written = await writeArtwork(); }
   catch (error) {
     if (pending === "writePending" && (state.pendingCompWrite?.jobId || state.pendingCompWrite?.preview))
       clearCompDerivedPreview();
     throw error;
   }
   finally { state[pending] = false; renderReview(); }
+  if (written && typeof displayProfiles !== "undefined") displayProfiles.written(written, request);
 }
 const previewReview = renderReview;
 renderReview = function () {
@@ -937,6 +945,7 @@ function clearAlbumSearchSession(restoreLocal = true) {
   if (restoreLocal && state.album && state.editorMode === "album") {
     state.candidates = state.album.candidates || [];
     state.selectedCover = state.candidates[0] || null;
+    if (state.fit) delete state.fit.album;
     state.sourceDiagnostics = []; state.compare.clear(); resetCandidateFilters();
   }
 }
@@ -1234,7 +1243,9 @@ async function stageAlbum() {
     : (state.jobs || []).some(job => job.id === scanReview.jobId && job.state === "waiting"
       && job.progress?.prompt?.nonce === scanReview.nonce);
   setStatus("Staging cover and Album embedding…", "busy");
-  const result = await post("/api/jobs", {kind: "embed-album", payload: coverPayload()});
+  const payload = coverPayload();
+  if (payload.fit) await artEditor.fitCover(payload);
+  const result = await post("/api/jobs", {kind: "embed-album", payload});
   if (typeof setProcessingOutcome === "function") setProcessingOutcome(
     result.already_queued ? "Already queued" : "Staged", albumName, "staged");
   if (!selectionIsCurrent() || (scanReview && !scanPromptIsCurrent())) {
@@ -4782,21 +4793,48 @@ function useReviewUploadedArtwork(candidate) {
   renderCandidates();
   selectArtworkCandidate(candidate, "album");
 }
+function readPhoto(file) {
+  if (!file || file.size > 25 * 1024 * 1024) throw new Error("Choose an image up to 25 MB");
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(new Error("Photo could not be read. Choose a local JPEG or PNG."));
+    reader.readAsDataURL(file);
+  });
+}
+async function uploadImageFile(file, name) {
+  const data = (await readPhoto(file)).split(",")[1];
+  return post("/api/artwork/upload", {name, data});
+}
 function chooseArtworkUpload({replaceCompTrack = false} = {}) {
   const scope = () => {
     if (artistArtworkSelection())
-      return JSON.stringify([state.selectionRequest, "artist", state.artist?.id]);
+      return JSON.stringify([state.selectionRequest, "artist", state.artist?.id,
+        typeof artEditor !== "undefined" && artEditor.active() ? artEditor.target() : null]);
     const decision = activeArtworkDecision();
     return JSON.stringify([state.selectionRequest, state.editorMode, state.album?.id,
       state.artist?.id, currentCompSelectionScope(), decision?.jobId, decision?.nonce, decision?.selectedResult]);
   };
   const target = scope();
-  const input = node("input"); input.type = "file"; input.accept = "image/jpeg,image/png,image/webp";
+  // Keep a real file control mounted throughout Safari's asynchronous Photos
+  // picker. Start it here in the user's activation, before awaiting anything.
+  const input = node("input");
+  input.type = "file";
+  input.accept = "image/*";
+  input.hidden = true;
+  input.addEventListener("cancel", () => input.remove(), {once: true});
+  document.body.append(input);
   input.addEventListener("change", () => runAction(async () => {
-    const file = input.files[0]; if (!file) return;
-    if (file.size > 25 * 1024 * 1024) throw new Error("Choose an image smaller than 25 MB");
-    const data = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",")[1]); reader.onerror = reject; reader.readAsDataURL(file); });
-    const candidate = await post("/api/artwork/upload", {name: file.name, data});
+    const file = input.files[0];
+    input.remove();
+    if (!file) return;
+    setStatus("Opening photo…", "busy");
+    // Safari can deliver either a compatible JPEG or the original photo.
+    // Data URLs respect the existing img-src policy even on WebKit.
+    const convert = /^image\/(hei[cf]|avif)/i.test(file.type) ||
+      (!file.type && /\.(hei[cf]|avif)$/i.test(file.name));
+    const body = convert ? await artEditor.rasterPng(await readPhoto(file)) : file;
+    const candidate = await uploadImageFile(body, file.name);
     if (scope() !== target) {
       setStatus("Artwork upload discarded because the review selection changed", "error");
       return;
@@ -4811,7 +4849,9 @@ function chooseArtworkUpload({replaceCompTrack = false} = {}) {
     if (artistArtworkSelection()) useUploadedArtwork(candidate);
     else useReviewUploadedArtwork(candidate);
     if (replaceCompTrack) await writeArtwork();
-  })); input.click();
+    else setStatus("Uploaded artwork selected · " + candidate.name, "ready");
+  }));
+  input.click();
 }
 $("uploadArtwork").addEventListener("click", chooseArtworkUpload);
 $("adminSetupForm").addEventListener("submit", event => {
@@ -4892,7 +4932,8 @@ function artistPreviewSnapshot() {
   const current=!!state.radioCurrent;
   const themed=!current&&state.themedPackaging;
   const component=(kind,source)=>{
-    const {fromTheme,...fit}=state.fit[current ? "current" : kind]||{zoom:1,x:0,y:0};
+    const {fromTheme,...placement}=state.fit[current ? "current" : kind]||{zoom:1,x:0,y:0};
+    const fit=placement.crop ? artEditor.outputFit(placement) : placement;
     const themedBanner=kind==="banner" && themed;
     const upscale=Boolean(themedBanner || source && state.artistUpscaleSources[kind]===source);
     return {
@@ -4935,6 +4976,7 @@ function clearArtistPreviewStyle(selector) {
   element.style.filter="none";element.style.transform="none";
 }
 applyPreviewEffects=function () {
+  if (typeof artEditor !== "undefined" && $("artFit")) artEditor.refreshFit();
   if (activeCompPrepared()) {
     artistPreviewSignature="";
     cancelArtworkPreviewRender();
@@ -5010,13 +5052,18 @@ applyPreviewEffects=function () {
   cancelArtworkPreviewRender();
   const generation=previewGeneration;
   quickPreview();
+  if (state.editorMode === "album" && state.fit.album && state.renderedPreview.album)
+    clearArtistPreviewStyle("#selectedFrame .selected-image");
   if (!state.server?.authenticated) return;
   previewTimer=setTimeout(()=>runAction(async()=>{
     const requests=[];
     const add=(kind,url,extra={})=>{
       const elements=[...document.querySelectorAll('#selectedFrame .selected-image,#albumPane img')];if (!elements.length || !url) return;
       requests.push((async()=>{
-        const result=await post('/api/preview/render',componentPayload(kind,url,extra));
+        const payload = componentPayload(kind,url,extra);
+        if (kind === "cover" && payload.fit) await artEditor.fitCover(payload);
+        if (generation !== previewGeneration) return;
+        const result=await post('/api/preview/render',payload);
         if (generation!==previewGeneration || !elements.some(element=>element.isConnected)) return;
         state.renderedPreview[kind==='cover'?'album':kind]=result;
         for (const element of elements.filter(item=>item.isConnected)) {

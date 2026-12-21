@@ -2087,12 +2087,7 @@ function renderMediaClassificationTable(host, key, settings, counts) {
 
 function updateBiographyToggle() {
   const biography = $("artistBiography"), text = $("biographyText"), toggle = $("biographyToggle");
-  if ($("overviewScene")) {
-    biography.classList.remove("collapsed", "expanded");
-    toggle.hidden = true;
-    if (text.textContent !== state.biographyText) text.textContent = state.biographyText;
-    return;
-  }
+  if ($("overviewScene")) $("bannerBiography").textContent = state.biographyText;
   if (!biography.clientWidth) return;
   const lineHeight = parseFloat(getComputedStyle(biography).lineHeight);
   const maximumHeight = lineHeight * 5 + 1;
@@ -2133,9 +2128,8 @@ function renderArtistBiography(artist, metadata) {
   state.biographyText = !artist ? "" : metadata?.biography
     || (!metadata || metadata.pending ? "Loading Artist biography…" : "No Artist biography available for " + artist.name + ".");
   $("biographyText").textContent = state.biographyText;
-  // The full biography moves onto the Apple banner. Related links stay with Artist details.
-  const block = $("overviewScene") ? $("overviewContent").querySelector(".artist-biography-block")
-    : $("artistBiography").parentElement;
+  // Keep the original five-line block and its expansion control in the footer.
+  const block = $("artistBiography").parentElement;
   block.querySelector(".biography-related")?.remove();
   if (artist && metadata?.biography_related_id && metadata.biography_related_name) {
     const related = node("p", "biography-related", metadata.biography_related_name + "’s Artist profile can be found ");
@@ -2184,9 +2178,9 @@ function renderArtistInfoVisibility(artist = state.artist) {
   const banner = !!$("overviewScene");
   const toggle = $("artistInfoToggle");
   $("artistInfoRows").hidden = !banner && !state.artistInfoExpanded;
-  $("artistBiography").hidden = banner && !state.artistInfoExpanded;
+  if (banner) $("bannerBiography").hidden = !state.artistInfoExpanded;
   toggle.disabled = !artist;
-  toggle.setAttribute("aria-controls", banner ? "artistBiography" : "artistInfoRows");
+  toggle.setAttribute("aria-controls", banner ? "bannerBiography" : "artistInfoRows");
   toggle.setAttribute("aria-expanded", String(state.artistInfoExpanded));
   toggle.setAttribute("aria-label", (state.artistInfoExpanded ? "Hide " : "Show ") +
     (banner ? "Artist biography" : "Artist information"));
@@ -2302,6 +2296,7 @@ function renderHeroContents() {
         (item.identity && (artistItem.identity === item.identity || artistItem.identity_aliases?.includes(item.identity)))
         || artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
     card.disabled = !local; card.title = local ? "Open " + name : name + " is not in the indexed library";
+    if ($("overviewScene")) card.setAttribute("aria-label", card.title);
     if (local) {
       card.append(node("span", "similar-status", "●"));
       card.addEventListener("click", () => chooseArtist(local.id));
@@ -2461,7 +2456,7 @@ function renderOverviewSongsAndGenresVisibility() {
   const visible = state.overviewSongsAndGenresVisible;
   $("topSongs").hidden = !visible;
   $("topGenres").hidden = !visible;
-  $("showAllAlbums").textContent = visible ? "Hide Songs & Genres" : "Show All";
+  $("showAllAlbums").textContent = $("overviewScene") ? "Artist Summary" : visible ? "Hide Songs & Genres" : "Show All";
   $("showAllAlbums").setAttribute("aria-expanded", String(visible));
 }
 
@@ -3624,7 +3619,9 @@ function renderCandidates() {
   for (const candidate of visible) {
     const kind = candidateKind(candidate);
     const active = !!(decision?.selected && candidateSelectionKey(decision.selected) === candidateSelectionKey(candidate)
-      || state.selectedCover === candidate || state.selectedPortrait === candidate || state.selectedBanner === candidate);
+      || state.selectedCover === candidate || state.selectedPortrait === candidate || state.selectedBanner === candidate
+      || $("partTabs") && candidate.image && (state.editorMode === "album" ? state.selectedCover?.image === candidate.image
+        : state.selectedPortrait?.image === candidate.image || state.selectedBanner?.image === candidate.image));
     const card = node("div", "candidate-card" + (kind === "banner" ? " banner" : "") + (decision ? " queued" : "") + (active ? " active" : ""));
     const picture = node("div", "candidate-picture");
     const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + candidate.name);
@@ -3639,7 +3636,8 @@ function renderCandidates() {
       // staged as the blue portrait, the pink banner, or both.
       const addRole = (button, role, label, selected) => {
         // Restoring an editor draft copies the candidate object. The original image still identifies its role.
-        const chosen = selected === candidate || !!($("partTabs") && selected?.image && selected.image === candidate.image);
+        const chosen = selected === candidate || !!($("partTabs") && selected?.image &&
+          (selected.image === candidate.image || selected.originalImage === candidate.image));
         button.classList.toggle("active", chosen);
         button.type = "button";
         button.setAttribute("aria-label", "Preview as " + label + ": " + candidate.name);
@@ -3686,7 +3684,10 @@ function selectCandidate(candidate, target) {
     setStatus("Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }
-  if (state.editorMode === "album") state.selectedCover = candidate;
+  if (state.editorMode === "album") {
+    if (state.fit && state.selectedCover?.image !== candidate.image) delete state.fit.album;
+    state.selectedCover = candidate;
+  }
   else if (target === "banner") {
     state.selectedBanner = candidate; state.radioCurrent = false; state.radioBanner = true;
     delete state.artistUpscaleSources.banner;
@@ -4011,7 +4012,7 @@ function effectFilter(values = {}) {
 }
 function transformFor(target) {
   const fit = state.fit[target];
-  return fit ? `translate(${fit.x}%, ${fit.y}%) scale(${fit.zoom})` : "";
+  return fit ? `translate(${fit.x}%, ${fit.y}%) scale(${fit.crop ? artEditor.outputFit(fit).zoom : fit.zoom})` : "";
 }
 function fitZoom(value) {
   const position = Number(value);
@@ -4959,7 +4960,10 @@ async function showUpscalePreview() {
   $("upscaleButton").disabled = true;
   setStatus("Preparing upscale preview…", "busy");
   try {
-    const preview = await post("/api/preview/upscale", JSON.parse(payload));
+    const output = JSON.parse(payload);
+    if (kind === "cover" && output.fit) await artEditor.fitCover(output);
+    if (!isCurrent()) return;
+    const preview = await post("/api/preview/upscale", output);
     if (!isCurrent()) return;
     state.renderedPreview[compContext ? "comp" : "album"] = null;
     state.upscalePreview = {...preview, sourceImage: source};
@@ -5192,6 +5196,8 @@ $("candidateGrid").addEventListener("wheel", event => {
 }, {passive: false});
 
 function fitGestureTarget(host, event) {
+  if (typeof artEditor !== "undefined" && $("artFit") && host.id === "selectedFrame")
+    return artEditor.gestureTarget(event);
   if (state.editorMode !== "artist" || state.radioCurrent || !event.target.closest("img")) return null;
   if (host.id === "artistPane") return state.radioArtist ? "artist" : null;
   if (host.id === "bannerPane") return state.radioBanner ? "banner" : null;
@@ -5218,14 +5224,16 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
     const target = fitGestureTarget(host, event);
     if (!target || event.button !== 0 || event.isPrimary === false) return;
     if (event.pointerType === "touch" && displayProfiles.adaptive() && !workspaceElement.classList.contains("touch-position")) return;
-    drag = {target, x: event.clientX, y: event.clientY, startX: state.fit[target].x, startY: state.fit[target].y, pointerId: event.pointerId};
+    const frame = $("artFit") && event.target.closest(".portrait-viewport") || host;
+    drag = {target, box: frame.getBoundingClientRect(), x: event.clientX, y: event.clientY, startX: state.fit[target].x, startY: state.fit[target].y, pointerId: event.pointerId};
     host.setPointerCapture(event.pointerId);
     event.preventDefault();
   });
   host.addEventListener("pointermove", event => {
     if (!drag || drag.pointerId !== event.pointerId) return;
     startArtistFitAdjustment(drag.target);
-    const box = host.getBoundingClientRect();
+    const box = drag.box;
+    if (!state.fit[drag.target] || !(box.width && box.height)) return;
     state.fit[drag.target].x = clamp(drag.startX + (event.clientX - drag.x) / box.width * 100, -100, 100);
     state.fit[drag.target].y = clamp(drag.startY + (event.clientY - drag.y) / box.height * 100, -100, 100);
     applyPreviewEffects();

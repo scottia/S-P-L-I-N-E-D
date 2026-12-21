@@ -130,7 +130,6 @@
         <header id="taskIdentity">
           <img id="editorThumb" alt="">
           <div><h2 id="taskTitle"></h2><small id="editorByline"></small></div>
-          <span id="saveState"></span>
           <div id="partTabs" class="studio-tabs" role="tablist" aria-label="Artist Art">
             <button data-part="artist" role="tab">Portrait</button>
             <button data-part="banner" role="tab">Banner</button>
@@ -139,15 +138,18 @@
           <div id="albumSteps"><button id="previousAlbum" aria-label="Previous Album">‹</button><span></span><button id="nextAlbum" aria-label="Next Album">›</button></div>
         </header>
         <div id="liveArtwork">
-          <div id="previewLine"><strong></strong></div>
-          <div id="fileSizes"></div>
-          <div id="individualFiles"><b>Individual files</b><div id="fileLinks"></div></div>
+          <div id="previewLine"><strong></strong><span id="saveState"></span></div>
+          <div id="outputLine"><div id="fileSizes"></div><button id="undoUpscale" hidden>Original</button></div>
+          <section id="artFit">
+            <button id="toggleFit" aria-label="Art Fitment" aria-expanded="false" aria-controls="fitControls">Art Fitment</button>
+            <div id="fitControls" hidden></div>
+          </section>
+          <div id="individualFiles"><b>Individual Files</b><div id="fileLinks"></div></div>
         </div>
         <section id="taskChoices" aria-label="Artwork choices">
           <nav id="artTools" class="studio-tabs" aria-label="Adjust artwork" role="tablist">
             <button data-tool="images" role="tab">Images</button>
             <button data-tool="filters" role="tab">Filters</button>
-            <button data-tool="fitment" role="tab">Fitment</button>
             <button data-tool="detailed" role="tab">Detailed</button>
             <button data-tool="upscale" role="tab">Upscale</button>
           </nav>
@@ -164,8 +166,8 @@
         </section>
         <footer id="taskCommit" class="review-actions">
           <strong id="writeScope"></strong>
-          <button id="revertArt">↶ Revert</button>
-          <button id="previewFiles">Preview files</button>
+          <button id="revertArt">Revert Art</button>
+          <button id="previewFiles">Preview Files</button>
         </footer>
       </section>
     </section>
@@ -175,15 +177,14 @@
       <section id="recents"><h2>Recently viewed</h2><div class="album-rail"></div></section>
     </div>
     <div id="artistActions" class="overview-actions-primary">
-      <div id="artistLinks"></div>
-      <div id="albumActions"></div>
+      <div id="artistLinks"><div id="albumActions"></div></div>
     </div>
     <aside id="artistHighlights"></aside>
-    <details id="artistFacts"><summary>Artist details</summary></details>
+    <details id="artistFacts"><summary>Artist Details</summary></details>
     <div id="libraryActions" class="header-actions"></div>
     <section id="overviewRecent"><h2>Recently viewed</h2><div class="album-rail"></div></section>
       <section id="catalogHome"><h1>Recently viewed</h1><div class="album-rail"></div><h2>Albums</h2><div class="home-grid"></div></section>
-    <div id="overviewScene"><div id="artistSummary"></div></div>
+    <div id="overviewScene"><div id="artistSummary"></div><p id="bannerBiography" hidden></p></div>
     <dialog id="filterSheet" aria-labelledby="filterTitle">
       <header><h2 id="filterTitle"></h2><button id="filterDone" type="button">Done</button></header>
       <div id="mediaScope"></div>

@@ -188,7 +188,8 @@ class OutputFixture(WorkflowFixture):
         self.images = {}
         self.service = object.__new__(Services)
         catalog = self.service.catalog = Mock()
-        self.service.runtime = Mock(processing=Lock(), cfg={"output": {}, "range": {}})
+        self.service.runtime = Mock(processing=Lock(), cfg={"output": {"file_formats": ["png"]}, "range": {}},
+                                    temporary_files=None, temporary_cache=directory / "temp")
         self.service.audit = Mock()
         catalog.lock = Lock()
         catalog.artist.return_value = self.artist
@@ -410,11 +411,17 @@ class DisplayTests(unittest.TestCase):
                 page, _, errors = open_fixture(self.browser, size, touch=True, workflow=fixture)
                 try:
                     page.locator("#artistList .library-row", has_text="Signal House").first.tap()
-                    bio = page.locator("#overviewScene #artistBiography")
+                    footer = page.locator("#taskOverview .hero-copy #artistBiography")
+                    expect(footer).to_be_visible()
+                    expect(footer).to_have_css("text-align", "justify")
+                    expect(page.locator("#artistLinks button")).to_have_text(
+                        ["Artist Art", "Artist Albums", "Embedding", "COMP Report"])
+                    bio = page.locator("#overviewScene #bannerBiography")
                     expect(bio).to_be_hidden()
                     page.get_by_role("button", name="Show Artist biography").tap()
                     expect(bio).to_be_visible()
-                    self.assertEqual(bio.locator("#biographyText").text_content(), text)
+                    self.assertEqual(bio.text_content(), text)
+                    expect(footer).to_be_visible()
                     expect(bio.locator("#biographyToggle")).to_be_hidden()
                     self.assertLessEqual(bio.evaluate("el => el.scrollHeight - el.clientHeight"), 1)
                     expect(page.locator("#artistInfoRows")).to_be_hidden()
@@ -444,8 +451,10 @@ class DisplayTests(unittest.TestCase):
                         self.assertGreaterEqual(bounds["height"], 44)
                         self.assertLessEqual(bounds["y"] + bounds["height"], page.locator("#taskCommit").bounding_box()["y"])
                     expect(page.locator("#writeScope")).to_have_text("Portrait + Banner")
-                    page.get_by_role("tab", name="Fitment", exact=True).tap()
-                    page.locator("#componentChoice [data-component=banner]").tap()
+                    expect(page.locator(".candidate-picture:has(.candidate-radio.banner.active)").first).to_have_css(
+                        "outline-style", "solid")
+                    page.get_by_role("button", name="Art Fitment", exact=True).tap()
+                    page.locator("#fitControls [data-component=banner]").tap()
                     page.get_by_role("button", name="Right", exact=True).tap()
                     self.assertEqual(fixture.commands, [])
                     page.get_by_role("button", name="WRITE Artist Art").tap()
@@ -456,6 +465,150 @@ class DisplayTests(unittest.TestCase):
                     self.assertEqual([(part["kind"], part["image"], part["fit"]["x"])
                                       for part in request["components"]],
                                      [("artist", "/fixture/0.svg", 0), ("banner", "/fixture/0.svg", 2)])
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_package_frame_matches_overview(self):
+        from playwright.sync_api import expect
+
+        def geometry(host, mask):
+            box = page.locator(host).bounding_box()
+            portrait = page.locator(mask).bounding_box()
+            self.assertAlmostEqual(box["height"], box["width"] * 3 / 7, delta=1)
+            return [(portrait["x"] - box["x"]) / box["width"], portrait["width"] / box["width"],
+                    (box["y"] + box["height"] - portrait["y"] - portrait["height"]) / box["height"]]
+
+        for width, height in ((393, 852), (430, 932), (834, 1194), (1024, 1366)):
+            with self.subTest(width=width):
+                fixture = WorkflowFixture()
+                page, requests, errors = open_fixture(self.browser, (width, height), touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList [data-artist-id=one]").tap()
+                    expect(page.locator("#artistName")).to_have_text("Signal House")
+                    for w, h in ((width, height), (height, width)):
+                        page.set_viewport_size(dict(width=w, height=h))
+                        page.wait_for_function("document.documentElement.dataset.orientation === " +
+                                               ("'portrait'" if w < h else "'landscape'"))
+                        original = geometry("#overviewScene", "#heroPortrait")
+                        page.get_by_role("button", name="Artist Art", exact=True).tap()
+                        page.get_by_role("tab", name="Package", exact=True).tap()
+                        frame = geometry("#selectedFrame", "#selectedFrame .portrait-viewport")
+                        for actual, expected in zip(frame, original):
+                            self.assertAlmostEqual(actual, expected, delta=0.012)
+                        for button in page.locator("#taskCommit button:visible").all():
+                            self.assertTrue(button.evaluate("el => el.clientWidth + 1 >= el.scrollWidth"))
+                        box = page.locator("#selectedFrame").bounding_box()
+                        page.mouse.move(box["x"] + box["width"] * .72, box["y"] + box["height"] * .35)
+                        page.mouse.down()
+                        page.mouse.move(box["x"] + box["width"] * 1.06, box["y"] + box["height"] * .56)
+                        page.mouse.up()
+                        page.tap("#toggleFit")
+                        offset = page.get_by_role("slider", name="Horizontal")
+                        self.assertGreaterEqual(int(offset.input_value()), 30)
+                        page.wait_for_timeout(400)
+                        self.assertGreaterEqual(int(offset.input_value()), 30)
+                        page.get_by_role("button", name="Reset fitment").tap()
+                        page.tap("#toggleFit")
+                        page.tap("#displayBack")
+                        expect(page.locator("#artistName")).to_be_visible()
+                    self.assertFalse(fixture.commands)
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_apple_photo_picker_and_fitted_cover(self):
+        from io import BytesIO
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from playwright.sync_api import expect
+
+        with TemporaryDirectory() as folder:
+            fixture = OutputFixture(Path(folder))
+            page, requests, errors = open_fixture(self.browser, (430, 932), touch=True, workflow=fixture)
+            photo = BytesIO()
+            Image.new("RGB", (800, 600), (61, 112, 156)).save(photo, "JPEG")
+
+            def choose():
+                with page.expect_file_chooser() as chooser:
+                    page.get_by_role("button", name="Upload Art", exact=True).filter(visible=True).first.tap()
+                picker = chooser.value
+                self.assertTrue(picker.element.evaluate("el => el.isConnected && el.accept === 'image/*'"))
+                with page.expect_response("**/api/artwork/upload") as uploaded:
+                    picker.set_files(dict(name="Library.jpg", mimeType="image/jpeg", buffer=photo.getvalue()))
+                expect(page.locator("#statusText")).to_contain_text("Uploaded artwork selected")
+                self.assertFalse(picker.element.evaluate("el => el.isConnected"))
+                return uploaded.value.json()["image"]
+
+            try:
+                page.locator("#artistList [data-artist-id=one]").tap()
+                page.get_by_role("button", name="Artist Art", exact=True).tap()
+                page.get_by_role("tab", name="Banner").tap()
+                url = choose()
+                expect(page.locator("#selectedFrame .selected-image")).to_have_attribute("src", url)
+                expect(page.locator(".candidate-radio.banner.active")).to_be_visible()
+                page.tap("#displayBack")
+                page.locator("#albumGrid .album-card", has_text="Beacon").tap()
+                url = choose()
+                expect(page.locator("#selectedFrame .selected-image")).to_have_attribute("src", url)
+                page.tap("#toggleFit")
+                expect(page.get_by_role("button", name="Drag to position")).to_have_attribute("aria-pressed", "true")
+                page.get_by_role("slider", name="Cropping").press("PageUp")
+                page.get_by_role("button", name="Right", exact=True).tap()
+                page.get_by_role("slider", name="Vertical").press("PageDown")
+                with page.expect_response("**/api/preview/render") as rendered:
+                    page.tap("#previewFiles")
+                expect(page.locator("#statusText")).to_contain_text("File preview ready")
+                self.assertFalse(fixture.commands)
+                expect(page.locator("#workspaceDialog")).not_to_be_visible()
+                preview = rendered.value.request.post_data_json
+                self.assertNotEqual(preview["image"], url)
+                with Image.open(BytesIO(fixture.images[preview["image"]])) as adjusted:
+                    self.assertEqual(adjusted.size, (600, 600))
+                    self.assertEqual(adjusted.convert("RGBA").getpixel((300, 590))[3], 0)
+                page.get_by_role("button", name="WRITE Cover", exact=True).tap()
+                expect(page.locator("#overviewScene")).to_be_visible()
+                command, = fixture.commands
+                self.assertEqual(command[0], "/api/artwork/cover")
+                self.assertEqual(command[1]["image"], preview["image"])
+                self.assertFalse(errors)
+            finally:
+                page.close()
+
+    def test_upload_controls_in_musicbrainz_and_comp(self):
+        from tempfile import TemporaryDirectory
+        from playwright.sync_api import expect
+
+        for context in ("album", "comp"):
+            with self.subTest(context=context), TemporaryDirectory() as directory:
+                fixture = OutputFixture(Path(directory))
+                page, _, errors = open_fixture(self.browser, (1194, 834), touch=True, workflow=fixture)
+                try:
+                    page.locator("#artistList [data-artist-id=one]").tap()
+                    if context == "comp":
+                        page.tap("#compReportButton")
+                        page.locator(".fallback-track", has_text="Evening Lines").tap()
+                        page.locator("#candidateGrid .candidate-image-button").first.wait_for()
+                    else:
+                        page.locator("#albumGrid .album-card", has_text="Beacon").tap()
+                    page.tap("#musicbrainzButton")
+                    review = page.locator("#musicbrainzReview")
+                    upload = review.get_by_role("button", name="Upload Art")
+                    with page.expect_file_chooser() as chooser:
+                        upload.tap()
+                    with page.expect_response("**/api/artwork/upload") as response:
+                        chooser.value.set_files(Path(directory, "artist.png"))
+                    url = response.value.json()["image"]
+                    if context == "comp":
+                        expect(page.locator("#statusText")).to_contain_text("work complete")
+                        self.assertEqual([job["kind"] for job in fixture.jobs], ["comp"])
+                        action = json.loads(fixture.commands[-1][1]["value"])
+                        self.assertEqual(action["action"], "webgui-embed-upload")
+                        self.assertEqual(action["artwork"]["image"], url)
+                    else:
+                        expect(page.locator("#selectedFrame .selected-image")).to_have_attribute("alt", "artist.png")
+                        self.assertEqual(urlsplit(page.locator("#selectedFrame .selected-image").get_attribute("src")).path, url)
+                        self.assertFalse(fixture.commands)
                     self.assertFalse(errors)
                 finally:
                     page.close()
@@ -659,7 +812,7 @@ class DisplayTests(unittest.TestCase):
             expect(page.locator("#statusText")).to_contain_text("Written")
             self.assertEqual([item["kind"] for item in fixture.commands[0][1]["components"]],
                              ["artist", "banner"])
-            page.locator("#displayBack").tap()
+            expect(page.locator("#overviewScene")).to_be_visible()
             page.locator("#albumGrid .album-card", has_text="Beacon").tap()
             page.once("dialog", lambda dialog: dialog.dismiss())
             page.get_by_role("button", name="BYPASS", exact=True).tap()
@@ -699,7 +852,7 @@ class DisplayTests(unittest.TestCase):
                 page.locator("#candidateFilterToggle").tap()
                 page.get_by_label("Candidate Search").fill("")
                 tap("Done")
-                page.locator("button[data-component=banner]").tap()
+                page.locator("#componentChoice button[data-component=banner]").tap()
                 with page.expect_file_chooser() as chooser:
                     tap("Upload Art")
                 chooser.value.set_files(dict(name="Wide.png", mimeType="image/png",
@@ -725,8 +878,9 @@ class DisplayTests(unittest.TestCase):
                 tap("Banner", "tab")
                 expect(page.locator(".effect-rail .applied")).to_have_count(2)
                 tap("Package", "tab")
-                tap("Preview files")
-                tap("Close dialog")
+                tap("Preview Files")
+                expect(page.locator("#statusText")).to_contain_text("File preview ready")
+                expect(page.locator("#workspaceDialog")).not_to_be_visible()
                 expect(page.locator(".effect-rail .applied")).to_have_count(2)
                 self.assertEqual(requests.count("/api/search/artist"), 1)
                 self.assertEqual(requests.count("/api/artwork/upload"), 1)
@@ -748,11 +902,12 @@ class DisplayTests(unittest.TestCase):
                 page.locator("#artistList .library-row", has_text="Signal House").first.tap()
                 page.get_by_role("button", name="Artist Art", exact=True).tap()
                 page.get_by_role("tab", name="Banner").tap()
-                page.get_by_role("tab", name="Fitment").tap()
+                page.get_by_role("button", name="Art Fitment").tap()
                 page.get_by_role("slider", name="Zoom").press("ArrowRight")
                 page.get_by_role("button", name="Left", exact=True).tap()
                 page.get_by_role("button", name="Down", exact=True).tap()
                 preview = page.locator("#selectedFrame .selected-image")
+                page.get_by_role("button", name="Art Fitment").tap()
                 page.get_by_role("tab", name="Filters").tap()
                 fit = dict(zoom=1.07, x=-2, y=2)
                 adjustments = {}
@@ -776,23 +931,19 @@ class DisplayTests(unittest.TestCase):
                     expect(preview).to_be_in_viewport()
                     expect(page.locator("#fileSizes")).to_contain_text("1.07× · X -2% · Y 2%")
                     self.assertEqual(preview.evaluate("img => getComputedStyle(img).transform"), "none")
-                # Hold the post-write render of the retained original. A new
-                # source URL must not temporarily replace the fitted pixels.
-                pending = []
-                page.route("**/api/preview/render", lambda route: pending.append(route))
-                with page.expect_request("**/api/preview/render"):
-                    page.get_by_role("button", name="WRITE Artist Art").tap()
+                page.get_by_role("button", name="Preview Files").tap()
+                expect(page.locator("#statusText")).to_contain_text("File preview ready")
+                expect(page.locator("#workspaceDialog")).not_to_be_visible()
+                expected = urlsplit(preview.get_attribute("src")).path
+                self.assertFalse(fixture.commands)
+                page.get_by_role("button", name="WRITE Artist Art").tap()
                 expect(page.locator("#statusText")).to_contain_text("Written")
-                held = urlsplit(preview.get_attribute("src")).path
-                transform = preview.evaluate("img => getComputedStyle(img).transform")
-                with page.expect_response("**/api/preview/render") as replacement:
-                    pending.pop().fallback()
-                self.assertEqual(held, expected)
-                self.assertEqual(transform, "none")
-                page.wait_for_function("""src => {
-                    const img = document.querySelector('#selectedFrame .selected-image');
-                    return img.complete && img.naturalWidth && new URL(img.src).pathname === src;
-                }""", arg=replacement.value.json()["image"])
+                expect(page.locator("#overviewScene")).to_be_in_viewport()
+                expect(page.locator("#artistName")).to_have_text("Signal House")
+                # Reopening must still use the original source for cumulative edits.
+                page.get_by_role("button", name="Artist Art", exact=True).tap()
+                expect(page.get_by_role("tab", name="Banner")).to_have_attribute("aria-selected", "true")
+                expect(page.locator("#fileSizes")).to_contain_text("1.07× · X -2% · Y 2%")
                 row, = fixture.commands[-1][1]["components"]
                 self.assertEqual(row["fit"], fit)
                 self.assertEqual(row["adjustments"], adjustments)
@@ -850,6 +1001,8 @@ class DisplayTests(unittest.TestCase):
                 tap("WRITE Artist Art")
                 expect(page.locator("#statusText")).to_contain_text("Written")
                 self.assertEqual(len(fixture.commands), count + 1)
+                expect(page.locator("#overviewScene")).to_be_visible()
+                tap("Artist Art")
                 return fixture.commands[-1][1]["components"]
 
             def visible_preview(expected):
@@ -919,16 +1072,17 @@ class DisplayTests(unittest.TestCase):
                 capture("03-independent")
                 tap("Reset Vivid Color")
                 expect(page.locator('[data-effect="Soft/Sharper"] b')).to_have_text("+64")
-                tap("↶ Revert")
+                tap("Revert Art")
                 expect(page.locator('[data-effect="Soft/Sharper"] b')).to_have_text("+65")
                 expect(page.locator('[data-effect="Vivid Color"] b')).to_have_text("+75")
                 tap("Package", "tab")
                 expect(page.locator('[data-effect="Vivid Color"] b')).to_have_text("Mixed")
-                tap("Fitment", "tab")
-                page.locator("button[data-component=artist]").tap()
+                tap("Art Fitment")
+                page.locator("#fitControls button[data-component=artist]").tap()
                 tap("Right")
-                page.locator("button[data-component=banner]").tap()
+                page.locator("#fitControls button[data-component=banner]").tap()
                 tap("Left")
+                tap("Art Fitment")
                 tap("Filters", "tab")
                 expect(page.get_by_role("tab", name="Detailed")).to_have_count(0)
                 expect(page.locator("#effectPanel .effect-group")).to_have_count(2)
@@ -950,8 +1104,7 @@ class DisplayTests(unittest.TestCase):
                     self.assertEqual(row["adjustments"], {"Clarity": 20, "Vivid Color": 40, "Brightness": 20})
                     verify(row)
                 capture("05-package")
-                tap("Upscale", "tab")
-                tap("Upscale Preview")
+                tap("Apply Upscale")
                 expect(page.locator("#statusText")).to_contain_text("Upscale", timeout=18000)
                 enlarged = save()
                 for row in enlarged:
@@ -1047,8 +1200,8 @@ class DisplayTests(unittest.TestCase):
                             tap("[data-tool=images]", "Images")
                             tap('.candidate-image-button[aria-label="Preview Studio banner"]', "Preview Studio banner",
                                 ready='#selectedFrame img[src="/fixture/studio.svg"]')
-                            tap('[data-tool="fitment"]', "Fitment", ready="#effectPanel .position-controls")
-                            tap("#effectPanel .position-controls button", "Right", "Right")
+                            tap("#toggleFit", "Art Fitment", ready="#fitControls .position-controls")
+                            tap("#fitControls .position-controls button", "Right", "Right")
                             visible("#selectedFrame img")
                             visible("#writeButton")
                             if path == "artist-art":
@@ -1072,7 +1225,7 @@ class DisplayTests(unittest.TestCase):
                                 page.set_viewport_size(dict(width=740, height=800))
                                 page.wait_for_timeout(220)
                                 shot("Reduced window")
-                                tap("[data-tool=images]", "Images")
+                                tap("#toggleFit", "Close Art Fitment")
                                 tap("#candidateFilterToggle", "Candidate Filter", ready="#candidateSearch")
                                 page.get_by_label("Candidate Search").tap()
                                 page.get_by_label("Candidate Search").fill("Studio")
@@ -1084,7 +1237,7 @@ class DisplayTests(unittest.TestCase):
                                 tap("#filterDone", "Done")
                                 page.set_viewport_size(dict(width=width, height=height))
                                 page.wait_for_timeout(220)
-                                tap("[data-tool=fitment]", "Fitment")
+                                tap("#toggleFit", "Art Fitment")
                                 tap("#displayQueue", "Queue", ready="#embedQueue")
                                 tap("#displayBack", "Back to Artist Art", ready="[data-part=banner]")
                                 expect(slider).to_have_value(zoom)
@@ -1102,6 +1255,7 @@ class DisplayTests(unittest.TestCase):
                                 tap("#closeDialog", "Close comparison")
                                 expect(page.locator("#selectedFrame img")).to_have_attribute("src", "/fixture/0.svg")
                                 tap("#writeButton", "WRITE Cover", "WRITE Cover", '#statusText:has-text("Cover written")')
+                                expect(page.locator("#overviewScene")).to_be_visible()
                                 self.assertEqual([p for p, _ in fixture.commands], ["/api/artwork/cover"])
                                 self.assertEqual(fixture.commands[0][1]["image"], "/fixture/0.svg")
                             else:
@@ -1337,8 +1491,8 @@ class DisplayTests(unittest.TestCase):
         page.locator("[data-part=artist]").tap()
         page.get_by_role("tab", name="Images").tap()
         page.get_by_role("button", name="Preview Nocturne", exact=True).tap()
-        page.tap("[data-tool=fitment]")
-        page.tap("#effectPanel .position-controls button:nth-child(2)")
+        page.tap("#toggleFit")
+        page.tap("#fitControls .position-controls button:nth-child(2)")
         page.locator("[aria-label=Zoom]").first.press("ArrowRight")
         fit = page.evaluate("state.fit.artist")
         self.assertEqual(fit["x"], 2)
