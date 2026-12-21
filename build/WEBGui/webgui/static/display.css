@@ -582,11 +582,10 @@
       text-align:justify; text-justify:inter-word; hyphens:auto; overflow-wrap:anywhere; white-space:pre-line;
     }
   }
-  & #taskOverview .hero-copy .artist-biography {
-    text-align:justify; text-justify:inter-word; color:var(--ink) !important;
-    font:600 clamp(15px,1.65cqw,18px)/1.5 var(--face); overflow-wrap:anywhere;
-  }
-  & #taskOverview .hero-copy .artist-biography.collapsed { max-height:7.5em; }
+  /* Artist Info is the single Apple biography. Keep any separate link to a
+     related Artist, without reserving an empty footer below the Albums. */
+  & #taskOverview #artistBiography,
+  & #taskOverview .hero-main:not(:has(.biography-related)) { display:none; }
   & #taskOverview .hero-details, & #taskOverview .similar-heading { display:none; }
   & #taskOverview #artistActions, & #artistLinks { display:flex; align-items:center; gap:10px; }
   & #taskOverview #artistActions {
@@ -1050,8 +1049,6 @@
     & #taskChoices .effect-line { margin-top:17px; }
     & #taskCommit { margin:0 calc(-1 * var(--pad)); border-radius:0; padding:4px var(--pad); background:var(--surface); }
     & #taskCommit #writeButton { font-size:13px; }
-    &[data-task=art] #previewLine { display:none; }
-    &[data-task=art][data-panel=images] #previewLine { display:flex; }
     &[data-subject=artist] #review .selected-frame-shell { max-width:min(62vw,29dvh); }
     & #fileSizes { margin:10px 0 0; font-size:12px; }
     &[data-task=album] #taskIdentity { text-align:center; padding:14px 0 18px; }

@@ -485,7 +485,7 @@ const artEditor = (() => {
   }
   function sizes() {
     const art = active();
-    const comp = !art && compContextActive();
+    const comp = !art && activeFxTarget() === "comp";
     if (!art && !comp && state.editorMode !== "album") return;
     const list = $("fileSizes");
     const parts = (art ? targets() : [comp ? "comp" : "album"]).map(kind => {
@@ -682,7 +682,11 @@ const artEditor = (() => {
       $("fitControls").hidden = !opening;
       if (opening) $("fitControls").scrollTop = 0;
     };
-    $("selectedFrame").addEventListener("load", () => { if ($("fileSizes")) sizes(); }, true);
+    // The startup illustration can load before the deferred operations script.
+    // Only actual review images supply natural dimensions.
+    $("selectedFrame").addEventListener("load", event => {
+      if ($("fileSizes") && event.target.matches(".selected-image")) sizes();
+    }, true);
   }
   return {sync, open, bind, prepare, beforeCandidate, afterCandidate, active,
     refreshFit, rasterPng, outputFit, fitCover, gestureTarget, placement, squareEdited,

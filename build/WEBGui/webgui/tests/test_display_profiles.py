@@ -450,6 +450,37 @@ class DisplayTests(unittest.TestCase):
                 finally:
                     page.close()
 
+    def test_apple_startup_image_before_deferred_operations(self):
+        # Let the original placeholder finish after display binding but before
+        # operations.js. This order occurs intermittently on fast image loads.
+        page = self.browser.new_page(viewport=dict(width=834, height=1194), has_touch=True)
+        errors, deferred = [], {}
+        page.on("pageerror", lambda error: errors.append(str(error)))
+
+        def serve(route):
+            path = urlsplit(route.request.url).path.lstrip("/") or "index.html"
+            asset = (ROOT / STATIC / unquote(path)).resolve()
+            if not asset.is_relative_to(ROOT / STATIC) or not asset.is_file():
+                return route.abort()
+            if path in ("operations.js", "assets/set-your-imagination-tv.jpg"):
+                deferred[path] = (route, asset)
+                return
+            route.fulfill(path=asset)
+
+        page.route("**/*", serve)
+        try:
+            page.goto("https://fixture.invalid/", wait_until="commit")
+            page.locator("#partTabs[data-bound=true]").wait_for(state="attached", timeout=5000)
+            image, asset = deferred.pop("assets/set-your-imagination-tv.jpg")
+            image.fulfill(path=asset)
+            page.wait_for_function("document.querySelector('#selectedFrame img').naturalWidth > 0")
+            self.assertIn("operations.js", deferred)
+            self.assertFalse(errors)
+        finally:
+            for route, _ in deferred.values():
+                route.abort()
+            page.close()
+
     def test_apple_banner_biography_and_image_roles(self):
         from playwright.sync_api import expect
         for size in ((393, 852), (834, 1194), (1194, 834)):
@@ -462,8 +493,7 @@ class DisplayTests(unittest.TestCase):
                 try:
                     page.locator("#artistList .library-row", has_text="Signal House").first.tap()
                     footer = page.locator("#taskOverview .hero-copy #artistBiography")
-                    expect(footer).to_be_visible()
-                    expect(footer).to_have_css("text-align", "justify")
+                    expect(footer).to_be_hidden()
                     expect(page.locator("#artistLinks button")).to_have_text(
                         ["Artist Art", "Artist Albums", "Embedding", "COMP Report"])
                     bio = page.locator("#overviewScene #bannerBiography")
@@ -471,7 +501,8 @@ class DisplayTests(unittest.TestCase):
                     page.get_by_role("button", name="Show Artist biography").tap()
                     expect(bio).to_be_visible()
                     self.assertEqual(bio.text_content(), text)
-                    expect(footer).to_be_visible()
+                    expect(footer).to_be_hidden()
+                    expect(bio).to_have_css("text-align", "justify")
                     expect(bio.locator("#biographyToggle")).to_be_hidden()
                     self.assertLessEqual(bio.evaluate("el => el.scrollHeight - el.clientHeight"), 1)
                     expect(page.locator("#artistInfoRows")).to_be_hidden()

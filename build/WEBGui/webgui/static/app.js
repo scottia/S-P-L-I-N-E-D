@@ -2128,7 +2128,7 @@ function renderArtistBiography(artist, metadata) {
   state.biographyText = !artist ? "" : metadata?.biography
     || (!metadata || metadata.pending ? "Loading Artist biography…" : "No Artist biography available for " + artist.name + ".");
   $("biographyText").textContent = state.biographyText;
-  // Keep the original five-line block and its expansion control in the footer.
+  // The related-profile link remains independent of the biography text.
   const block = $("artistBiography").parentElement;
   block.querySelector(".biography-related")?.remove();
   if (artist && metadata?.biography_related_id && metadata.biography_related_name) {
@@ -4752,6 +4752,10 @@ async function stageUnknownArtistProfile() {
       $("workspaceDialog").close();
       if (!isCurrent()) return;
       state.workspace = "find"; state.biographyExpanded = true;
+      if ($("overviewScene")) {
+        state.artistInfoExpanded = true;
+        $("taskOverview").scrollTop = 0;
+      }
       renderAll();
     }, body);
     actionButton("REPLACE BIOGRAPHY", async () => {
