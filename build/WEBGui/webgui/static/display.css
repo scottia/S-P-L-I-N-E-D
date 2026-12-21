@@ -18,6 +18,37 @@
 .display-actions button.active { border-color: var(--green); background: var(--selected); }
 
 .display-nav { display: none; }
+/* The Album opener and the rating are independent native buttons. */
+#albumGrid .album-card { position:relative; }
+#albumGrid .album-card .open-album {
+  position:absolute; inset:0; width:100%; height:100%; background:none; border:0;
+  box-shadow:none; padding:0; z-index:2; pointer-events:none;
+}
+#albumGrid .album-card .album-stars {
+  position:relative; z-index:3; font:inherit; background:none; border:0; box-shadow:none;
+  color:var(--yellow); min-height:0; padding:0; cursor:pointer;
+}
+.rating-stars { display:flex; flex-wrap:wrap; gap:3px; margin:14px 0; }
+.rating-stars button { font-size:26px; padding:4px; min-width:44px; min-height:48px; color:var(--yellow); }
+#workspaceDialog[open]:has(.rating-stars) {
+  width:min(94vw,446px); top:calc(var(--visible-top,0px) + var(--visible-height,100dvh) / 2);
+  transform:translateY(-50%); margin:0 auto; min-width:0; padding:16px;
+}
+#workspaceDialog:has(.rating-stars) #dialogBody { text-align:center; }
+#workspaceDialog:has(.rating-stars) .subcopy { font-size:14px; }
+#workspaceDialog .rating-stars { justify-content:center; }
+#workspaceDialog .rating-stars button {
+  flex:1; max-width:62px; border-radius:10px; min-height:50px;
+  appearance:none; background:var(--window); border:1px solid var(--hair);
+}
+#workspaceDialog .rating-stars button[aria-pressed=true] {
+  border-color:currentColor; background:color-mix(in srgb,currentColor 14%,var(--window));
+}
+#workspaceDialog .rating-stars ~ button { min-height:44px; border-radius:10px; }
+#workspaceDialog .rating-stars ~ button:last-child { background:var(--cyan); color:var(--window); font-weight:700; }
+html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card-foot .album-stars {
+  font-size:18px; letter-spacing:1px; padding:5px 1px; min-height:38px; color:var(--yellow);
+}
 
 /* Keep the original grid and its inline sizes intact outside adaptive modes. */
 :root:is([data-layout=wide],[data-layout=drawer],[data-layout=single]) {
@@ -407,14 +438,14 @@
   &[data-library=side] .workspace { grid-template-columns:var(--tablet-library) minmax(0,1fr); }
   &[data-library=side] .workspace #librarySplitter {
     display:block; grid-area:1/1/3; justify-self:end; align-self:stretch; position:static;
-    width:10px; height:auto; z-index:5; touch-action:none; background:transparent;
+    width:20px; margin-right:-9px; height:auto; z-index:5; touch-action:none;
   }
   & .workspace .library {
     grid-area:1/1/3; width:auto; height:auto; min-width:0; padding:0; display:flex;
     flex-direction:column; border:0; border-radius:0; border-right:1px solid var(--hair);
     background:color-mix(in srgb,var(--surface) 60%,var(--studio));
   }
-  &[data-library=drawer] .workspace .library { grid-area:2/2; width:min(355px,86vw); z-index:15; box-shadow:0 0 0 200vw #0009; }
+  &[data-library=drawer] .workspace .library { grid-area:2/2; width:var(--tablet-library); z-index:15; box-shadow:0 0 0 200vw #0009; }
   &[data-library=full] .workspace .library { grid-area:2/2; background:var(--studio); border-right:none; }
   &[data-library=closed] .workspace .library, &[data-queue=true] .workspace .library { display:none; }
   & .workspace .library-body {
@@ -599,8 +630,26 @@
     border:1px solid var(--hair); border-radius:24px; gap:7px; position:static; transform:none; aspect-ratio:auto;
   }
   & #taskOverview #artistLinks #artistArtEntry { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--studio)); font-weight:600; }
-  & #taskOverview #artistLinks #embedAllAlbums { flex-direction:column; gap:1px; }
-  & #albumActions #embedAllAlbums::after { content:"Stage in Queue"; color:var(--sub); font-size:11px; }
+  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue {
+    --stage-color:var(--green); color:var(--stage-color); font-weight:650;
+    border:1px solid color-mix(in srgb,var(--stage-color) 55%,transparent);
+    background:color-mix(in srgb,var(--stage-color) 16%,var(--studio));
+    border-radius:22px; padding:5px 14px; min-height:44px;
+  }
+  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue.has-staged {
+    --stage-color:color-mix(in srgb,#a45cff 76%,var(--ink));
+  }
+  & #embedView #embedAllAlbums { order:-1; max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+  & #embedView .embed-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:8px; }
+  & #embedView .embed-actions button { min-height:44px; height:auto; white-space:normal; }
+  & #taskChoices #candidateResultControls .candidate-source-radios { flex-wrap:wrap; max-width:100%; }
+  & #taskChoices .candidate-source-radio { min-height:34px; }
+  &[data-phone=true] .workspace #navLeft #displayQueue { font-size:12px; padding:4px 8px; }
+  &[data-phone=true] #navLeft:has(#displayQueue:not([hidden])) + #navTitle {
+    position:static; flex:1; transform:none; text-align:center;
+  }
+  & #navLeft #displayQueue { margin-left:6px; }
+  & #bannerBiography { cursor:pointer; }
   & #taskOverview #artistActions #similarArtists {
     display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:0; margin:0;
     flex:1; min-width:0; overflow:auto; scrollbar-width:none;
@@ -611,10 +660,6 @@
   & #artistActions #similarArtists .similar-status { position:absolute; inset:auto 1px 1px auto; background:var(--green);
     width:11px; height:11px; border:2px solid var(--studio); border-radius:50%; font-size:0; }
   & #artistActions :is(.similar-name,.similar-unavailable), & #artistActions #similarArtists:not(:has(button)) { display:none; }
-  & #taskOverview .overview-actions { align-items:center; }
-  & #taskOverview .overview-actions #showAllAlbums[aria-expanded=true] { color:var(--accent); text-decoration:underline; text-underline-offset:5px; }
-  & #taskOverview #artistFacts { flex:auto; min-width:0; }
-  & #taskOverview #artistFacts[open] { flex-basis:100%; }
   & #taskOverview .hero-lower { order:-1; padding:0 var(--pad); }
   & #taskOverview .overview-meta {
     display:flex; gap:9px; width:100%; margin:0; padding:0; min-height:62px; font-size:21px;
@@ -660,7 +705,32 @@
     gap:12px 20px; background:transparent; border:0; padding:6px 0; max-height:none;
   }
   & #taskOverview #artistFacts .artist-info-rows > span { min-width:0; overflow-wrap:anywhere; }
-  & #taskOverview .overview-actions button { flex:auto; }
+  & #taskOverview .overview-actions {
+    display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px;
+    align-items:stretch; padding-block:16px; border-top:1px solid var(--hair);
+  }
+  & #taskOverview .overview-actions:has(#artistFacts[open]) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  @container (max-width:760px) {
+    & #taskOverview .overview-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  @container (max-width:490px) {
+    & #taskOverview .overview-actions:has(#artistFacts[open]) { grid-template-columns:1fr; }
+  }
+  & #taskOverview .overview-actions #artistFacts { min-width:0; }
+  & #taskOverview .overview-actions #artistFacts[open] { grid-column:1/-1; }
+  & #taskOverview .overview-actions :is(button,#artistFacts summary) {
+    display:flex; align-items:center; justify-content:center; text-align:center; gap:6px;
+    width:100%; min-width:0; min-height:46px; height:100%; white-space:normal; overflow-wrap:anywhere;
+    border-radius:12px; padding:8px 5px; font:600 14px/1.25 var(--face); color:var(--accent);
+    border:1px solid color-mix(in srgb,currentColor 34%,transparent);
+    background:color-mix(in srgb,currentColor 10%,var(--studio));
+  }
+  & #taskOverview .overview-actions #artistFacts[open] summary { height:auto; }
+  & #taskOverview .overview-actions #artistFacts summary::before { content:"▸"; }
+  & #taskOverview .overview-actions #artistFacts[open] summary::before { content:"▾"; }
+  & #taskOverview .overview-actions #refreshArtistInfo { color:var(--green); }
+  & #taskOverview .overview-actions #musicbrainzArtistButton { color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
+  & #taskOverview .overview-actions #showAllAlbums[aria-expanded=true] { color:var(--yellow); }
   & #taskOverview .similar-artists { max-width:100%; overflow:auto; }
   & #artistHighlights { display:grid; gap:15px; margin-top:22px; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); }
   & #artistHighlights:has(#topSongs[hidden]) { display:none; }
@@ -723,7 +793,7 @@
   /* Editors share the real review surface. Keep the commit row out of scrolling tools. */
   & #taskEditor {
     height:100%; min-width:0; min-height:0; padding:0 var(--pad); overflow:hidden; display:grid;
-    grid-template:"identity" auto "live" minmax(0,auto) "choices" minmax(110px,1fr) "commit" auto / minmax(0,1fr);
+    grid-template:"identity" auto "live" minmax(0,var(--preview-height,auto)) "resize" 6px "choices" minmax(110px,1fr) "commit" auto / minmax(0,1fr);
   }
   & #taskIdentity, & #previewLine, & #choicesTitle, & #componentChoice, & .group-head, & #taskCommit {
     display:flex; gap:10px; align-items:center; justify-content:space-between; min-width:0;
@@ -1056,8 +1126,7 @@
     &[data-task=album] #previewLine { order:2; font-size:13px; min-height:36px; color:var(--sub); }
     &[data-split=true] {
       & #taskEditor { grid-template:"identity choices" auto "live choices" minmax(0,1fr) "live commit" auto /
-        44% minmax(0,1fr); padding-bottom:5px; gap:0 18px; }
-      & #taskEditor #reviewSplitter { display:none; }
+        minmax(0,1fr) var(--tablet-review); padding-bottom:5px; gap:0 18px; }
       & #taskIdentity { padding:4px 0 7px; }
       & #taskIdentity #taskTitle { font-size:18px; }
       & #taskIdentity #partTabs { justify-content:space-between; min-height:36px; }
@@ -1249,8 +1318,8 @@
   & #taskReport #taskEditor:has(#selectedFrame:empty) #taskChoices { grid-column:1/-1; }
   & #taskReport #taskEditor #musicbrainzReview { overflow:visible; flex:none; }
   & #taskReport #taskEditor #musicbrainzReview .musicbrainz-review-actions { position:static; }
-  @container (min-width:761px) {
-    &[data-phone=false] #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #reviewSplitter {
+  @container (min-width:561px) {
+    & #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #reviewSplitter {
       display:block; grid-area:2/1/3; position:static; justify-self:end; align-self:stretch;
       width:22px; margin-right:-22px; height:auto; touch-action:none; cursor:col-resize;
       background:linear-gradient(var(--hair),var(--hair)) center / 2px 100% no-repeat;
@@ -1320,7 +1389,7 @@
     & #trackList .fallback-track :is(.fallback-inline-thumb,.track-cover,.fallback-track-spacer) { grid-row:1/3; }
     & #trackList .fallback-track .fallback-track-status { grid-area:2/2; }
     & #taskReport #taskEditor {
-      grid-template:"identity" auto "live" auto "choices" auto "commit" auto / minmax(0,1fr);
+      grid-template:"identity" auto "live" minmax(0,var(--preview-height,auto)) "resize" auto "choices" auto "commit" auto / minmax(0,1fr);
     }
     & #taskReport #taskEditor #liveArtwork { position:static; }
     & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(45vw,20dvh); }
@@ -1385,6 +1454,36 @@
   & #coverSliders .group-head { justify-content:space-between; }
   & #coverSliders .art-range { font-size:13px; font-weight:400; }
   & #coverSliders .art-range span { min-width:115px; }
+  /* Each seam owns pointer capture. Keep the grip outside the scrollable content. */
+  &[data-library=drawer] .workspace #librarySplitter {
+    display:block; grid-area:2/2; position:static; justify-self:start; z-index:16;
+    width:22px; height:auto; margin-left:calc(var(--tablet-library) - 11px);
+  }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter) {
+    background:linear-gradient(var(--hair),var(--hair)) center / 2px 100% no-repeat;
+    align-content:center; touch-action:none; cursor:col-resize;
+  }
+  & .workspace #taskEditor #reviewSplitter { width:20px; margin-right:-19px; z-index:3; }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter)::after {
+    content:""; display:block; position:static; margin:auto; width:5px; height:52px;
+    background:var(--sub); border-radius:6px;
+  }
+  &[data-split=false] #taskBody > #taskEditor #liveArtwork { padding-bottom:0; }
+  &[data-split=false] #taskBody > #taskEditor #candidateSplitter {
+    display:grid; position:static; grid-area:resize; width:auto; height:18px; margin-block:-6px; place-items:center;
+  }
+  @container (max-width:560px) {
+    & #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #candidateSplitter {
+      display:grid; position:static; grid-area:resize; width:auto; height:18px; place-items:center;
+    }
+    & #taskReport #taskEditor[data-sized] #liveArtwork { overflow:auto; align-self:stretch; }
+  }
+  & .workspace #taskEditor #candidateSplitter::after {
+    content:""; display:block; position:static; width:58px; height:5px; border-radius:6px; background:var(--sub);
+  }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter,#taskEditor #candidateSplitter):is(:hover,:focus-visible,.dragging)::after {
+    background:var(--accent);
+  }
   & #overviewRecent h2 { margin-block:20px; }
   & #overviewRecent .recent-tile { width:min(16vw,180px); }
 

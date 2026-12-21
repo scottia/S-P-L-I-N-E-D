@@ -500,7 +500,12 @@ const artEditor = (() => {
       const fit = state.fit[kind];
       const placement = art && scope() !== "package" && artistFitEdited(fit)
         ? " · " + fit.zoom.toFixed(2) + "× · X " + Math.round(fit.x) + "% · Y " + Math.round(fit.y) + "%" : "";
-      return [kind, width && height ? width + " × " + height : "—", artworkRangeClass({width,height}), placement];
+      const thumb = comp && activeCompPrepared();
+      const source = thumb && (musicBrainzPreviewOption(d) || musicBrainzExistingPreview(d));
+      const sourceSide = source?.artwork_preview_width || source?.width;
+      const change = sourceSide && width !== sourceSide ? (width > sourceSide ? "Upscaled" : "Downscaled") : "Thumbnail";
+      return [kind, width && height ? width + " × " + height : "—", artworkRangeClass({width,height}),
+        thumb ? " · " + change : placement];
     });
     const key = JSON.stringify(parts);
     if (list.dataset.key === key) return;

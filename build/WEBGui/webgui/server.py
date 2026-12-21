@@ -880,6 +880,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     )
                     if r
                     else 1200,
+                    "navidrome_ratings": bool(context.services and
+                                               (context.services.catalog.credentials / "navidrome.json").is_file()),
                     "comp_repair": bool(r and r.cfg.get("mode") == "write"),
                     "skip_save_comp_identity_verification": bool(
                         r and r.cfg.get("output", {}).get("skip_save_comp_identity_verification")
@@ -1500,6 +1502,18 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
     def album(id: str):
         services = context.require()
         return services.catalog.album(id)
+
+    @app.get("/api/album/rating")
+    def read_album_rating(id: str):
+        services = context.require()
+        return services.catalog.album_rating(services.album_row(id))
+
+    @app.post("/api/album/rating")
+    def save_album_rating(payload: dict):
+        services = context.require()
+        services.runtime.require_write()
+        row = services.album_row(str(payload.get("id") or ""))
+        return services.catalog.album_rating(row, change=payload)
 
     @app.post("/api/album/category")
     def set_album_category(payload: dict):

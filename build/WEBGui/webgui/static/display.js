@@ -17,7 +17,7 @@ const displayProfiles = (() => {
         orientation: choice(orientations, saved?.orientation, "auto"),
         density: choice(densities, saved?.density, "adaptive"),
       };
-      for (const pane of ["library", "review", "candidates", "track"]) {
+      for (const pane of ["library", "review", "candidates", "track", "drawer", "trackHeight"]) {
         if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, 620);
       }
     }
@@ -395,15 +395,29 @@ const displayProfiles = (() => {
 
   function dimensions() {
     const width = shell.clientWidth;
-    const left = clamp(current.layout.library ?? (width >= 1280 ? 306 : 275), 246, Math.min(380, width * .335));
+    const drawer = root.dataset.library === "drawer";
+    const left = drawer ? clamp(current.layout.drawer ?? 355, 246, width * .86)
+      : clamp(current.layout.library ?? (width >= 1280 ? 306 : 275), 246, Math.min(460, width * .40));
     const remaining = width - (root.dataset.library === "side" ? left : 0);
-    const right = clamp(current.layout.review ?? Math.round(remaining * .40), 336, Math.min(620, remaining * .55));
+    const right = phone()
+      ? clamp(current.layout.review ?? Math.round((remaining - 54) * .56), 280, remaining * .62)
+      : clamp(current.layout.review ?? Math.round(remaining * .40), 336, Math.min(620, remaining * .55));
     shell.style.setProperty("--tablet-library", left + "px");
     shell.style.setProperty("--tablet-review", right + "px");
     shell.style.setProperty("--track-preview", current.layout.track ? current.layout.track + "px" : "30%");
+    const height = task === "report" ? current.layout.trackHeight : current.layout.candidates;
+    $("taskEditor")?.toggleAttribute("data-sized", !!height);
+    if (height) shell.style.setProperty("--preview-height", height + "px");
+    else shell.style.removeProperty("--preview-height");
   }
   function resizePane(id, size) {
-    if (phone()) return;
+    if (id === "candidateSplitter") {
+      const room = $("taskEditor").clientHeight - $("taskIdentity").offsetHeight - $("taskCommit").offsetHeight;
+      current.layout[task === "report" ? "trackHeight" : "candidates"] =
+        Math.round(clamp(size, 160, task === "report" ? current.height * .65 : Math.max(160, room - 140)));
+      dimensions();
+      return;
+    }
     if (id === "reviewSplitter" && task === "report") {
       const preview = $("liveArtwork").getBoundingClientRect().width;
       const choices = $("taskChoices").getBoundingClientRect().width;
@@ -411,10 +425,10 @@ const displayProfiles = (() => {
       dimensions();
       return;
     }
-    const name = id === "librarySplitter" ? "library" : "review";
+    const name = id === "librarySplitter" ? root.dataset.library === "drawer" ? "drawer" : "library" : "review";
     current.layout[name] = Math.round(size);
     dimensions();
-    current.layout[name] = parseInt(shell.style.getPropertyValue("--tablet-" + name), 10);
+    current.layout[name] = parseInt(shell.style.getPropertyValue(name === "review" ? "--tablet-review" : "--tablet-library"), 10);
   }
   new ResizeObserver(dimensions).observe(shell);
 
@@ -540,6 +554,9 @@ const displayProfiles = (() => {
     $("artistActions").prepend($("similarArtists"));
     place($("artistLinks"), "artistArtEntry", "compReportButton");
     $("artistLinks").prepend($("artistArtEntry"));
+    $("bannerBiography").onclick = () => {
+      if (state.artistInfoExpanded && !window.getSelection()?.toString()) $("artistInfoToggle").click();
+    };
     renderArtistInfoVisibility();
     renderOverviewSongsAndGenresVisibility();
     updateBiographyToggle();
@@ -572,7 +589,7 @@ const displayProfiles = (() => {
     $("currentRadio").textContent = "Current Package";
     $("unknownArtist").textContent = "Unknown Artist";
     place(shell, "embedView");
-    place($("taskEditor"), "reviewSplitter");
+    place($("taskEditor"), "reviewSplitter", "candidateSplitter");
     const bypass = extra($("candidateActions"), "BYPASS", "taskBypass");
     bypass.dataset.processingControl = "";
     bypass.onclick = () => runAction(() => changeAlbumBypass(true));
@@ -705,10 +722,16 @@ const displayProfiles = (() => {
       albumTiles(query("#catalogHome .home-grid"), albums, false);
     }
     setText($("albumOrder"), ["Newest first ⌄", "Oldest first ⌄", "Album name ⌄"][albumOrder]);
-    const sorted = [...(state.artist?.albums || [])].sort((a,b) => albumOrder === 2 ? compareAlbumTitles(a,b)
-      : (Number(b.year || 0)-Number(a.year || 0)) * (albumOrder ? -1 : 1));
-    const order = new Map(sorted.map((a,i) => [String(a.id),i]));
-    for (const row of $("albumGrid").children) row.style.order = order.get(row.dataset.albumId) ?? sorted.length;
+    // Leave release order intact by default, including projected COMP Albums.
+    // Alternate sorts only reorder cards within the original groups.
+    const order = new Map();
+    if (albumOrder && state.artist) {
+      const group = item => albumPresentationGroup(item, state.artist);
+      const sorted = artistOverviewAlbums(state.artist).sort((a,b) => group(a) - group(b) ||
+        (albumOrder === 1 && (parseInt(a.year, 10) || 0) - (parseInt(b.year, 10) || 0)) || compareAlbumTitles(a,b));
+      sorted.forEach((item,i) => order.set(String(item.id),i));
+    }
+    for (const row of $("albumGrid").children) row.style.order = order.get(row.dataset.albumId) ?? "";
   }
 
   function updateImage(id, src) {
@@ -856,7 +879,15 @@ const displayProfiles = (() => {
     $("catalogHome").hidden = !home || queueOpen || full;
     $("catalogHome").inert = drawer;
     $("embedView").hidden = !queueOpen;
-    $("displayQueue").setAttribute("aria-pressed", String(queueOpen));
+    const onArtist = task === "artist" && state.artist && !full && !drawer && !home;
+    const staging = $("displayQueue");
+    place(onArtist ? $("albumActions") : $("navLeft"), staging);
+    staging.hidden = queueOpen;
+    const staged = state.jobs.filter(item => item.kind === "embed-album" && item.state === "staged").length;
+    staging.classList.toggle("has-staged", staged > 0);
+    staging.title = staged + " staged · Open embedding queue";
+    staging.setAttribute("aria-label", "Staging · " + staged + " Albums staged");
+    staging.setAttribute("aria-pressed", String(queueOpen));
     $("displayLibrary").setAttribute("aria-pressed", String(!queueOpen && (side || front)));
     $("displayLibrary").hidden = queueOpen || full;
     $("displayBack").hidden = !queueOpen && !home && !drawer && (listOnly || full && !history.length ||
@@ -884,9 +915,14 @@ const displayProfiles = (() => {
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
     $("searchButton").classList.toggle("stop-in-nav", launching);
     $("artistActions").hidden = !state.artist;
-    place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") : $("albumActions"), "embedAllAlbums");
+    // Opening Staging must never enqueue or start work. Retain the original
+    // guarded Artist command alongside the queue's explicit start control.
+    place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") :
+      onArtist ? query("#embedView .embed-actions") : $("albumActions"), "embedAllAlbums");
+    if (onArtist) {
+      setText($("embedAllAlbums"), "Stage All Albums · " + state.artist.name);
+    }
     if (task === "artist") {
-      setText($("embedAllAlbums"), "Embedding");
       if ($("albumActions").firstElementChild !== $("searchButton")) $("albumActions").prepend($("searchButton"));
     }
     setText($("upscaleButton"), "Apply Upscale");

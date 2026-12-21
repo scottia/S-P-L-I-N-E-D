@@ -615,6 +615,7 @@ function compThumbnailOwner() {
     job: decision?.jobId || "",
     nonce: decision?.nonce || "",
     candidate: compCandidateSource() || "",
+    release: decision?.options?.[decision.selectedResult]?.id || "",
     fit: state.fit?.comp && artEditor.placement("comp"),
     adjustments: state.fx.comp || {},
     upscale: !!state.upscalePreview,
@@ -638,6 +639,18 @@ function finishQueuedCompWrite(job) {
   }
   clearCompDerivedPreview();
 }
+function autoCompThumbnail(decision) {
+  if (decision?.jobKind !== "comp" || !$("taskReport") || decision !== activeArtworkDecision() ||
+      state.pendingCompWrite || !editableArtworkSource() || activeCompPrepared()) return;
+  const owner = compThumbnailOwner();
+  setStatus("Sizing COMP thumbnail to the configured dimensions…", "busy");
+  prepareCompThumbnail({announce:false}).then(result => {
+    if (result && result.owner === compThumbnailOwner() && !state.pendingCompWrite)
+      setStatus("COMP preview · " + result.width + " × " + result.height + " · ready to edit or embed", "ready");
+  }).catch(error => {
+    if (owner === compThumbnailOwner() && !state.pendingCompWrite) setErrorStatus(error);
+  });
+}
 async function prepareCompThumbnail({announce = true} = {}) {
   if (!compContextActive()) throw new Error("Choose a COMP track first");
   const source = compCandidateSource(), scope = compTargetScope();
@@ -649,7 +662,8 @@ async function prepareCompThumbnail({announce = true} = {}) {
   if (payload.fit) await artEditor.fitCover(payload);
   if (owner !== compThumbnailOwner()) return null;
   const result = await post(endpoint, payload);
-  if (owner !== compThumbnailOwner()) return null;
+  if (owner !== compThumbnailOwner() || state.pendingCompWrite) return null;
+  if (!result?.image || !result.width || !result.height) throw new Error("COMP thumbnail preview unavailable");
   state.compThumbnailPreview = {...result, owner};
   state.pendingCompWrite = null;
   renderPanes(); renderReview();
@@ -1583,6 +1597,7 @@ async function selectExistingMusicBrainzArtwork(index) {
   renderMusicBrainzWorkspace();
   renderReview();
   setStatus(`Existing library artwork selected · ${existing.title || "Existing Album"} · Upscale Preview, edit, or EMBED Comp`, "ready");
+  autoCompThumbnail(decision);
 }
 async function useSelectedExistingMusicBrainzArtwork() {
   const decision = activeArtworkDecision();
@@ -1724,6 +1739,13 @@ async function presentQueuedMusicBrainz(job, prompt, options) {
     : "MusicBrainz identity review" + (track ? " · " + track : "")
       + (familyCount ? ` · ${familyCount} release ${familyCount === 1 ? "family" : "families"}` : " · no selectable release families");
   setStatus(message, context.local_first ? "ready" : familyCount ? "busy" : "error");
+  if (!samePrompt && job.kind === "comp" && typeof compReleaseHistory === "function" && $("taskReport")) {
+    const decision = state.queuedDecision;
+    const release = compReleaseHistory(decision).preferred;
+    const index = release ? decision.options.findIndex(option => option.id === release) : -1;
+    if (index >= 0 && preferredIndex < 0) previewMusicBrainzResult(decision, index, true);
+    else if (preferredIndex >= 0) autoCompThumbnail(decision);
+  }
 }
 function renderQueue() {
   const host = $("embedQueue"); clear(host);
