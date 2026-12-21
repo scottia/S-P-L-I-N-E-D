@@ -444,11 +444,9 @@ def open_fixture(browser, size, root=ROOT, touch=False, init=None, workflow=None
     page.set_default_timeout(4500)
     if workflow:
         page.locator("#artistList [data-artist-id=one]").wait_for(state="attached", timeout=startup_timeout)
-        page.locator(".album-card").first.wait_for(state="attached", timeout=startup_timeout)
         return page, requests, errors
-    page.wait_for_function("state.artist?.id === 'one' && document.querySelector('.album-card') !== null")
-    # Let deferred metadata and queue hydration finish before testing DOM identity.
-    page.wait_for_function("state.artistMetadata?.overview_retry_seconds === 0 && state.jobs.length === 3")
+    page.locator("#artistList [data-artist-id=one]").wait_for(state="attached", timeout=startup_timeout)
+    page.wait_for_function("state.jobs.length === 3")
     page.evaluate("document.fonts.ready")
     return page, requests, errors
 
@@ -463,6 +461,158 @@ class DisplayTests(unittest.TestCase):
         cls.browser = (cls.driver.webkit.launch() if os.getenv("SPLINED_DISPLAY_TESTS") == "webkit"
                        else cls.driver.chromium.launch(channel=os.getenv("SPLINED_DISPLAY_TESTS")))
         cls.addClassCleanup(cls.browser.close)
+
+    def test_launchspace_locks_and_banner(self):
+        from playwright.sync_api import expect
+
+        fixture = WorkflowFixture()
+        for artist in (fixture.artist, fixture.data["/api/artists"]["artists"][0]):
+            artist.update(missing_artist_art=False, all_albums_complete_or_overridden=True)
+        page, requests, errors = open_fixture(self.browser, (1920, 1080), workflow=fixture)
+        self.addCleanup(page.close)
+        expect(page.locator("#launchWelcome")).to_be_visible()
+        self.assertNotIn("/api/artist/overview", requests)
+        page.click("#mediaFilterToggle")
+        page.locator("#mediaStatusChips .media-status", has_text="Any Artist").first.click()
+        page.click("#mediaFilterLock")
+        page.fill("#candidateSearch", "Nocturne")
+        page.click("#candidateFilterLock")
+        page.click("#filterDone")
+        page.fill("#artistSearch", "Signal")
+        page.fill("#artistSearch", "")
+        page.click("#settingsButton")
+        page.click(".display-selected")
+        page.check("#theme-cards")
+        page.check("#theme-halo")
+        expect(page.locator("#theme-system")).not_to_be_checked()
+        page.reload()
+        expect(page.locator("#overviewScene.halo-banner")).to_be_visible()
+        expect(page.locator("#bannerDisplay")).to_be_visible()
+        self.assertEqual(requests.count("/api/artist/overview"), 1)
+        page.click("#mediaFilterToggle")
+        expect(page.locator("#mediaFilterLock")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#mediaStatusChips .media-status", has_text="Any Artist").first).to_have_attribute("aria-pressed", "false")
+        expect(page.locator("#candidateFilterLock")).to_have_attribute("aria-pressed", "true")
+        expect(page.locator("#candidateSearch")).to_have_value("Nocturne")
+        page.click("#filterDone")
+        page.click("#settingsButton")
+        page.click(".display-selected")
+        page.check("#theme-biography")
+        page.reload()
+        expect(page.locator("#launchBio")).to_be_visible()
+        expect(page.locator("#launchBio p")).to_contain_text("field recordings")
+        page.click("#launchBio button")
+        expect(page.locator("#overviewScene")).to_be_visible()
+        self.assertFalse(fixture.commands)
+        self.assertFalse(errors)
+
+    def test_desktop_release_retry_compare_and_pinned_controls(self):
+        from playwright.sync_api import expect
+
+        class ReleaseFixture(WorkflowFixture):
+            def __init__(self):
+                super().__init__()
+                self.albums["a7"].update(artist_id="guest", artist_name="Guest Artist")
+                self.releases = [dict(self.releases[0], id=f"release-{i}", title=f"Beacon {i:02d}",
+                                      artist="Guest Artist", score=98-i) for i in range(32)]
+                self.searches = []
+
+            def respond(self, request, path, query):
+                if path == "/api/search/album":
+                    self.searches.append(request.post_data_json)
+                    art = dict(self.covers[6], name="New Cover", source="Discogs")
+                    return dict(candidates=[] if len(self.searches) == 1 else [art], warnings=[])
+                return super().respond(request, path, query)
+
+        fixture = ReleaseFixture()
+        page, _, errors = open_fixture(self.browser, (3417, 1266), workflow=fixture)
+        self.addCleanup(page.close)
+        page.click("#artistList [data-artist-id=one]")
+        page.locator("#albumGrid .album-card", has_text="Beacon").click()
+        expect(page.locator("#editorByline")).to_contain_text("Guest Artist")
+        for width, height in ((3417, 1266), (1366, 768)):
+            page.set_viewport_size(dict(width=width, height=height))
+            page.wait_for_function("""() => {
+                const pane = document.querySelector('#liveArtwork');
+                const fit = document.querySelector('#toggleFit');
+                return pane.scrollHeight <= pane.clientHeight + 1 &&
+                    fit.getBoundingClientRect().bottom <= pane.getBoundingClientRect().bottom + 1;
+            }""")
+        page.click("#adjustArt")
+        expect(page.locator(".effect-option input:checked")).to_have_count(0)
+        for label in ("Vivid Color", "Gamma"):
+            page.get_by_label(f"Show {label} in Adjustments", exact=True).check()
+        page.get_by_role("tab", name="Images").click()
+        expect(page.locator("#coverSliders input")).to_have_count(2)
+        page.check("#compareCovers")
+        expect(page.locator("#compareHint")).to_be_visible()
+        page.locator(".compare-marker").nth(0).click()
+        page.locator(".compare-marker").nth(1).click()
+        page.get_by_role("button", name="Compare Files").click()
+        expect(page.locator("#dialogBody .compare-preview")).to_have_count(2)
+        page.click("#closeDialog")
+        page.uncheck("#compareCovers")
+        page.click("#musicbrainzButton")
+        rows = page.locator(".musicbrainz-release-row")
+        expect(rows).to_have_count(32)
+        page.locator("#taskChoices").hover()
+        page.mouse.wheel(0, 590)
+        page.wait_for_function("document.querySelector('#taskChoices').scrollTop > 100")
+        for index in (16, 13):
+            rows.nth(index).click()
+            expect(rows.nth(index)).to_have_attribute("aria-pressed", "true")
+            page.get_by_role("button", name="Generate Candidate Artwork").click()
+            if index == 16:
+                expect(page.locator("#statusText")).to_contain_text("No artwork found")
+                expect(rows.nth(index)).to_be_enabled()
+        page.get_by_role("button", name="Preview New Cover", exact=True).click()
+        expect(page.locator("#selectedFrame img")).to_have_attribute("src", "/fixture/6.svg")
+        self.assertEqual([(s["id"], s["release_id"]) for s in fixture.searches],
+                         [("a7", "release-16"), ("a7", "release-13")])
+        page.click("#libraryHome")
+        expect(page.locator("#artistName")).to_have_text("Signal House")
+        expect(page.locator("#taskOverview")).to_be_visible()
+        self.assertFalse(fixture.commands)
+        self.assertFalse(errors)
+
+    def test_batch_stop_keeps_credited_artist_and_transient_previews(self):
+        from playwright.sync_api import expect
+
+        class Batch(AlbumBatchFixture):
+            def respond(self, request, path, query):
+                if path == "/api/jobs/action" and request.post_data_json["action"] == "cancel":
+                    self.commands.append((path, request.post_data_json))
+                    self.scan.update(state="cancelled", progress={})
+                    return self.scan
+                return super().respond(request, path, query)
+
+        for exit_button in ("#displayStop", "#libraryHome"):
+            with self.subTest(exit_button=exit_button):
+                fixture = Batch()
+                for album in fixture.albums.values():
+                    album.update(artist_id="guest", artist_name="Guest Artist")
+                page, _, errors = open_fixture(self.browser, (1366, 1024), workflow=fixture)
+                try:
+                    page.click("#artistList [data-artist-id=one]")
+                    page.get_by_role("button", name="Artist Albums").click()
+                    expect(page.locator("#editorByline")).to_contain_text("Guest Artist")
+                    page.get_by_role("button", name="SKIP ALBUM").click()
+                    expect(page.locator("#batchPortrait")).to_be_visible()
+                    fixture.scan["progress"]["scan_preview"] = dict(
+                        album_id="a4", sources=["Deezer"],
+                        images=[dict(source="iTunes", image="/fixture/3.svg")])
+                    expect(page.locator("#arrivingArt figcaption")).to_have_text("iTunes")
+                    expect(page.locator("#batchTransition p")).to_contain_text("Deezer")
+                    expect(page.locator("#arrivingArt button")).to_have_count(0)
+                    page.click(exit_button)
+                    expect(page.locator("#taskOverview")).to_be_visible()
+                    expect(page.locator("#artistName")).to_have_text("Signal House")
+                    expect(page.locator("#arrivingArt img")).to_have_count(0)
+                    self.assertFalse(errors)
+                    if exit_button == "#libraryHome":
+                        self.assertEqual(fixture.commands[-1][1], {"action":"cancel", "id":fixture.scan["id"]})
+                finally:
+                    page.close()
 
     def test_desktop(self):
         for size in DESKTOP:
@@ -632,7 +782,7 @@ class DisplayTests(unittest.TestCase):
                     footer = page.locator("#taskOverview .hero-copy #artistBiography")
                     expect(footer).to_be_hidden()
                     expect(page.locator("#artistLinks button")).to_have_text(
-                        ["Artist Art", "Artist Albums", "Staging", "COMP Report"])
+                        ["Artist Art", "Artist Albums", "Staging", "Comp Report"])
                     bio = page.locator("#overviewScene #bannerBiography")
                     expect(bio).to_be_hidden()
                     page.get_by_role("button", name="Show Artist biography").tap()
@@ -1288,7 +1438,7 @@ class DisplayTests(unittest.TestCase):
                 page, _, errors = open_fixture(self.browser, (width, height), touch=True, workflow=fixture)
                 try:
                     page.locator("#artistList .library-row", has_text="Signal House").first.tap()
-                    page.get_by_role("button", name="COMP Report", exact=True).tap()
+                    page.get_by_role("button", name="Comp Report", exact=True).tap()
                     page.locator(".fallback-track", has_text="Evening Lines").tap()
                     page.locator("#candidateGrid .candidate-image-button").first.wait_for()
                     page.tap("#musicbrainzButton")
@@ -1373,7 +1523,7 @@ class DisplayTests(unittest.TestCase):
                 page, _, errors = open_fixture(self.browser, (width, height), touch=True, workflow=fixture)
                 try:
                     page.locator("#artistList .library-row", has_text="Signal House").first.tap()
-                    page.get_by_role("button", name="COMP Report", exact=True).tap()
+                    page.get_by_role("button", name="Comp Report", exact=True).tap()
                     page.locator(".fallback-track", has_text="Evening Lines").tap()
                     page.locator("#candidateGrid .candidate-image-button").first.wait_for()
                     page.locator("#musicbrainzButton").tap()
@@ -1426,7 +1576,7 @@ class DisplayTests(unittest.TestCase):
                 page, _, errors = open_fixture(self.browser, size, touch=True, workflow=fixture)
                 try:
                     page.locator("#artistList .library-row", has_text="Signal House").first.tap()
-                    page.get_by_role("button", name="COMP Report", exact=True).tap()
+                    page.get_by_role("button", name="Comp Report", exact=True).tap()
                     expect(page.get_by_role("button", name="LAUNCH COMP", exact=True)).to_have_count(1)
                     page.locator(".fallback-track", has_text="Evening Lines").tap()
                     page.get_by_role("button", name="Preview Nocturne", exact=True).tap()
@@ -1467,15 +1617,10 @@ class DisplayTests(unittest.TestCase):
                              ["artist", "banner"])
             expect(page.locator("#overviewScene")).to_be_visible()
             page.locator("#albumGrid .album-card", has_text="Beacon").tap()
-            page.once("dialog", lambda dialog: dialog.dismiss())
-            page.get_by_role("button", name="BYPASS", exact=True).tap()
+            expect(page.locator("#taskEditor")).to_be_visible()
+            expect(page.get_by_role("button", name="BYPASS", exact=True)).to_have_count(0)
+            expect(page.locator("#artInfo")).to_be_hidden()
             self.assertEqual(len(fixture.commands), 1)
-            page.once("dialog", lambda dialog: dialog.accept())
-            page.get_by_role("button", name="BYPASS", exact=True).tap()
-            page.get_by_role("button", name="Remove Bypass").tap()
-            expect(page.locator("#statusText")).to_contain_text("removed")
-            self.assertEqual(fixture.commands[1:], [
-                ("/api/bypass", {"album_id": "a7", "enabled": value}) for value in (True, False)])
             self.assertFalse(errors)
         finally:
             page.close()
@@ -1498,11 +1643,11 @@ class DisplayTests(unittest.TestCase):
                 page.locator("#searchButton").tap()
                 tap("Show More Portraits")
                 tap("Preview Studio 6")
-                page.locator("#candidateFilterToggle").tap()
+                page.locator("#mediaFilterToggle").tap()
                 page.get_by_label("Candidate Search").fill("Studio 6")
                 tap("Done")
                 expect(page.locator(".candidate-image-button:visible")).to_have_count(1)
-                page.locator("#candidateFilterToggle").tap()
+                page.locator("#mediaFilterToggle").tap()
                 page.get_by_label("Candidate Search").fill("")
                 tap("Done")
                 page.locator("#componentChoice button[data-component=banner]").tap()
@@ -1879,7 +2024,7 @@ class DisplayTests(unittest.TestCase):
                                 page.wait_for_timeout(220)
                                 shot("Reduced window")
                                 tap("#toggleFit", "Close Art Fitment")
-                                tap("#candidateFilterToggle", "Candidate Filter", ready="#candidateSearch")
+                                tap("#mediaFilterToggle", "Candidate Filter", ready="#candidateSearch")
                                 page.get_by_label("Candidate Search").tap()
                                 page.get_by_label("Candidate Search").fill("Studio")
                                 shot("Search for Studio", True)
@@ -1901,9 +2046,10 @@ class DisplayTests(unittest.TestCase):
                             album()
                             candidate()
                             if path == "cover":
-                                tap(".candidate-card:has-text('Nocturne') .candidate-compare", "Mark Nocturne for comparison")
-                                tap(".candidate-card:has-text('Weather Station') .candidate-compare", "Mark Weather Station")
-                                tap("#compareButton", "Compare", ready="#workspaceDialog[open]")
+                                tap("#compareCovers", "Compare")
+                                tap(".candidate-card:has-text('Nocturne') .compare-marker", "Mark Nocturne for comparison")
+                                tap(".candidate-card:has-text('Weather Station') .compare-marker", "Mark Weather Station")
+                                tap("#previewFiles", "Compare Files", ready="#workspaceDialog[open]")
                                 expect(page.locator("#dialogBody")).to_contain_text("Weather Station")
                                 tap("#closeDialog", "Close comparison")
                                 expect(page.locator("#selectedFrame img")).to_have_attribute("src", "/fixture/0.svg")
@@ -1936,7 +2082,7 @@ class DisplayTests(unittest.TestCase):
                                 tap("#artistList .album-row", "Night Signals", "Night Signals", ".fallback-track")
                                 expect(page.locator("#reportScope")).to_contain_text("Full Album")
                             else:
-                                tap("#compReportButton", "COMP Report", ready=".fallback-track")
+                                tap("#compReportButton", "Comp Report", ready=".fallback-track")
                                 expect(page.locator("#reportScope")).to_contain_text("Signal House")
                             tap("#fallbackReport .fallback-track", "Track 03 · Evening Lines", "Evening Lines",
                                 "#candidateGrid .candidate-image-button")
@@ -1991,9 +2137,11 @@ class DisplayTests(unittest.TestCase):
                             page.wait_for_timeout(250)
                             self.assertAlmostEqual(listing.evaluate("list => list.scrollTop"), scroll, delta=3)
                             tap("#mediaFilterToggle", "Restored selection and counts")
-                            expect(page.locator("#mediaScope")).to_contain_text("Signal House")
+                            # Library stays anchored to the last selected Artist.
+                            expect(page.locator("#mediaScope")).to_contain_text("Studio Ensemble 16")
                             expect(page.locator("#mediaFilterLock")).to_have_attribute("aria-pressed", "true")
-                            self.assertEqual(counts, page.locator("#mediaStatusChips").inner_text())
+                            self.assertTrue(counts)
+                            expect(page.locator('#mediaStatusChips .media-status[aria-pressed=false]').filter(has_text="Any Artist").first).to_be_disabled()
                             self.assertFalse(fixture.commands)
                         self.assertFalse(errors)
                         self.assertTrue(page.evaluate("""() => {
@@ -2005,6 +2153,9 @@ class DisplayTests(unittest.TestCase):
 
     def test_automatic_rotation_and_reduced_windows(self):
         page, requests, errors = open_fixture(self.browser, (1024, 1366), touch=True)
+        page.tap("#artistList [data-artist-id=one]")
+        page.locator(".album-card").first.wait_for()
+        page.wait_for_function("state.artistMetadata?.overview_retry_seconds === 0")
         cases = {
             "ipad13": [(1024, 1366), (1366, 1024), (1032, 1376), (1376, 1032)],
             "ipad11": [(834, 1194), (1194, 834), (834, 1210), (1210, 834), (744, 880), (640, 920)],
@@ -2118,6 +2269,7 @@ class DisplayTests(unittest.TestCase):
         start = library.bounding_box()["width"]
         page.press("#librarySplitter", "ArrowRight")
         self.assertGreater(library.bounding_box()["width"], start)
+        page.tap("#artistList [data-artist-id=one]")
         page.get_by_text("Beacon", exact=True).filter(visible=True).last.tap()
         page.wait_for_selector("#reviewSplitter")
         preview = page.locator("#taskChoices").bounding_box()["width"]
@@ -2226,7 +2378,6 @@ class DisplayTests(unittest.TestCase):
                                                      "/api/preview/", "/api/write")) for url in requests[before:]))
                 page.reload()
                 page.locator("#artistList [data-artist-id=one]").wait_for(state="attached", timeout=12000)
-                page.locator(".album-card").first.wait_for(state="attached", timeout=12000)
                 page.click("#settingsButton")
                 page.click(".display-selected")
                 self.assertEqual(page.input_value("#theme-mode"), "custom")

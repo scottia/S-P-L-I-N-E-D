@@ -249,7 +249,7 @@ test("a refresh of the published library preserves its completion notice", async
   });
   await context.loadLibrary("", {announce: false});
   assert.equal(state.artistTotal, 1149);
-  assert.deepEqual(selections, [["first", false, false]]);
+  assert.deepEqual(selections, [], "System Default leaves the Artist unselected");
   assert.deepEqual(statuses, []);
 });
 
@@ -1990,9 +1990,9 @@ test("both Artist COMP launch controls route through the scoped COMP action", as
   assert.deepEqual(calls, ["artist-comp", "artist", "full-comp"]);
   assert.ok((appSource.match(/launch\.addEventListener\("click", \(\) => runAction\(processing \? stopCandidateWork : activateCandidateWork\)\)/g) || []).length >= 2);
   assert.match(appSource, /searchButton"\)\.addEventListener\("click", \(\) => runAction\(activateCandidateWork\)\)/);
-  assert.match(operationsSource, /async function stopCandidateWork\(\)/);
+  assert.match(operationsSource, /async function stopCandidateWork\(related = null\)/);
   assert.match(operationsSource, /state\.launchAbort\?\.abort\(\)/);
-  assert.match(operationsSource, /action: "cancel", id: job\.id/);
+  assert.match(operationsSource, /ids\]\.map\(id => post\("\/api\/jobs\/action", \{action: "cancel", id\}/);
   assert.match(appSource, /state\.launchStopping \? "STOPPING" : "STOP PROCESS"/);
   assert.match(appSource, /artistCompLaunch \|\| fallbackCompLaunch \? "LAUNCH COMP" : "LAUNCH"/);
   assert.match(cssSource, /\.musicbrainz-review-actions\{[^}]*position:sticky[^}]*bottom:0/);
@@ -3281,7 +3281,8 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /Search every enabled artwork source for this selected MusicBrainz release/);
   assert.match(appSource, /candidates\.addEventListener\("click", \(\) => runAction\(\(\) => submitQueuedDecision\(resultIndex \+ 1\)\)\)/);
   assert.match(appSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(decision\.jobKind\)/);
-  assert.match(operationsSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
+  assert.match(operationsSource, /state\.queuedDecision\?\.jobKind === "direct-musicbrainz"\) clearQueuedDecision\(\)/);
+  assert.match(operationsSource, /\["scan", "comp"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
   assert.doesNotMatch(appSource, /"Use Selected Album"/);
   assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\) && !decision.selected\?\.uploaded\)[\s\S]*?MusicBrainz Release Cover/);
 });

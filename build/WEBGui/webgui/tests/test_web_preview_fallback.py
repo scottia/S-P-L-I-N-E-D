@@ -206,7 +206,7 @@ class BrowserFallbackTests(unittest.TestCase):
             "async function stopCandidateWork(", 1
         )[0]
         self.assertIn(
-            'return state.workspace === "enhance" ? searchArtist(signal) : launchArtist()',
+            'return state.workspace === "enhance" ? searchArtist(signal) : launchArtist(signal)',
             launch,
         )
         self.assertIn('status: "check-error"', application)

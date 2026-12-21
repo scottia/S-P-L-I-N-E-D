@@ -1002,7 +1002,7 @@ async function postAlbumSearch(path, payload, id, request, signal) {
     }
   }
 }
-async function searchAlbum(releaseId = null, signal = null) {
+async function searchAlbum(releaseId = null, signal = null, review = null) {
   if (!state.album) return;
   const id = state.album.id, request = ++state.searchRequest;
   clearAlbumSearchSession(false);
@@ -1010,12 +1010,26 @@ async function searchAlbum(releaseId = null, signal = null) {
   setStatus("Searching configured artwork sources…", "busy");
   const result = await postAlbumSearch("/api/search/album", {id, release_id: releaseId}, id, request, signal);
   if (request !== state.searchRequest || state.album?.id !== id) return;
+  if (review) {
+    if (state.queuedDecision !== review) return;
+    if (!result.candidates.length) {
+      setStatus(["No artwork found for this release · select another Album", ...(result.warnings || [])].join(" · "), "error");
+      return;
+    }
+    clearQueuedDecision();
+    $("compareCovers").checked = false;
+    $("taskChoices").scrollTop = 0;
+  }
   state.albumSearchActive = true; state.albumSearchAlbumId = id;
   state.albumSearchCandidates = [...(state.album.candidates || []), ...result.candidates];
   state.candidates = state.albumSearchCandidates; state.sourceDiagnostics = result.warnings || []; resetCandidateFilters();
   updateSourceCounts("cover", state.candidates);
   renderSources(); renderCandidates(); renderReview();
-  setStatus(result.candidates.length + " online candidates" + (result.warnings.length ? " · " + result.warnings.join("; ") : ""));
+  const warnings = result.warnings || [];
+  const filtered = review && !$("candidateGrid").querySelector(".candidate-card");
+  setStatus((review ? "MusicBrainz Album selected · " : "") + result.candidates.length +
+    " online candidates" + (filtered ? " · Check Candidate Filter" : "") +
+    (warnings.length ? " · " + warnings.join("; ") : ""));
 };
 function clearAlbumSearchSession(restoreLocal = true) {
   state.albumSearchActive = false; state.albumSearchAlbumId = ""; state.albumSearchCandidates = [];
@@ -1035,7 +1049,7 @@ function skipAlbumSearch() {
   renderSources(); renderCandidates(); renderPanes(); renderReview();
   setStatus("Album search skipped · " + name);
 }
-async function launchArtist() {
+async function launchArtist(signal = null) {
   if (state.pendingArtistSelection && state.pendingArtistSelection.request === state.selectionRequest) {
     setStatus("Loading the selected Artist's Albums…", "busy");
     return;
@@ -1051,6 +1065,10 @@ async function launchArtist() {
   }
   setStatus(`Opening Album review · ${ids.length} selected`, "busy");
   const result = await post("/api/jobs", {kind: "scan", payload: {artist_id: state.artist.id, album_ids: ids}});
+  if (signal?.aborted) {
+    if (!result.already_queued) await post("/api/jobs/action", {action:"cancel", id:result.id});
+    return;
+  }
   if (result.already_queued) setStatus("Resuming the active Album review before starting another batch", "busy");
   await reviewJob(result.id);
 }
@@ -1160,14 +1178,18 @@ async function launchCandidateWork(signal = null) {
   if (state.albumSearchActive && state.albumSearchAlbumId === state.album?.id) return skipAlbumSearch();
   if (state.editorMode === "artist" && state.compReportVisible) return launchArtistComp(signal);
   if (state.editorMode === "fallback") return launchFallback(signal);
-  if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist();
+  if (state.editorMode === "artist") return state.workspace === "enhance" ? searchArtist(signal) : launchArtist(signal);
   if (!state.album) { setStatus("Select an Album to search for artwork"); return; }
   if (state.album && !validMusicBrainzId(state.album.album_mbid))
     return chooseMusicBrainz(signal);
   return searchAlbum(null, signal);
 }
-async function stopCandidateWork() {
+async function stopCandidateWork(related = null) {
   if (state.launchStopping) return;
+  state.stopGeneration = (state.stopGeneration || 0) + 1;
+  const request = state.selectionRequest;
+  const batch = typeof displayProfiles !== "undefined" && state.jobs.some(displayProfiles.ownsBatch);
+  state.queuedDecision?.search?.abort();
   state.launchStopping = true;
   renderCandidateLaunchControl();
   setStatus("Stopping active processing…", "busy");
@@ -1178,20 +1200,23 @@ async function stopCandidateWork() {
   // replacement COMP job after this STOP has already drained the queue.
   ++state.fallbackTrackRequest;
   ++state.compTrackRequest;
-  const jobs = activeLaunchJobs();
+  const jobs = activeLaunchJobs().filter(job => !related || related(job));
   // Cancel by work type as well as by the browser's last-seen IDs. A newly
   // queued Artist COMP album can exist server-side before the next job poll;
   // cancelling only the stale browser snapshot lets that album resume under a
   // later single-track launch. The scoped cancel is the same queue authority
   // used by Windows and guarantees that STOP PROCESS really stops the run.
-  await Promise.allSettled([
+  const ids = new Set(jobs.map(job => job.id));
+  if (state.queuedDecision?.jobId) ids.add(state.queuedDecision.jobId);
+  const cancels = related ? [] : [
     post("/api/jobs/action", {action: "cancel", kind: "scan"}),
     post("/api/jobs/action", {action: "cancel", kind: "comp"}),
-    ...jobs.map(job => post("/api/jobs/action", {action: "cancel", id: job.id})),
+  ];
+  const outcomes = await Promise.allSettled([...cancels,
+    ...[...ids].map(id => post("/api/jobs/action", {action: "cancel", id})),
   ]);
-  const stopped = new Set(jobs.map(job => job.id));
-  state.jobs = (state.jobs || []).map(job => stopped.has(job.id) ? {...job, state: "cancelled"} : job);
-  if (["scan", "comp", "direct-musicbrainz"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
+  if (state.queuedDecision?.jobKind === "direct-musicbrainz") clearQueuedDecision();
+  else if (["scan", "comp"].includes(state.queuedDecision?.jobKind)) state.queuedDecision = null;
   if (jobs.some(job => job.id === state.reviewJobId)) { state.reviewJobId = null; state.reviewJobState = ""; }
   state.launchActive = false; state.launchStopping = false; state.launchAbort = null;
   state.pendingMusicBrainzExisting = null;
@@ -1203,6 +1228,12 @@ async function stopCandidateWork() {
     state.jobs = latestJobs;
     renderQueue();
   }
+  if (outcomes.some(result => result.status === "rejected") &&
+      (!latestJobs || activeLaunchJobs().some(job => !related || related(job)))) {
+    renderCandidateLaunchControl();
+    throw new Error("Could not confirm Stop. Check the active process and retry.");
+  }
+  if (batch && !related && request === state.selectionRequest) displayProfiles.returnToArtist();
   // A cancelled batch may already have committed one or more verified tracks.
   // Rebuild the open report from durable state before returning its controls
   // to LAUNCH so colors and counts cannot retain the pre-run snapshot.
@@ -1513,7 +1544,7 @@ async function focusQueuedAlbum(decision) {
   }
   if (decision.jobKind !== "scan") markSelectedAlbum(album);
   renderLibrary(); renderHero(); renderSources(); renderCandidates(); renderWorkspace();
-  loadArtistMetadata(album.artist_id);
+  loadArtistMetadata(artist?.id || album.artist_id);
   if (fallback && promptTrackKey && tracks.some(track => track.key === promptTrackKey))
     await selectFallbackTrack(promptTrackKey, false, false);
 }
@@ -1533,11 +1564,17 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
       const keepCurrent = value === "b" || value === "__manual_candidates__"
         || String(value).includes("use-existing");
       if (!selected && !keepCurrent) throw new Error("Select a MusicBrainz Album first");
-      clearQueuedDecision();
-      if (selected) {
-        await searchAlbum(selected.id);
-        setStatus("MusicBrainz Album selected · artwork candidates loaded", "ready");
-      } else setStatus("Current Album retained", "ready");
+      if (keepCurrent) {
+        clearQueuedDecision();
+        setStatus("Current Album retained", "ready");
+      } else {
+        if (decision.context.album_id !== state.album?.id || !selected.id)
+          throw new Error("Select a release for the current Album");
+        const controller = new AbortController();
+        decision.search = controller;
+        try { await searchAlbum(selected.id, controller.signal, decision); }
+        finally { decision.search = null; }
+      }
       return;
     }
     try {
@@ -1577,6 +1614,8 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   } finally {
     state.queuedDecisionPending = false;
     if (decision.jobKind === "scan") renderCandidateLaunchControl();
+    if (decision.jobKind === "direct-musicbrainz" && typeof displayProfiles !== "undefined")
+      displayProfiles.sync();
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }
@@ -2438,6 +2477,7 @@ function reportIndexOutcome(job) {
     void renderJob(job).catch(setErrorStatus);
 }
 async function performJobsPoll() {
+  const generation = state.stopGeneration;
   try {
     const priorJobs = new Map((state.jobs || []).map(job => [job.id, job]));
     const priorCompActive = [...priorJobs.values()].some(job => job.kind === "comp"
@@ -2450,10 +2490,13 @@ async function performJobsPoll() {
       api("/api/jobs"),
       api("/api/jobs/control-state"),
     ]);
+    if (generation !== state.stopGeneration || state.launchStopping) return;
     const finishedIndex = jobs.find(job => job.kind === "index" && !job.payload?.deferred_library_review
       && indexTerminalState(job) && (job.id === state.submittedIndexJobId || job.id === state.indexJobId
         || (priorJobs.has(job.id) && !indexTerminalState(priorJobs.get(job.id)))));
     state.jobs = jobs; state.queueControls = queueControls;
+    if (typeof displayProfiles !== "undefined" && jobs.some(displayProfiles.ownsBatch))
+      displayProfiles.sync();
     const latestResult = jobs.filter(job => processingKinds.has(job.kind)
       && ["staged", "done", "failed", "cancelled", "paused"].includes(job.state)
       && priorJobs.get(job.id)?.state !== job.state
@@ -2538,6 +2581,8 @@ async function performJobsPoll() {
       }
       if (job && job.kind !== "index" && job.state !== state.reviewJobState) {
         state.reviewJobState = job.state;
+        if (job.kind === "scan" && job.state === "cancelled" && typeof displayProfiles !== "undefined")
+          displayProfiles.finishBatch(job);
         if (job.state === "done") {
           try { await refreshQueuedAlbumAfterSave(job); }
           finally {

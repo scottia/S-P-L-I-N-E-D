@@ -14,6 +14,12 @@ def use_adapter(adapter):
 
 def active(): return _adapter.get() is not None
 
+
+def scan_preview():
+    """Capture only the read-only presentation sink, never worker decision authority."""
+    return getattr(_adapter.get(), "preview", None)
+
+
 def emit(event,**payload):
     adapter=_adapter.get()
     if adapter is not None: adapter.emit(event,payload)

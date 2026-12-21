@@ -16,6 +16,7 @@
   <script src="/app.js" defer></script>
   <script src="/art-editor.js" defer></script>
   <script src="/display.js" defer></script>
+  <script src="/launchspace.js" defer></script>
   <script src="/theme.js" defer></script>
   <script src="/operations.js" defer></script>
 </head>
@@ -74,8 +75,8 @@
     <aside class="library panel" aria-label="Media Library">
       <div class="panel-title"><h2>Media Library</h2><button id="collapseLibrary" class="collapse-toggle" type="button" aria-label="Collapse Media Library" title="Collapse Media Library">−</button></div>
       <div class="library-body" id="libraryBody">
-        <div class="filter-tabs"><div class="filter-tab"><button id="mediaFilterToggle" type="button" aria-expanded="false">Media Filter <b>+</b></button><button id="mediaFilterLock" class="filter-lock" type="button" aria-label="Lock Media Filter" aria-pressed="false">🔓</button></div><div class="filter-tab"><button id="candidateFilterToggle" type="button" aria-expanded="false">Candidate Filter <b>+</b></button><button id="candidateFilterLock" class="filter-lock" type="button" aria-label="Lock Candidate Filter" aria-pressed="false">🔓</button></div></div>
-        <div id="mediaFilter" class="filter-body" hidden><label for="artistSearch">Artist Search</label><input id="artistSearch" type="search" placeholder="Filter artists…" autocomplete="off"><label for="albumSearch">Album Search</label><input id="albumSearch" type="search" placeholder="Filter albums…" autocomplete="off"><div class="filter-subtitle">Select Modes</div><div class="filter-actions"><button id="selectAllMedia" type="button">All</button><button id="selectFilteredMedia" type="button">Filtered</button><button id="selectNoMedia" type="button">None</button></div><div id="mediaStatusTitle" class="filter-subtitle">Artist, Album &amp; Comp State</div><div id="mediaStatusChips" class="filter-chips"></div></div>
+        <div class="filter-tabs"><div class="filter-tab"><button id="mediaFilterToggle" type="button" aria-expanded="false">Media Filter <b>+</b></button><button id="mediaFilterLock" class="filter-lock" type="button" aria-label="Lock Media Filter" aria-pressed="false">🔓</button></div><div class="filter-tab"><button id="candidateFilterLock" class="filter-lock" type="button" aria-label="Lock Candidate Filter" aria-pressed="false">🔓</button></div></div>
+        <div id="mediaFilter" class="filter-body" hidden><input id="artistSearch" type="search" placeholder="Filter artists…" autocomplete="off"><input id="albumSearch" type="search" placeholder="Filter albums…" autocomplete="off"><div class="filter-subtitle">Select Modes</div><div class="filter-actions"><button id="selectAllMedia" type="button">All</button><button id="selectFilteredMedia" type="button">Filtered</button><button id="selectNoMedia" type="button">None</button></div><div id="mediaStatusTitle" class="filter-subtitle">Artist, Album &amp; Comp State</div><div id="mediaStatusChips" class="filter-chips"></div></div>
         <div id="candidateFilter" class="filter-body" hidden>
           <div class="candidate-filter-options">
             <label for="candidateSearch">Candidate Search</label>
@@ -117,12 +118,24 @@
   </div>
   <template id="taskLayout">
     <section id="taskBody" aria-label="Current work">
+      <section id="launchWelcome" hidden><img src="/assets/splined-app-icon.png" alt="SPLINED"><h2>Select an Artist</h2></section>
       <section id="batchTransition" hidden aria-label="Artist Album review">
-        <img id="batchPortrait" alt="">
-        <h2></h2>
-        <p role="status"></p>
+        <div class="batch-progress">
+          <img id="batchPortrait" alt="">
+          <h2></h2>
+          <strong id="batchAlbum"></strong>
+          <p role="status"></p>
+        </div>
+        <div id="arrivingArt" hidden>
+          <h3>Incoming artwork</h3>
+          <div></div>
+        </div>
       </section>
       <div id="taskOverview"></div>
+      <section id="launchBio" hidden>
+        <div class="launch-banner"></div><img alt=""><h2></h2><p></p>
+        <button type="button">Artist Overview</button>
+      </section>
       <section id="taskReport" aria-label="COMP Report">
         <header id="reportHeading">
           <div><img id="reportThumb" alt=""><div><h2 id="reportName"></h2><span id="reportScope"></span></div></div>
@@ -160,7 +173,12 @@
             <button data-tool="filters" role="tab">Filters</button>
           </nav>
           <div id="componentChoice"><b>Tap image for</b><button data-component="artist">Portrait</button><button data-component="banner">Banner</button></div>
-          <div id="choicesTitle"><strong>Cover options</strong><button id="adjustArt">Adjust</button></div>
+          <div id="choicesTitle"><strong>Cover options</strong>
+            <label id="compareMode"><input type="checkbox" id="compareCovers" aria-label="Compare">Compare</label>
+            <button id="adjustArt">Adjust</button>
+          </div>
+          <p id="compareHint" hidden>Select images to compare</p>
+          <section id="selectedArt" hidden><strong>Selected Art</strong><div></div></section>
           <div id="effectPanel"></div>
           <section id="coverSliders"></section>
           <div id="candidateActions"></div>
@@ -188,14 +206,18 @@
     <div id="libraryActions" class="header-actions"></div>
     <section id="overviewRecent"><h2>Recently viewed</h2><div class="album-rail"></div></section>
       <section id="catalogHome"><h1>Recently viewed</h1><div class="album-rail"></div><h2>Albums</h2><div class="home-grid"></div></section>
-    <div id="overviewScene"><div id="artistSummary"></div><p id="bannerBiography" hidden></p></div>
+    <div id="overviewScene"><canvas id="bannerDisplay" aria-hidden="true" hidden></canvas><div id="artistSummary"></div><p id="bannerBiography" hidden></p></div>
     <dialog id="filterSheet" aria-labelledby="filterTitle">
       <header><h2 id="filterTitle"></h2><button id="filterDone" type="button">Done</button></header>
+      <div class="filter-columns">
+      <section id="mediaColumn"><header><h3>Media Filter</h3></header>
       <div id="mediaScope"></div>
       <div id="mediaActions">
         <button type="button" aria-pressed="false">Include</button>
         <button type="button" aria-pressed="false">Disregard</button>
         <button type="button">Reset</button>
+      </div>
+      </section><section id="candidateColumn"><header><h3>Candidate Filter</h3></header></section>
       </div>
     </dialog>
   </template>

@@ -1332,8 +1332,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 name = page.locator(f'#artistList [data-artist-id="{artist_id}"]')
 
                 def wait_for_sidebar():
-                    # Startup populates the first Artist and redraws the sidebar.
-                    page.wait_for_function("() => typeof state !== 'undefined' && state.artist?.name === 'AAA'")
+                    expect(page.locator("#launchWelcome")).to_be_visible()
+                    page.wait_for_function("() => state.libraryReady && !state.artist")
                     expect(name).to_be_visible()
 
                 def reload_sidebar():
@@ -2796,7 +2796,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(cards.filter(has_text="Fanart portrait")).to_have_count(10)
                     controls.get_by_role("button", name="Show More Portraits").click()
                     expect(cards.filter(has_text="Fanart portrait")).to_have_count(12)
-                    page.locator("#candidateFilterToggle").click()
+                    page.locator("#mediaFilterToggle").click()
                     page.locator("#candidateFilterLock").click()
                     page.locator("#filterDone").click()
                     controls.get_by_role("radio", name="iTunes").check()
@@ -6837,7 +6837,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
                     page.locator("#mediaFilterLock").click()
                     page.locator("#filterDone").click()
-                    page.locator("#candidateFilterToggle").click()
+                    page.locator("#mediaFilterToggle").click()
                     chips = page.locator("#candidateFilter .filter-chip")
                     dispositions = "(chips) => chips.map(chip => chip.className)"
                     locked_choices = chips.evaluate_all(dispositions)
@@ -6861,7 +6861,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     self.assertEqual(chips.evaluate_all(dispositions), locked_choices)
                     expect(page.locator("#sourceStrip button.active")).to_contain_text("Local Files")
                     controls = page.locator("#candidateResultControls")
-                    page.locator("#candidateFilterToggle").click()
+                    page.locator("#mediaFilterToggle").click()
                     sources.filter(has_text="MusicBrainz").click()
                     expect(sources.filter(has_text="MusicBrainz")).to_have_attribute("aria-pressed", "true")
                     page.locator("#filterDone").click()
@@ -6875,7 +6875,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
                     page.locator("#albumsTab").click()
                     expect(album_search).to_have_value("")
-                    expect(album_search).to_be_disabled()
+                    expect(album_search).to_be_enabled()
                     page.locator("#artistList .library-category", has_text="Soundtracks").click()
                     page.locator("#artistList .album-row", has_text="Fixture Soundtrack").click()
                     expect(page.locator("#overviewArtist")).to_contain_text("Fixture Soundtrack")
@@ -6897,7 +6897,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
 
                     page.locator("#artistsTab").click()
                     expect(album_search).to_have_value("Test Album")
-                    expect(album_search).to_be_disabled()
+                    expect(album_search).to_be_enabled()
                     page.locator("#mediaFilterToggle").click()
                     expect(missing_artist_art).to_be_disabled()
                     expect(missing_artist_art).to_have_attribute("aria-pressed", "false")
@@ -9380,7 +9380,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     # One Artist launch stages both Albums and the cards
                     # survive a real browser reload.
                     page.wait_for_function(
-                        "() => state.libraryReady && !!state.artist && state.artists.some(artist => artist.name === 'Test Artist')"
+                        "() => state.libraryReady && !state.artist && state.artists.some(artist => artist.name === 'Test Artist')"
                     )
                     expect(page.locator("#mediaFilter")).to_be_hidden()
                     page.locator("#mediaFilterToggle").click()
@@ -9488,7 +9488,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     brand = page.locator("#libraryHead .brand")
                     expect(brand).to_be_visible()
                     self.assertLessEqual(brand.bounding_box()["x"] + brand.bounding_box()["width"],
-                                         page.locator("#settingsButton").bounding_box()["x"])
+                                         page.locator("#navRight #fullscreenButton").bounding_box()["x"])
                     launch = page.locator("#searchButton")
                     launch.click()
                     page.wait_for_function(
@@ -9595,12 +9595,13 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     server_thread.join(timeout=15)
                     self.assertFalse(server_thread.is_alive())
                     app, server, server_thread = launch_test_server()
-                    # Enter the queue while the initial Artist Overview is
+                    # Enter the queue while an explicitly opened Artist Overview is
                     # still loading. Its response must respect the tab choice.
                     held_overview.clear()
                     page.route(overview_pattern, hold_artist_overview)
+                    page.reload(wait_until="domcontentloaded")
                     with page.expect_request(lambda request: urlsplit(request.url).path == "/api/artist/overview"):
-                        page.reload(wait_until="domcontentloaded")
+                        page.locator("#artistList [data-artist-id]", has_text="Test Artist").click()
                     expect(page.locator("body")).to_have_class("authenticated")
                     page.locator("#displayQueue").click()
                     expect(page.locator("#embedView")).to_be_visible()
@@ -9716,10 +9717,12 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                     overview_details.click()
                     expect(page.locator("#topSongs")).to_be_visible()
                     expect(page.locator("#topGenres")).to_be_visible()
-                    self.assertGreater(
-                        page.locator("#topGenres").bounding_box()["y"],
-                        page.locator("#topSongs").bounding_box()["y"],
-                    )
+                    # Summary is one stationary row above the footer on a wide screen.
+                    songs = page.locator("#topSongs").bounding_box()
+                    genres = page.locator("#topGenres").bounding_box()
+                    self.assertAlmostEqual(songs["y"], genres["y"], delta=1)
+                    self.assertGreater(genres["x"], songs["x"])
+                    self.assertLessEqual(genres["y"] + genres["height"], overview_details.bounding_box()["y"])
                     page.evaluate("""() => {
                         const genres = Array.from({length: 8}, (_, index) => "Genre " + (index + 1));
                         state.artistMetadata = {...state.artistMetadata, artist: {...state.artistMetadata?.artist, genres}};
@@ -10381,7 +10384,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         header_rail = fresh.locator("#status .status-rail")
                         expect(header_rail).to_be_visible()
                         # Startup publishes its own status after the saved preferences appear.
-                        fresh.wait_for_function("() => state.libraryReady && state.artist && !jobsPolling")
+                        fresh.wait_for_function("() => state.libraryReady && !state.artist && !jobsPolling")
                         fresh.evaluate("setStatus('Fixture artwork search', 'busy')")
                         header_sweep = header_rail.locator(".status-progress")
                         expect(header_sweep).to_be_visible()
@@ -10403,7 +10406,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         expect(fresh.locator("html")).to_have_attribute("data-layout", "wide")
                         brand_box = fresh.locator("#libraryHead .brand").bounding_box()
                         bar_box = header_rail.bounding_box()
-                        actions_box = fresh.locator("#settingsButton").bounding_box()
+                        actions_box = fresh.locator("#navRight #fullscreenButton").bounding_box()
                         self.assertLess(brand_box["x"] + brand_box["width"], actions_box["x"])
                         self.assertLessEqual(bar_box["y"] + bar_box["height"], brand_box["y"])
                         self.assertGreater(bar_box["width"], 1200)

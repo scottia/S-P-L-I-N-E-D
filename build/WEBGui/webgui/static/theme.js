@@ -26,6 +26,7 @@ const workspaceTheme = (() => {
       blur: choice(blur, raw?.blur, "soft"),
       tint: choice(tints, raw?.tint, "mint"),
       color: color(raw?.color, "#ff537b"),
+      frame: color(raw?.frame, ""),
       separate: raw?.separate === true,
       home: color(raw?.home, "#b58aff"),
       layout: choice(layouts, raw?.layout, "standard"),
@@ -109,6 +110,8 @@ const workspaceTheme = (() => {
     else root.style.removeProperty("--cyan");
     if (active && custom.separate) root.style.setProperty("--home-tint", readable(custom.home, palette === "light"));
     else root.style.removeProperty("--home-tint");
+    if (active && custom.frame) root.style.setProperty("--line", custom.frame);
+    else root.style.removeProperty("--line");
     quick.value = mode;
     artworkBackground(active && custom.background === "artwork");
     document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--window").trim();
@@ -137,7 +140,10 @@ const workspaceTheme = (() => {
     const extras = node("div", "theme-extras");
     const note = node("p", "settings-subcopy");
     note.setAttribute("role", "status");
-    panel.append(appearance, extras, note);
+    const columns = node("div", "theme-columns");
+    const launch = node("section", "launch-options");
+    columns.append(launch, extras);
+    panel.append(appearance, columns, note);
     function group(title) {
       const section = node("section"), rows = node("div", "theme-group");
       section.append(node("h4", "", title), rows);
@@ -172,6 +178,11 @@ const workspaceTheme = (() => {
           note.textContent = "Enter a six-digit hex color, such as #FF537B.";
           return;
         }
+        if (Object.hasOwn(launchspace.options, key)) {
+          launchspace.change(key, control.checked);
+          refresh();
+          return;
+        }
         if (key === "mode") mode = control.value;
         else custom[key] = control.type === "checkbox" ? control.checked : control.value;
         save();
@@ -189,6 +200,16 @@ const workspaceTheme = (() => {
     mark.alt = "";
     mark.src = document.querySelector(".brand-icon").src;
     fields.icon.parentElement.firstChild.replaceWith(mark);
+    for (const [title, options] of launchspace.groups) {
+      const rows = node("div", "theme-group");
+      launch.append(node("h4", "", title), rows);
+      for (const [key, label, symbol] of options) {
+        row(rows, key, label, "checkbox", circle);
+        const glyph = node("b", "theme-glyph", symbol);
+        glyph.setAttribute("aria-hidden", "true");
+        fields[key].parentElement.firstChild.replaceWith(glyph);
+      }
+    }
     const effect = group("Appearance");
     row(effect, "base", "Base Theme", palettes, circle + " M12 2a10 10 0 0 1 0 20Z");
     row(effect, "glass", "Liquid Glass", "checkbox", "M12 2Q5 11 5 15a7 7 0 0 0 14 0Q19 11 12 2Z M8 15q0 3 3 4");
@@ -196,6 +217,7 @@ const workspaceTheme = (() => {
     const accent = group("Tint Color");
     row(accent, "tint", "Tint Color", tints, circle);
     row(accent, "color", "Choose Custom Color", "color", "M4 16L17 3l4 4L8 20H4z M14 6l4 4");
+    row(accent, "frame", "Choose Frame Color", "color", "M3 4h18v16H3Z M6 7h12v10H6Z");
     row(accent, "separate", "Custom Library Buttons", "checkbox", grid);
     row(accent, "home", "Library Buttons Color", "color", circle);
     const art = group("Artwork Workspace");
@@ -213,16 +235,18 @@ const workspaceTheme = (() => {
 
     function refresh() {
       for (const [key, field] of Object.entries(fields)) {
-        if (field.type === "checkbox") field.checked = custom[key];
+        if (field.type === "checkbox") field.checked = launchspace.options[key] ?? custom[key];
+        else if (key === "frame") field.value = custom.frame || getComputedStyle(root).getPropertyValue("--line").trim();
         else field.value = key === "mode" ? mode : custom[key];
       }
       extras.hidden = mode !== "custom";
       fields.color.parentElement.style.setProperty("--swatch", custom.color);
+      fields.frame.parentElement.style.setProperty("--swatch", fields.frame.value);
       fields.home.parentElement.style.setProperty("--swatch", custom.home);
       fields.color.parentElement.hidden = custom.tint !== "custom";
       fields.home.parentElement.hidden = !custom.separate;
-      note.textContent = temporary ? "Storage unavailable. Theme changes apply to this page only."
-        : "Theme and icon save automatically in this browser for all profiles. The icon changes the WebGUI logo only.";
+      note.textContent = temporary || launchspace.temporary() ? "Storage unavailable. Theme changes apply to this page only."
+        : "Theme, icon and launch preferences save automatically in this browser for all profiles. The icon changes the WebGUI logo only.";
     }
     refresh();
     return panel;

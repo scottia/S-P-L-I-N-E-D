@@ -160,3 +160,21 @@ html[data-theme=light] .workspace .effect-thumb b { color:#fff; }
     & #taskOverview #artistActions { background:var(--panel); backdrop-filter:none; -webkit-backdrop-filter:none; }
   }
 }
+
+.theme-panel .theme-columns {
+  display:grid; grid-template-columns:minmax(0,1fr); column-gap:16px; align-items:start;
+}
+@container (min-width: 710px) {
+  .theme-panel .theme-columns { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+@container (min-width: 1400px) {
+  .theme-panel .theme-columns { grid-template-columns:repeat(4,minmax(0,1fr)); }
+}
+.theme-panel .theme-extras:not([hidden]) { display:contents; }
+.theme-panel .theme-columns > section, .theme-panel .theme-extras section { min-width:0; }
+.theme-panel .theme-extras > button { margin-top:15px; }
+.display-settings .theme-panel .theme-row { align-items:center; justify-content:space-between; }
+.display-settings .theme-panel .theme-row span { min-width:0; text-align:left; }
+.theme-panel .theme-glyph { width:21px; flex:none; text-align:center; color:var(--cyan); font:20px/1 var(--face); }
+.theme-panel .theme-row :is(select,input) { margin:0; flex:none; }
+.theme-panel .theme-row:has(#theme-frame) svg { stroke:var(--swatch); }

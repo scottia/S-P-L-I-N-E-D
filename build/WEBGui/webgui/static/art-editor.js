@@ -212,13 +212,18 @@ const artEditor = (() => {
       }
     }
   }
-  // The three tablet shortcuts edit the same values as Filters and Detailed.
-  const quick = ["Brightness", "High/Low Contrast", "Vivid Color"];
+  // Pins expose the same controls and values in Cover options.
+  const pins = new Set();
+  const defaults = ["Brightness", "High/Low Contrast", "Vivid Color"];
   function quickAdjustments(show) {
     const panel = $("coverSliders");
     panel.hidden = !show;
     if (!show) return;
-    if (!panel.childElementCount) {
+    const quick = pins.size ? [...pins] : defaults;
+    const signature = JSON.stringify(quick);
+    if (panel.dataset.pins !== signature) {
+      panel.dataset.pins = signature;
+      panel.replaceChildren();
       const heading = node("div", "group-head");
       heading.append(node("strong", "", "Adjustments"), toolButton("↶ Reset", () => {
         for (const name of quick) delete state.fx.album[name];
@@ -276,7 +281,7 @@ const artEditor = (() => {
       reset.setAttribute("aria-label", "Reset " + focus);
       preset.hidden = !active() || focus !== "Default";
       let count = 0;
-      for (const tile of rail.children) {
+      for (const tile of rail.querySelectorAll("[data-effect]")) {
         const key = tile.dataset.effect;
         tile.setAttribute("aria-pressed", String(key === focus));
         const values = kinds.map(kind => state.fx[kind]?.[key] || 0);
@@ -312,7 +317,17 @@ const artEditor = (() => {
       for (const img of pic.querySelectorAll("img")) img.style.filter = effectFilter(label === "Default" ? {} : {[label]: 68});
       pic.append(node("b"));
       tile.append(pic, node("span", "effect-name", label));
-      rail.append(tile);
+      if (kinds[0] === "album") {
+        const entry = node("div", "effect-option");
+        const pin = node("input");
+        pin.type = "checkbox";
+        pin.checked = pins.has(label);
+        pin.title = "Show " + label + " in Adjustments";
+        pin.setAttribute("aria-label", pin.title);
+        pin.onchange = () => pin.checked ? pins.add(label) : pins.delete(label);
+        entry.append(tile, pin);
+        rail.append(entry);
+      } else rail.append(tile);
     }
     section.append(heading, rail, line, preset);
     host.append(section);
@@ -580,12 +595,17 @@ const artEditor = (() => {
       JSON.stringify([task, comp ? compTargetScope() : state.album?.id, activeArtworkDecision()?.nonce]);
     if (key !== currentKey) {
       $("toggleFit").setAttribute("aria-expanded", "false");
+      if (album) $("compareCovers").checked = state.compare.size > 0;
       currentKey = key;
       tool = art && state.artist ? book().tool || "filters" : "images"; viewKey = "";
     }
     if (art && !state.artist) return;
-    quickAdjustments(album && tool === "images" && root.dataset.phone === "false" &&
-      !activeArtworkDecision() && !!editableArtworkSource());
+    const results = activeArtworkDecision()?.kind === "musicbrainz-results";
+    const compare = album && !results && $("compareCovers").checked;
+    $("compareMode").hidden = !album;
+    $("compareHint").hidden = !compare || tool !== "images";
+    $("compareButton").hidden = album;
+    quickAdjustments(album && !results && tool === "images" && !!editableArtworkSource());
     const part = art ? scope() : "";
     if (art) {
       if (part !== "package") component = part;
@@ -624,7 +644,10 @@ const artEditor = (() => {
     $("partTabs").hidden = !art;
     $("individualFiles").hidden = part !== "package";
     $("previewFiles").hidden = !canFit;
-    $("previewFiles").disabled = !available || busy;
+    $("previewFiles").disabled = busy || (compare ? state.compare.size < 2 : !available);
+    const label = compare ? "Compare Files" : "Preview Files";
+    if ($("previewFiles").textContent !== label) $("previewFiles").textContent = label;
+    $("selectedArt").hidden = !art || tool !== "images";
     $("revertArt").hidden = !canFit;
     $("taskChoices").inert = canFit && busy;
     $("liveArtwork").inert = canFit && busy;
@@ -639,6 +662,14 @@ const artEditor = (() => {
     viewKey = signature;
     const host = $("effectPanel");
     host.replaceChildren();
+    if (art) {
+      $("selectedArt").querySelector("div").replaceChildren(...roles.map(kind => {
+        const button = toolButton("", () => selectPart(kind), "selected-" + kind);
+        button.append(thumb(kind), node("span", "", names[kind]));
+        button.setAttribute("aria-pressed", String(part === kind || part === "package"));
+        return button;
+      }));
+    }
     if (art && part === "package") {
       $("fileLinks").replaceChildren(...roles.map(kind => {
         const button = toolButton("", () => selectPart(kind));
@@ -669,7 +700,16 @@ const artEditor = (() => {
     $("resetEnhancements").addEventListener("click", () => {
       if ($("effectPanel")) { viewKey = ""; sync(document.documentElement.dataset.task); }
     });
-    $("previewFiles").onclick = () => runAction(previewFiles);
+    $("compareCovers").onchange = () => {
+      state.compare.clear();
+      renderCandidates();
+      sync("album");
+    };
+    $("previewFiles").onclick = () => {
+      if (document.documentElement.dataset.task === "album" && $("compareCovers").checked &&
+          activeArtworkDecision()?.kind !== "musicbrainz-results") showCandidateComparison();
+      else runAction(previewFiles);
+    };
     $("undoUpscale").onclick = () => {
       if (active()) for (const k of targets()) {
         delete state.artistUpscaleSources[k]; delete state.renderedPreview[k];
