@@ -101,12 +101,12 @@ const displayProfiles = (() => {
     const info = node("div"), status = node("p");
     status.id = "displayEffective";
     status.setAttribute("role", "status");
-    info.append(node("h3", "", "Display Profile"), status);
+    info.append(node("h3", "", "Display Profiles"), status);
     header.append(info);
     const fields = node("div", "settings-fields");
     panel.append(header, fields);
     const controls = node("div", "display-options");
-    fields.append(controls);
+    fields.append(workspaceTheme.settings(), controls);
     const draft = structuredClone(prefs.layouts);
     let selected = prefs.profile, target;
     function group(label, name, choices, change) {
@@ -166,7 +166,7 @@ const displayProfiles = (() => {
     actions.append(reset, apply);
     fields.append(note, label, actions, result);
 
-    const button = node("button", "display-selected", "▣  Display Profile");
+    const button = node("button", "display-selected", "▣  Display Profiles");
     button.type = "button";
     function show(open) {
       content.hidden = open;
@@ -1011,12 +1011,6 @@ const displayProfiles = (() => {
     position.textContent = enabled ? "Done positioning" : "Drag to position";
   });
   $("fitmentGroup").after(position);
-  function syncBrowserTheme() {
-    const color = getComputedStyle(root).getPropertyValue("--window").trim();
-    if (color) document.querySelector('meta[name="theme-color"]').content = color;
-  }
-  new MutationObserver(syncBrowserTheme).observe(root, {attributes: true, attributeFilter: ["data-theme"]});
-  syncBrowserTheme();
   let frame;
   function schedule() {
     if (frame) return;

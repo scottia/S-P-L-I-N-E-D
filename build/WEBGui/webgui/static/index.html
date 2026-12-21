@@ -12,9 +12,11 @@
   <link rel="apple-touch-icon" href="/assets/splined-dashboard-icon.png">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/display.css">
+  <link rel="stylesheet" href="/theme.css">
   <script src="/app.js" defer></script>
   <script src="/art-editor.js" defer></script>
   <script src="/display.js" defer></script>
+  <script src="/theme.js" defer></script>
   <script src="/operations.js" defer></script>
 </head>
 <body class="auth-pending">
@@ -55,7 +57,7 @@
       <div class="workspace-status-row status-outcome"><span id="processingOutcomeLabel" class="workspace-status-label">Last result</span><span id="processingOutcome">No processing results yet</span></div>
       <span class="status-rail" aria-hidden="true"><span class="status-progress"></span></span>
     </div>
-    <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><button id="themeButton" type="button">▣ Theme</button><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
+    <div class="header-actions"><button id="applyLibraryChanges" type="button" hidden>Apply Library Changes</button><button id="indexStopProcess" type="button" hidden>STOP INDEX</button><button id="fullscreenButton" type="button">⛶ Full Screen</button><label id="themeButton">◐ Theme ▾<select id="quickTheme" aria-label="Theme"></select></label><button id="settingsButton" type="button">⚙ Settings</button><button id="aboutButton" type="button">ⓘ About</button><button id="helpButton" type="button">? Help</button></div>
   </header>
   <nav class="display-nav" aria-label="Workspace navigation">
     <div id="navLeft">

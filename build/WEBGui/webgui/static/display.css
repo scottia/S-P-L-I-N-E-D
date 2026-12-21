@@ -333,10 +333,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   --studio: var(--window); --surface: var(--panel); --soft: var(--selected);
   --accent: var(--cyan); --ink: var(--text); --sub: var(--muted); --hair: var(--line);
   --face: -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Arial,sans-serif;
-  &:is([data-theme=default],[data-theme=dark]) {
-    --window:#0b0c10; --text:#f6f6f9; --muted:#a4a6b1; --panel:#1a1b22;
-    --selected:#22252e; --cyan:#63e3da; --line:#ffffff16; --surface:#15161d;
-  }
   &[data-phone=true] { --pad: clamp(16px,4.9vw,21px); --bar: 50px; }
   &:is([data-profile=ipad13],[data-profile=desktop]) { --bar:64px; --pad:23px; }
   &[data-phone=true][data-split=true] { --bar:47px; --pad:18px; --dock:48px; }

@@ -2089,7 +2089,7 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(page.locator("html").get_attribute("data-profile"), "phone")
         page.click("#settingsButton")
         page.click(".display-selected")
-        page.uncheck(".display-settings input[type=checkbox]")
+        page.get_by_label("Remember profile on this device").uncheck()
         apply("ipad11")
         self.assertIsNone(page.evaluate("key => localStorage.getItem(key)", key))
         page.wait_for_function("!jobsPolling")
@@ -2164,6 +2164,102 @@ class DisplayTests(unittest.TestCase):
         self.assertFalse(errors)
         page.close()
 
+    def test_theme_choices_follow_system_and_release_palettes(self):
+        page, requests, errors = open_fixture(self.browser, DESKTOP[-1])
+        self.addCleanup(page.close)
+        html = page.locator("html")
+        choices = ["Default", "System", "Dark", "Light", "Custom"]
+        self.assertEqual(page.locator("#quickTheme option").all_text_contents(), choices)
+        for mode, palette, window in [
+            ("default", "default", "#111719"), ("dark", "dark", "#18191b"),
+            ("light", "light", "#ecebea"), ("system", "light", "#ecebea"),
+        ]:
+            page.emulate_media(color_scheme="light")
+            page.select_option("#quickTheme", mode)
+            self.assertEqual(html.get_attribute("data-theme"), palette)
+            self.assertEqual(page.locator("meta[name=theme-color]").get_attribute("content"), window)
+            self.assertEqual(page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--window').trim()"), window)
+        for scheme in ["dark", "light"]:
+            page.emulate_media(color_scheme=scheme)
+            page.wait_for_selector(f"html[data-theme={scheme}]", state="attached")
+            self.assertEqual(page.input_value("#quickTheme"), "system")
+        page.click("#settingsButton")
+        page.click(".display-selected")
+        self.assertEqual(page.locator("#theme-mode option").all_text_contents(), choices)
+        self.assertEqual(page.input_value("#theme-mode"), "system")
+        page.select_option("#theme-mode", "default")
+        page.emulate_media(color_scheme="dark")
+        self.assertEqual(html.get_attribute("data-theme"), "default")
+        self.assertEqual(requests.count("/api/artists"), 1)
+        self.assertFalse(errors)
+
+    def test_custom_theme_is_local_and_reversible(self):
+        for size in [(393, 852), (1194, 834), DESKTOP[-1]]:
+            with self.subTest(size=size):
+                page, requests, errors = open_fixture(self.browser, size, touch=size[0] < 1500,
+                                                      workflow=StagingFixture(), startup_timeout=12000)
+                page.locator("#artistList .library-row", has_text="Signal House").first.click()
+                page.click("#artistArtEntry")
+                src = page.locator("#selectedFrame img").first.get_attribute("src")
+                page.click("#settingsButton")
+                page.click(".display-selected")
+                before = len(requests)
+                for key, value in [("mode", "custom"), ("icon", "neon"), ("base", "dark"),
+                                   ("blur", "strong"), ("tint", "custom"), ("layout", "expanded"),
+                                   ("background", "artwork"), ("style", "flat")]:
+                    page.select_option("#theme-" + key, value)
+                page.uncheck("#theme-glass")
+                page.check("#theme-separate")
+                page.fill("#theme-color", "#77fadc")
+                page.fill("#theme-home", "#fcbaff")
+                self.assertTrue(page.locator(".display-settings .settings-fields").evaluate(
+                    "el=>el.scrollWidth <= el.clientWidth + 1"))
+                page.click("#closeDialog")
+                page.wait_for_selector("#themeBackdrop")
+                self.assertEqual(page.locator("#selectedFrame img").first.get_attribute("src"), src)
+                self.assertEqual(page.locator("html").get_attribute("data-glass"), "false")
+                self.assertEqual(page.locator("html").get_attribute("data-blur"), "strong")
+                self.assertEqual(page.locator("html").get_attribute("data-artwork"), "expanded")
+                self.assertEqual(page.locator("#artistsTab").evaluate("el=>getComputedStyle(el).color"), "rgb(252, 186, 255)")
+                self.assertEqual(page.locator("#writeButton").evaluate("el=>getComputedStyle(el).backgroundColor"), "rgb(119, 250, 220)")
+                self.assertFalse(any(url.startswith(("/api/settings/save", "/api/search/", "/api/jobs/action",
+                                                     "/api/preview/", "/api/write")) for url in requests[before:]))
+                page.reload()
+                page.locator("#artistList [data-artist-id=one]").wait_for(state="attached", timeout=12000)
+                page.locator(".album-card").first.wait_for(state="attached", timeout=12000)
+                page.click("#settingsButton")
+                page.click(".display-selected")
+                self.assertEqual(page.input_value("#theme-mode"), "custom")
+                self.assertEqual(page.input_value("#theme-color"), "#77fadc")
+                self.assertEqual(page.input_value("#theme-home"), "#fcbaff")
+                page.select_option("#theme-mode", "light")
+                self.assertIsNone(page.locator("html").get_attribute("data-artwork"))
+                self.assertFalse(page.locator("#themeBackdrop").count())
+                page.select_option("#theme-mode", "custom")
+                self.assertEqual(page.input_value("#theme-style"), "flat")
+                page.get_by_role("button", name="Reset Custom Theme").click()
+                self.assertEqual(page.input_value("#theme-layout"), "standard")
+                self.assertEqual(page.input_value("#theme-icon"), "neon")
+                self.assertFalse(errors)
+                page.close()
+
+    def test_theme_legacy_and_unavailable_storage(self):
+        for init, base in [
+            ("localStorage.setItem('splined.browser-preview.theme','chalk')", "chalk"),
+            ("localStorage.setItem('splined.browser-preview.theme','custom');"
+             "localStorage.setItem('splined.browser-preview.custom-theme.v1','{')", "dark"),
+            ("Object.defineProperty(window,'localStorage',{get(){throw new Error('denied')}})", "default"),
+        ]:
+            page, _, errors = open_fixture(self.browser, (430, 932), touch=True, init=init)
+            self.assertEqual(page.locator("html").get_attribute("data-theme"), base)
+            page.click("#settingsButton")
+            page.click(".display-selected")
+            page.select_option("#theme-mode", "custom")
+            page.select_option("#theme-base", "light")
+            self.assertEqual(page.locator("html").get_attribute("data-theme"), "light")
+            self.assertFalse(errors)
+            page.close()
+
     def test_reviews_classification_and_theme(self):
         page, requests, errors = open_fixture(self.browser, (834, 1194), touch=True)
         page.tap("#artistList [data-artist-id=one]")
@@ -2186,11 +2282,11 @@ class DisplayTests(unittest.TestCase):
         page.locator(".settings-nav button", has_text="Media Classification").first.tap()
         self.assertTrue(page.locator(".classification-row .rank-up").first.is_visible())
         page.tap("#closeDialog")
-        for theme in ["light", "dark", "chalk", "default"]:
+        for theme in ["light", "dark", "custom", "system", "default"]:
             if not page.locator("#themeButton").is_visible():
                 page.tap("#displayLibrary")
-            page.tap("#themeButton")
-            page.get_by_role("button", name=theme.title(), exact=True).tap()
+            page.select_option("#quickTheme", theme)
+            self.assertEqual(page.locator("html").get_attribute("data-theme-mode"), theme)
             page.wait_for_function("""document.querySelector('meta[name=theme-color]').content ===
                 getComputedStyle(document.documentElement).getPropertyValue('--window').trim()""")
         self.assertNotIn("/api/jobs/action", requests)

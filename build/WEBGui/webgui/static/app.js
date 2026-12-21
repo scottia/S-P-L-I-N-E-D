@@ -5237,15 +5237,6 @@ $("compReportButton").addEventListener("click", () => {
   if (state.compReportVisible || state.compReportLoading) closeArtistCompReport();
   else openArtistCompReport();
 });
-$("themeButton").addEventListener("click", () => {
-  showDialog("Theme", ["Choose the Windows inspired workspace palette. Your choice is kept in this browser."]);
-  const options = node("div", "theme-options");
-  for (const [key, label] of [["default", "Default"], ["dark", "Dark"], ["chalk", "Chalk"], ["light", "Light"]]) {
-    const button = node("button", "minor-button" + (state.theme === key ? " active" : ""), label); button.type = "button";
-    button.addEventListener("click", () => { state.theme = key; document.documentElement.dataset.theme = key; try { localStorage.setItem("splined.browser-preview.theme", key); } catch {} $("workspaceDialog").close(); setStatus(label + " theme selected"); }); options.append(button);
-  }
-  $("dialogBody").append(options);
-});
 $("settingsButton").addEventListener("click", () => runAction(openSettings));
 $("aboutButton").addEventListener("click", () => runAction(async () => {
   const storage = await api("/api/storage");
@@ -5428,5 +5419,3 @@ for (const id of ["selectedFrame", "artistPane", "bannerPane"]) {
   for (const end of ["pointerup", "pointercancel", "lostpointercapture"]) host.addEventListener(end, () => { drag = null; });
 }
 for (const id of SCROLL_SURFACES) $(id).addEventListener("scroll", () => rememberScroll(id), {passive: true});
-document.documentElement.dataset.theme = state.theme;
-try { const theme = localStorage.getItem("splined.browser-preview.theme"); if (["default", "dark", "chalk", "light"].includes(theme)) { state.theme = theme; document.documentElement.dataset.theme = theme; } } catch {}
