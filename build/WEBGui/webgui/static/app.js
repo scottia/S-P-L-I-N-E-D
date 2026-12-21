@@ -2758,6 +2758,7 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
         await saveCompReportSwap();
         setStatus("COMP report saved");
       } else {
+        const submitted = typeof displayProfiles !== "undefined" ? currentCompSelectionScope() : null;
         setStatus(`Saving ${targets.length} existing COMP tracks…`, "busy");
         const results = await post("/api/fallback/save-existing-artwork", {artist_id: artistId, tracks: targets});
         if (!current()) return;
@@ -2769,8 +2770,11 @@ function compReportSaveControls(repair, processing, tracks, artistId = "") {
         }
         if (typeof syncSelectedArtistStatus === "function") syncSelectedArtistStatus();
         renderReview();
+        const finished = submitted && !skipped.length && saved === targets.length &&
+          displayProfiles.finishCompResults(submitted);
         setStatus(`Saved ${saved} COMP track${saved === 1 ? "" : "s"}`
-          + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}` : ""),
+          + (skipped.length ? ` · ${skipped.length} skipped · ${skipped[0].reason}`
+            : finished ? " · COMP Report complete" : ""),
         skipped.length ? "error" : "ready");
       }
     }
@@ -3743,11 +3747,12 @@ function activeLaunchJobs() {
     && ["queued", "running", "waiting"].includes(job.state));
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
-  if (artistArtworkActive()) {
-    const searching = Boolean(state.artistArtSearch);
+  const artist = artistArtworkActive();
+  if (artist || findingAlbumArt()) {
+    const searching = !artist || Boolean(state.artistArtSearch);
     const button = $("searchButton");
     button.textContent = searching ? "Searching Art" : "LAUNCH";
-    button.title = searching ? "Stop Artist Art search" : "";
+    button.title = searching ? (artist ? "Stop Artist Art search" : "Stop Album artwork search") : "";
     button.disabled = false;
     return;
   }
@@ -3766,6 +3771,9 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
     : artistBatchLaunch ? "Review the selected Artist's Albums" : "";
   $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
     : processing && state.launchStopping;
+}
+function findingAlbumArt() {
+  return state.editorMode === "album" && state.launchActive && !state.launchStopping && currentAlbumSearch();
 }
 // Keep the original candidate identity for filtering, selection and writes.
 // Some sources expose only a format, others supply the suffix in the file name.

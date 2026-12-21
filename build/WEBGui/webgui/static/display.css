@@ -355,16 +355,10 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     display:grid; grid-template-columns:37% minmax(0,1fr); gap:4px 10px;
     padding:3px 7px; align-items:stretch;
     & .brand { height:auto; min-height:46px; min-width:0; }
-    & .brand-type { min-width:0; }
-    & .brand-type img { display:none; }
-    & .brand-type strong { font-size:clamp(11px,3vw,17px); }
     & .header-actions { grid-column:1/-1; flex-wrap:wrap; }
     & #status:is(.activity-status) {
       position:static; grid-column:2; grid-row:1; clip-path:none;
       height:auto; width:auto; min-width:0; overflow:hidden;
-    }
-    @media (max-width:420px) {
-      & .brand-type { display:none; }
     }
   }
   &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
@@ -417,13 +411,17 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .workspace .display-nav #displayBack { color:var(--accent); display:flex; align-items:center; gap:5px; }
   & #displayBack span:first-child { font-size:29px; margin-top:-4px; font-weight:300; }
   & #backLabel { max-width:15vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  & .workspace .brand { display:flex; align-items:center; height:var(--bar); width:auto; gap:7px; }
-  & .workspace .brand .brand-icon { width:31px; height:29px; margin:0; }
-  & .workspace .brand-type { width:auto; display:block; }
-  & .workspace .brand-type img { display:none; }
-  & .workspace .brand-type strong { font:bold 19px/1 var(--face); letter-spacing:.02em; }
-  & .workspace .brand-type strong span { color:var(--ink); }
-  & .workspace .brand-type strong span:nth-child(even) { color:var(--accent); }
+  /* Keep the original letter palette and scale the lockup with its host pane. */
+  & .workspace .brand { display:flex; align-items:center; height:var(--bar); width:min(100%,322px); gap:7px; }
+  & #navLeft .brand { width:min(45vw,322px); }
+  & .brand .brand-icon { flex:none; width:17%; height:46px; margin:0; }
+  & .brand .brand-type { flex:1; min-width:0; container-type:inline-size; align-items:center; }
+  & .brand .brand-type strong {
+    font:900 min(11cqi,29px)/1 "Arial Black","Segoe UI",sans-serif;
+    justify-content:center; letter-spacing:.01em;
+  }
+  & .brand .brand-type img { display:block; width:100%; height:auto; }
+  &[data-theme=light] .brand .brand-type img { filter:brightness(.42); }
   &[data-phone=true] {
     & .workspace .display-nav { padding:0 13px; justify-content:space-between; background:var(--studio); gap:3px; }
     & #navTitle { font-size:15px; position:absolute; left:50%; transform:translateX(-50%); max-width:43vw; }
@@ -432,8 +430,6 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #navRight #fullscreenButton::before { content:"⛶"; font:22px var(--face); }
     & #navRight #settingsButton::before { content:"⚙"; font:22px var(--face); }
     & #navLeft #displayLibrary { min-width:35px; }
-    & .brand-type strong { font-size:15px; }
-    & .workspace .brand .brand-icon { width:26px; }
     & #navRight { margin-left:0; }
     &[data-split=false] .display-nav { border-bottom:0; }
   }
@@ -443,10 +439,12 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     font-weight:700; color:#ff8585;
   }
   &[data-theme=light] .workspace .display-nav #navRight #displayStop { color:#ae2334; }
+  & .workspace .display-nav #navRight #displayStop.searching-art,
   & .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art {
     color:#ffad58; border-radius:12px; font-weight:700; padding-inline:12px;
     @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
   }
+  &[data-theme=light] .workspace .display-nav #navRight #displayStop.searching-art,
   &[data-theme=light] .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art { color:#984400; }
   & .workspace :is(.display-nav #navRight #displayStop,#taskEditor #taskChoices #candidateActions #searchButton.searching-art) {
     background:color-mix(in srgb,currentColor 13%,var(--studio));
@@ -1571,7 +1569,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
 
 }
 @keyframes studio-enter { from { opacity:.35; transform:translateX(12px); } }
-@keyframes searching-art { 50% { opacity:.62; } }
+@keyframes searching-art { 50% { opacity:.42; } }
 
 /* Shared workspaces. The image occupies only the space left after metadata and fitment. */
 :root:not([data-layout=desktop]) {

@@ -47,6 +47,10 @@ const processingControls = "#searchButton, #writeButton, #upscaleButton, #embedB
 let processingCommand = "";
 let processingOutcome = null;
 let albumSearchActivity = null;
+function currentAlbumSearch() {
+  return albumSearchActivity && albumSearchActivity.request === state.searchRequest
+    && albumSearchActivity.albumId === state.album?.id;
+}
 const workspaceActions = new Set();
 
 function processingQueueJob() {
@@ -79,7 +83,7 @@ function processingBlocked(job = processingQueueJob()) {
 }
 
 function processingControlBlocked(control, blocked) {
-  if (control.id === "searchButton" && artistArtworkActive()) return false;
+  if (control.id === "searchButton" && (artistArtworkActive() || findingAlbumArt())) return false;
   if (["writeButton", "upscaleButton"].includes(control.id) && artistArtworkSelection()) return false;
   if (control.textContent === "STOP PROCESS") return false;
   // Opening a report row can automatically launch another COMP track.
@@ -121,8 +125,7 @@ function renderProcessingStatus() {
   const ready = processingPromptReady(job);
   const unopened = canOpenProcessingReview(job);
   const staged = (state.jobs || []).filter(item => item.kind === "embed-album" && item.state === "staged").length;
-  const directAlbumSearch = albumSearchActivity && albumSearchActivity.request === state.searchRequest
-    && albumSearchActivity.albumId === state.album?.id;
+  const directAlbumSearch = currentAlbumSearch();
   const activity = state.launchStopping ? "Stopping processing…"
     : processingCommand || (state.queuedDecisionPending && !directAlbumSearch ? "Applying the current decision…" : "");
   const indexJob = activeIndexJob();
@@ -195,7 +198,7 @@ async function runProcessingCommand(message, action) {
 
 document.addEventListener("click", event => {
   const control = event.target.closest?.("button");
-  if (control && control.textContent !== "STOP PROCESS" && !(control.id === "searchButton" && state.artistArtSearch)
+  if (control && control.textContent !== "STOP PROCESS" && !(control.id === "searchButton" && (state.artistArtSearch || findingAlbumArt()))
       && (control.getAttribute("aria-busy") === "true"
     || (control.matches(processingControls) && processingControlBlocked(control, processingBlocked())))) {
     event.preventDefault();
@@ -925,7 +928,13 @@ async function writeArtworkOnce() {
       clearCompDerivedPreview();
     throw error;
   }
-  finally { state[pending] = false; renderReview(); }
+  finally {
+    state[pending] = false;
+    // A fast local embed can refresh the report before the write lock clears.
+    // Re-evaluate SAVE COMP without requiring a Preview saved toggle.
+    if (request === state.selectionRequest && (state.compReportVisible || state.editorMode === "fallback")) renderHero();
+    renderReview();
+  }
   if (written && typeof displayProfiles !== "undefined") displayProfiles.written(written, request);
 }
 const previewReview = renderReview;
@@ -990,6 +999,7 @@ async function postAlbumSearch(path, payload, id, request, signal) {
   const searchId = newActionId();
   const activity = {request, albumId: id, message: ""};
   albumSearchActivity = activity;
+  renderCandidateLaunchControl();
   const poll = new AbortController();
   const pollProgress = async () => {
     if (poll.signal.aborted || request !== state.searchRequest || state.album?.id !== id) return;
@@ -1011,6 +1021,7 @@ async function postAlbumSearch(path, payload, id, request, signal) {
     poll.abort();
     if (albumSearchActivity === activity) {
       albumSearchActivity = null;
+      renderCandidateLaunchControl();
       renderProcessingStatus();
     }
   }

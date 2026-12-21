@@ -6477,6 +6477,8 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         held_details.pop().continue_()
                     page.unroute(album_detail)
                     expect(detail).to_have_text("MusicBrainz retry 2/2 · Test Album")
+                    expect(launch).to_have_text("Searching Art")
+                    expect(page.locator("#displayStop")).to_have_text("Searching Art")
                     search_id = direct.value.post_data_json["search_id"]
                     progress_url = url + "/api/search/album/progress?" + urlencode({"search_id": search_id})
                     other_session = playwright.request.new_context()

@@ -533,22 +533,62 @@ class DisplayTests(unittest.TestCase):
                         page.click("#artistArtEntry")
                         if not missing:
                             page.get_by_role("button", name="Find Images").click()
-                    search = page.get_by_role("button", name="Searching Art", exact=True)
-                    expect(search).to_be_visible()
-                    expect(search).to_have_css("animation-name", "searching-art")
+                    search = page.locator("#searchButton")
                     stop = page.locator("#displayStop")
-                    expect(stop).to_have_text("STOP PROCESS")
-                    expect(stop).to_be_visible()
-                    expect(stop).not_to_have_css("background-color", "rgb(183, 34, 53)")
+                    for button in (search, stop):
+                        expect(button).to_be_visible()
+                        expect(button).to_have_text("Searching Art")
+                        expect(button).to_have_css("animation-name", "searching-art")
+                        expect(button).to_have_css("color", "rgb(255, 173, 88)")
                     page.emulate_media(reduced_motion="reduce")
                     expect(search).to_have_css("animation-name", "none")
+                    expect(stop).to_have_css("animation-name", "none")
                     (search if missing else stop).click()
                     expect(page.locator("#statusText")).to_contain_text("Processing stopped")
                     expect(stop).to_be_hidden()
                     expect(page.get_by_role("button", name="Find Images")).to_be_enabled()
                     self.assertEqual(len(pending), 1)
+                    pending.pop().abort()
                     self.assertFalse(errors)
                 finally:
+                    page.close()
+
+    def test_album_search_controls(self):
+        from playwright.sync_api import expect
+
+        for cancel in (False, True):
+            with self.subTest(cancel=cancel):
+                fixture = WorkflowFixture()
+                page, _, errors = open_fixture(self.browser, (1280, 960), touch=cancel, workflow=fixture)
+                pending = []
+                try:
+                    page.click("#artistList [data-artist-id=one]")
+                    page.locator("#albumGrid .album-card", has_text="Beacon").click()
+                    expect(page.locator("#editorByline")).to_contain_text("Signal House")
+                    page.route("**/api/search/album", lambda route: pending.append(route))
+                    page.route("**/api/jobs/action", lambda route: route.fulfill(json={}))
+                    search = page.locator("#searchButton")
+                    stop = page.locator("#displayStop")
+                    with page.expect_request("**/api/search/album"):
+                        search.click()
+                    for button in (search, stop):
+                        expect(button).to_be_visible()
+                        expect(button).to_have_text("Searching Art")
+                        expect(button).to_have_css("color", "rgb(255, 173, 88)")
+                        expect(button).to_have_css("animation-name", "searching-art")
+                    if cancel:
+                        search.click()
+                        expect(page.locator("#statusText")).to_contain_text("Processing stopped")
+                        expect(search).to_have_text("LAUNCH")
+                    else:
+                        pending.pop().fulfill(json=dict(candidates=fixture.covers[:3], warnings=[]))
+                        expect(search).to_have_text("SKIP ALBUM")
+                    expect(stop).to_be_hidden()
+                    expect(search).to_have_css("animation-name", "none")
+                    self.assertFalse(errors)
+                finally:
+                    for route in pending:
+                        route.abort()
                     page.close()
 
     def test_comp_last_result_across_three_compilations(self):
@@ -609,6 +649,41 @@ class DisplayTests(unittest.TestCase):
         expect(page.locator("#taskEditor")).to_be_hidden()
         expect(page.locator("#statusText")).to_contain_text("COMP Report complete")
         self.assertEqual([b["nonce"] for _, b in fixture.commands], [f"track-{i}" for i in range(4)])
+        self.assertFalse(errors)
+
+    def test_comp_save_after_unresolved_embedded_art(self):
+        from playwright.sync_api import expect
+
+        class Pending(WorkflowFixture):
+            def respond(self, request, path, query):
+                track = self.tracks[2]
+                if path == "/api/fallback/save-existing-artwork":
+                    self.commands.append((path, request.post_data_json))
+                    track.update(status="green", completed=True, save_existing_sha256="")
+                    return [dict(album_id="mix", track_key=track["key"], saved=True, reason="")]
+                result = super().respond(request, path, query)
+                if path == "/api/jobs/action":
+                    track.update(status="blue", completed=False, save_existing_sha256="a" * 64)
+                    result.update(result=dict(unresolved=1))
+                return result
+
+        fixture = Pending()
+        fixture.tracks[1].update(status="green", completed=True, repairable=False)
+        page, _, errors = open_fixture(self.browser, (1366, 1024), workflow=fixture)
+        self.addCleanup(page.close)
+        page.click("#artistList [data-artist-id=one]")
+        page.click("#compReportButton")
+        page.locator("#fallbackReport .fallback-track", has_text="Evening Lines").click()
+        page.locator("#candidateGrid .candidate-image-button").first.click()
+        page.get_by_role("button", name="EMBED Comp", exact=True).click()
+        expect(page.locator("#statusText")).to_contain_text("remains pending")
+        expect(page.locator("#taskEditor")).to_be_visible()
+        page.get_by_role("button", name="SAVE COMP", exact=True).click()
+        expect(page.locator("#statusText")).to_contain_text("COMP Report complete")
+        expect(page.locator("#taskEditor")).to_be_hidden()
+        expect(page.locator(".fallback-preview-radio")).to_have_attribute("aria-pressed", "true")
+        self.assertEqual([cmd for cmd, _ in fixture.commands],
+                         ["/api/jobs", "/api/jobs/action", "/api/fallback/save-existing-artwork"])
         self.assertFalse(errors)
 
     def test_comp_split_and_verified_last_result(self):
@@ -899,6 +974,7 @@ class DisplayTests(unittest.TestCase):
                     page.click("#artistList [data-artist-id=one]")
                     page.get_by_role("button", name="Artist Albums").click()
                     expect(page.locator("#editorByline")).to_contain_text("Guest Artist")
+                    expect(page.locator("#displayStop")).to_have_text("STOP PROCESS")
                     page.get_by_role("button", name="SKIP ALBUM").click()
                     expect(page.locator("#batchPortrait")).to_be_visible()
                     fixture.scan["progress"]["scan_preview"] = dict(
@@ -906,6 +982,7 @@ class DisplayTests(unittest.TestCase):
                         images=[dict(source="iTunes", image="/fixture/3.svg")])
                     expect(page.locator("#arrivingArt figcaption")).to_have_text("iTunes")
                     expect(page.locator("#batchTransition p")).to_contain_text("Deezer")
+                    expect(page.locator("#displayStop")).to_have_text("Searching Art")
                     expect(page.locator("#arrivingArt button")).to_have_count(0)
                     page.click(exit_button)
                     expect(page.locator("#taskOverview")).to_be_visible()
@@ -989,6 +1066,10 @@ class DisplayTests(unittest.TestCase):
                     self.assertLessEqual(page.locator("#status").bounding_box()["width"], width)
                 if width == 1280:
                     self.assertTrue(page.locator("#libraryHead .brand-icon").is_visible())
+                    self.assertTrue(page.locator("#libraryHead .brand-type img").is_visible())
+                    colors = page.locator("#libraryHead .brand-type strong span").evaluate_all(
+                        "spans => spans.map(span => getComputedStyle(span).color)")
+                    self.assertEqual(len(set(colors)), 13)
                     self.assertTrue(page.locator("#settingsButton").is_visible())
                     continue
                 brand = page.locator(".app-header .brand").bounding_box()
@@ -1412,7 +1493,8 @@ class DisplayTests(unittest.TestCase):
             with page.expect_request("**/api/search/artist"):
                 page.get_by_role("button", name="Find Images", exact=True).tap()
             page.get_by_role("tab", name="Filters").tap()
-            page.get_by_role("button", name="STOP", exact=True).tap()
+            expect(page.locator("#displayStop")).to_have_text("Searching Art")
+            page.locator("#displayStop").tap()
             expect(page.locator("#statusText")).to_contain_text("Processing stopped")
             expect(page.locator("#displayStop")).to_be_hidden()
             page.get_by_role("tab", name="Images").tap()
@@ -1594,12 +1676,16 @@ class DisplayTests(unittest.TestCase):
                     stars = page.locator('[data-rating-for="mix"]')
                     expect(page.locator("#statusText")).to_contain_text("Loaded Signal House")
                     expect(stars).to_have_class("album-stars no-release")
-                    self.assertNotEqual(stars.evaluate("el=>getComputedStyle(el).color"),
-                                        page.locator('[data-rating-for="a4"]').evaluate("el=>getComputedStyle(el).color"))
-                    self.assertTrue(stars.evaluate("""el => {
+                    # Read a single live render. Status refreshes can replace both
+                    # cards between locator evaluations, leaving detached styles.
+                    page.wait_for_function("""() => {
+                        const el = document.querySelector('[data-rating-for="mix"]');
+                        const album = document.querySelector('[data-rating-for="a4"]');
+                        if (!el || !album) return false;
                         const star = getComputedStyle(el), year = getComputedStyle(el.parentNode);
-                        return star.fontSize === year.fontSize && star.fontFamily === year.fontFamily && year.fontWeight === '700';
-                    }"""))
+                        return star.color !== getComputedStyle(album).color && star.fontSize === year.fontSize
+                            && star.fontFamily === year.fontFamily && year.fontWeight === '700';
+                    }""")
                     page.locator("#taskOverview").hover()
                     page.mouse.wheel(0, 950)
                     self.assertFalse(fixture.lookups)

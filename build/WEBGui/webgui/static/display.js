@@ -819,8 +819,14 @@ const displayProfiles = (() => {
     const action = stopAction();
     button.disabled = stopping || state.launchStopping;
     button.hidden = !action && !button.disabled;
-    button.title = state.artistArtSearch ? "Stop Artist Art search" : "Stop Album or COMP processing";
-    setText(button, button.disabled ? "STOPPING" : phone() ? "STOP" : "STOP PROCESS");
+    const searching = !!action && !button.disabled && (state.artistArtSearch || findingAlbumArt()
+      || (activeArtworkDecision()?.search && currentAlbumSearch())
+      || state.jobs.some(job => ownsBatch(job) && job.state === "running" &&
+        (job.progress?.scan_preview || /^Searching artwork sources/i.test(job.progress?.message || ""))));
+    button.classList.toggle("searching-art", Boolean(searching));
+    button.title = state.artistArtSearch ? "Stop Artist Art search"
+      : searching ? "Stop Album artwork search" : "Stop Album or COMP processing";
+    setText(button, button.disabled ? "STOPPING" : searching ? "Searching Art" : phone() ? "STOP" : "STOP PROCESS");
   }
   // Only the reviewed Artist scan owns this transition. A background job
   // or an old completion must never take over a different editor.
@@ -968,7 +974,7 @@ const displayProfiles = (() => {
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
     $("searchButton").classList.toggle("stop-in-nav", launching);
-    $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch);
+    $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch || findingAlbumArt());
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
     $("artistActions").hidden = !state.artist;
