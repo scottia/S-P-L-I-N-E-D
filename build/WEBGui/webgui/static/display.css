@@ -638,7 +638,8 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #artistInfoToggle { inset:5px 6px auto auto; z-index:1; }
     & #artistInfoToggle::after { content:"×"; font-size:25px; }
     & #bannerBiography {
-      width:100%; max-width:72ch; padding:40px 24px 24px; margin:auto; color:white;
+      position:absolute; inset:0; width:100%; max-height:100%; height:fit-content;
+      overflow-y:auto; overscroll-behavior:contain; padding:40px 24px 24px; margin:auto; color:white;
       font:500 clamp(16px,1.75cqw,19px)/1.58 var(--face);
       text-align:justify; text-justify:inter-word; hyphens:auto; overflow-wrap:anywhere; white-space:pre-line;
     }
@@ -649,6 +650,14 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskOverview .hero-main:not(:has(.biography-related)) { display:none; }
   & #taskOverview .hero-details, & #taskOverview .similar-heading { display:none; }
   & #taskOverview #artistActions, & #artistLinks { display:flex; align-items:center; gap:10px; }
+  &:not([data-phone=true][data-split=true]) #overviewScene.halo-banner + #artistActions,
+  &[data-phone=true][data-split=true] #overviewScene.halo-banner + #artistActions #similarArtists {
+    position:relative; isolation:isolate; overflow:hidden;
+    &::before {
+      content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+      background:var(--halo-art) center 78% / cover; filter:blur(22px) saturate(1.45); opacity:.46;
+    }
+  }
   & #taskOverview #artistActions {
     order:-2; padding:10px 2.5%; border-bottom:1px solid var(--hair); justify-content:flex-end;
   }
@@ -669,7 +678,14 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue.has-staged {
     --stage-color:color-mix(in srgb,#a45cff 76%,var(--ink));
   }
-  & #embedView #embedAllAlbums { order:-1; max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+  & #taskOverview #artistFacts #embedAllAlbums { margin-top:8px; max-width:100%; white-space:normal; }
+  & #artistLinks #artistArtEntry { --action-rank:var(--artist-rank,var(--ink)); }
+  & #artistLinks #searchButton { --action-rank:var(--album-rank,var(--ink)); }
+  & #artistLinks #compReportButton { --action-rank:var(--comp-rank,var(--ink)); }
+  & .workspace #taskOverview #artistActions #artistLinks :is(#artistArtEntry,#compReportButton,#searchButton:not(.stop-in-nav)) {
+    color:var(--action-rank); border-color:color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio)); font-weight:600;
+  }
   & #embedView .embed-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:8px; }
   & #embedView .embed-actions button { min-height:44px; height:auto; white-space:normal; }
   & #taskChoices #candidateResultControls .candidate-source-radios { flex-wrap:wrap; max-width:100%; }
@@ -691,6 +707,21 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     width:11px; height:11px; border:2px solid var(--studio); border-radius:50%; font-size:0; }
   & #artistActions :is(.similar-name,.similar-unavailable), & #artistActions #similarArtists:not(:has(button)) { display:none; }
   & #taskOverview .hero-lower { order:-1; padding:0 var(--pad); }
+  & #taskOverview #hero .hero-lower {
+    position:relative; isolation:isolate;
+    &::before, &::after {
+      content:""; position:absolute; inset:0 0 auto; height:clamp(220px,42cqw,62dvh);
+      pointer-events:none; z-index:-1;
+    }
+    &::before {
+      background:radial-gradient(ellipse 115% 62% at 88% 45%,color-mix(in srgb,var(--accent) 14%,transparent),transparent);
+    }
+    &::after {
+      inset:0 2% auto auto; width:min(46%,55dvh); max-height:100%;
+      background:url("/assets/splined-watermark.png") right center / contain no-repeat;
+      opacity:.12;
+    }
+  }
   & #taskOverview .overview-meta {
     display:flex; gap:9px; width:100%; margin:0; padding:0; min-height:62px; font-size:21px;
     color:var(--ink); align-items:center; border:0; background:none; flex-wrap:wrap;
@@ -876,12 +907,12 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #fileSizes { display:flex; flex:1; flex-wrap:wrap; align-items:center; gap:2px 12px; line-height:1.35; }
   & #fileSizes > span { white-space:normal; }
   & #fileSizes b { font-weight:600; }
-  & #fileSizes .metric-below-minimum { color:var(--danger); }
-  & #fileSizes .metric-lower-range { color:var(--yellow); }
-  & #fileSizes .metric-ideal { color:var(--green); }
-  & #fileSizes .metric-upper-range { color:var(--cyan); }
-  & #fileSizes .metric-ladder { color:var(--blue); }
-  & #fileSizes .metric-above-ladder { color:var(--violet); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-below-minimum { color:var(--danger); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-lower-range { color:var(--yellow); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-ideal { color:var(--green); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-upper-range { color:var(--cyan); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-ladder { color:var(--blue); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-above-ladder { color:var(--violet); }
   & #taskEditor #outputLine button {
     position:static; width:auto; min-height:40px; border:1px solid var(--hair); border-radius:24px;
     color:var(--accent); background:var(--soft); font:600 13px var(--face); padding:0 12px;
@@ -1131,6 +1162,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     & #taskChoices #artTools button { font-size:13px; }
     & #taskChoices .effect-rail, & #taskChoices #candidateGrid { display:flex; overflow-x:auto; gap:11px; scrollbar-width:none; }
     & #taskChoices #candidateGrid .candidate-card { width:18vw; }
+    &[data-task=album][data-split=false] #taskChoices #candidateGrid .candidate-card {
+      width:clamp(108px,29vw,142px);
+    }
     & #taskChoices .effect-rail button { width:18.4vw; flex:none; }
     & #taskChoices .effect-thumb { width:100%; height:16.4vw; }
     &[data-subject=artist] #taskChoices .effect-thumb { width:16.4vw; }
@@ -1414,7 +1448,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   @container (min-width:320px) and (max-width:560px) {
     & #taskReport #taskEditor #candidateGrid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
-    & #taskReport #taskEditor #candidateGrid .candidate-card small { white-space:normal; overflow-wrap:anywhere; }
+
   }
   @media (max-height:560px) {
     & #taskReport #trackList .fallback-toolbar { position:static; }
@@ -1443,7 +1477,22 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskEditor #effectPanel .effect-rail button[aria-pressed=true] { color:var(--accent); }
   & #taskEditor #review .selected-frame-shell { background:none; }
   & #taskEditor #candidateDock { display:flex; flex-direction:column; }
-  &[data-task=album] #taskEditor #candidateDock #candidateGrid { order:-1; }
+  &[data-task=album] #taskChoices #candidateResultControls { margin:6px 0 12px; flex-wrap:wrap; }
+  &[data-task=album] #selectedArt { padding:9px 0 12px; border-top:1px solid var(--hair); }
+  & #selectedArt .selected-cover {
+    margin-top:7px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 14px;
+    align-items:center; padding:6px; border:1px solid var(--accent); border-radius:12px; background:var(--studio);
+  }
+  & #selectedArt .selected-cover img {
+    grid-row:1/3; height:clamp(54px,8dvh,100px); aspect-ratio:1; object-fit:contain; border-radius:6px;
+  }
+  & #selectedArt .selected-cover strong { align-self:end; color:var(--accent); }
+  & #selectedArt .selected-cover span { align-self:start; color:var(--sub); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  & #taskChoices #candidateGrid .candidate-card .candidate-pick {
+    position:absolute; inset:0 auto auto 0; max-width:100%; background:#080b10cf;
+    color:white; font-size:11px; padding:3px 5px; pointer-events:none; border-radius:0 0 6px;
+  }
+  & #taskChoices #candidateGrid .candidate-card:has(.compare-marker) .candidate-pick { display:none; }
   & .workspace #libraryHead .library-tabs { flex:none; }
   & .workspace #taskEditor #taskChoices #candidateActions button { border-radius:20px; color:var(--accent); }
   &[data-phone=true][data-split=true] #libraryHead .album-rail .recent-tile { width:10vw; }

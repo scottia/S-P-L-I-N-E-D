@@ -506,6 +506,64 @@ class DisplayTests(unittest.TestCase):
         self.assertFalse(fixture.commands)
         self.assertFalse(errors)
 
+    def test_ranked_actions_and_album_selection(self):
+        from copy import deepcopy
+        from playwright.sync_api import expect
+        for viewport in ((3420, 1275), (1194, 834), (393, 852)):
+            with self.subTest(viewport=viewport):
+                fixture = WorkflowFixture()
+                fixture.artist.update(missing_artist_art=True)
+                settings = deepcopy(fixture.data["/api/status"]["media_classification"])
+                settings["colors"].update(artist_missing_art=["#AACCFF"],
+                                          album_name_cover_present=["#74BBEE"], comp_complete=["#55BB77"])
+                settings["ranks"].update(album_name_cover_present=3, album_name_missing_art=6,
+                                         comp_complete=1, comp_default=4)
+                fixture.data["/api/status"]["media_classification"] = settings
+                fixture.albums["a7"].update(artist_id="guest", artist_name="Guest Artist")
+                fixture.covers[0].update(source="Deezer", name="splined-candidate-01234567890abcdef.jpg",
+                                         width=1800, height=1800, bytes=357*1024)
+                page, _, errors = open_fixture(self.browser, viewport, touch=viewport[0] < 1600, workflow=fixture)
+                try:
+                    page.click("#artistList [data-artist-id=one]")
+                    expect(page.locator("#artistArtEntry")).to_have_css("color", "rgb(170, 204, 255)")
+                    expect(page.locator("#searchButton")).to_have_css("color", "rgb(116, 187, 238)")
+                    expect(page.locator("#compReportButton")).to_have_css("color", "rgb(85, 187, 119)")
+                    expect(page.locator("#displayQueue")).not_to_have_class("has-staged")
+                    page.locator("#albumGrid .album-card", has_text="Beacon").click()
+                    expect(page.get_by_role("tab", name="Images")).to_be_visible()
+                    expect(page.get_by_role("tab", name="Filters")).to_be_visible()
+                    sources = page.get_by_role("radiogroup", name="Filter artwork by source")
+                    selected = page.locator("#selectedArt")
+                    grid = page.locator("#candidateGrid")
+                    expect(selected).to_be_visible()
+                    expect(selected.locator("img")).to_have_attribute("src", "/fixture/7.svg")
+                    self.assertLess(sources.bounding_box()["y"], selected.bounding_box()["y"])
+                    self.assertLess(selected.bounding_box()["y"], grid.bounding_box()["y"])
+                    sources.get_by_label("Deezer").check()
+                    expect(grid.locator(".candidate-card")).to_have_count(1)
+                    expect(grid.locator("strong")).to_have_text("Cover (JPG)")
+                    expect(grid.locator(".candidate-resolution")).to_have_text("1800 × 1800 (357 KB)")
+                    self.assertNotIn("splined-candidate-", grid.inner_html())
+                    grid.locator(".candidate-image-button").click()
+                    expect(selected.locator("img")).to_have_attribute("src", "/fixture/0.svg")
+                    expect(selected).to_contain_text("Deezer")
+                    expect(grid.locator(".candidate-resolution")).to_have_css(
+                        "color", page.locator("#fileSizes b").evaluate("el => getComputedStyle(el).color"))
+
+                    sources.get_by_label("All Sources").check()
+                    expect(selected.locator("img")).to_have_attribute("src", "/fixture/0.svg")
+                    page.click("#embedBatchButton")
+                    expect(page.locator("#taskOverview")).to_be_visible()
+                    expect(page.locator("#artistName")).to_have_text("Signal House")
+                    page.click("#displayQueue")
+                    expect(page.locator("#embedView")).to_be_visible()
+                    expect(page.locator("#embedView #embedAllAlbums")).to_have_count(0)
+                    expect(page.locator(".queue-card.state-staged")).to_have_count(1)
+                    self.assertEqual([path for path, _ in fixture.commands], ["/api/jobs"])
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
     def test_desktop_release_retry_compare_and_pinned_controls(self):
         from playwright.sync_api import expect
 
@@ -791,7 +849,11 @@ class DisplayTests(unittest.TestCase):
                     expect(footer).to_be_hidden()
                     expect(bio).to_have_css("text-align", "justify")
                     expect(bio.locator("#biographyToggle")).to_be_hidden()
-                    self.assertLessEqual(bio.evaluate("el => el.scrollHeight - el.clientHeight"), 1)
+                    self.assertTrue(bio.evaluate("""el => {
+                        const scene = el.parentElement.getBoundingClientRect(), box = el.getBoundingClientRect();
+                        return box.width >= scene.width * .95 && box.bottom <= scene.bottom + 1 &&
+                            (el.scrollHeight <= el.clientHeight + 1 || getComputedStyle(el).overflowY === "auto");
+                    }"""))
                     expect(page.locator("#artistInfoRows")).to_be_hidden()
                     expect(page.locator("#artistName")).to_be_hidden()
                     bio.tap()
@@ -1265,6 +1327,8 @@ class DisplayTests(unittest.TestCase):
                         "el => getComputedStyle(el).backgroundColor"), before)
                     page.tap("#displayQueue")
                     expect(page.locator(".queue-card.state-staged")).to_be_visible()
+                    expect(page.locator("#embedView #embedAllAlbums")).to_have_count(0)
+                    expect(page.locator("#startStaged")).to_be_enabled()
                     self.assertFalse(errors)
                 finally:
                     page.close()
@@ -2047,8 +2111,8 @@ class DisplayTests(unittest.TestCase):
                             candidate()
                             if path == "cover":
                                 tap("#compareCovers", "Compare")
-                                tap(".candidate-card:has-text('Nocturne') .compare-marker", "Mark Nocturne for comparison")
-                                tap(".candidate-card:has-text('Weather Station') .compare-marker", "Mark Weather Station")
+                                tap(".compare-marker[aria-label='Compare Nocturne']", "Mark Nocturne for comparison")
+                                tap(".compare-marker[aria-label='Compare Weather Station']", "Mark Weather Station")
                                 tap("#previewFiles", "Compare Files", ready="#workspaceDialog[open]")
                                 expect(page.locator("#dialogBody")).to_contain_text("Weather Station")
                                 tap("#closeDialog", "Close comparison")
@@ -2061,6 +2125,9 @@ class DisplayTests(unittest.TestCase):
                                 tap("#embedBatchButton", "EMBED Batch", ready='#statusText:has-text("album staged")')
                                 self.assertEqual([j["state"] for j in fixture.jobs], ["staged"])
                                 snapshot = json.dumps(fixture.jobs[0]["payload"], sort_keys=True)
+                                expect(page.locator("#overviewScene")).to_be_visible()
+                                expect(page.locator("#artistName")).to_have_text("Signal House")
+                                album()
                                 tap("#adjustArt", "Adjust")
                                 tap('[data-effect="Vivid Color"]', "Vivid Color")
                                 slider = page.get_by_role("slider", name="Vivid Color", exact=True)

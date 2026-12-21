@@ -969,13 +969,9 @@ const displayProfiles = (() => {
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
     $("artistActions").hidden = !state.artist;
-    // Opening Staging must never enqueue or start work. Retain the original
-    // guarded Artist command alongside the queue's explicit start control.
+    // Bulk staging belongs to the Artist. The queue only manages existing jobs.
     place(task === "album" && state.libraryMode === "albums" ? $("candidateActions") :
-      onArtist ? query("#embedView .embed-actions") : $("albumActions"), "embedAllAlbums");
-    if (onArtist) {
-      setText($("embedAllAlbums"), "Stage All Albums · " + state.artist.name);
-    }
+      $("artistFacts"), "embedAllAlbums");
     if (task === "artist") {
       if ($("albumActions").firstElementChild !== $("searchButton")) $("albumActions").prepend($("searchButton"));
     }
@@ -1131,16 +1127,19 @@ const displayProfiles = (() => {
   function written(taskName, request) {
     if (!mounted || task !== taskName || request !== state.selectionRequest || queueOpen ||
         libraryOpen || home || activeArtworkDecision() || state.launchActive) return;
-    const prior = history.at(-1);
-    // A cover can also be opened from the Album File-List without an Artist.
-    // Only unwind this editor to its own Artist. Retain other drafts.
-    if (!state.artist || !prior) return;
+    if (!state.artist) return;
+    const key = editKey();
     let index = history.length - 1;
     while (index >= 0 && history[index].task === "album" && history[index].artist === state.artist.id) index--;
-    if (history[index]?.task !== "artist" || history[index].artist !== state.artist.id) return;
-    history.length = index + 1;
-    const key = editKey();
-    back();
+    if (history[index]?.task === "artist" && history[index].artist === state.artist.id &&
+        !history[index].libraryOpen && !history[index].home) {
+      history.length = index + 1;
+      back();
+    } else if (taskName === "album" && state.libraryMode === "artists") {
+      // A Library shortcut or guest appearance can have no matching history.
+      // Keep the selected Artist rather than opening the Album's owner.
+      returnToArtist();
+    }
     if (taskName === "album") drafts.delete(key);
   }
   function showLaunchArtist() { libraryOpen = false; sync(); }

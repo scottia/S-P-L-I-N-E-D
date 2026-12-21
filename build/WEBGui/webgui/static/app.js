@@ -2144,6 +2144,20 @@ function renderArtistBiography(artist, metadata) {
   }
   requestAnimationFrame(updateBiographyToggle);
 }
+// Use the same enabled rules as the visible names and report rows. A lower
+// rank wins across the Artist's Albums or tracks, independently per action.
+function overviewActionColors(artist, albums) {
+  const settings = activeMediaClassification();
+  const groups = state.compGroups.length ? state.compGroups : state.compAlbums;
+  const tracks = groups.flatMap(group => group.tracks || []);
+  const comp = rankedClassification(tracks.map(track => compClassificationKey(track, settings)).filter(Boolean),
+    "comp_override", settings);
+  const albumKeys = albums.map(album => albumFileListName(album, artist, settings).key).filter(Boolean);
+  const links = $("artistLinks").style;
+  links.setProperty("--artist-rank", artistFileListName(artist, settings).hex);
+  links.setProperty("--album-rank", keyNameRule("ALBUM", albumKeys, settings).hex);
+  links.setProperty("--comp-rank", comp && !settings.disabled?.comp_track ? classificationColor(comp, "comp_track") : "");
+}
 function renderHero() {
   const context = state.editorMode === "fallback" ? (state.album ? "fallback:" + state.album.id : "")
     : state.editorMode === "album" && state.album ? "album:" + state.album.id
@@ -2448,6 +2462,7 @@ function renderHeroContents() {
     : artistOverviewAlbums(artist);
   renderAlbumCountSummary(albums, artist);
   renderAlbumStatusKey(albums, artist);
+  if (artist && $("artistLinks")) overviewActionColors(artist, albums);
   if (!albums.length) {
     grid.append(node("p", "empty-copy", albumOverview
       ? "Choose a V/A OST album to view its static cover."
@@ -3745,6 +3760,21 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
     : processing && state.launchStopping;
 }
+// Keep the original candidate identity for filtering, selection and writes.
+// Some sources expose only a format, others supply the suffix in the file name.
+function candidateCaption(candidate) {
+  const name = String(candidate.name || "");
+  const suffix = name.match(/\.(jpe?g|png|webp|gif|avif|heic|tiff?|bmp)$/i)?.[1];
+  const format = String(suffix || candidate.format || candidate.ext || "").replace(/^image\/|^\./i, "");
+  const kind = candidateKind(candidate);
+  const type = kind === "banner" ? "Banner" : kind === "artist" ? "Portrait" : "Cover";
+  const label = type + (/^[a-z0-9]{2,8}$/i.test(format) ? " (" + format.toUpperCase() + ")" : "");
+  const dimensions = candidate.width && candidate.height ? candidate.width + " × " + candidate.height : "—";
+  const detail = dimensions + (Number(candidate.bytes) > 0 ? " (" + size(candidate.bytes) + ")" : "");
+  const description = !name || /splined-candidate-|(?:artist|banner)-mbid-/i.test(name)
+    ? [candidate.source, label, detail].filter(Boolean).join(" · ") : name;
+  return {label, detail, description};
+}
 function renderCandidates() {
   const decision = activeArtworkDecision();
   const staleDecision = !artistArtworkActive() && !!state.queuedDecision && !decision;
@@ -3792,8 +3822,9 @@ function renderCandidates() {
         : state.selectedPortrait?.image === candidate.image || state.selectedBanner?.image === candidate.image));
     const card = node("div", "candidate-card" + (kind === "banner" ? " banner" : "") + (decision ? " queued" : "") + (active ? " active" : ""));
     const picture = node("div", "candidate-picture");
-    const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + candidate.name);
-    if (candidate.image) main.append(image(candidate.image, "", candidate.name));
+    const {label: typeLabel, detail, description} = candidateCaption(candidate);
+    const main = node("button", "candidate-image-button"); main.type = "button"; main.setAttribute("aria-label", "Preview " + description);
+    if (candidate.image) main.append(image(candidate.image, "", description));
     if (candidate.other_sources?.length) main.title = "Also available from " + candidate.other_sources.join(", ");
     main.append(node("span", "candidate-source-label", candidate.source));
     const album = state.editorMode === "album" && $("compareCovers");
@@ -3808,10 +3839,10 @@ function renderCandidates() {
       typeof artEditor !== "undefined" && artEditor.active() ? artEditor.target() : kind === "banner" ? "banner" : "artist"));
     picture.append(main);
     if (comparing) {
-      main.setAttribute("aria-label", "Toggle comparison for " + candidate.name);
+      main.setAttribute("aria-label", "Toggle comparison for " + description);
       const marker = node("button", "compare-marker");
       marker.type = "button";
-      marker.setAttribute("aria-label", "Compare " + candidate.name);
+      marker.setAttribute("aria-label", "Compare " + description);
       marker.setAttribute("aria-pressed", String(state.compare.has(candidate.image)));
       marker.onclick = toggleCompare;
       picture.append(marker);
@@ -3826,7 +3857,7 @@ function renderCandidates() {
           (selected.image === candidate.image || selected.originalImage === candidate.image));
         button.classList.toggle("active", chosen);
         button.type = "button";
-        button.setAttribute("aria-label", "Preview as " + label + ": " + candidate.name);
+        button.setAttribute("aria-label", "Preview as " + label + ": " + description);
         button.setAttribute("aria-pressed", String(chosen));
         button.addEventListener("click", () => {
           const index = [...grid.children].indexOf(card);
@@ -3841,21 +3872,33 @@ function renderCandidates() {
     }
     if (active) picture.append(node("span", "candidate-recommended", "●"));
     card.append(picture);
-    const line = node("div", "candidate-card-line"); line.append(node("strong", "", candidate.recommended ? "Recommended" : candidate.name));
+    const line = node("div", "candidate-card-line");
+    const title = node("strong", "", typeLabel);
+    const dimensions = node("small", "candidate-resolution " + artworkRangeClass(candidate), detail);
+    title.title = description;
+    dimensions.title = detail;
+    line.append(title);
+    if (candidate.recommended && !decision) picture.append(node("span", "candidate-pick", "Recommended"));
     if (decision) {
-      const dimensions = node("small", "candidate-resolution", candidate.width + " × " + candidate.height);
       const range = candidate.range_type || candidate.range_class || candidateRange(candidate);
       const quality = [candidate.suggested ? "Suggested" : candidate.selected ? "Preferred" : candidate.acceptable === false ? "Rejected" : "Eligible", range].filter(Boolean).join(" · ");
-      card.append(dimensions, line, node("small", "candidate-quality", quality)); grid.append(card);
+      const badge = node("span", "candidate-pick candidate-quality", quality);
+      badge.title = quality;
+      picture.append(badge);
+      card.append(line, dimensions); grid.append(card);
       continue;
     }
     const action = node("button", "candidate-compare" + (state.compare.has(candidate.image) ? " active" : ""), state.compare.has(candidate.image) ? "Compare ●" : "Compare ○");
     action.type = "button";
     action.addEventListener("click", toggleCompare);
     if (!album) line.append(action);
-    const dimensions = candidate.width + " × " + candidate.height;
     const animation = candidate.animated ? ` · Animated WebP · ${candidate.frames} frames` : "";
-    card.append(line, node("small", candidate.animated ? "candidate-animation" : "", dimensions + animation)); grid.append(card);
+    if (animation) {
+      title.classList.add("candidate-animation");
+      title.title += animation;
+      title.textContent = "Animated " + typeLabel;
+    }
+    card.append(line, dimensions); grid.append(card);
   }
 }
 function selectCandidate(candidate, target) {
@@ -3891,7 +3934,7 @@ function selectCandidate(candidate, target) {
   renderCandidates(); renderPanes(); renderReview(); renderEnhancementMenus();
   const role = state.editorMode === "album" && typeof displayProfiles !== "undefined" && displayProfiles.adaptive()
     ? "cover" : target === "banner" ? "banner" : "artist";
-  setStatus(candidate.name + " selected for " + role + " preview");
+  setStatus(candidateCaption(candidate).description + " selected for " + role + " preview");
 }
 
 function selectArtworkCandidate(candidate, target) {
@@ -4028,7 +4071,7 @@ function selectedImage() {
     type = "MusicBrainz Release Cover"; source = "MusicBrainz / Cover Art Archive";
     quality = upscale ? "Upscale Preview" : "Release Preview";
     if (url) {
-      const preview = criticalImage(url, "selected-image", candidate.name);
+      const preview = criticalImage(url, "selected-image", candidateCaption(candidate).description);
       if (!upscale) preview.addEventListener("load", () => {
         if (!preview.naturalWidth || !preview.naturalHeight) return;
         const measured = `${preview.naturalWidth} × ${preview.naturalHeight}`;
@@ -4048,13 +4091,13 @@ function selectedImage() {
       || upscale?.image || candidate.image;
     type = candidate.source === "Embedded matching track" ? "Existing Embedded Cover" : "Existing Album Cover";
     source = candidate.source; quality = upscale ? "Upscale Preview" : "SELECT EXISTING";
-    if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
+    if (url) frame.append(criticalImage(url, "selected-image", candidateCaption(candidate).description));
   } else if (decision?.selected || (typeof uploadedCompArtwork === "function" && uploadedCompArtwork())) {
     candidate = decision?.selected || uploadedCompArtwork();
     const compCandidate = !decision || decision.jobKind === "comp";
     url = state.renderedPreview[compCandidate ? "comp" : "album"]?.image || state.upscalePreview?.image || candidate.image;
     type = compCandidate ? "COMP Track Candidate" : "Queued Cover Candidate"; source = state.upscalePreview ? "Upscale preview" : candidate.source || "Queued review"; quality = state.upscalePreview ? "Upscale Preview" : "Preview";
-    if (url) frame.append(criticalImage(url, "selected-image", candidate.name));
+    if (url) frame.append(criticalImage(url, "selected-image", candidateCaption(candidate).description));
   } else if (state.editorMode === "album" && !state.reviewCleared) {
     candidate = state.selectedCover; url = state.renderedPreview.album?.image || state.upscalePreview?.image || candidate?.image || state.album?.cover;
     type = candidate ? "Front Cover" : "Current Cover"; source = state.upscalePreview ? "Upscale preview" : candidate?.source || (url ? "Local" : "—");
@@ -5185,11 +5228,14 @@ $("writeButton").addEventListener("click", () => runAction(() => artistArtworkSe
 $("themedPackaging").addEventListener("click", () => { state.themedPackaging = !state.themedPackaging; renderReview(); setStatus(state.themedPackaging ? "Themed Packaging adjustments active" : "Themed Packaging preview off"); });
 function showCandidateComparison() {
   const choices = state.candidates.filter(candidate => state.compare.has(candidate.image));
-  showDialog("Candidate comparison", choices.map(candidate => candidate.source + " · " + candidate.name + " · " + candidate.width + " × " + candidate.height));
+  showDialog("Candidate comparison", choices.map(candidate => {
+    const {description, detail} = candidateCaption(candidate);
+    return description === candidate.name ? candidate.source + " · " + description + " · " + detail : description;
+  }));
   if (displayProfiles.adaptive()) {
     const rows = [...$("dialogBody").children];
     choices.forEach((choice, i) => {
-      if (choice.image) rows[i].prepend(image(choice.image, "compare-preview", choice.name));
+      if (choice.image) rows[i].prepend(image(choice.image, "compare-preview", candidateCaption(choice).description));
     });
   }
 }

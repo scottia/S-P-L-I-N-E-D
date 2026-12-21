@@ -640,21 +640,25 @@ const artEditor = (() => {
     const outputs = art ? targets().filter(source).map(kind => names[kind]) : [];
     $("writeScope").textContent = outputs.join(" + ");
     $("componentChoice").hidden = part !== "package" || tool !== "images";
-    $("artTools").hidden = !art && tool === "images" && activeArtworkDecision()?.kind !== "musicbrainz-results";
+    $("artTools").hidden = !art && !album && tool === "images" && !results;
     $("partTabs").hidden = !art;
     $("individualFiles").hidden = part !== "package";
     $("previewFiles").hidden = !canFit;
     $("previewFiles").disabled = busy || (compare ? state.compare.size < 2 : !available);
     const label = compare ? "Compare Files" : "Preview Files";
     if ($("previewFiles").textContent !== label) $("previewFiles").textContent = label;
-    $("selectedArt").hidden = !art || tool !== "images";
+    const cover = album && !results && editableArtworkSource();
+    $("selectedArt").hidden = !(art || cover) || tool !== "images";
     $("revertArt").hidden = !canFit;
     $("taskChoices").inert = canFit && busy;
     $("liveArtwork").inert = canFit && busy;
     $("effectPanel").hidden = tool === "images";
     $("adjustArt").textContent = tool === "images" ? "Adjust" : "Done";
     const selected = art ? roles.map(source) : [editableArtworkSource()];
-    const signature = JSON.stringify([key, tool, part, component, selected, state.themedPackaging, activeArtworkDecision()?.nonce]);
+    const coverImage = cover && (state.renderedPreview.album?.image || state.upscalePreview?.image || cover);
+    const picked = album && (activeArtworkDecision()?.selected || state.selectedCover);
+    const signature = JSON.stringify([key, tool, part, component, selected, coverImage, picked?.source,
+      state.themedPackaging, activeArtworkDecision()?.nonce]);
     if (signature === viewKey) {
       if (art) refreshThumbs();
       return;
@@ -662,7 +666,12 @@ const artEditor = (() => {
     viewKey = signature;
     const host = $("effectPanel");
     host.replaceChildren();
-    if (art) {
+    if (coverImage) {
+      const summary = node("div", "selected-cover");
+      summary.append(image(coverImage, "", "Selected cover"), node("strong", "", "Cover"),
+        node("span", "", picked?.source || "Current Cover"));
+      $("selectedArt").querySelector("div").replaceChildren(summary);
+    } else if (art) {
       $("selectedArt").querySelector("div").replaceChildren(...roles.map(kind => {
         const button = toolButton("", () => selectPart(kind), "selected-" + kind);
         button.append(thumb(kind), node("span", "", names[kind]));

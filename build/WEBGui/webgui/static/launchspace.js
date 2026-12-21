@@ -117,6 +117,7 @@ const launchspace = (() => {
     if (scene.dataset.source !== source) {
       scene.dataset.source = source;
       scene.style.backgroundImage = url;
+      $("artistActions").style.setProperty("--halo-art", url);
     }
     const stretch = !!source && source !== logo && options.stretch;
     scene.classList.toggle("stretch-banner", stretch);

@@ -1322,12 +1322,15 @@ async function stageAlbumOnce() {
   state.writePending = true;
   renderReview();
   renderCandidateLaunchControl();
-  try { await stageAlbum(); }
+  let stagedRequest;
+  try { stagedRequest = await stageAlbum(); }
   finally {
     state.writePending = false;
     renderReview();
     renderCandidateLaunchControl();
   }
+  if (stagedRequest !== undefined && typeof displayProfiles !== "undefined")
+    displayProfiles.written("album", stagedRequest);
 }
 function albumScanReview(decision, albumId) {
   if (decision?.jobKind === "scan") return decision;
@@ -1426,6 +1429,9 @@ async function stageAlbum() {
   const message = result.already_queued ? "Album is already staged"
     : "Cover written and album staged · " + albumName;
   setStatus(message + (followUpErrors.length ? " · display refresh will retry" : ""));
+  // Only a successful standalone stage ends this editor. The scan prompt
+  // above advances its own batch and never routes through this return.
+  if (!scanReview && !result.already_queued) return refreshRequest;
 };
 async function queueAction(action, id = null, value = null, nonce = null, kind = null) {
   const result = await post("/api/jobs/action", {action, id, value, nonce, kind}); await pollJobs(); return result;
