@@ -2150,11 +2150,18 @@ function overviewActionColors(artist, albums) {
   const settings = activeMediaClassification();
   const groups = state.compGroups.length ? state.compGroups : state.compAlbums;
   const tracks = groups.flatMap(group => group.tracks || []);
-  const comp = rankedClassification(tracks.map(track => compClassificationKey(track, settings)).filter(Boolean),
-    "comp_override", settings);
+  // The indexed Overview knows which tracks are pending before a report
+  // checks their thumbnails. Do not infer missing artwork or a writer here.
+  const trackKeys = tracks.map(track => {
+    if (track.completed === false && displayedCompTrackStatus(track) === "blue" && !track.checkError)
+      return "comp_default";
+    return compClassificationKey(track, settings);
+  });
+  const comp = rankedClassification(trackKeys.filter(Boolean), "comp_override", settings);
   const albumKeys = albums.map(album => albumFileListName(album, artist, settings).key).filter(Boolean);
   const links = $("artistLinks").style;
-  links.setProperty("--artist-rank", artistFileListName(artist, settings).hex);
+  const listed = state.artists.find(item => item.id === artist.id);
+  links.setProperty("--artist-rank", artistDisplayNameRule(listed || artist, settings).hex);
   links.setProperty("--album-rank", keyNameRule("ALBUM", albumKeys, settings).hex);
   links.setProperty("--comp-rank", comp && !settings.disabled?.comp_track ? classificationColor(comp, "comp_track") : "");
 }
@@ -3739,8 +3746,8 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   if (artistArtworkActive()) {
     const searching = Boolean(state.artistArtSearch);
     const button = $("searchButton");
-    button.textContent = searching ? "STOP PROCESS" : "LAUNCH";
-    button.title = searching ? "Click to stop the active processing run" : "";
+    button.textContent = searching ? "Searching Art" : "LAUNCH";
+    button.title = searching ? "Stop Artist Art search" : "";
     button.disabled = false;
     return;
   }
@@ -3911,7 +3918,8 @@ function selectCandidate(candidate, target) {
   if (decision) {
     decision.selected = candidate;
     renderCandidates(); renderPanes(); renderReview();
-    setStatus("Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
+    setStatus(decision.alternateRelease ? "MusicBrainz cover selected"
+      : "Queued candidate " + candidate.queueNumber + " previewed · save from Selected Artwork");
     return;
   }
   if (state.editorMode === "album") {

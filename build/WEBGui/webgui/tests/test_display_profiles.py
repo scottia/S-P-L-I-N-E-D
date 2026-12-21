@@ -506,6 +506,164 @@ class DisplayTests(unittest.TestCase):
         self.assertFalse(fixture.commands)
         self.assertFalse(errors)
 
+    def test_artist_search_controls_and_indexed_overview_colors(self):
+        from playwright.sync_api import expect
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                fixture = WorkflowFixture()
+                fixture.artist.update(missing_artist_art=missing)
+                # The File-List carries the aggregate cover evidence. Indexed
+                # COMP tracks have no decoded thumbnail until their first probe.
+                fixture.data["/api/artists"]["artists"][0].update(has_album_cover=True)
+                fixture.albums["a0"].update(cover=None, static_cover=None, cover_found=False, static_cover_found=False)
+                for track in fixture.tracks:
+                    track.update(status="blue", completed=False)
+                    track.pop("artwork_present")
+                    track.pop("image")
+                page, _, errors = open_fixture(self.browser, (3420, 1275), touch=False, workflow=fixture)
+                try:
+                    page.locator("#artistList [data-artist-id=one]").click()
+                    expect(page.locator("#compReportButton")).to_have_css("color", "rgb(251, 70, 236)")
+                    if not missing:
+                        expect(page.locator("#artistList [data-artist-id=one] strong")).to_have_css("color", "rgb(244, 204, 77)")
+                        expect(page.locator("#artistArtEntry")).to_have_css("color", "rgb(244, 204, 77)")
+                    pending = []
+                    page.route("**/api/search/artist", lambda route: pending.append(route))
+                    with page.expect_request("**/api/search/artist"):
+                        page.click("#artistArtEntry")
+                        if not missing:
+                            page.get_by_role("button", name="Find Images").click()
+                    search = page.get_by_role("button", name="Searching Art", exact=True)
+                    expect(search).to_be_visible()
+                    expect(search).to_have_css("animation-name", "searching-art")
+                    stop = page.locator("#displayStop")
+                    expect(stop).to_have_text("STOP PROCESS")
+                    expect(stop).to_be_visible()
+                    expect(stop).not_to_have_css("background-color", "rgb(183, 34, 53)")
+                    page.emulate_media(reduced_motion="reduce")
+                    expect(search).to_have_css("animation-name", "none")
+                    (search if missing else stop).click()
+                    expect(page.locator("#statusText")).to_contain_text("Processing stopped")
+                    expect(stop).to_be_hidden()
+                    expect(page.get_by_role("button", name="Find Images")).to_be_enabled()
+                    self.assertEqual(len(pending), 1)
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
+    def test_comp_last_result_across_three_compilations(self):
+        from playwright.sync_api import expect
+
+        class Batch(WorkflowFixture):
+            def advance(self):
+                for job in self.jobs:
+                    if job["state"] == "done":
+                        continue
+                    payload = job["payload"]
+                    for key in payload["track_keys"]:
+                        if not self.tracks[int(key)]["completed"]:
+                            self.prompt(job)
+                            prompt = job["progress"]["prompt"]
+                            prompt.update(nonce="track-" + key)
+                            prompt["context"].update(album_id=payload["album_id"], track_key=key)
+                            job.update(state="waiting")
+                            return
+                    job.update(state="done", progress={}, result=dict(unresolved=0))
+
+            def respond(self, request, path, query):
+                if path == "/api/fallback/track-status":
+                    return self.tracks[int(query["key"][0])]
+                if path == "/api/jobs/comp-batch":
+                    body = request.post_data_json
+                    self.jobs.extend(dict(id=i+1, kind="comp", state="queued", progress={},
+                                          payload=dict(group, artist_id=body["artist_id"]))
+                                     for i, group in enumerate(body["groups"]))
+                    self.advance()
+                    return self.jobs[0]
+                if path == "/api/jobs/action":
+                    body = request.post_data_json
+                    self.commands.append((path, body))
+                    job = self.jobs[body["id"]-1]
+                    key = job["progress"]["prompt"]["context"]["track_key"]
+                    self.tracks[int(key)].update(status="green", completed=True, artwork_present=True)
+                    self.advance()
+                    return job
+                return super().respond(request, path, query)
+
+        fixture = Batch()
+        for track in fixture.tracks:
+            track.update(status="blue", completed=False, repairable=False, artwork_present=False)
+        groups = [dict(id=f"mix{i}", name=f"Collection {i}", year=2024-i, tracks=tracks)
+                  for i, tracks in enumerate((fixture.tracks[:1], fixture.tracks[1:2], fixture.tracks[2:]))]
+        fixture.data["/api/artist/overview"]["comp_albums"] = groups
+        fixture.data["/api/artist/comp-report"] = groups
+        page, _, errors = open_fixture(self.browser, (3420, 1275), workflow=fixture)
+        self.addCleanup(page.close)
+        page.click("#artistList [data-artist-id=one]")
+        page.click("#compReportButton")
+        page.get_by_role("button", name="LAUNCH COMP", exact=True).click()
+        for track in fixture.tracks:
+            expect(page.locator(".fallback-track.selected")).to_contain_text(track["file"])
+            page.locator("#candidateGrid .candidate-image-button").first.click()
+            page.get_by_role("button", name="EMBED Comp", exact=True).click()
+        expect(page.locator("#taskEditor")).to_be_hidden()
+        expect(page.locator("#statusText")).to_contain_text("COMP Report complete")
+        self.assertEqual([b["nonce"] for _, b in fixture.commands], [f"track-{i}" for i in range(4)])
+        self.assertFalse(errors)
+
+    def test_comp_split_and_verified_last_result(self):
+        from playwright.sync_api import expect
+        for scope in ("artist", "fallback", "repair"):
+            with self.subTest(scope=scope):
+                fixture = WorkflowFixture()
+                if scope != "repair":
+                    fixture.tracks[1].update(status="green", completed=True, repairable=False)
+                page, _, errors = open_fixture(self.browser, (3420, 1275), touch=False, workflow=fixture)
+                try:
+                    if scope == "fallback":
+                        page.click("#fallbackTab")
+                        page.locator("#artistList .album-row", has_text="Night Signals").click()
+                    else:
+                        page.click("#artistList [data-artist-id=one]")
+                        page.click("#compReportButton")
+                    track = page.locator("#fallbackReport .fallback-track", has_text="Evening Lines")
+                    track.click()
+                    page.locator("#candidateGrid .candidate-image-button").first.click()
+                    if scope == "artist":
+                        bar = page.locator("#reviewSplitter")
+                        box = bar.bounding_box()
+                        x, y = box["x"] + box["width"]/2, box["y"] + 40
+                        page.mouse.move(x, y)
+                        page.mouse.down()
+                        page.mouse.move(x + 1100, y, steps=6)
+                        page.mouse.up()
+                        preview = page.locator("#liveArtwork")
+                        self.assertGreater(preview.bounding_box()["width"], 1800)
+                        self.assertGreater(page.locator("#selectedFrame").bounding_box()["width"], 500)
+                        page.set_viewport_size(dict(width=1194, height=834))
+                        expect(page.locator("#taskChoices")).to_have_css("min-width", "0px")
+                        self.assertGreaterEqual(page.locator("#taskChoices").bounding_box()["width"], 319)
+                        self.assertTrue(page.locator("#taskEditor").evaluate("e => e.scrollWidth <= e.clientWidth + 1"))
+                        page.set_viewport_size(dict(width=3420, height=1275))
+                        bar.press("ArrowLeft")
+                        self.assertGreater(preview.bounding_box()["width"], 1750)
+                    page.get_by_role("button", name="EMBED Comp", exact=True).click()
+                    expect(page.locator("#statusText")).to_contain_text("work complete")
+                    if scope == "repair":
+                        expect(page.locator("#taskEditor")).to_be_visible()
+                        expect(page.locator(".fallback-track.selected")).to_contain_text("Evening Lines")
+                    else:
+                        expect(page.locator("#taskEditor")).to_be_hidden()
+                        expect(page.locator("#statusText")).to_contain_text("COMP Report complete")
+                        expect(page.locator(".fallback-preview-radio")).to_have_attribute("aria-pressed", "true")
+                        expect(page.locator(".fallback-save")).to_have_count(0)
+                        track.click()
+                        expect(page.locator("#selectedFrame img")).to_be_visible()
+                    self.assertEqual([cmd for cmd, _ in fixture.commands], ["/api/jobs", "/api/jobs/action"])
+                    self.assertFalse(errors)
+                finally:
+                    page.close()
+
     def test_ranked_actions_and_album_selection(self):
         from copy import deepcopy
         from playwright.sync_api import expect
@@ -631,6 +789,93 @@ class DisplayTests(unittest.TestCase):
         expect(page.locator("#artistName")).to_have_text("Signal House")
         expect(page.locator("#taskOverview")).to_be_visible()
         self.assertFalse(fixture.commands)
+        self.assertFalse(errors)
+
+    def test_batch_musicbrainz_alternate_release_keeps_review(self):
+        from playwright.sync_api import expect
+
+        class Batch(AlbumBatchFixture):
+            def respond(self, request, path, query):
+                if path == "/api/search/album":
+                    body = request.post_data_json
+                    self.commands.append((path, body))
+                    art = dict(self.covers[6], name="Alternate cover", source="Discogs")
+                    return dict(candidates=[] if body["release_id"] == "release-0" else [art], warnings=[])
+                return super().respond(request, path, query)
+
+        fixture = Batch()
+        for album in fixture.albums.values():
+            album.update(artist_id="guest", artist_name="Soul II Soul")
+        for release in fixture.releases:
+            release.update(artist="Soul II Soul", title="Keep On Movin'", release_group_id="same-family")
+        page, _, errors = open_fixture(self.browser, (3420, 1260), workflow=fixture)
+        self.addCleanup(page.close)
+        page.click("#artistList [data-artist-id=one]")
+        page.get_by_role("button", name="Artist Albums").click()
+        expect(page.locator("#editorByline")).to_contain_text("Soul II Soul")
+        album_id = fixture.scan["progress"]["prompt"]["context"]["album_id"]
+        cards = page.locator("#candidateGrid .candidate-image-button")
+        cards.first.click()
+        page.click("#musicbrainzButton")
+        rows = page.locator(".musicbrainz-release-row")
+        expect(rows.first).to_be_enabled()
+        rows.first.click()
+        rows.nth(1).click()
+        expect(rows.nth(1)).to_have_attribute("aria-pressed", "true")
+        page.locator(".musicbrainz-release-actions").get_by_text("Back to Candidates").click()
+        expect(cards).to_have_count(4)
+        expect(page.locator("#writeButton")).to_be_enabled()
+        page.click("#musicbrainzButton")
+        for index in (0, 2):
+            rows.nth(index).click()
+            page.get_by_role("button", name="Generate Candidate Artwork").click()
+            if index == 0:
+                expect(page.locator("#statusText")).to_contain_text("No artwork found")
+                expect(rows.nth(2)).to_be_enabled()
+        page.get_by_role("button", name="Preview Alternate cover", exact=True).click()
+        expect(page.locator("#selectedFrame img")).to_have_attribute("src", "/fixture/6.svg")
+        self.assertEqual([b["release_id"] for p, b in fixture.commands if p == "/api/search/album"],
+                         ["release-0", "release-2"])
+        self.assertFalse([p for p, _ in fixture.commands if p in ("/api/jobs/action", "/api/artwork/cover")])
+        page.click("#writeButton")
+        expect(page.locator("#batchPortrait")).to_be_visible()
+        self.assertEqual([(b["album_id"], b["image"]) for p, b in fixture.commands if p == "/api/artwork/cover"],
+                         [(album_id, "/fixture/6.svg")])
+        self.assertEqual([(b["id"], b["nonce"], b["value"]) for p, b in fixture.commands if p == "/api/jobs/action"],
+                         [(fixture.scan["id"], "first", "__batch_return__")])
+        self.assertFalse(errors)
+
+    def test_batch_musicbrainz_stage_with_another_album_already_staged(self):
+        from playwright.sync_api import expect
+
+        fixture = AlbumBatchFixture()
+        page, _, errors = open_fixture(self.browser, (1366, 1024), touch=True, workflow=fixture)
+        self.addCleanup(page.close)
+        page.tap("#artistList [data-artist-id=one]")
+        page.get_by_role("button", name="Artist Albums").tap()
+        page.locator("#candidateGrid .candidate-image-button").first.tap()
+        page.tap("#embedBatchButton")
+        expect(page.locator("#batchPortrait")).to_be_visible()
+        second = fixture.albums[fixture.scan["payload"]["album_ids"][1]]
+        second.update(artist_id="guest", artist_name="Soul II Soul", name="Keep On Movin'")
+        context = dict(kind="normal-picker", album_id=second["id"], album=second["name"],
+                       artist=second["artist_name"], options=fixture.covers[:4])
+        fixture.scan.update(state="waiting", progress=dict(completed=1, total=2,
+                            prompt=dict(nonce="second", context=context)))
+        expect(page.locator("#editorByline")).to_contain_text("Soul II Soul")
+        page.tap("#musicbrainzButton")
+        rows = page.locator(".musicbrainz-release-row")
+        rows.first.tap()
+        rows.nth(1).tap()
+        expect(rows.nth(1)).to_have_attribute("aria-pressed", "true")
+        page.tap("#embedBatchButton")
+        expect(page.locator("#batchPortrait")).to_be_visible()
+        staged = [j["payload"] for j in fixture.jobs if j["state"] == "staged"]
+        self.assertEqual(len(staged), 2)
+        self.assertEqual(staged[-1]["album_id"], second["id"])
+        self.assertEqual(staged[-1]["image"], fixture.releases[1]["artwork_preview_url"])
+        self.assertEqual([(b["nonce"], b["value"]) for p, b in fixture.commands if p == "/api/jobs/action"],
+                         [("first", "__batch_return__"), ("second", "__batch_return__")])
         self.assertFalse(errors)
 
     def test_batch_stop_keeps_credited_artist_and_transient_previews(self):

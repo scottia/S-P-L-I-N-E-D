@@ -18,7 +18,7 @@ const displayProfiles = (() => {
         density: choice(densities, saved?.density, "adaptive"),
       };
       for (const pane of ["library", "review", "candidates", "track", "drawer", "trackHeight"]) {
-        const max = id === "desktop" && pane === "review" ? 1800 : 620;
+        const max = pane === "track" ? Infinity : id === "desktop" && pane === "review" ? 1800 : 620;
         if (Number.isFinite(saved?.[pane])) layout[pane] = clamp(saved[pane], 160, max);
       }
     }
@@ -475,7 +475,9 @@ const displayProfiles = (() => {
     if (id === "reviewSplitter" && task === "report") {
       const preview = $("liveArtwork").getBoundingClientRect().width;
       const choices = $("taskChoices").getBoundingClientRect().width;
-      current.layout.track = Math.round(clamp(preview + choices - size, 160, (preview + choices) * .4));
+      // Reserve only enough room for the release actions. The grid also
+      // clamps this preference when the window or Library changes width.
+      current.layout.track = Math.round(clamp(preview + choices - size, 160, preview + choices - 320));
       dimensions();
       return;
     }
@@ -966,6 +968,7 @@ const displayProfiles = (() => {
       setText($("searchButton"), task === "artist" ? "Artist Albums" : "Find Images");
     place(task === "artist" ? $("albumActions") : $("candidateActions"), "searchButton");
     $("searchButton").classList.toggle("stop-in-nav", launching);
+    $("searchButton").classList.toggle("searching-art", task === "art" && !!state.artistArtSearch);
     if (task !== "artist" && $("candidateActions").firstElementChild !== $("searchButton"))
       $("candidateActions").prepend($("searchButton"));
     $("artistActions").hidden = !state.artist;
@@ -1142,6 +1145,32 @@ const displayProfiles = (() => {
     }
     if (taskName === "album") drafts.delete(key);
   }
+  function finishCompResults(scope) {
+    const current = currentCompSelectionScope();
+    if (!mounted || !current || !scope || task !== "report" || activeArtworkDecision() ||
+        currentCompReportSwap()?.pending || current.artist_id !== scope.artist_id ||
+        current.album_id !== scope.album_id || current.track_key !== scope.track_key) return false;
+    // A finished job may cover only one Album. Keep the editor available for
+    // any unresolved, unverified, repairable or opposing-writer tracks.
+    const groups = current.artist_id ? state.compGroups : [{id: state.album.id, tracks: state.fallbackTracks}];
+    if (!groups.some(group => group.id === current.album_id && group.tracks.some(t => t.key === current.track_key)) ||
+        !groups.every(group => group.tracks.length && group.tracks.every(t =>
+          t.completed === true && !t.checkError && displayedCompTrackStatus(t) === "green"))) return false;
+    // Close only the result. Preview saved stays available on the report,
+    // and inspecting a completed row won't launch another job.
+    if (current.artist_id) {
+      state.compTrack = null;
+      state.compPreviewMode = true;
+    } else {
+      state.fallbackTrack = null;
+      state.fallbackPreviewMode = true;
+    }
+    state.compPendingOnly = false;
+    renderHero(); renderPanes(); renderReview();
+    sync();
+    $("taskReport").scrollTop = 0;
+    return true;
+  }
   function showLaunchArtist() { libraryOpen = false; sync(); }
-  return {settings, sync, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
+  return {settings, sync, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
 })();

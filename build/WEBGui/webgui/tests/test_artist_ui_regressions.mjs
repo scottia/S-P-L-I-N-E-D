@@ -4164,20 +4164,23 @@ test("MusicBrainz opens the selected COMP preview track and can return to its re
 });
 
 test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
-  for (const scenario of ["matching", "superseded", "different Album"]) {
+  for (const scenario of ["matching", "superseded", "different Album", "changed during lookup"]) {
     const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
     const prompt = {nonce: "original", context: {album_id: scenario === "different Album" ? "other" : album.id}};
     const job = {kind: "scan", id: "artist-review", state: "waiting", progress: {prompt}};
     const state = {
-      album, jobs: [job], selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
+      album, jobs: [job], reviewJobId: job.id, selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
       queuedDecision: {jobKind: "scan", jobId: job.id, nonce: prompt.nonce, context: prompt.context},
       compare: new Set(),
     };
     const submitted = [];
-    const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
-      state, compContextActive: () => false,
+    const work = load(stageAlbumFunction
+      + between(operationsSource, "function processingPromptReady", "function canOpenProcessingReview")
+      + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+      state, compContextActive: () => false, processingQueueJob: () => job,
       postAlbumSearch: async path => {
         assert.equal(path, "/api/musicbrainz");
+        if (scenario === "changed during lookup") job.progress = {prompt: {...prompt, nonce: "new-prompt"}};
         return [{id: "release", title: "Selected release"}];
       },
       post: async path => {
@@ -4193,7 +4196,15 @@ test("MusicBrainz, enhancement and staging return to the matching durable Artist
       renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, auditEvent() {},
     });
     await work.chooseMusicBrainz();
+    if (scenario === "different Album" || scenario === "changed during lookup") {
+      assert.equal(state.queuedDecision.jobKind, "scan");
+      assert.equal(work.processingPromptReady(job), false);
+      assert.deepEqual(submitted, []);
+      continue;
+    }
     assert.equal(state.queuedDecision.jobKind, "direct-musicbrainz");
+    assert.equal(work.processingPromptReady(job), true);
+    assert.equal(work.processingPromptReady({...job, decision: "k"}), false);
     // Applying the release leaves the direct picker before the user upscales the cover.
     state.queuedDecision = null;
     state.workspace = "enhance";

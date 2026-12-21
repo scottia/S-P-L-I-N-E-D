@@ -10103,6 +10103,11 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         "() => !state.pendingCompWrite && !state.compThumbnailPreview && !state.upscalePreview"
                     )
                     expect(page.locator("#processingOutcomeLabel")).to_have_text("COMP finished")
+                    expect(page.locator("#taskEditor")).to_be_hidden()
+                    expect(report.locator(".fallback-preview-radio")).to_have_attribute("aria-pressed", "true")
+                    # The last result closes. Explicitly reopen the verified
+                    # track in Preview saved to exercise intentional re-embedding.
+                    report.locator(".fallback-track", has_text="Because the Night").click()
                     expect(page.locator("#selectedSource")).to_have_text("Embedded track")
                     expect(page.locator("#musicbrainzButton")).to_be_enabled()
                     expect(page.locator("#upscaleButton")).to_be_enabled()
@@ -10115,6 +10120,7 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                         page.locator("#writeButton").click()
                     self.assertTrue(reembed_response.value.ok, reembed_response.value.text())
                     expect(page.locator("#statusText")).to_contain_text("Embedded COMP track")
+                    expect(page.locator("#taskEditor")).to_be_hidden()
                     target_art = embedded_track_artwork_bytes(target)
                     self.assertIsNone(embedded_track_artwork_bytes(other))
 
