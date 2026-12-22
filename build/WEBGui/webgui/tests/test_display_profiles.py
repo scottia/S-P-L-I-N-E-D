@@ -506,6 +506,59 @@ class DisplayTests(unittest.TestCase):
         self.assertFalse(fixture.commands)
         self.assertFalse(errors)
 
+    def test_similar_portraits_survive_overview_refresh_and_rotation(self):
+        from playwright.sync_api import expect
+        fixture = WorkflowFixture()
+        similar = [dict(name=f"Guest {i}", image=f"/fixture/{i % 5}.svg",
+                        local_id="" if i in (3, 5) else f"other{i}") for i in range(8)]
+        fixture.data["/api/artist/overview"]["metadata"]["similar"] = similar
+        fixture.data["/api/artist/metadata"]["similar"] = similar
+        page, _, errors = open_fixture(self.browser, (1194, 834), touch=True, workflow=fixture, init="""
+            localStorage.setItem("splined.browser-preview.theme","custom");
+            localStorage.setItem("splined.browser-preview.launch.v1",JSON.stringify({halo:true}));
+        """)
+        self.addCleanup(page.close)
+        page.locator("#artistList [data-artist-id=one]").first.tap()
+        row = page.locator("#similarArtists")
+        expect(row.locator("img")).to_have_count(8)
+        expect(row.locator("button:disabled img")).to_have_count(2)
+        expect(row.locator(".similar-status")).to_have_count(6)
+        row.evaluate("el => window.savedPortraits = [...el.querySelectorAll('img')]")
+        for width, height in [(834, 1194), (393, 852), (1194, 834), (1920, 1080)]:
+            page.set_viewport_size(dict(width=width, height=height))
+            page.evaluate("renderHero()")
+            expect(row).to_be_visible()
+            self.assertTrue(row.evaluate("""el => [...el.children].every((card, i) => {
+                const image = card.querySelector("img"), box = card.getBoundingClientRect();
+                const rect = image.getBoundingClientRect();
+                return image === savedPortraits[i] && image.naturalWidth > 0 &&
+                    Math.abs(rect.x - box.x - 1) < 1 && Math.abs(rect.y - box.y - 1) < 1 &&
+                    rect.width === 44 && rect.height === 44 && getComputedStyle(card).filter === "none" &&
+                    getComputedStyle(image).filter === "none" &&
+                    getComputedStyle(image).mixBlendMode === (card.disabled ? "luminosity" : "normal");
+            })"""))
+        page.evaluate("""() => {
+            state.artists.find(artist => artist.id === "other0").portrait = "/fixture/4.svg";
+            state.artistMetadata.similar[3].image = "/unavailable.png";
+            state.artistMetadata.similar[3].image_fallback = "/fixture/1.svg";
+            state.artistMetadata.similar[5].image = "/unavailable.png";
+            renderHero();
+        }""")
+        cards = row.locator(".similar-card")
+        expect(cards.nth(0).locator("img")).to_have_attribute("src", "/fixture/4.svg")
+        expect(cards.nth(3).locator("img")).to_have_attribute("src", "/fixture/1.svg")
+        page.wait_for_function("!!document.querySelector('#similarArtists').children[5].failedMetadata")
+        expect(cards.nth(5).locator(".similar-avatar")).to_have_text("G")
+        page.route("**/unavailable.png", lambda route: route.fulfill(
+            content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44"/>'))
+        page.evaluate("state.artistMetadata = {...state.artistMetadata}; renderHero()")
+        expect(cards.nth(5).locator("img")).to_have_count(1)
+        self.assertTrue(cards.nth(4).evaluate("el => el.querySelector('img') === savedPortraits[4]"))
+        cards.first.click()
+        expect(page.locator("#artistName")).to_have_text("Studio Ensemble 1")
+        expect(row.locator(".similar-card")).to_have_count(0)
+        self.assertFalse(errors)
+
     def test_artist_search_controls_and_indexed_overview_colors(self):
         from playwright.sync_api import expect
         for missing in (False, True):

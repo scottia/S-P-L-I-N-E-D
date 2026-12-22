@@ -713,9 +713,19 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
     display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:0; margin:0;
     flex:1; min-width:0; overflow:auto; scrollbar-width:none;
   }
-  & #artistActions #similarArtists .similar-card { width:46px; height:46px; min-width:46px; padding:1px; position:relative; }
+  & #artistActions #similarArtists .similar-card {
+    display:grid; place-items:center; width:46px; height:46px; min-width:46px; padding:1px; position:relative;
+    border:0; background:transparent; contain:paint;
+  }
   & #artistActions #similarArtists .similar-avatar { border-radius:50%; width:44px; height:44px; object-fit:cover; }
-  & #artistActions .similar-card:disabled { filter:grayscale(1); opacity:.52; }
+  /* Keep grayscale inside each inactive circle, without nested filter
+     layers moving independently of the scrolling strip in WebKit. */
+  & #artistActions #similarArtists .similar-card:disabled {
+    border-radius:50%; background:#555; isolation:isolate; opacity:.64;
+  }
+  & #artistActions #similarArtists .similar-card:disabled .similar-avatar {
+    filter:none; mix-blend-mode:luminosity;
+  }
   & #artistActions #similarArtists .similar-status { position:absolute; inset:auto 1px 1px auto; background:var(--green);
     width:11px; height:11px; border:2px solid var(--studio); border-radius:50%; font-size:0; }
   & #artistActions :is(.similar-name,.similar-unavailable), & #artistActions #similarArtists:not(:has(button)) { display:none; }

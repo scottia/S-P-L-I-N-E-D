@@ -2363,6 +2363,70 @@ function albumGridArtwork(grid) {
   }
   return new Map([...recentOverviewArtwork, ...current]);
 }
+function renderSimilarArtists(artist, metadata) {
+  const row = $("similarArtists");
+  const artistId = artist?.id || "";
+  if (row.dataset.similarOwner !== artistId) {
+    clear(row);
+    row.dataset.similarOwner = artistId;
+    row.scrollLeft = 0;
+  }
+  const recommendations = artist && Array.isArray(metadata?.similar) ? metadata.similar : [];
+  let count = 0;
+  for (const recommendation of recommendations) {
+    const item = typeof recommendation === "string" ? {name: recommendation} : recommendation;
+    const name = String(item?.name || "").trim();
+    if (!name) continue;
+    const local = state.artists.find(entry => item.local_id ? entry.id === item.local_id
+      : (item.identity && (entry.identity === item.identity || entry.identity_aliases?.includes(item.identity)))
+        || entry.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+    const localId = item.local_id || local?.id;
+    // A freshly written portrait has a versioned URL. Prefer it over the
+    // generic thumbnail URL in a previously loaded recommendation.
+    const sources = [...new Set([local?.portrait, item.image, item.image_fallback].filter(Boolean).map(imageSource))];
+    const key = JSON.stringify([name, localId, sources]);
+    const previous = row.children[count++];
+    // Retry failed images on fresh metadata, not on every UI repaint.
+    if (previous?.similarKey === key && (!previous.failedMetadata || previous.failedMetadata === metadata)) continue;
+
+    const card = node("button", "similar-card");
+    card.similarKey = key;
+    card.type = "button";
+    card.disabled = !localId;
+    card.title = localId ? "Open " + name : name + " is not in the indexed library";
+    card.setAttribute("aria-label", card.title);
+    const initial = node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
+    card.append(initial, node("span", "similar-name", name));
+    if (localId) {
+      card.append(node("span", "similar-status", "●"));
+      card.addEventListener("click", () => chooseArtist(localId));
+    }
+    if (previous) previous.replaceWith(card);
+    else row.append(card);
+    // Keep the initial visible until the image is ready. A late response
+    // can only replace its own initial, never another Artist's portrait.
+    if (sources.length) {
+      const avatar = node("img", "similar-avatar");
+      avatar.alt = name + " artist image";
+      avatar.draggable = false;
+      avatar.addEventListener("load", () => {
+        avatar.onerror = null;
+        initial.replaceWith(avatar);
+      }, {once: true});
+      avatar.onerror = () => {
+        if (sources.length) avatar.src = sources.shift();
+        else card.failedMetadata = metadata;
+      };
+      avatar.src = sources.shift();
+    }
+  }
+  while (row.childElementCount > count) row.lastElementChild.remove();
+  if (artist && !metadata)
+    row.append(node("p", "similar-unavailable loading", "Loading genuine Similar Artists…"));
+  if (artist && metadata && !count)
+    row.append(node("p", "similar-unavailable", metadata.similar_reason || metadata.reason || "No genuine Similar Artists were returned by the configured provider."));
+}
+
 function renderHeroContents() {
   renderCompReportButtonState();
   $("hero").classList.remove("neutral-album-overview-active");
@@ -2420,39 +2484,7 @@ function renderHeroContents() {
   renderArtistBiography(artist, metadata);
   $("similarSource").textContent = metadata?.similar?.length ? "· " + (metadata.source || "Provider")
     : metadata ? "· unavailable" : "· loading";
-  const similar = $("similarArtists"); clear(similar);
-  const recommendations = !artist || !Array.isArray(metadata?.similar) ? [] : metadata.similar;
-  for (const recommendation of recommendations) {
-    const item = typeof recommendation === "string" ? {name: recommendation} : recommendation;
-    const name = String(item.name || "").trim();
-    if (!name) continue;
-    const card = node("button", "similar-card"); card.type = "button";
-    const avatar = item.image ? image(item.image, "similar-avatar", name + " artist image") : node("span", "similar-avatar", name.slice(0, 1).toUpperCase());
-    if (item.image) avatar.addEventListener("error", function unavailable() {
-      if (item.image_fallback && !avatar.src.endsWith(item.image_fallback)) {
-        avatar.src = item.image_fallback;
-      } else {
-        avatar.removeEventListener("error", unavailable);
-        avatar.replaceWith(node("span", "similar-avatar", name.slice(0, 1).toUpperCase()));
-      }
-    });
-    card.append(avatar, node("span", "similar-name", name));
-    const local = item.local_id ? {id: item.local_id}
-      : state.artists.find(artistItem =>
-        (item.identity && (artistItem.identity === item.identity || artistItem.identity_aliases?.includes(item.identity)))
-        || artistItem.name.toLocaleLowerCase() === name.toLocaleLowerCase());
-    card.disabled = !local; card.title = local ? "Open " + name : name + " is not in the indexed library";
-    if ($("overviewScene")) card.setAttribute("aria-label", card.title);
-    if (local) {
-      card.append(node("span", "similar-status", "●"));
-      card.addEventListener("click", () => chooseArtist(local.id));
-    }
-    similar.append(card);
-  }
-  if (artist && !metadata)
-    similar.append(node("p", "similar-unavailable loading", "Loading genuine Similar Artists…"));
-  if (artist && metadata && !similar.childElementCount)
-    similar.append(node("p", "similar-unavailable", metadata.similar_reason || metadata.reason || "No genuine Similar Artists were returned by the configured provider."));
+  renderSimilarArtists(artist, metadata);
   const genres = $("topGenres"); clear(genres);
   if (artist) {
     genres.append(
