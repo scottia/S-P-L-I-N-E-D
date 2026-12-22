@@ -39,7 +39,7 @@ from PIL import Image
 
 from interaction.status import active as ui_active
 from interaction.status import cancelled as ui_cancelled
-from interaction.status import emit as emit_ui
+from interaction.status import emit as emit_ui, scan_preview
 from interaction.status import read_input
 from interaction.picker_index import (
     should_ignore as picker_should_ignore,
@@ -3540,7 +3540,11 @@ def discover_all(
     sources: list[str],
     queried_sources: set[str] | None = None,
 ) -> tuple[list[Ref], list[tuple[str, str]]]:
+    preview = scan_preview()
+
     def work(source: str) -> tuple[list[Ref], str | None]:
+        if preview is not None:
+            preview.start(provider_label(source))
         started = time.perf_counter()
         debug_log(
             f"provider.start source={source} mbid={rel.mbid} "
@@ -3605,6 +3609,9 @@ def discover_all(
                 message=f"{provider_label(source)} failed: {exc}",
             )
             return [], str(exc)
+        finally:
+            if preview is not None:
+                preview.finish(provider_label(source))
 
     refs: list[Ref] = []
     diag: list[tuple[str, str]] = []
@@ -4011,7 +4018,12 @@ def download_candidates(
         seen_urls.add(identity)
         scheduled_refs.append(ref)
 
+    preview = scan_preview()
+
     def work(ref: Ref) -> tuple[Candidate | None, str | None]:
+        candidate = None
+        if preview is not None:
+            preview.start(provider_label(ref.source))
         started = time.perf_counter()
         try:
             debug_log(f"download.start source={ref.source} id={ref.id}")
@@ -4076,6 +4088,9 @@ def download_candidates(
                 message=f"{provider_label(ref.source)} download failed: {exc}",
             )
             return None, f"{exc} ({ref.url})"
+        finally:
+            if preview is not None:
+                preview.finish(provider_label(ref.source), candidate.path if candidate else None)
 
     downloaded: dict[tuple[str, str], tuple[Candidate | None, str | None]] = {}
     started_all = time.perf_counter()

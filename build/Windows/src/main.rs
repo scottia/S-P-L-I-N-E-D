@@ -13034,6 +13034,7 @@ struct EmbedAlbumAuthority {
     album_key: String,
     release_mbid: String,
     evidence: Option<splined_core::scan_musicbrainz::IndexedAlbumReleaseEvidence>,
+    applied_album: Option<(String, usize)>,
 }
 
 fn embed_album_authority(app: &ApplicationState, album: &AlbumEntry) -> Option<EmbedAlbumAuthority> {
@@ -13046,7 +13047,39 @@ fn embed_album_authority(app: &ApplicationState, album: &AlbumEntry) -> Option<E
         album_key: snapshot.album_key.clone(),
         release_mbid: snapshot.album_mbid.trim().to_ascii_lowercase(),
         evidence,
+        applied_album: None,
     })
+}
+
+fn applied_embed_authority(app: &ApplicationState, album: &AlbumEntry, release: &str) -> Option<EmbedAlbumAuthority> {
+    let snapshot = &album.snapshot;
+    if app.library.is_curated_fallback(album) || snapshot.album_key.is_empty()
+        || snapshot.track_count <= 0 || !is_valid_mbid(release)
+    {
+        return None;
+    }
+    Some(EmbedAlbumAuthority {
+        album_key: snapshot.album_key.clone(),
+        release_mbid: release.trim().to_ascii_lowercase(),
+        evidence: None,
+        applied_album: Some((snapshot.title.clone(), snapshot.track_count as usize)),
+    })
+}
+
+fn active_applied_release(app: &ApplicationState) -> Option<&str> {
+    match app.phase {
+        RunPhase::AwaitingMusicBrainz | RunPhase::AwaitingCandidate => app.applied_album_release.as_deref(),
+        _ => None,
+    }
+}
+
+fn selected_embed_authority(app: &ApplicationState, album: &AlbumEntry) -> Option<EmbedAlbumAuthority> {
+    if let Some(release) = active_applied_release(app)
+        && album.snapshot.path.eq_ignore_ascii_case(&app.current_album_path)
+    {
+        return applied_embed_authority(app, album, release);
+    }
+    embed_album_authority(app, album)
 }
 
 fn current_embed_queue_target(app: &ApplicationState) -> Option<(PathBuf, String)> {
@@ -13059,7 +13092,7 @@ fn current_embed_queue_target(app: &ApplicationState) -> Option<(PathBuf, String
     let entry = app.library.albums.iter().find(|entry| {
         entry.snapshot.path.eq_ignore_ascii_case(&app.current_album_path)
     })?;
-    embed_album_authority(app, entry)?;
+    let authority = selected_embed_authority(app, entry)?;
     let album = PathBuf::from(&app.current_album_path);
     let preview = if app.edit_preview_path.starts_with("memory-preview://") {
         app.edit_preview_path.as_str()
@@ -13073,6 +13106,9 @@ fn current_embed_queue_target(app: &ApplicationState) -> Option<(PathBuf, String
             return None;
         }
         preview.to_string()
+    } else if authority.applied_album.is_some() && app.phase == RunPhase::AwaitingMusicBrainz {
+        // Only the explicitly selected release can supply the direct preview.
+        app.musicbrainz_cover_preview_path.clone()
     } else if let Some(candidate) = app.selected_candidate() {
         candidate.cache_path.clone()
     } else if app.phase == RunPhase::AwaitingMusicBrainz
@@ -13309,7 +13345,7 @@ fn snapshot_embed_queue_target_from_app(
     Ok(EmbedQueueTarget {
         authority: app.library.albums.iter()
             .find(|entry| entry.snapshot.path.eq_ignore_ascii_case(&app.current_album_path))
-            .and_then(|entry| embed_album_authority(app, entry))
+            .and_then(|entry| selected_embed_authority(app, entry))
             .ok_or("The selected Album has no usable Release ID for batch embedding.")?,
         album,
         source,
@@ -13407,7 +13443,8 @@ fn album_card_queue_target(
         .snapshot
         .path
         .eq_ignore_ascii_case(&app.current_album_path)
-        && (embedded_thumbnail_ready(&app)
+        && (active_applied_release(&app).is_some()
+            || embedded_thumbnail_ready(&app)
             || app.edit_preview_path.starts_with("memory-preview://"))
     {
         drop(app);
@@ -13433,8 +13470,7 @@ fn artist_album_queue_targets(app: &ApplicationState) -> Result<Vec<EmbedQueueTa
                 .snapshot
                 .path
                 .eq_ignore_ascii_case(&app.current_album_path)
-                && (is_valid_mbid(&album.snapshot.album_mbid)
-                    || app.library.indexed_album_release_evidence(album).is_some())
+                && selected_embed_authority(app, album).is_some()
         })
     });
     let mut targets = indices
@@ -13442,17 +13478,21 @@ fn artist_album_queue_targets(app: &ApplicationState) -> Result<Vec<EmbedQueueTa
         .filter_map(|index| app.library.albums.get(index))
         .filter_map(|album| saved_album_queue_target(app, album))
         .collect::<Vec<_>>();
-    let current_has_choice = embedded_thumbnail_ready(app)
+    let current_has_choice = active_applied_release(app).is_some()
+        || embedded_thumbnail_ready(app)
         || app.edit_preview_path.starts_with("memory-preview://")
         || app.selected_candidate().is_some()
         || (app.phase == RunPhase::AwaitingMusicBrainz
             && !app.musicbrainz_cover_preview_path.is_empty());
-    if current_has_choice
-        && current_in_overview
-        && let Ok(current) = snapshot_embed_queue_target_from_app(app)
-    {
-        targets.retain(|target| target.album != current.album);
-        targets.push(current);
+    if current_has_choice && current_in_overview {
+        match snapshot_embed_queue_target_from_app(app) {
+            Ok(current) => {
+                targets.retain(|target| target.album != current.album);
+                targets.push(current);
+            }
+            Err(error) if active_applied_release(app).is_some() => return Err(error),
+            Err(_) => {}
+        }
     }
     if targets.is_empty() {
         Err("No Artist Album has a saved JPG/PNG/WebP cover and Release ID; COMP fallback is excluded."
@@ -13497,10 +13537,11 @@ fn album_overview_queue_target(app: &ApplicationState) -> Result<EmbedQueueTarge
         .iter()
         .find(|album| album.snapshot.album_key.eq_ignore_ascii_case(key))
         .ok_or_else(|| "The selected Album is no longer available.".to_string())?;
-    if !is_valid_mbid(&album.snapshot.album_mbid)
-        && app.library.indexed_album_release_evidence(album).is_none()
-    {
+    if selected_embed_authority(app, album).is_none() {
         return Err("This Album has no usable release identity for batch embedding.".to_string());
+    }
+    if active_applied_release(app).is_some() && album.snapshot.path.eq_ignore_ascii_case(&app.current_album_path) {
+        return snapshot_embed_queue_target_from_app(app);
     }
     if album
         .snapshot
@@ -13650,6 +13691,7 @@ fn queue_saved_album(
         .find(|entry| entry.path == target.album)
         .ok_or("The selected album has no supported audio tracks.")?;
     let release_mbid = verify_embed_release(&target.authority, &album)?;
+    let applied_inventory = verify_applied_inventory(&target.authority, &album)?;
     let tracks = album.audio_files.len();
     let (thumbnail, cover_width, cover_height, cover_to_write) = match &target.source {
         EmbedQueueSource::File(cover) => {
@@ -13692,7 +13734,7 @@ fn queue_saved_album(
         target.side,
         (cover_width, cover_height),
         tracks,
-        (&target.authority.album_key, &release_mbid),
+        (&target.authority.album_key, &release_mbid, &applied_inventory),
     )?;
     let (written_cover, snapshot) = match (cover_to_write, target.cover_config) {
         (Some(source), Some(config)) => {
@@ -13915,6 +13957,12 @@ fn run_embed_queue_job(
         queued_album_authority(&app, job)?
     };
     let release_mbid = verify_embed_release(&authority, album)?;
+    if !job.applied_inventory.is_empty()
+        && (job.total != album.audio_files.len()
+            || job.applied_inventory != verify_applied_inventory(&authority, album)?)
+    {
+        return Err("The staged Apply IDs track inventory changed. Stage the Album again.".into());
+    }
     if job.release_mbid.is_empty() && job.album_key.is_empty() {
         embed_queue::bind_legacy_identity(database, job.id, &authority.album_key, &release_mbid)?;
     } else if !job.release_mbid.eq_ignore_ascii_case(&release_mbid) {
@@ -13926,7 +13974,7 @@ fn run_embed_queue_job(
         let app = state.lock().map_err(|_| "The SPLINED application state is unavailable.")?;
         let current = queued_album_authority(&app, job)?;
         if current.album_key != authority.album_key || current.release_mbid != authority.release_mbid
-            || current.evidence != authority.evidence
+            || current.evidence != authority.evidence || current.applied_album != authority.applied_album
         {
             return Err("The queued Album changed during verification. Stage it again.".into());
         }
@@ -14053,12 +14101,39 @@ fn queued_album_authority(app: &ApplicationState, job: &embed_queue::EmbedJob) -
     if app.library.is_curated_fallback(album) {
         return Err("The queued Album is now in COMP. Use the track-scoped EMBED Comp workflow.".into());
     }
-    let authority = embed_album_authority(app, album)
-        .ok_or("The queued Album has no usable Release ID. Stage the current Album again.")?;
+    let authority = if job.applied_inventory.is_empty() {
+        embed_album_authority(app, album)
+    } else {
+        if job.album_key.is_empty() {
+            return Err("The staged Apply IDs match has no Album key. Stage the Album again.".into());
+        }
+        applied_embed_authority(app, album, &job.release_mbid)
+    }.ok_or("The queued Album has no usable Release ID. Stage the current Album again.")?;
     if !job.album_key.is_empty() && !job.album_key.eq_ignore_ascii_case(&authority.album_key) {
         return Err("The queued Album identity changed. Stage the current Album again.".into());
     }
     Ok(authority)
+}
+
+// Bind a manual decision to the same local Album and ordered tracks across
+// retries. File sizes and timestamps can change as tracks receive artwork.
+fn verify_applied_inventory(
+    authority: &EmbedAlbumAuthority,
+    album: &splined_core::scan::AlbumDirectory,
+) -> Result<String, String> {
+    let Some((title, expected)) = &authority.applied_album else {
+        return Ok(String::new());
+    };
+    if album.audio_files.len() != *expected || album.audio_files.iter().any(|file| file.is_symlink() || !file.is_file()) {
+        return Err("The Apply IDs track inventory changed. Review the Album again.".into());
+    }
+    // Still verify readable, stable files within the selected directory.
+    // Automatic comparisons of their release and credit tags do not apply.
+    splined_core::scan_tags::verify_scoped_album_files(album)?;
+    let scope = serde_json::to_vec(&(
+        &authority.album_key, title, &authority.release_mbid, &album.path, &album.audio_files,
+    )).map_err(|error| format!("Unable to verify the Apply IDs track inventory: {error}"))?;
+    Ok(splined_core::storage::sha256_hex(&scope))
 }
 
 fn verify_embed_release(
@@ -27209,6 +27284,7 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         )
         .into(),
     );
+    let applied_preview = state.phase == RunPhase::AwaitingMusicBrainz && active_applied_release(&state).is_some();
     let embed_available = !state.artist_artwork_mode
         && !compilation_context
         && !report_preview_active
@@ -27217,11 +27293,10 @@ fn sync_ui(ui: &AppWindow, shared: &Arc<Mutex<ApplicationState>>) {
         && !state.current_album_path.trim().is_empty()
         && (thumbnail_ready
             || state.edit_preview_path.starts_with("memory-preview://")
-            || !state.current_cover_path.trim().is_empty()
-            || state.selected_candidate().is_some())
-        && !state
-            .selected_candidate()
-            .is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples"));
+            || (applied_preview && !state.musicbrainz_cover_preview_path.is_empty())
+            || (!applied_preview && (!state.current_cover_path.trim().is_empty() || state.selected_candidate().is_some())))
+        && (applied_preview || !state.selected_candidate()
+            .is_some_and(|candidate| candidate.source.eq_ignore_ascii_case("samples")));
     ui.set_selected_artwork_embed_available(embed_available);
     let (has_webp, webp_needs_still) = state
         .library
@@ -40701,6 +40776,7 @@ mod tests {
                 preferred_cover: None,
                 authority: super::EmbedAlbumAuthority {
                     album_key: "fixture-album".into(),
+                    applied_album: None,
                     release_mbid: "11111111-1111-4111-8111-111111111111".into(),
                     evidence: None,
                 },
@@ -40751,6 +40827,7 @@ mod tests {
                 preferred_cover: Some(png_cover.clone()),
                 authority: super::EmbedAlbumAuthority {
                     album_key: "fixture-album".into(),
+                    applied_album: None,
                     release_mbid: "11111111-1111-4111-8111-111111111111".into(),
                     evidence: None,
                 },
@@ -40796,6 +40873,7 @@ mod tests {
                 preferred_cover: Some(album.join("cover.webp")),
                 authority: super::EmbedAlbumAuthority {
                     album_key: "fixture-album".into(),
+                    applied_album: None,
                     release_mbid: "11111111-1111-4111-8111-111111111111".into(),
                     evidence: None,
                 },
@@ -40841,6 +40919,7 @@ mod tests {
                 preferred_cover: None,
                 authority: super::EmbedAlbumAuthority {
                     album_key: "fixture-album".into(),
+                    applied_album: None,
                     release_mbid: "11111111-1111-4111-8111-111111111111".into(),
                     evidence: None,
                 },
@@ -40917,6 +40996,93 @@ mod tests {
     }
 
     #[test]
+    fn apply_ids_explicit_album_survives_queue_resume_without_retagging() {
+        let directory = tempfile::tempdir().unwrap();
+        let library = directory.path().join("music");
+        let album = library.join("Artist").join("Album");
+        fs::create_dir_all(&album).unwrap();
+        let track = album.join("01.mp3");
+        let mut tags = Vec::new();
+        for (id, value) in [(b"TIT2", "Track"), (b"TPE1", "Other credit"), (b"TALB", "Album")] {
+            tags.extend_from_slice(id);
+            tags.extend_from_slice(&[0, 0, 0, value.len() as u8 + 1, 0, 0, 3]);
+            tags.extend_from_slice(value.as_bytes());
+        }
+        let mut audio = b"ID3\x04\x00\x00\x00\x00\x00".to_vec();
+        audio.push(tags.len() as u8);
+        audio.extend_from_slice(&tags);
+        for _ in 0..8 {
+            let mut frame = [0; 417];
+            frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0x64]);
+            audio.extend_from_slice(&frame);
+        }
+        fs::write(&track, &audio).unwrap();
+        let original = directory.path().join("original.mp3");
+        fs::write(&original, &audio).unwrap();
+        let cover = directory.path().join("choice.png");
+        image::RgbImage::new(400, 400).save(&cover).unwrap();
+        let mut config = Config { mode: Mode::Write, ..Config::default() };
+        config.library.music_library = library.to_string_lossy().into_owned();
+        config.scan.scan_library_dir = config.library.music_library.clone();
+        config.scan.cache_dir = directory.path().join("database").to_string_lossy().into_owned();
+        config.scan.temporary_cache_dir = directory.path().join("temporary").to_string_lossy().into_owned();
+        config.output.embedded_thumbnail_size = 400;
+        let mut snapshot = media_snapshot(&config, false).unwrap();
+        let indexed = "11111111-1111-4111-8111-111111111111";
+        let selected = "22222222-2222-4222-8222-222222222222";
+        snapshot.albums[0].album_mbid = indexed.into();
+        let mut app = ApplicationState::new(config, snapshot).unwrap();
+        app.current_album_path = app.library.albums[0].snapshot.path.clone();
+        let results = |advanced, comp| serde_json::json!({
+            "event":"musicbrainz_matches", "album_apply_ids":advanced, "compilation_track":comp,
+            "items":[{"index":0,"release_mbid":selected,"release_title":"Album"}]
+        });
+        for event in [results(false, false), results(true, true)] {
+            app.apply_runtime_event(&event);
+            assert!(app.select_musicbrainz_result(0));
+            assert!(app.applied_album_release.is_none());
+        }
+        app.apply_runtime_event(&results(true, false));
+        app.hovered_musicbrainz_result = Some(0);
+        assert!(app.applied_album_release.is_none());
+        assert!(app.select_musicbrainz_result(0));
+        app.musicbrainz_cover_preview_path = cover.to_string_lossy().into_owned();
+        let mut target = super::snapshot_embed_queue_target_from_app(&app).unwrap();
+        assert_eq!(target.authority.release_mbid, selected);
+        assert_eq!(super::embed_album_authority(&app, &app.library.albums[0]).unwrap().release_mbid, indexed);
+        target.cover_config = None;
+        let queue = directory.path().join("queue.sqlite");
+        super::queue_saved_album(&queue, target).unwrap();
+        app.apply_runtime_event(&serde_json::json!({
+            "event":"decision_required", "musicbrainz_back_available":true, "applied_release":selected
+        }));
+        assert_eq!(app.applied_album_release.as_deref(), Some(selected));
+        app.apply_runtime_event(&serde_json::json!({"event":"decision_required"}));
+        assert!(app.applied_album_release.is_none());
+        assert_eq!(fs::read(&track).unwrap(), audio);
+        let state = Arc::new(Mutex::new(app));
+        let run = |job, pause| super::run_embed_queue_job(
+            job, &queue, &slint::Weak::default(), &slint::Weak::default(),
+            &state, &std::sync::atomic::AtomicBool::new(pause),
+        );
+        embed_queue::start_staged(&queue).unwrap();
+        let job = embed_queue::claim_next(&queue).unwrap().unwrap();
+        assert_eq!(job.release_mbid, selected);
+        assert!(!job.applied_inventory.is_empty());
+        assert!(run(&job, true).unwrap());
+        embed_queue::resume_paused(&queue).unwrap();
+        let job = embed_queue::claim_next(&queue).unwrap().unwrap();
+        let renamed = album.join("02.mp3");
+        fs::rename(&track, &renamed).unwrap();
+        assert!(run(&job, false).unwrap_err().contains("inventory"));
+        assert_eq!(fs::read(&renamed).unwrap(), audio);
+        fs::rename(&renamed, &track).unwrap();
+        assert!(!run(&job, false).unwrap());
+        assert_ne!(fs::read(&track).unwrap(), audio);
+        splined_core::artwork_integrity::verify_only_front_artwork(&original, &track).unwrap();
+    }
+
+    #[test]
     fn queued_artist_album_moved_to_comp_stops_before_writing() {
         let directory = tempfile::TempDir::new().unwrap();
         let library = directory.path().join("music");
@@ -40936,7 +41102,7 @@ mod tests {
         let mut app = ApplicationState::new(config, snapshot).unwrap();
         let queue = directory.path().join("queue.sqlite");
         embed_queue::enqueue(&queue, &path, "Album", b"staged art", 1200, (1200, 1200), 1,
-            (&key, release)).unwrap();
+            (&key, release, "")).unwrap();
         let job = embed_queue::list(&queue).unwrap().remove(0);
         assert_eq!(super::queued_album_authority(&app, &job).unwrap().release_mbid, release);
 

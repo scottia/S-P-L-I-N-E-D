@@ -4730,6 +4730,9 @@ pub struct ApplicationState {
     pub musicbrainz_focused_artist_mbid: String,
     pub musicbrainz_friendly_artist: String,
     pub musicbrainz_advanced_artist: String,
+    // Only the normal Album browser can issue an Apply IDs result set.
+    pub album_apply_ids: bool,
+    pub applied_album_release: Option<String>,
     pub musicbrainz_friendly_title: String,
     pub musicbrainz_used_fuzzy_search: bool,
     pub adjustments: AdjustmentState,
@@ -5036,6 +5039,8 @@ impl ApplicationState {
             musicbrainz_focused_artist_mbid: String::new(),
             musicbrainz_friendly_artist: String::new(),
             musicbrainz_advanced_artist: String::new(),
+            album_apply_ids: false,
+            applied_album_release: None,
             musicbrainz_friendly_title: String::new(),
             musicbrainz_used_fuzzy_search: false,
             adjustments,
@@ -5367,6 +5372,10 @@ impl ApplicationState {
             .current_album_path
             .eq_ignore_ascii_case(&album.snapshot.path);
         self.current_album_path = album.snapshot.path.clone();
+        if changed {
+            self.applied_album_release = None;
+            self.album_apply_ids = false;
+        }
         self.current_artist = album.snapshot.artist.clone();
         self.current_album = album.snapshot.title.clone();
         self.current_cover_path = album.snapshot.cover_path.clone();
@@ -5406,6 +5415,8 @@ impl ApplicationState {
         }
         self.current_artist = artist;
         self.current_album_path.clear();
+        self.applied_album_release = None;
+        self.album_apply_ids = false;
         self.current_album.clear();
         self.current_cover_path.clear();
         self.edit_preview_path.clear();
@@ -5666,6 +5677,8 @@ impl ApplicationState {
         }
         self.current_album_path.clear();
         self.current_artist = focused_artist.clone().unwrap_or_default();
+        self.applied_album_release = None;
+        self.album_apply_ids = false;
         self.current_album.clear();
         self.current_cover_path.clear();
         self.current_compilation_track_path.clear();
@@ -6442,6 +6455,7 @@ impl ApplicationState {
             return false;
         }
         self.selected_musicbrainz_result = None;
+        self.applied_album_release = None;
         self.hovered_musicbrainz_result = None;
         self.musicbrainz_cover_preview_path.clear();
         self.edit_preview_path.clear();
@@ -6463,6 +6477,8 @@ impl ApplicationState {
         let release_title = item.release_title.clone();
         let release_artist = item.release_artist.clone();
         let current = item.current;
+        self.applied_album_release = (self.album_apply_ids && self.phase == RunPhase::AwaitingMusicBrainz)
+            .then(|| item.release_mbid.clone());
         self.selected_musicbrainz_result = Some(index);
         self.operation_status = if current {
             format!("Current MusicBrainz authority selected · {release_artist} — {release_title}")
@@ -6597,6 +6613,8 @@ impl ApplicationState {
                 self.operation_busy = true;
                 self.operation_tone = "cyan".to_string();
                 self.current_album_path = string_field(event, "album_path");
+                self.applied_album_release = None;
+                self.album_apply_ids = false;
                 self.current_compilation_track_path.clear();
                 self.compilation_album_cover_path.clear();
                 self.edit_preview_path.clear();
@@ -6648,6 +6666,8 @@ impl ApplicationState {
                 ));
             }
             "compilation_track_started" => {
+                self.applied_album_release = None;
+                self.album_apply_ids = false;
                 let track_path = string_field(event, "track_path");
                 self.current_compilation_track_path = track_path.to_ascii_lowercase();
                 self.compilation_album_cover_path = string_field(event, "album_cover_path");
@@ -6775,6 +6795,12 @@ impl ApplicationState {
                 };
                 self.operation_tone = if existing { "green" } else { "orange" }.to_string();
                 self.musicbrainz_back_available = bool_field(event, "musicbrainz_back_available");
+                if !self.musicbrainz_back_available
+                    || event.get("applied_release").and_then(Value::as_str) != self.applied_album_release.as_deref()
+                {
+                    self.applied_album_release = None;
+                    self.album_apply_ids = false;
+                }
                 self.push_log("Artwork decision required.".to_string());
             }
             "musicbrainz_matches" => self.apply_musicbrainz_matches(event),
@@ -6788,6 +6814,8 @@ impl ApplicationState {
                 self.push_log(format!("MusicBrainz authority rejected: {message}"));
             }
             "album_completed" => {
+                self.applied_album_release = None;
+                self.album_apply_ids = false;
                 self.phase = RunPhase::Running;
                 self.run_completed = self.run_completed.saturating_add(1);
                 self.operation_status = format!(
@@ -7059,6 +7087,8 @@ impl ApplicationState {
         self.musicbrainz_focused_artist_mbid = string_field(event, "focused_artist_mbid");
         self.musicbrainz_friendly_artist = string_field(event, "friendly_artist");
         self.musicbrainz_advanced_artist = string_field(event, "advanced_artist");
+        self.album_apply_ids = bool_field(event, "album_apply_ids") && !comp;
+        self.applied_album_release = None;
         self.musicbrainz_friendly_title = string_field(event, "friendly_title");
         self.musicbrainz_used_fuzzy_search = bool_field(event, "used_fuzzy_search");
         if bool_field(event, "compilation_track") {

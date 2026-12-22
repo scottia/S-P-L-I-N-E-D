@@ -880,6 +880,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     )
                     if r
                     else 1200,
+                    "navidrome_ratings": bool(context.services and
+                                               (context.services.catalog.credentials / "navidrome.json").is_file()),
                     "comp_repair": bool(r and r.cfg.get("mode") == "write"),
                     "skip_save_comp_identity_verification": bool(
                         r and r.cfg.get("output", {}).get("skip_save_comp_identity_verification")
@@ -1501,6 +1503,18 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         services = context.require()
         return services.catalog.album(id)
 
+    @app.get("/api/album/rating")
+    def read_album_rating(id: str):
+        services = context.require()
+        return services.catalog.album_rating(services.album_row(id))
+
+    @app.post("/api/album/rating")
+    def save_album_rating(payload: dict):
+        services = context.require()
+        services.runtime.require_write()
+        row = services.album_row(str(payload.get("id") or ""))
+        return services.catalog.album_rating(row, change=payload)
+
     @app.post("/api/album/category")
     def set_album_category(payload: dict):
         services = context.require()
@@ -1645,7 +1659,8 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
         with observe_album_search(request, payload):
             result = services.musicbrainz(
                 album_id, value.get("artist"), value.get("title"),
-                **({"advanced": advanced} if advanced is not None else {}),
+                **({"advanced": advanced, "session": request.state.session["csrf"]}
+                   if advanced is not None else {}),
             )
         services.audit(
             "musicbrainz-outcome",
@@ -1784,7 +1799,10 @@ def create_app(config_file=None, database_url=None, *, token=None, start_worker=
                     request_status="existing",
                 )
                 return {"id": old["id"], "already_queued": True}
-            payload = services.stage_album(payload)
+            if "album_choice" in payload:
+                payload = services.stage_album(payload, session=request.state.session["csrf"])
+            else:
+                payload = services.stage_album(payload)
             payload["_audit"] = audit_context
             try:
                 result = context.jobs.enqueue(str(kind), payload, staged=True)

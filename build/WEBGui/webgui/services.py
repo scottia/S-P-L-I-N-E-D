@@ -14,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 import hashlib
+import hmac
+import secrets
 import json
 import os
 import shutil
@@ -264,6 +266,7 @@ def serialized(function):
 class Services:
     def __init__(self, runtime: Runtime, *, image_signing_key: bytes | None = None):
         self.runtime = runtime
+        self._album_choice_key = secrets.token_bytes(32)
         configured_artist_separator = str(
             runtime.cfg.get("scan", {}).get(
                 "artist_separator_regex", core.DEFAULT_ARTIST_SEPARATOR_REGEX
@@ -4118,8 +4121,26 @@ class Services:
             "warnings": [core._redact_log_message(str(item)) for item in warnings],
         }
 
+    def _album_choice_token(self, session, row, release_id):
+        # Only a result returned by Apply IDs for this session and local Album
+        # can authorize a manual match. Never accept a bare ID from the client.
+        scope = [session, row["album_key"], row["path"], row["album_name"],
+                 row["track_count"], release_id]
+        return hmac.digest(self._album_choice_key, json.dumps(scope).encode(), "sha256").hex()
+
+    @staticmethod
+    def _manual_album_inventory(row, files, release_id):
+        folder = Path(row["path"])
+        if (not files or len(files) != row["track_count"]
+                or any(file.parent != folder or file.is_symlink() or not file.is_file()
+                       for file in files)):
+            raise ValueError("The Album track inventory changed. Review the Album and apply IDs again.")
+        scope = [row["album_key"], row["path"], row["album_name"], release_id,
+                 sorted(file.name for file in files)]
+        return hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+
     @serialized
-    def stage_album(self, payload):
+    def stage_album(self, payload, *, session=None):
         self.runtime.require_write()
         row = self.album_row(str(payload.get("album_id", "")))
         if self.catalog.is_fallback_album(row):
@@ -4127,7 +4148,23 @@ class Services:
                 "Curated Compilations use the separate track-scoped EMBED Comp workflow"
             )
         files = self.album_files(row)
-        album_mbid = self.catalog.album_release_id(row, files)
+        manual = {}
+        if "album_choice" in payload:
+            choice = payload["album_choice"]
+            if not session or not isinstance(choice, dict):
+                raise ValueError("Select an Album from Apply IDs before staging.")
+            album_mbid = core.valid_mbid(str(choice.get("id", "")))
+            if not album_mbid or not hmac.compare_digest(
+                self._album_choice_token(session, row, album_mbid).encode(),
+                str(choice.get("token", "")).encode(),
+            ):
+                raise ValueError("The Apply IDs selection expired or changed. Select the Album again.")
+            # Persist only validated job authority. The session token never
+            # enters the queue, the catalog or the media files.
+            manual = {"applied_release": album_mbid,
+                      "applied_inventory": self._manual_album_inventory(row, files, album_mbid)}
+        else:
+            album_mbid = self.catalog.album_release_id(row, files)
         if not album_mbid:
             raise ValueError(
                 "Album Track Embedding requires a valid MusicBrainz Release ID in the indexed Album"
@@ -4168,6 +4205,7 @@ class Services:
             "album_id": row["album_key"],
             "album_path": row["path"],
             "album_mbid": album_mbid,
+            **manual,
             "library_root": str(self.runtime.music),
             "name": row["album_name"],
             "artist": row["artist_name"],
@@ -4238,7 +4276,14 @@ class Services:
                 "Album job and use track-scoped COMP work"
             )
         files = self.album_files(row)
-        current_mbid = self.catalog.album_release_id(row, files)
+        if "applied_release" in payload or "applied_inventory" in payload:
+            current_mbid = core.valid_mbid(str(payload.get("applied_release", "")))
+            if (not current_mbid or payload.get("name") != row["album_name"]
+                    or payload.get("tracks") != len(files)
+                    or payload.get("applied_inventory") != self._manual_album_inventory(row, files, current_mbid)):
+                raise ValueError("The staged Apply IDs match changed. Review the Album and stage it again.")
+        else:
+            current_mbid = self.catalog.album_release_id(row, files)
         if not current_mbid:
             raise ValueError(
                 "The staged Album no longer has a valid MusicBrainz Release ID; "
@@ -4652,8 +4697,17 @@ class Services:
             "mode": self.runtime.cfg.get("mode", "read"),
         }
 
-    def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None):
+    def musicbrainz(self, album_id, artist=None, title=None, *, advanced=None, session=None):
         row = self.album_row(album_id)
+        results = self._musicbrainz_results(row, artist, title, advanced)
+        if advanced is not None and session and not self.catalog.is_fallback_album(row):
+            for result in results:
+                release = core.valid_mbid(str(result.get("id", "")))
+                if release:
+                    result["album_choice_token"] = self._album_choice_token(session, row, release)
+        return results
+
+    def _musicbrainz_results(self, row, artist, title, advanced):
         r = self.runtime
         http = core.Http()
         advanced_query = {}
