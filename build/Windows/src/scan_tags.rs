@@ -169,6 +169,19 @@ pub fn read_album_track_evidence(
 pub fn read_scoped_album_release_evidence(
     album: &AlbumDirectory,
 ) -> Result<Vec<LocalTrackEvidence>, String> {
+    read_scoped_album_files(album, read_local_track_evidence)
+}
+
+/// An explicitly matched Album needs readable, stable files, even when
+/// their tags cannot supply the credits required for automatic matching.
+pub fn verify_scoped_album_files(album: &AlbumDirectory) -> Result<(), String> {
+    read_scoped_album_files(album, |path| read_album_index_tags(path).map(drop)).map(drop)
+}
+
+fn read_scoped_album_files<T>(
+    album: &AlbumDirectory,
+    read: impl Fn(&Path) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
     let directory = album.path.canonicalize()
         .map_err(|error| format!("Unable to resolve the selected Album directory: {error}"))?;
     let stamp = |path: &Path| -> Result<_, String> {
@@ -185,7 +198,7 @@ pub fn read_scoped_album_release_evidence(
             return Err("The selected Track is outside its indexed Album directory.".to_string());
         }
         let before = stamp(path)?;
-        let evidence = read_local_track_evidence(path)?;
+        let evidence = read(path)?;
         if before != stamp(path)? || path.canonicalize().ok().as_ref() != Some(&actual) {
             return Err("A Track changed while its Album Release ID was being verified.".to_string());
         }

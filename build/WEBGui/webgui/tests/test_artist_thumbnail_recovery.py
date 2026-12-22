@@ -415,6 +415,105 @@ class ArtistThumbnailRecoveryTests(unittest.TestCase):
             )
 
 
+    def test_navidrome_rating_uses_verified_album_and_configured_account(self):
+        release = "efcdfdf1-662e-4832-b23a-45a7493544c1"
+        row = dict(album_key="album-1", album_name="Test Album", musicbrainz_albumid=release,
+                   path=str(self.artist_path / "Test Album"))
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TABLE artist_album_appearances (album_key TEXT, navidrome_album_id TEXT)")
+            db.commit()
+        self.catalog._read_thumbnail_credential = mock.Mock(return_value={"server_url": "https://example.invalid"})
+        current = dict(id="remote", musicBrainzId=release, userRating=2)
+        changes = []
+
+        def call(account, method, args):
+            self.assertEqual(account["server_url"], "https://example.invalid")
+            if method == "search3":
+                return {"searchResult3": {"album": [current]}}
+            if method == "getAlbum":
+                return {"album": current}
+            self.assertEqual(method, "setRating")
+            changes.append(args)
+            current["userRating"] = int(args["rating"])
+            return {}
+
+        self.catalog._navidrome_call = mock.Mock(side_effect=call)
+        self.assertEqual(self.catalog.album_rating(row), {"target": "remote", "rating": 2})
+        app = create_app(self.root / "missing.toml", token="", start_worker=False)
+        with TestClient(app, raise_server_exceptions=False) as client:
+            csrf = client.get("/api/status").json()["csrf"]
+            service = SimpleNamespace(catalog=self.catalog, album_row=mock.Mock(return_value=row),
+                                      runtime=mock.Mock(), audit=mock.Mock())
+            app.state.context.services = service
+            body = dict(id="album-1", target="remote", previous=2, rating=5)
+            url = "/api/album/rating"
+            self.assertEqual(client.post(url, json=body).status_code, 403)
+            headers = {"X-SPLINED-CSRF": csrf}
+            service.runtime.require_write.side_effect = PermissionError("Read only")
+            self.assertEqual(client.post(url, json=body, headers=headers).status_code, 403)
+            service.runtime.require_write.side_effect = None
+            for invalid in (dict(target="different"), dict(previous=3), dict(rating=True),
+                            dict(rating=1.5), dict(rating=6), dict(rating=-1)):
+                self.assertEqual(client.post(url, json={**body, **invalid}, headers=headers).status_code, 400)
+            self.assertFalse(changes)
+            response = client.post(url, json=body, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"rating": 5, "target": "remote"})
+            self.assertEqual(client.get(url + "?id=album-1").json()["rating"], 5)
+            self.assertEqual(changes, [{"id": "remote", "rating": "5"}])
+            app.state.context.services = None
+        current["musicBrainzId"] = "efcdfdf1-662e-4832-b23a-45a7493544c2"
+        with self.assertRaisesRegex(ValueError, "unique Navidrome Album"):
+            self.catalog.album_rating(row, change=body)
+        self.catalog._navidrome_call.side_effect = requests.Timeout("private-auth-url")
+        with self.assertRaisesRegex(ValueError, "Navidrome rating unavailable") as error:
+            self.catalog.album_rating(row)
+        self.assertNotIn("private-auth-url", str(error.exception))
+
+    def test_comp_rating_without_release_uses_verified_whole_navidrome_album(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TABLE artist_album_appearances (album_key TEXT, navidrome_album_id TEXT)")
+            db.commit()
+        self.catalog._read_thumbnail_credential = mock.Mock(return_value={"server_url": "https://example.invalid"})
+        row = dict(album_key="tag:fixture", album_name="Year Collection", musicbrainz_albumid="",
+                   path=str(self.music / "Curated" / "Year Collection"))
+        remote = dict(id="collection", name="Year Collection", userRating=1,
+                      song=[dict(id="track", path="Curated/Year Collection/01.flac")])
+        writes = []
+
+        def respond(account, method, params):
+            if method == "search3":
+                self.assertEqual(params["query"], row["album_name"])
+                return {"searchResult3": {"album": [remote]}}
+            if method == "getAlbum":
+                return {"album": remote}
+            self.assertEqual(method, "setRating")
+            writes.append(params)
+            remote["userRating"] = int(params["rating"])
+            return {}
+
+        self.catalog._navidrome_call = mock.Mock(side_effect=respond)
+        result = self.catalog.album_rating(row, change=dict(target="collection", previous=1, rating=4))
+        self.assertEqual(result, dict(target="collection", rating=4))
+        self.assertEqual(writes, [dict(id="collection", rating="4")])
+
+    def test_rating_requires_matching_path_without_release_id(self):
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("CREATE TABLE artist_album_appearances (album_key TEXT, navidrome_album_id TEXT)")
+            db.execute("INSERT INTO artist_album_appearances VALUES ('album-1','remote')")
+            db.commit()
+        self.catalog._read_thumbnail_credential = mock.Mock(return_value={"server_url": "https://example.invalid"})
+        row = dict(album_key="album-1", album_name="Test Album", musicbrainz_albumid="",
+                   path=str(self.artist_path / "Test Album"))
+        album = dict(id="remote", song=[dict(path="Unrelated/Test Album/track.mp3")])
+        self.catalog._navidrome_call = mock.Mock(return_value={"album": album})
+        with self.assertRaisesRegex(ValueError, "verify"):
+            self.catalog.album_rating(row, change=dict(previous=0, rating=4, target="remote"))
+        album["song"][0]["path"] = "Test Artist/Test Album/track.mp3"
+        self.assertEqual(self.catalog.album_rating(row)["rating"], 0)
+        self.assertTrue(all(call.args[1] == "getAlbum" for call in self.catalog._navidrome_call.call_args_list))
+
+
 class ArtistThumbnailEndpointTests(unittest.TestCase):
     def _app(self, root: Path, *, token: str):
         app = create_app(root / "missing.toml", token=token, start_worker=False)

@@ -43,6 +43,58 @@ class AlbumSearchActivity:
         return False
 
 
+class ScanPreview:
+    """In-flight display only. Do not write preview items to jobs or prompts."""
+
+    def __init__(self, job_id, services):
+        self.job_id = job_id
+        self.services = services
+        self.lock = threading.Lock()
+        self.album_id = None
+        self.position = None
+        self.active = []
+        self.images = []
+
+    def begin(self, album_id, position):
+        with self.lock:
+            self.album_id = album_id
+            self.position = position
+            self.active.clear()
+            self.images.clear()
+
+    def start(self, source):
+        with self.lock:
+            self.active.append(source)
+
+    def finish(self, source, path=None):
+        # Use the same session handle as the final result. A preview failure
+        # must never reject a download or affect ordering and eligibility.
+        image = None
+        if path is not None:
+            try:
+                image = self.services.catalog.image(path)
+            except Exception:
+                pass
+        with self.lock:
+            if source in self.active:
+                self.active.remove(source)
+            if image and all(item["image"] != image for item in self.images):
+                self.images.append({"source": source, "image": image})
+                self.images = self.images[-8:]
+
+    def attach(self, row):
+        if row["id"] != self.job_id or row["state"] != "running":
+            return
+        progress = row["progress"]
+        with self.lock:
+            if self.album_id and self.position == progress.get("completed"):
+                progress["scan_preview"] = {
+                    "album_id": self.album_id,
+                    "sources": list(dict.fromkeys(self.active)),
+                    "images": list(self.images),
+                }
+
+
 class JobAdapter:
     def __init__(self, queue, job_id, kind=""):
         self.queue = queue
@@ -51,6 +103,7 @@ class JobAdapter:
         self.events = []
         self.current = {}
         self.context = {}
+        self.preview = ScanPreview(job_id, queue.services) if kind == "scan" else None
 
     def emit(self, event, payload):
         payload = dict(payload)
@@ -71,6 +124,8 @@ class JobAdapter:
         self.progress(progress)
 
     def progress(self, value):
+        if self.preview and "completed" in value:
+            self.preview.begin(self.context.get("album_id"), value["completed"])
         with closing(self.queue.db.connect()) as db, db:
             db.raw.execute(
                 "UPDATE web_jobs SET progress=progress || %s,updated_at=now() WHERE id=%s",
@@ -167,6 +222,7 @@ class JobQueue:
         self.wake = threading.Event()
         self.probe_wake = threading.Event()
         self.control_lock = threading.Lock()
+        self.scan_preview = None
         self.active_index_kind = ""
         self.pause_after_album = False
         self.pause_all_albums = False
@@ -304,7 +360,10 @@ class JobQueue:
                     "ORDER BY created_at DESC"
                 )
             )
+        preview = getattr(self, "scan_preview", None)
         for row in rows:
+            if preview is not None and row["kind"] == "scan":
+                preview.attach(row)
             if row["kind"] == "embed-album":
                 row["payload"] = self.services.staged_album_status(row["payload"])
             row["created_at"] = row["created_at"].isoformat()
@@ -981,7 +1040,11 @@ class JobQueue:
                         elif kind == "comp":
                             result = self.services.run_comp(payload, adapter)
                         elif kind == "scan":
-                            result = self.services.run_scan(payload, adapter)
+                            self.scan_preview = adapter.preview
+                            try:
+                                result = self.services.run_scan(payload, adapter)
+                            finally:
+                                self.scan_preview = None
                     self._finish_job(job["id"], "done", result=result)
                 except indexer.GenerationInterrupted:
                     # Preserve the running job and building generation. The

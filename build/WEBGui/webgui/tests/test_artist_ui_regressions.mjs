@@ -180,7 +180,7 @@ const librarySearchFunctions = between(
 
 test("Artist search debounces input and coalesces an identical request", async () => {
   const timers = new Map();
-  let nextTimer = 0, calls = 0, release;
+  let nextTimer = 0, calls = 0, paints = 0, release;
   const response = new Promise(resolve => { release = resolve; });
   const state = {
     libraryMode: "artists", artistQuery: "", listRequest: 0, libraryLoading: false,
@@ -190,7 +190,7 @@ test("Artist search debounces input and coalesces an identical request", async (
   const context = load(librarySearchFunctions, {
     state,
     api: async () => { calls += 1; return response; },
-    renderLibrary() {}, chooseArtist: async () => {}, setStatus() {},
+    renderLibrary() { paints++; }, chooseArtist: async () => {}, setStatus() {},
     window: {
       setTimeout(callback) { nextTimer += 1; timers.set(nextTimer, callback); return nextTimer; },
       clearTimeout(id) { timers.delete(id); },
@@ -200,6 +200,7 @@ test("Artist search debounces input and coalesces an identical request", async (
   context.scheduleLibrarySearch("artist", "a");
   context.scheduleLibrarySearch("artist", "ab");
   context.scheduleLibrarySearch("artist", "abba");
+  assert.equal(paints, 0, "a keystroke must not rebuild the previously published list");
   assert.equal(timers.size, 1);
   const callback = [...timers.values()][0];
   callback();
@@ -209,6 +210,30 @@ test("Artist search debounces input and coalesces an identical request", async (
   await first;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.artistQuery, "abba");
+  assert.equal(paints, 1);
+});
+
+test("Album input supersedes stale results before debounce without rebuilding the list", async () => {
+  for (const mode of ["artists", "albums", "fallback"]) {
+    const state = {libraryMode: mode, listRequest: 0, albumLibraryRequest: 0,
+      albumLibraryMatches: [], albumsIndex: [], libraryReady: true};
+    let finish, tick, paints = 0;
+    const context = load(librarySearchFunctions, {
+      state, api: () => new Promise(resolve => { finish = resolve; }),
+      renderLibrary() { paints++; }, renderHero() {}, setStatus() {},
+      window: {setTimeout(callback) { tick = callback; }, clearTimeout() {}},
+    });
+    const first = mode === "artists" ? context.loadAlbumLibraryMatches("B") : context.loadLibrary("B");
+    context.scheduleLibrarySearch("album", "Beacon");
+    finish([{id: "stale"}]);
+    await first;
+    assert.equal(paints, 0, mode);
+    tick();
+    finish([{id: "latest"}]);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(paints, 1, mode);
+    assert.equal((mode === "artists" ? state.albumLibraryMatches : state.albumsIndex)[0].id, "latest");
+  }
 });
 
 test("a refresh of the published library preserves its completion notice", async () => {
@@ -224,7 +249,7 @@ test("a refresh of the published library preserves its completion notice", async
   });
   await context.loadLibrary("", {announce: false});
   assert.equal(state.artistTotal, 1149);
-  assert.deepEqual(selections, [["first", false, false]]);
+  assert.deepEqual(selections, [], "System Default leaves the Artist unselected");
   assert.deepEqual(statuses, []);
 });
 
@@ -499,6 +524,36 @@ function load(source, values) {
   vm.runInContext(source, context);
   return context;
 }
+
+test("Apply IDs needs a clicked Album release and stays with its generated candidates only", () => {
+  const state = {album: {id: "a", tracks: 2}, editorMode: "album", selectionRequest: 7};
+  const review = {jobKind: "direct-musicbrainz", context: {album_id: "a", advanced_search: true},
+    hoveredResult: 0, options: [{id: "first", album_choice_token: "one"}, {id: "second", album_choice_token: "two"}]};
+  state.queuedDecision = review;
+  const {appliedAlbumChoice, clearAlbumSearchSession} = load(
+    between(operationsSource, "function clearAlbumSearchSession", "function skipAlbumSearch"),
+    {state, activeArtworkDecision: () => state.queuedDecision});
+  assert.equal(appliedAlbumChoice(), null);
+  review.selectedResult = 1;
+  assert.deepEqual({...appliedAlbumChoice()}, {id: "second", token: "two"});
+  review.context.advanced_search = false;
+  assert.equal(appliedAlbumChoice(), null);
+  review.context.advanced_search = true;
+  state.albumSearchChoice = {albumId: "a", request: 7, choice: appliedAlbumChoice()};
+  state.albumSearchActive = true;
+  state.queuedDecision = {jobKind: "scan", alternateRelease: "second"};
+  assert.equal(appliedAlbumChoice().id, "second");
+  state.queuedDecision = {jobKind: "comp"};
+  assert.equal(appliedAlbumChoice(), null);
+  state.queuedDecision = null;
+  state.album.fallback = true;
+  assert.equal(appliedAlbumChoice(), null);
+  state.album.fallback = false;
+  state.selectionRequest++;
+  assert.equal(appliedAlbumChoice(), null);
+  clearAlbumSearchSession(false);
+  assert.equal(state.albumSearchChoice, null);
+});
 
 const libraryChangeFunctions = between(
   operationsSource,
@@ -1458,16 +1513,19 @@ test("COMP artwork source labels map to the Windows source counters", () => {
   assert.equal(context.sourceDiagnosticStatus([["amazon", "Amazon Store search returned HTTP 503"]], "amazon").status, "unavailable");
   assert.equal(context.sourceDiagnosticStatus([["discogs", "policy-filtered: Short side is below the global minimum"]], "discogs").status, "filtered");
   assert.equal(context.sourceDiagnosticStatus(["Fanart.tv: request failed (ConnectionError)"], "fanart").status, "unavailable");
-  assert.match(appSource, /const runtimeClass = !currentCount && runtime\.status \? " " \+ runtime\.status : ""/);
-  assert.match(appSource, /artistEnabled && configured \? "Artist \/ Album"/);
-  assert.match(appSource, /artistEnabled \? "Artist-Only" : configured \? "Album-Only" : "Deactivated"/);
-  assert.match(appSource, /node\("span", "source-search-glyph", "🔍"\)/);
-  assert.match(appSource, /node\("span", "source-status-radio"\)/);
-  assert.match(cssSource, /\.source-card strong\{font-size:11px;color:#fff/);
-  assert.match(cssSource, /\.source-status\.mode-artist-album\{color:var\(--green\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-artist-only\{color:var\(--pink\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-album-only\{color:color-mix\(in srgb,var\(--yellow\) 72%,var\(--danger\)\)\}/);
-  assert.match(cssSource, /\.source-status\.mode-deactivated\{color:var\(--danger\)\}/);
+  // The existing Settings order cards are the single source of counts and modes.
+  assert.match(operationsSource, /configuredArtist && albumEnabled \? "Artist \/ Album"/);
+  assert.match(operationsSource, /configuredArtist \? "Artist-Only" : albumEnabled \? "Album-Only" : "Deactivated"/);
+  assert.match(operationsSource, /node\("span", "settings-search-glyph", "🔍"\)/);
+  assert.match(operationsSource, /node\("span", "source-status-radio"\)/);
+  assert.match(operationsSource, /state\.sourceCounts\.artist\?\.\[key\]/);
+  assert.match(operationsSource, /state\.sourceCounts\.cover\?\.\[key\]/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-artist-album\{color:var\(--green\)/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-artist-only\{color:var\(--pink\)/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-album-only\{color:#ff9738/);
+  assert.match(cssSource, /\.settings-source-mode\.mode-deactivated\{color:var\(--danger\)/);
+  assert.match(appSource, /button\.title = runtime\.message \|\| label/);
+  assert.doesNotMatch(indexSource, /id="(?:sourceDetails|candidateFindings|toggleCandidateFindings)"/);
 });
 
 test("Chalk theme reaches library and action surfaces through palette variables", () => {
@@ -1962,9 +2020,9 @@ test("both Artist COMP launch controls route through the scoped COMP action", as
   assert.deepEqual(calls, ["artist-comp", "artist", "full-comp"]);
   assert.ok((appSource.match(/launch\.addEventListener\("click", \(\) => runAction\(processing \? stopCandidateWork : activateCandidateWork\)\)/g) || []).length >= 2);
   assert.match(appSource, /searchButton"\)\.addEventListener\("click", \(\) => runAction\(activateCandidateWork\)\)/);
-  assert.match(operationsSource, /async function stopCandidateWork\(\)/);
+  assert.match(operationsSource, /async function stopCandidateWork\(related = null\)/);
   assert.match(operationsSource, /state\.launchAbort\?\.abort\(\)/);
-  assert.match(operationsSource, /action: "cancel", id: job\.id/);
+  assert.match(operationsSource, /ids\]\.map\(id => post\("\/api\/jobs\/action", \{action: "cancel", id\}/);
   assert.match(appSource, /state\.launchStopping \? "STOPPING" : "STOP PROCESS"/);
   assert.match(appSource, /artistCompLaunch \|\| fallbackCompLaunch \? "LAUNCH COMP" : "LAUNCH"/);
   assert.match(cssSource, /\.musicbrainz-review-actions\{[^}]*position:sticky[^}]*bottom:0/);
@@ -3253,7 +3311,8 @@ test("COMP Selected Artwork keeps the Windows button contract", () => {
   assert.match(appSource, /Search every enabled artwork source for this selected MusicBrainz release/);
   assert.match(appSource, /candidates\.addEventListener\("click", \(\) => runAction\(\(\) => submitQueuedDecision\(resultIndex \+ 1\)\)\)/);
   assert.match(appSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(decision\.jobKind\)/);
-  assert.match(operationsSource, /\["scan", "comp", "direct-musicbrainz"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
+  assert.match(operationsSource, /state\.queuedDecision\?\.jobKind === "direct-musicbrainz"\) clearQueuedDecision\(\)/);
+  assert.match(operationsSource, /\["scan", "comp"\]\.includes\(state\.queuedDecision\?\.jobKind\)/);
   assert.doesNotMatch(appSource, /"Use Selected Album"/);
   assert.match(appSource, /else if \(musicBrainzPreviewOption\(decision\) && !decision.selected\?\.uploaded\)[\s\S]*?MusicBrainz Release Cover/);
 });
@@ -3376,6 +3435,40 @@ test("Album navigation cannot replace an active COMP batch", async () => {
 
   assert.equal(cancelled, false);
   assert.match(statuses[0], /STOP PROCESS/);
+});
+
+test("matching Album preference verifies each new COMP Track before offering a title match", async () => {
+  const state = {compPreferredAlbum: {artistId: "artist", albumRef: "local-A"}, compare: new Set()};
+  const commands = [], scheduled = [];
+  const context = load(queuedMusicBrainzFunction, {
+    state, $: () => ({open:false}), resetCandidateFilters() {}, focusQueuedAlbum: async () => {},
+    renderWorkspace() {}, renderSources() {}, renderCandidates() {}, renderReview() {}, setStatus() {},
+    setTimeout: cb => scheduled.push(cb), activeArtworkDecision: () => state.queuedDecision,
+    runAction: cb => cb(), submitQueuedDecision: value => commands.push([value,state.queuedDecision.nonce]),
+  });
+  const cover = {kind:"artist-album-cover-title",album_ref:"local-A",image:"local"};
+  const other = {...cover,album_ref:"local-B"};
+  const show = async (album, track, nonce, status, items, artist="artist") => {
+    const job = {id:album, kind:"comp", payload:{artist_id:artist,album_id:album,track_keys:[track]},
+      progress:{current:{musicbrainz_existing:{items}}}};
+    const prompt = {nonce,context:{album_id:album,track_key:track,track_title:track,
+      local_first:!status, identity:{status, recording_status:status, artist_status:status}}};
+    await context.presentQueuedMusicBrainz(job,prompt,[]);
+    return state.queuedDecision.selectedExisting;
+  };
+  for (const [album,track] of [["2019","single"],["2018","single"],["2017","another song"]]) {
+    assert.equal(await show(album,track,album,null,[other,cover]),null);
+    scheduled.shift()();
+    assert.equal(await show(album,track,album+"-checked","valid",[cover,other]),0);
+  }
+  assert.equal(await show("unconfirmed","single","failed","unresolved",[cover]),null);
+  assert.equal(await show("different","single","no-match",null,[other]),null);
+  assert.equal(await show("different","single","wrong-artist",null,[cover],"other"),null);
+  assert.equal(scheduled.length,0);
+  await show("abandoned","single","stale",null,[cover]);
+  await show("new","different","current",null,[other]);
+  scheduled.shift()();
+  assert.deepEqual(commands,[["m","2019"],["m","2018"],["m","2017"]]);
 });
 
 test("MusicBrainz release prompt stays on the Artist COMP track", async () => {
@@ -4100,21 +4193,63 @@ test("MusicBrainz opens the selected COMP preview track and can return to its re
   ]);
 });
 
+test("an Artist scan keeps its Apply IDs release across polls, generation and EMBED Batch", async () => {
+  const album = {id: "local", name: "Album", tracks: 2};
+  const prompt = {nonce: "one", context: {album_id: album.id}};
+  const job = {kind: "scan", id: "scan-id", state: "waiting", progress: {prompt}};
+  const scan = {jobKind: "scan", kind: "musicbrainz-results", jobId: job.id, ...prompt};
+  const state = {album, editorMode: "album", jobs: [job], reviewJobId: job.id, queuedDecision: scan,
+    selectionRequest: 1, searchRequest: 0, compare: new Set(), candidates: [], fit: {}};
+  const work = load(stageAlbumFunction + queuedMusicBrainzFunction
+    + between(operationsSource, "function processingPromptReady", "function canOpenProcessingReview")
+    + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist")
+    + between(operationsSource, "async function searchAlbum(", "function clearAlbumSearchSession"), {
+    state, compContextActive: () => false, processingQueueJob: () => job,
+    activeArtworkDecision: () => state.queuedDecision,
+    postAlbumSearch: async path => path === "/api/musicbrainz"
+      ? [{id: "edition", album_choice_token: "proof"}] : {candidates: [{image: "/cover"}]},
+    $: () => ({querySelector: () => true}), renderSources() {}, renderCandidates() {}, renderReview() {},
+    renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, updateSourceCounts() {},
+    coverPayload: () => ({album_id: album.id, image: state.queuedDecision.selected.image}),
+    post: async (path, body) => {
+      assert.equal(path, "/api/jobs");
+      assert.deepEqual({...body.payload.album_choice}, {id: "edition", token: "proof"});
+      return {id: "staged"};
+    },
+    api: async () => album, submitQueuedDecision: async value => { state.answer = value; },
+  });
+  await work.chooseMusicBrainz(null, {album: album.name});
+  const picker = state.queuedDecision;
+  picker.selectedResult = 0;
+  await work.presentQueuedMusicBrainz(job, prompt, []);
+  assert.equal(state.queuedDecision, picker);
+  await work.searchAlbum("edition", null, picker);
+  await work.presentQueuedMusicBrainz(job, prompt, []);
+  assert.equal(state.queuedDecision.kind, "candidates");
+  state.queuedDecision.selected = state.candidates[0];
+  await work.stageAlbum();
+  assert.equal(state.answer, "__batch_return__");
+  assert.equal(state.albumSearchChoice, null);
+});
+
 test("MusicBrainz, enhancement and staging return to the matching durable Artist Album review", async () => {
-  for (const scenario of ["matching", "superseded", "different Album"]) {
+  for (const scenario of ["matching", "superseded", "different Album", "changed during lookup"]) {
     const album = {id: "featured-album", name: "Featured Album", cover: "/cover"};
     const prompt = {nonce: "original", context: {album_id: scenario === "different Album" ? "other" : album.id}};
     const job = {kind: "scan", id: "artist-review", state: "waiting", progress: {prompt}};
     const state = {
-      album, jobs: [job], selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
+      album, jobs: [job], reviewJobId: job.id, selectionRequest: 3, searchRequest: 1, candidates: [], sourceDiagnostics: [],
       queuedDecision: {jobKind: "scan", jobId: job.id, nonce: prompt.nonce, context: prompt.context},
       compare: new Set(),
     };
     const submitted = [];
-    const work = load(stageAlbumFunction + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
-      state, compContextActive: () => false,
+    const work = load(stageAlbumFunction
+      + between(operationsSource, "function processingPromptReady", "function canOpenProcessingReview")
+      + between(operationsSource, "async function chooseMusicBrainz", "async function upscaleArtist"), {
+      state, compContextActive: () => false, processingQueueJob: () => job,
       postAlbumSearch: async path => {
         assert.equal(path, "/api/musicbrainz");
+        if (scenario === "changed during lookup") job.progress = {prompt: {...prompt, nonce: "new-prompt"}};
         return [{id: "release", title: "Selected release"}];
       },
       post: async path => {
@@ -4130,7 +4265,15 @@ test("MusicBrainz, enhancement and staging return to the matching durable Artist
       renderWorkspace() {}, resetCandidateFilters() {}, setStatus() {}, auditEvent() {},
     });
     await work.chooseMusicBrainz();
+    if (scenario === "different Album" || scenario === "changed during lookup") {
+      assert.equal(state.queuedDecision.jobKind, "scan");
+      assert.equal(work.processingPromptReady(job), false);
+      assert.deepEqual(submitted, []);
+      continue;
+    }
     assert.equal(state.queuedDecision.jobKind, "direct-musicbrainz");
+    assert.equal(work.processingPromptReady(job), true);
+    assert.equal(work.processingPromptReady({...job, decision: "k"}), false);
     // Applying the release leaves the direct picker before the user upscales the cover.
     state.queuedDecision = null;
     state.workspace = "enhance";
@@ -6096,4 +6239,65 @@ test("Artist Overview actions use a stable non-sticky footer row", () => {
   assert.match(appSource, /scrollPositions\.delete\(scrollSurfaceKeys\.get\("hero"\)\)/);
   assert.match(appSource, /restoringScroll\.add\("hero"\)[\s\S]*renderWorkspace\(\)/);
   assert.match(appSource, /hero\.scrollTop = 0/);
+});
+
+const displaySource = readFileSync(new URL("../static/display.js", import.meta.url), "utf8");
+function displayPolicy(storage) {
+  const context = vm.createContext({localStorage: storage});
+  return vm.runInContext(
+    between(appSource, "function clamp(", "function setDockSize(")
+    + between(displaySource, "const key =", "const root = document.documentElement")
+    + "\n({read, detect, prefs, persist, key})", context);
+}
+
+test("display detection respects tablet touch alongside a trackpad and desktop resizing", () => {
+  const {detect} = displayPolicy();
+  for (const fine of [true, false]) {
+    const device = {fine, hover: fine, coarse: !fine, touch: 5, dpr: 2};
+    assert.equal(detect({...device, width: 1366, height: 1024}), "ipad13");
+    assert.equal(detect({...device, width: 1194, height: 834}), "ipad11");
+    assert.equal(detect({...device, width: 932, height: 430}), "phone");
+    assert.equal(detect({...device, width: 480, height: 1000}), "phone");
+  }
+  const mouse = {hover: true, fine: true, touch: 0, dpr: 2};
+  assert.equal(detect({...mouse, width: 1366, height: 1024}), "desktop");
+  assert.equal(detect({...mouse, width: 3440, height: 1440}), "desktop");
+  assert.equal(detect({...mouse, width: 820, height: 900}), "ipad11");
+});
+
+test("display records whitelist layout values and recover from denied storage", () => {
+  const {read, prefs, persist} = displayPolicy();
+  assert.equal(prefs.profile, "auto");
+  assert.doesNotThrow(() => persist());
+  const loaded = read({profile: "__proto__", layouts: {
+    phone: {density: "compact", orientation: "unknown", candidates: Infinity},
+    ipad13: {library: 320, review: -5, density: "comfortable"},
+  }});
+  assert.equal(loaded.profile, "auto");
+  assert.equal(loaded.layouts.phone.density, "compact");
+  assert.equal(loaded.layouts.phone.orientation, "auto");
+  assert.equal(loaded.layouts.phone.candidates, undefined);
+  assert.equal(loaded.layouts.ipad13.library, 320);
+  assert.equal(loaded.layouts.ipad13.review, 160);
+  assert.equal(loaded.layouts.desktop.density, "adaptive");
+});
+
+test("display apply, forget and reset leave desktop, theme and other browser records alone", () => {
+  const desktop = "splined.browser-preview.layout", theme = "splined.browser-preview.theme";
+  const old = new Map([[desktop, '{"library":288}'], [theme, "light"], ["unrelated", "unchanged"]]);
+  const store = new Map(old);
+  const {key, prefs, persist} = displayPolicy({
+    getItem: k => store.get(k), setItem: (k, value) => store.set(k, value), removeItem: k => store.delete(k),
+  });
+  prefs.profile = "phone";
+  prefs.layouts.phone.orientation = "landscape";
+  persist();
+  assert.equal(JSON.parse(store.get(key)).layouts.phone.orientation, "landscape");
+  prefs.remember = false;
+  persist();
+  assert.deepEqual(store, old);
+  prefs.remember = true;
+  persist();
+  persist(true);
+  assert.deepEqual(store, old);
 });

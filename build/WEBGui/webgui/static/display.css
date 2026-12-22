@@ -1,0 +1,1746 @@
+/* Browser-local Settings use the existing Settings palette and controls. */
+.settings-nav { min-height: 0; overflow: auto; }
+.display-open .settings-nav button.active:not(.display-selected, .settings-advanced) {
+  background: transparent; border-color: transparent;
+}
+.display-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,210px),1fr)); gap: 12px; }
+.display-settings fieldset {
+  min-width: 0; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 5px;
+}
+.display-settings legend { color: var(--cyan); font-weight: 800; padding: 4px; }
+.display-settings label { display: flex; align-items: center; min-height: 40px; gap: 9px; cursor: pointer; }
+.display-settings input[type=radio] { width: 17px; height: 17px; accent-color: var(--green); }
+.display-actions { display: flex; gap: 10px; flex-wrap: wrap; margin-block: 12px; }
+.display-actions button {
+  padding: 8px 16px; border: 1px solid var(--line); border-radius: 4px;
+  color: var(--text); background: var(--panel); font-weight: 800;
+}
+.display-actions button.active { border-color: var(--green); background: var(--selected); }
+
+#filterSheet #sourceStrip button {
+  min-height:44px; border:1px solid var(--line); border-radius:8px;
+  background:var(--card); color:var(--text); white-space:normal;
+}
+#filterSheet #sourceStrip button[aria-pressed=true] {
+  border-color:var(--cyan); color:var(--cyan); background:var(--selected);
+}
+#filterSheet #sourceStrip button[aria-disabled=true] { opacity:.55; }
+.display-nav { display: none; }
+/* The Album opener and the rating are independent native buttons. */
+#albumGrid .album-card { position:relative; }
+#albumGrid .album-card .open-album {
+  position:absolute; inset:0; width:100%; height:100%; background:none; border:0;
+  box-shadow:none; padding:0; z-index:2; pointer-events:none;
+}
+#albumGrid .album-card .album-stars {
+  position:relative; z-index:3; font:inherit; background:none; border:0; box-shadow:none;
+  color:var(--yellow); min-height:0; padding:0; cursor:pointer;
+}
+.rating-stars { display:flex; flex-wrap:wrap; gap:3px; margin:14px 0; }
+.rating-stars button { font-size:26px; padding:4px; min-width:44px; min-height:48px; color:var(--yellow); }
+#workspaceDialog[open]:has(.rating-stars) {
+  width:min(94vw,446px); top:calc(var(--visible-top,0px) + var(--visible-height,100dvh) / 2);
+  transform:translateY(-50%); margin:0 auto; min-width:0; padding:16px;
+}
+#workspaceDialog:has(.rating-stars) #dialogBody { text-align:center; }
+#workspaceDialog:has(.rating-stars) .subcopy { font-size:14px; }
+#workspaceDialog .rating-stars { justify-content:center; }
+#workspaceDialog .rating-stars button {
+  flex:1; max-width:62px; border-radius:10px; min-height:50px;
+  appearance:none; background:var(--window); border:1px solid var(--hair);
+}
+#workspaceDialog .rating-stars button[aria-pressed=true] {
+  border-color:currentColor; background:color-mix(in srgb,currentColor 14%,var(--window));
+}
+#workspaceDialog .rating-stars ~ button { min-height:44px; border-radius:10px; }
+#workspaceDialog .rating-stars ~ button:last-child { background:var(--cyan); color:var(--window); font-weight:700; }
+html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card-foot .album-stars {
+  display:inline-flex; align-items:center; font:inherit; letter-spacing:0;
+  padding:4px 1px; min-height:40px; color:var(--yellow);
+}
+html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card-foot .album-stars.no-release {
+  color:var(--cyan);
+}
+
+/* Keep the original grid and its inline sizes intact outside adaptive modes. */
+:root:is([data-layout=wide],[data-layout=drawer],[data-layout=single]) {
+  --target: 44px;
+  --gutter: 6px;
+  --card-min: 154px;
+  &[data-density=compact] { --target: 38px; --gutter: 4px; --card-min: 136px; }
+  &[data-density=comfortable] { --target: 48px; --gutter: 9px; --card-min: 176px; }
+  & :is(.display-nav,.header-actions,.library-tabs,.filter-tabs,.filter-actions,.workspace-tabs,
+        .overview-actions,.review-actions,.review-choice,.candidate-toolbar,.embed-actions,
+        .settings-nav,.display-actions,.dialog-heading,.embed-queue) button,
+  & :is(.filter-chip,.display-settings label,.launch-button,.group-toggle,.minor-button) {
+    min-height: var(--target); height: auto; font-size: 13px; white-space: normal; overflow-wrap: anywhere;
+  }
+}
+:root:not([data-layout=desktop]) {
+  & .review .quality-pill { width: auto; min-width: 72px; }
+  & .library-list .row-copy strong { white-space: normal; overflow-wrap: anywhere; }
+  & .workspace :is(.filter-body input,.artist-search,.library-tabs button) { height: var(--target); }
+  & .workspace input:not([type=checkbox],[type=radio]), & .workspace-dialog :is(input,select,textarea) { font-size: 16px; }
+  & .workspace-dialog[open] {
+    position: fixed; top: calc(var(--visible-top,0px) + 5px); bottom: auto;
+    margin: 0 auto; width: min(96vw,1100px); min-width: 0; max-width: 98vw;
+    max-height: calc(var(--visible-height,100dvh) - 10px); min-height: 0; overflow: auto;
+  }
+  & .workspace-dialog.settings-dialog[open] {
+    width: calc(100% - 10px); padding: 7px; resize: none;
+    height: calc(var(--visible-height,100dvh) - 10px);
+    display: flex; flex-direction: column;
+  }
+  & .settings-dialog.settings-fullscreen[open] { top: var(--visible-top,0px); max-width: 100%; max-height: var(--visible-height,100dvh); }
+  & .dialog-heading { flex: none; gap: 5px; padding: 0; margin-bottom: 3px; height: auto; }
+  & #closeDialog { min-width: 44px; font-size: 24px; }
+  & .dialog-activity { flex: none; }
+  & .settings-dialog #dialogBody { flex: 1; height: auto; min-height: 235px; overflow: auto; }
+  & .settings-workspace { grid-template-columns: 192px minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+  & .settings-nav > * { flex: none; }
+  & .settings-content { min-height: 0; min-width: 0; container-type: inline-size; }
+  & .settings-content-header { flex: none; flex-wrap: wrap; }
+  & .settings-fields { padding: 8px; }
+  & .settings-fields :is(.backup-layout,.runtime-settings-layout,.enhancement-defaults-layout) { grid-template-columns: minmax(0,1fr); }
+  & .settings-fields :is(.setting-field,.settings-provider-picker):not(.boolean-setting) {
+    grid-template-columns: minmax(0,1fr); gap: 5px; min-width: 0; width: 100%;
+  }
+  /* Help belongs to its input. A second implicit column here used to be
+     sized by the length of each individual folder description. */
+  & .settings-fields .setting-field:not(.boolean-setting) > small {
+    grid-column: 1; margin-top: 0; font-size: 12px; line-height: 1.4; overflow-wrap: anywhere;
+  }
+  & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding,.settings-fields-connections) {
+    max-width:none; padding:12px 16px;
+  }
+  & .settings-fields-library .setting-field { margin: 13px 0; }
+  & .settings-fields-library .setting-input-shell { gap: 9px; }
+  & .settings-fields-library .setting-input-shell :is(input:not([type=checkbox]),button) {
+    min-height: 44px; margin: 0; font-size: 15px;
+  }
+  & .settings-fields-library .setting-label { font-size: 14px; }
+  @container (min-width: 590px) {
+    & .settings-fields .connection-editor > .setting-field:not(.boolean-setting),
+    & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding) > .setting-field:not(.boolean-setting) {
+      grid-template-columns: clamp(154px, 22%, 208px) minmax(0,1fr); gap: 4px 14px;
+    }
+    & .settings-fields .connection-editor > .setting-field:not(.boolean-setting) > small,
+    & .settings-fields:is(.settings-fields-library,.settings-fields-artwork-embedding) > .setting-field:not(.boolean-setting) > small {
+      grid-column: 2;
+    }
+  }
+  & .settings-fields :is(.setting-input-shell,.setting-label,select,textarea) { min-width: 0; max-width: 100%; }
+  & .settings-fields :is(.classification-group,.classification-banners) { overflow: auto; }
+  & .classification-row { min-height: 42px; }
+  & .settings-fields-media-classification .graphical-layout { height: auto; min-width: 0; }
+  & .settings-fields-media-classification .graphical-palette-column { overflow: visible; }
+  & .embed-actions { display: flex; gap: 6px; }
+  & .queue-card { flex-wrap: wrap; }
+  & .queue-card .row-copy { flex: 1 1 180px; }
+  & .queue-card .row-copy :is(small,strong) { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (max-width: 799px), (max-height: 540px) {
+  :root:not([data-layout=desktop]) {
+    & .settings-workspace { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(0,1fr); gap: 4px; }
+    & .settings-workspace .settings-nav { display: flex; flex-direction: row; overflow: auto; gap: 5px; padding: 3px; }
+    & .settings-nav .settings-nav-title { display: none; }
+    & .settings-nav :is(button,.settings-help-link) { flex: none; width: auto; white-space: nowrap; margin: 0; }
+    & .settings-content-header { display: flex; padding: 6px; }
+    & .settings-content-header h3 { font-size: 15px; }
+    & .settings-content-header p { font-size: 12px; }
+    & .settings-dialog .dialog-heading h2 { font-size: 14px; }
+    & .settings-content { overflow: auto; }
+    & .settings-fields { flex: 1 0 auto; }
+    & .graphical-wheel-column { grid-template-columns: minmax(0,1fr); }
+    & .settings-fields-media-classification .classification-row { min-width: 480px; }
+  }
+}
+@media (max-height: 540px) {
+  :root:not([data-layout=desktop]) {
+    & .settings-dialog .dialog-activity { max-height: 42px; overflow: auto; }
+    & body.authenticated { overflow: auto; grid-template-rows: auto auto minmax(180px,1fr); }
+    & .app-header .header-actions { max-height: 90px; }
+    & .settings-dialog #dialogBody { min-height: 190px; }
+  }
+}
+
+.touch-action { display: none; }
+:root:not([data-layout=desktop]) {
+  & .touch-action { display: inline-flex; align-items: center; justify-content: center; }
+  & button.touch-action {
+    min-height: 38px; min-width: 44px; background: var(--panel); color: var(--cyan);
+    border: 1px solid var(--line); border-radius: 4px; padding: 5px;
+  }
+  & .touch-action[aria-pressed=true] { background: var(--selected); border-color: var(--cyan); }
+  & #fitmentGroup[hidden] + button, & #fitmentGroup:not(:has(.position-controls)) + button, & .pointer-note { display: none; }
+  & .position-controls { display: grid; grid-template-columns: repeat(4,1fr); gap: 5px; margin-bottom: 8px; }
+  & .workspace:not(.touch-position) :is(.selected-frame,.pane-content) { touch-action: auto; }
+  & .touch-position :is(#artistPane,#bannerPane,#selectedFrame) { touch-action: pinch-zoom; }
+  & input[type=range] { min-height: 35px; touch-action: pan-y pinch-zoom; }
+  & .classification-row { --classification-controls: 40px 86px 72px 54px; }
+  & .classification-drag { justify-self: end; width: 44px; height: 42px; font-size: 13px; }
+  & .classification-row .rank-up { grid-area: rank; justify-self: start; min-width: 38px; }
+  & .classification-row .graphical-color-input { height: 32px; width: 32px; }
+  & .classification-group { container-type: inline-size; }
+  & .classification-group .classification-row { min-width: 540px; }
+  & .classification-wheel-resize { flex-basis: 32px; }
+  & .workspace .candidate-radio { width: 28px; height: 28px; }
+  & .workspace .candidate-compare { font-size: 12px; min-height: 32px; }
+  & .workspace .candidate-card-line { flex: none; }
+  & .workspace .candidate-result-controls button { min-height: 34px; }
+  & .portrait-launch .artist-info-toggle { left: auto; right: 0; top: 0; }
+  & .portrait-launch .artist-art-entry { top: auto; bottom: 0; left: 0; }
+  & .album-status-help { min-width: 36px; min-height: 36px; }
+  & .workspace :is(.fallback-track,.fallback-report-album) {
+    height: auto; min-height: 46px; font-size: 13px; padding-block: 6px;
+  }
+  & .fallback-track-status { display: block; font-size: 11px; }
+  & .fallback-report :is(.fallback-track-file,.fallback-report-album strong,.fallback-report-album span) {
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  & .fallback-report { overflow: auto; min-width: 0; }
+  & .fallback-report button, & .musicbrainz-review :is(button,a,select), & .comp-decision-tools button {
+    min-height: 40px; height: auto; white-space: normal; overflow-wrap: anywhere;
+  }
+  & .musicbrainz-review { flex: 1 0 320px; overflow: auto; }
+  & .musicbrainz-review :is(.musicbrainz-results-controls,.musicbrainz-filters,.musicbrainz-review-actions,
+     .musicbrainz-identity,.musicbrainz-current-heading,.musicbrainz-review-heading) { flex-wrap: wrap; }
+  & .musicbrainz-review :is(strong,small,span,h2,h4) { white-space: normal; overflow-wrap: anywhere; }
+  & .workspace-dialog :is(button,select,summary) { min-height: 38px; }
+  & .workspace-dialog :is(.dialog-heading,.operation-actions,.dialog-actions) { flex-wrap: wrap; }
+  & .workspace-dialog :is(input,textarea,select,img) { max-width: 100%; }
+  & .display-settings .settings-content-header > div { display: block; }
+}
+:root[data-layout=single] {
+  & .musicbrainz-review { height: auto; max-height: none; }
+  & .musicbrainz-authority-fields { grid-template-columns: minmax(0,1fr); }
+  & .fallback-report-album { grid-template-columns: 26px minmax(0,1fr); }
+  & .fallback-report-album > :last-child { grid-column: 2; }
+  & .fallback-track { grid-template-columns: 20px minmax(0,1fr) 40px; }
+  & .fallback-track-status { grid-column: 2; grid-row: 2; white-space: normal; }
+  & .fallback-track :last-child { grid-column: 3; grid-row: 1; }
+  & .fallback-report-columns { display: none; }
+  & .fallback-track .fallback-track-status:last-child { grid-column: 2; grid-row: 2; }
+  & .workspace .candidate-hint { margin: 0; }
+  & .workspace .candidate-heading h2 { white-space: normal; }
+  & .workspace .artist-info-rows > span { display: flex; flex-wrap: wrap; }
+}
+
+/* Safari toolbars, virtual keyboard and standalone windows. */
+:root:not([data-layout=desktop]) {
+  --safe-top: env(safe-area-inset-top,0px);
+  --safe-right: env(safe-area-inset-right,0px);
+  --safe-bottom: env(safe-area-inset-bottom,0px);
+  --safe-left: env(safe-area-inset-left,0px);
+  & body { padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left); }
+  & .auth-screen {
+    top: var(--visible-top,0px); bottom: auto; height: var(--visible-height,100dvh);
+    padding: max(12px,var(--safe-top)) max(12px,var(--safe-right)) max(12px,var(--safe-bottom)) max(12px,var(--safe-left));
+    overflow: auto; align-items: safe center;
+  }
+  & .auth-form input { font-size: 16px; }
+  & .workspace-dialog[open], & .workspace-dialog.settings-dialog[open] {
+    top: calc(var(--visible-top,0px) + var(--safe-top) + 4px);
+    left: var(--safe-left); right: var(--safe-right);
+    max-height: calc(var(--visible-height,100dvh) - var(--safe-top) - var(--safe-bottom) - 8px);
+    max-width: calc(100vw - var(--safe-left) - var(--safe-right) - 8px);
+    margin-inline: auto;
+  }
+  &[data-profile=desktop] .workspace-dialog.settings-dialog.settings-fullscreen[open] {
+    top:var(--visible-top,0px); max-width:100%; max-height:var(--visible-height,100dvh);
+  }
+}
+/* Changes to desktop density are opt-in. Standard Adaptive has no overrides. */
+:root[data-layout=desktop][data-density=compact] .workspace { --ui-font-sm: 12px; --ui-font-xs: 10px; }
+:root[data-layout=desktop][data-density=comfortable] .workspace { --ui-font-sm: 15px; --ui-font-xs: 13px; }
+:root[data-layout=desktop][data-density=comfortable] .library-row { min-height: 74px; }
+
+:root:not([data-layout=desktop]) {
+  & .fallback-toolbar, & .comp-report-counts { flex-wrap: wrap; gap: 6px; }
+  & .fallback-toolbar strong { flex: 1 0 70%; white-space: normal; overflow-wrap: anywhere; }
+  & .fallback-toolbar button:not(.fallback-preview-radio) { flex: 1 1 104px; min-height: var(--target); }
+  & .fallback-toolbar .fallback-preview-radio { width: 36px; min-height: 36px; height: 36px; }
+  & .comp-report-counts > * { flex: 1 1 128px; font-size: 12px; }
+  & .musicbrainz-release-copy :is(small,strong) { font-size: 13px; line-height: 1.35; }
+  & .musicbrainz-review .musicbrainz-filter { font-size: 13px; }
+  & .workspace .artist-info-rows { position: static; }
+  & .app-header .status-current { grid-template-columns: min(115px,32%) minmax(0,1fr) fit-content(32%); }
+  & .workspace .library-body > :is(.filter-tabs,.library-tabs,.library-list-header) { flex: none; }
+  & .workspace .library-body .filter-body { max-height: min(42dvh,390px); }
+  & .workspace .library-row { height: auto; }
+  & .workspace .library-row .row-copy { min-width: 0; }
+  & .workspace .library-row .row-copy strong { overflow: visible; }
+  & .settings-dialog .settings-fields input.classification-type { font-size: 13px; }
+  @container (max-width: 540px) {
+    & .settings-fields-media-classification .classification-group .classification-row:not(.classification-disable-row) {
+      min-width: 300px; grid-template-columns: 36px 86px 1fr 50px 48px;
+      grid-template-areas: "label label label type type" "enable rank color reset webp";
+      gap: 4px; border-bottom: 1px solid var(--line); padding: 7px 0;
+    }
+    & .classification-column-header :nth-child(1) { grid-area: enable; }
+    & .classification-column-header :nth-child(2) { grid-area: rank; }
+    & .classification-column-header :nth-child(3) { grid-area: color; }
+    & .classification-column-header :nth-child(4) { grid-area: reset; }
+    & .classification-has-type .classification-column-header :nth-child(5) { grid-area: type; }
+    & .classification-has-type .classification-column-header :nth-child(6),
+    & .classification-group:not(.classification-has-type) .classification-column-header :nth-child(5) { grid-area: label; }
+    & .classification-column-header .classification-webp-heading { grid-area: webp; }
+    & .classification-row .classification-label { font-weight: 700; }
+  }
+}
+
+:root:not([data-layout=desktop]) {
+  & #filterSheet {
+    position: fixed; width: min(550px,96vw); top: calc(var(--visible-top,0px) + var(--safe-top) + 5px);
+    margin: auto; max-height: calc(var(--visible-height,100dvh) - var(--safe-top) - var(--safe-bottom) - 12px);
+    padding: 10px; background: var(--window); color: var(--text); border: 1px solid var(--line); border-radius: 10px;
+  }
+  & #filterSheet::backdrop { background: #0009; }
+  & #filterSheet[open] { display: flex; flex-direction: column; gap: 6px; }
+  & #filterSheet header, & #mediaActions { display: flex; gap: 5px; align-items: center; }
+  & #filterSheet header h2 { flex: 1; font-size: 16px; }
+  & #filterSheet .filter-body { display: block; max-height: none; overflow: auto; min-height: 0; }
+  & #filterSheet .filter-actions { display: flex; gap: 4px; }
+  & :is(#filterSheet header,#mediaActions,#artistActions,#candidateActions) button,
+  & .enhancements #resetEnhancements, & #taskIdentity button {
+    border-radius: 5px; padding: 5px 9px; background: var(--card); color: var(--text);
+    border: 1px solid var(--line); min-height: var(--target); height: auto; width: auto;
+    min-width: 44px; white-space: normal; line-height: 1.2; font-weight: 700; font-size: 13px;
+  }
+  & #mediaActions button, & #filterSheet .filter-actions button { flex: 1; }
+  & #filterSheet :is(button[aria-pressed=true],#filterDone), & #candidateActions button[aria-pressed=true] {
+    color: var(--cyan); border-color: var(--cyan); background: var(--selected);
+  }
+  & #filterSheet .filter-chips { display: grid; grid-template-columns: repeat(auto-fit,minmax(144px,1fr)); }
+  & #filterSheet .filter-chip { padding: 7px; min-height: var(--target); white-space: normal; }
+  & #filterSheet .media-status { height: auto; }
+  & .workspace button:is(:disabled,[aria-disabled=true]) { opacity: .54; }
+  &[data-library=closed] .workspace .library, &[data-queue=true] .workspace .library { display: none; }
+  & #taskChoices #reviewChoice { flex-wrap: wrap; }
+  & #taskChoices #reviewChoice button { min-width: 130px; }
+  & #taskChoices .candidate-compare { line-height: 1.2; }
+  & #taskChoices #candidateGrid .candidate-card { overflow: visible; }
+  & #taskChoices #candidateGrid .candidate-card-line { flex-wrap: wrap; }
+  & .compare-preview { display: block; width: min(100%,340px); height: min(27dvh,270px); object-fit: contain; }
+  & .workspace-dialog .server-directory-dialog[open], & .server-directory-dialog[open] {
+    max-height: calc(var(--visible-height,100dvh) - 12px); max-width: 96vw; overflow: auto;
+    position: fixed; top: var(--visible-top,0px); margin: auto;
+  }
+}
+/* Inner application surface. Keep the WebGUI's theme and evidence colors. */
+:root:not([data-layout=desktop]) {
+  --pad: 19px; --bar: 56px; --dock: 62px;
+  --studio: var(--window); --surface: var(--panel); --soft: var(--selected);
+  --accent: var(--cyan); --ink: var(--text); --sub: var(--muted); --hair: var(--line);
+  --face: -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,"Segoe UI",Arial,sans-serif;
+  &[data-phone=true] { --pad: clamp(16px,4.9vw,21px); --bar: 50px; }
+  &:is([data-profile=ipad13],[data-profile=desktop]) { --bar:64px; --pad:23px; }
+  &[data-phone=true][data-split=true] { --bar:47px; --pad:18px; --dock:48px; }
+  & body.authenticated {
+    position:fixed; inset:var(--visible-top,0px) 0 auto; height:var(--visible-height,100dvh);
+    display:flex; flex-direction:column; min-height:0; overflow:hidden;
+  }
+  & .app-header {
+    position:relative; flex:none; padding:0; border:0; height:auto; display:flex;
+    background:var(--studio); box-shadow:none;
+  }
+  & .app-header::before, & .app-header .header-actions:not(:has(button:not([hidden]))) { display:none; }
+  & .app-header #status {
+    min-height:0; height:auto; margin:0; width:100%; background:var(--surface);
+  }
+  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status:not(.busy,.error,.notice):not(:has(.status-rail[aria-valuenow])) {
+    position:absolute; clip-path:inset(50%); height:1px; width:1px; overflow:hidden;
+  }
+  & .app-header:has(> .brand) {
+    display:grid; grid-template-columns:37% minmax(0,1fr); gap:4px 10px;
+    padding:3px 7px; align-items:stretch;
+    & .brand { height:auto; min-height:46px; min-width:0; }
+    & .header-actions { grid-column:1/-1; flex-wrap:wrap; }
+    & #status:is(.activity-status) {
+      position:static; grid-column:2; grid-row:1; clip-path:none;
+      height:auto; width:auto; min-width:0; overflow:hidden;
+    }
+  }
+  &:not([data-profile=desktop][data-layout=wide]) .app-header:not(:has(> .brand)) #status.notice:not(.busy,.error) {
+    position:fixed; top:calc(var(--safe-top) + var(--bar)); right:var(--pad);
+    max-width:min(510px,92vw); z-index:28; pointer-events:none;
+  }
+  & .workspace {
+    flex:1; height:auto; min-height:0; padding:0; margin:0; gap:0; overflow:hidden;
+    display:grid; grid-template:var(--bar) minmax(0,1fr) / 0 minmax(0,1fr);
+    color:var(--ink); background:var(--studio); font:16px/1.25 var(--face);
+    letter-spacing:-.012em;
+  }
+  & .workspace :is(.work-area,.pane-splitter), & .workspace .review > .review-actions,
+  & .workspace .library > .panel-title, & .workspace .filter-tabs { display:none; }
+  & .workspace :is(button,input,select) { font-family:inherit; }
+  & .workspace :is(button,input,a,summary):focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  & .workspace :is(h1,h2,h3) { padding:0; margin:0; letter-spacing:-.035em; color:var(--ink); line-height:1.14; }
+  & .workspace h1 { font-size:32px; }
+  & .workspace h2 { font-size:20px; }
+  & .workspace :is(.display-nav,#libraryHead,#catalogHome,#taskEditor,#taskOverview,#trackList,.library-list-header)
+    button:not(.album-card,.candidate-radio,.media-status,.library-row,.filter-chip,.graphical-color-input) {
+    background:none; border:0; color:var(--accent); height:auto; min-height:var(--target);
+    padding:0; margin:0; font-size:14px; font-weight:500; border-radius:0; box-shadow:none;
+    line-height:1.2; letter-spacing:-.012em; text-transform:none; cursor:pointer; white-space:normal;
+  }
+  & .workspace :is(.display-nav,#taskEditor,#taskOverview,#trackList,#libraryHead) button:disabled { opacity:.45; }
+  & .workspace :is(#taskBody,#embedView,#catalogHome) { grid-area:2/2; min-width:0; min-height:0; position:relative; }
+  & #taskBody { container-type:inline-size; }
+  & #batchTransition {
+    height:100%; display:flex; flex-direction:column; align-items:center;
+    justify-content:center; gap:12px; padding:20px; text-align:center; overflow:auto;
+  }
+  & #batchPortrait { width:min(48%,38dvh,310px); aspect-ratio:1; object-fit:cover; border-radius:50%; }
+  & #batchTransition :is(h2,p) { margin:0; overflow-wrap:anywhere; }
+  & #batchTransition p { color:var(--sub); font-size:16px; }
+  & #batchAlbum { font-size:18px; color:var(--accent); }
+  & #batchAlbum:empty { display:none; }
+  & :is(#embedView,#catalogHome) { padding:var(--pad); overflow:auto; }
+  & .workspace #embedQueue { overflow:auto; }
+  & .workspace svg { width:21px; height:21px; stroke:currentColor; stroke-width:1.6; fill:none; stroke-linecap:round; }
+  & .workspace .display-nav {
+    display:flex; align-items:center; grid-area:1/2; padding:0 var(--pad);
+    border-bottom:1px solid var(--hair); background:color-mix(in srgb,var(--surface) 36%,var(--studio));
+    gap:12px; font-size:17px; z-index:4; min-width:0;
+  }
+  & :is(#navLeft,#navRight) { display:flex; align-items:center; gap:8px; }
+  & #navTitle { font-weight:550; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  & #navRight { margin-left:auto; }
+  & .workspace .display-nav #navRight button { display:flex; align-items:center; gap:6px; color:var(--ink); font-size:14px; }
+  & .workspace .display-nav #displayBack { color:var(--accent); display:flex; align-items:center; gap:5px; }
+  & #displayBack span:first-child { font-size:29px; margin-top:-4px; font-weight:300; }
+  & #backLabel { max-width:15vw; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  /* Keep the original letter palette and scale the lockup with its host pane. */
+  & .workspace .brand { display:flex; align-items:center; height:var(--bar); width:min(100%,322px); gap:7px; }
+  & #navLeft .brand { width:min(45vw,322px); }
+  & .brand .brand-icon { flex:none; width:17%; height:46px; margin:0; }
+  & .brand .brand-type { flex:1; min-width:0; container-type:inline-size; align-items:center; }
+  & .brand .brand-type strong {
+    font:900 min(11cqi,29px)/1 "Arial Black","Segoe UI",sans-serif;
+    justify-content:center; letter-spacing:.01em;
+  }
+  & .brand .brand-type img { display:block; width:100%; height:auto; }
+  &[data-theme=light] .brand .brand-type img { filter:brightness(.42); }
+  &[data-phone=true] {
+    & .workspace .display-nav { padding:0 13px; justify-content:space-between; background:var(--studio); gap:3px; }
+    & #navTitle { font-size:15px; position:absolute; left:50%; transform:translateX(-50%); max-width:43vw; }
+    & #navLeft, & #navRight { gap:0; }
+    & .workspace .display-nav #navRight button { min-width:43px; justify-content:center; gap:0; font-size:0; }
+    & #navRight #fullscreenButton::before { content:"⛶"; font:22px var(--face); }
+    & #navRight #settingsButton::before { content:"⚙"; font:22px var(--face); }
+    & #navLeft #displayLibrary { min-width:35px; }
+    & #navRight { margin-left:0; }
+    &[data-split=false] .display-nav { border-bottom:0; }
+  }
+  &[data-library=full] #navTitle { display:none; }
+  & .workspace .display-nav #navRight #displayStop {
+    flex:none; min-height:44px; padding:6px 12px; border-radius:11px; font-size:13px;
+    font-weight:700; color:#ff8585;
+  }
+  &[data-theme=light] .workspace .display-nav #navRight #displayStop { color:#ae2334; }
+  & .workspace .display-nav #navRight #displayStop.searching-art,
+  & .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art {
+    color:#ffad58; border-radius:12px; font-weight:700; padding-inline:12px;
+    @media (prefers-reduced-motion:no-preference) { animation:searching-art 1.4s ease-in-out infinite; }
+  }
+  &[data-theme=light] .workspace .display-nav #navRight #displayStop.searching-art,
+  &[data-theme=light] .workspace #taskEditor #taskChoices #candidateActions #searchButton.searching-art { color:#984400; }
+  & .workspace :is(.display-nav #navRight #displayStop,#taskEditor #taskChoices #candidateActions #searchButton.searching-art) {
+    background:color-mix(in srgb,currentColor 13%,var(--studio));
+    border:1px solid color-mix(in srgb,currentColor 56%,transparent);
+  }
+  & .workspace #searchButton.stop-in-nav,
+  & .workspace:has(#displayStop:not([hidden])) :is(.fallback-launch,.musicbrainz-review-actions .stop-process) { display:none; }
+  &[data-phone=true] .display-nav:has(#displayStop:not([hidden])) #navTitle {
+    position:static; transform:none; flex:1; text-align:center; text-overflow:ellipsis;
+  }
+  @media (max-width:480px) {
+    & .display-nav:has(#displayStop:not([hidden])) #navTitle { display:none; }
+  }
+  &[data-library=side] .workspace { grid-template-columns:var(--tablet-library) minmax(0,1fr); }
+  &[data-library=side] .workspace #librarySplitter {
+    display:block; grid-area:1/1/3; justify-self:end; align-self:stretch; position:static;
+    width:20px; margin-right:-9px; height:auto; z-index:5; touch-action:none;
+  }
+  & .workspace .library {
+    grid-area:1/1/3; width:auto; height:auto; min-width:0; padding:0; display:flex;
+    flex-direction:column; border:0; border-radius:0; border-right:1px solid var(--hair);
+    background:color-mix(in srgb,var(--surface) 60%,var(--studio));
+  }
+  &[data-library=drawer] .workspace .library { grid-area:2/2; width:var(--tablet-library); z-index:15; box-shadow:0 0 0 200vw #0009; }
+  &[data-library=full] .workspace .library { grid-area:2/2; background:var(--studio); border-right:none; }
+  &[data-library=closed] .workspace .library, &[data-queue=true] .workspace .library { display:none; }
+  & .workspace .library-body {
+    display:flex; flex:1; flex-direction:column; min-height:0; min-width:0; overflow:auto;
+    padding:0 var(--pad); gap:0; scrollbar-width:none;
+  }
+  & #libraryHead { flex:none; }
+  & #libraryTitle, & .workspace .library-body .library-list-header {
+    display:flex; align-items:center; gap:7px; padding:0; margin:8px 0;
+    border:0; background:none; height:44px; min-height:44px; color:var(--ink); font-weight:700;
+  }
+  & .workspace #libraryHead #libraryHome { color:var(--ink); font-size:23px; letter-spacing:-.04em; font-weight:700; }
+  & .workspace #libraryHead #mediaFilterToggle { margin-left:auto; font-size:0; height:44px; min-width:38px; }
+  & #mediaFilterToggle b { display:none; }
+  & #mediaFilterToggle:before { content:""; display:block; margin:auto; width:22px; height:20px;
+    background:radial-gradient(circle at 68% 4px,var(--accent) 2px,transparent 3px),
+      radial-gradient(circle at 30% 10px,var(--accent) 2px,transparent 3px),
+      radial-gradient(circle at 66% 16px,var(--accent) 2px,transparent 3px),
+      repeating-linear-gradient(to bottom,transparent 0 3px,var(--accent) 3px 4.5px,transparent 4.5px 6px); }
+  & #listSearch {
+    display:flex; align-items:center; gap:8px; padding:0 11px; border-radius:10px;
+    height:40px; background:color-mix(in srgb,var(--soft) 75%,var(--surface)); color:var(--sub);
+  }
+  & #listSearch svg { flex:none; width:17px; }
+  & .workspace #listSearch :is(#albumSearch,#artistSearch) {
+    flex:1; border:0; background:transparent; outline-offset:2px; padding:0; height:38px;
+    font-size:15px; min-width:0; margin:0; color:var(--ink);
+  }
+  & #listSearch input::placeholder { color:var(--sub); }
+  & .workspace #listSearch #searchKind { font-size:12px; }
+  & .workspace #libraryHead .library-tabs, & .workspace #taskEditor .studio-tabs {
+    display:flex; align-items:stretch; gap:24px; background:none; padding:0; margin:8px 0 0;
+    height:auto; min-height:44px; border:0; border-bottom:1px solid var(--hair);
+  }
+  & .workspace #libraryHead .library-tabs button, & .workspace #taskEditor .studio-tabs button {
+    flex:none; font-size:14px; color:var(--sub); min-width:0; border-bottom:2px solid transparent;
+    font-weight:500; margin-bottom:-1px;
+  }
+  & .workspace #libraryHead .library-tabs button.active, & .workspace #taskEditor .studio-tabs button[aria-selected=true] {
+    color:var(--accent); border-color:var(--accent);
+  }
+  & #artistCount { color:var(--sub); font-size:13px; }
+  & .workspace #sortList { margin-left:auto; }
+  & #libraryListTitle { font-size:21px; letter-spacing:-.035em; }
+  & .workspace #artistList {
+    max-height:none;
+    display:flex; flex-direction:column; flex:1 0 120px; overflow:auto; padding:0;
+    margin:0 -9px; gap:0; min-height:110px; scrollbar-width:none; background:transparent;
+  }
+  & .workspace #artistList .library-row {
+    flex:none; display:flex; align-items:center; gap:12px; text-align:left; margin:0;
+    /* Keep the row's minimum height while deferring off-screen descendants
+       when a theme changes the inherited colors of a large library. */
+    content-visibility:auto; contain-intrinsic-block-size:auto 0px;
+    padding:7px 9px; min-height:69px; width:100%; border:0; background:none; position:relative;
+    border-radius:10px; box-shadow:none; font-weight:500; font-size:16px; height:auto;
+  }
+  & #artistList .library-row:after { content:""; position:absolute; inset:auto 10px 0 68px; height:1px; background:var(--hair); }
+  & #artistList .status-orbit { position:absolute; left:6px; bottom:6px; font-size:10px; }
+  & .workspace #artistList .library-thumb { width:45px; height:45px; object-fit:cover; border-radius:50%; flex:none; }
+  & #artistList .row-copy { flex:1; display:grid; gap:4px; }
+  & #artistList .row-copy strong { font:500 16px/1.2 var(--face); text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+  & #artistList .row-copy small { font:400 12px var(--face); color:var(--sub); }
+  & #artistList .expand-mark { color:var(--sub); font-size:18px; }
+  & #artistList:not(.expanded) .album-child-shell { display:none; }
+  & .library-body .album-child-shell { flex:none; }
+  & #libraryHead .album-rail .recent-tile, & #catalogHome .album-rail .recent-tile { max-width:min(29.5vw,180px); }
+  & .workspace #libraryHead .library-tabs {
+    display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch;
+    gap:6px; border:0; margin:12px 0 0;
+  }
+  & .workspace #libraryHead .library-tabs button {
+    min-width:0; width:100%; height:auto; min-height:44px; padding:6px 2px; margin:0;
+    font:600 clamp(11px,4cqw,14px)/1.2 var(--face); color:var(--accent);
+    background:color-mix(in srgb,currentColor 10%,var(--studio)); border-radius:12px;
+    border:1px solid color-mix(in srgb,currentColor 34%,transparent);
+  }
+  & .workspace #libraryHead .library-tabs #albumsTab { color:var(--yellow); }
+  & .workspace #libraryHead .library-tabs #fallbackTab { color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
+  & .workspace #libraryHead .library-tabs button.active {
+    border-color:currentColor; background:color-mix(in srgb,currentColor 22%,var(--studio));
+    box-shadow:inset 0 -3px currentColor;
+  }
+  & .workspace #candidateDock::after { display:none; }
+  & #taskEditor .selected-frame-shell #selectedFrame { background:transparent; }
+  & #taskEditor .selected-frame-shell #selectedFrame:empty { display:none; }
+  & .workspace #albumChildren { min-height:38px; font-size:13px; }
+  &:not([data-profile=desktop][data-layout=wide]) .app-header #status.busy :is(.status-outcome,.status-workspace) { display:none; }
+  & .app-header #status.busy { padding:2px 6px; }
+  & .app-header #status.busy .status-current { min-height:19px; }
+  & #taskReport #taskEditor #candidateDock #compDecisionTools { position:static; overflow:auto; }
+  & #taskReport #taskEditor #review :is(#reviewExtra,#artMetadata) { display:none; }
+  & #taskReport #trackList .fallback-track.selected { opacity:1; }
+  & #taskReport #trackList .fallback-track:not(.selected) { opacity:.92; }
+  & #taskReport #trackList .fallback-track-file { overflow-wrap:anywhere; }
+  &[data-phone=true] #taskEditor #taskChoices #artTools button { min-width:0; }
+  & #taskReport #taskEditor #liveArtwork:has(#selectedFrame:empty) { display:none; }
+  & #taskReport #trackList .fallback-toolbar { flex-wrap:wrap; overflow:visible; }
+  & #taskReport #trackList #fallbackReport { min-width:0; background:none; border:0; padding:0; gap:0; }
+  & #taskReport #trackList #fallbackReport .fallback-track.selected {
+    background:color-mix(in srgb,var(--accent) 10%,var(--studio)); border-radius:10px;
+  }
+  & #artistList .album-child-shell .library-row { padding-inline-start:24px; }
+  & #artistList .album-row .library-thumb { border-radius:7px; }
+  & .workspace #artistList .library-row:has(.status-orbit.selected) { background:color-mix(in srgb,var(--accent) 9%,var(--surface)); }
+  & #libraryActions { flex:none; display:flex; gap:10px; flex-wrap:wrap; border-top:1px solid var(--hair); padding:4px 0; }
+  & #libraryActions button { flex:auto; padding:0; height:auto; min-height:32px; font-size:11px; background:none; border:0; color:var(--sub); }
+  & #recents { display:none; }
+  & .workspace .album-rail { display:flex; gap:12px; overflow:auto; padding:12px 0; scrollbar-width:none; }
+  & .workspace .recent-tile { display:flex; flex-direction:column; gap:5px; text-align:left; flex:none; min-width:0; }
+  & .workspace .album-rail .recent-tile { width:min(29.5vw,180px); }
+  & .workspace .recent-tile :is(img,.album-placeholder) { width:100%; aspect-ratio:1; object-fit:cover; border-radius:10px; }
+  & .recent-tile strong, & .recent-tile small { color:var(--ink); font-size:15px; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100%; }
+  & .recent-tile small { color:var(--sub); font-size:13px; font-weight:400; }
+  & .home-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(160px,1fr)); gap:18px; }
+  & #catalogHome h2 { margin:20px 0; }
+  &[data-library=full] {
+    & .workspace #libraryHead #libraryHome { font-size:32px; }
+    & #recents { display:block; margin:23px calc(-1 * var(--pad)) 0 0; }
+    & .workspace #artistList .library-thumb { width:50px; height:50px; }
+  }
+  &[data-phone=true][data-split=true] .workspace .library-body {
+    display:grid; grid-template:44px minmax(0,1fr) / 38% minmax(0,1fr); column-gap:18px;
+    & #libraryHead { grid-area:1/1/3; overflow:auto; border-right:1px solid var(--hair); padding-right:18px; }
+    & #libraryTitle { margin:2px 0 5px; }
+    & #libraryHome { font-size:23px; }
+    & #recents { margin-top:9px; }
+    & #recents h2 { font-size:17px; }
+    & #recents .recent-tile { width:10vw; }
+    & .library-list-header { grid-area:1/2; margin:0; }
+    & #artistList { grid-area:2/2; }
+    & #artistList .library-row { min-height:60px; }
+    & #libraryActions { grid-column:1/-1; }
+  }
+  /* Artist banner, identity and the release's classified Album Cards. */
+  & #taskOverview { height:100%; overflow:auto; scrollbar-width:none; }
+  & #taskOverview :is(#overviewSection,#overviewContent,#hero,.hero-lower) {
+    width:100%; padding:0; margin:0; height:auto; min-height:0; max-height:none; position:static;
+    background:none !important; display:block; overflow:visible; border:0;
+  }
+  & #taskOverview :is(.section-heading,#hero::before,#hero::after) { display:none; }
+  & #taskOverview #hero::before, & #taskOverview #hero::after { display:none; }
+  & #taskOverview #overviewContent { display:flex; flex-direction:column; }
+  /* Keep the artwork and identity together. Actions have their own row below the banner. */
+  /* One 1400 × 600 output aperture and one proportional portrait mask,
+     independent of the Library width or the editor divider. */
+  --portrait-size:14%;
+  &[data-phone=true] { --portrait-size:19%; }
+  & #overviewScene {
+    order:-3; display:flex; align-items:end; gap:16px; width:100%; position:relative;
+    flex:none; aspect-ratio:7/3; background-size:contain; background-position:center; background-repeat:no-repeat;
+    padding:0; isolation:isolate; color:white;
+  }
+  & #overviewScene::before { content:""; z-index:-1; position:absolute; inset:0;
+    background:radial-gradient(ellipse 88% 50% at 24% 102%, #060910e6, transparent); }
+  & #overviewScene .portrait-launch {
+    position:absolute; inset:auto auto 6% 2.5%; width:var(--portrait-size); aspect-ratio:1;
+    height:auto; display:block; padding:0;
+  }
+  & #overviewScene #heroPortrait {
+    width:100%; height:100%; border:3px solid #ffffffbb; border-radius:50%; padding:0;
+    object-fit:cover; background:var(--surface); overflow:hidden;
+  }
+  & #overviewScene #artistInfoToggle {
+    position:absolute; inset:-9px -12px auto auto; width:44px; min-height:44px; height:44px;
+    color:white; background:radial-gradient(circle,#10151eee 50%,transparent 54%); border-radius:50%; font-size:0;
+  }
+  & #artistInfoToggle::after { content:"ⓘ"; font-size:18px; }
+  & #overviewScene #overviewIdentity { display:block; position:absolute; bottom:6%; left:calc(var(--portrait-size) + 5%); right:2%; padding:0; margin:0; flex:1; min-width:0; background:transparent; text-align:left; }
+  & #overviewScene #artistName { text-align:left; font-size:clamp(28px,4cqw,42px); color:inherit; text-shadow:none; font-weight:700; white-space:normal; overflow-wrap:anywhere; }
+  & #artistSummary { margin:5px 0 8px; font-size:14px; opacity:.9; font-weight:400; }
+  & #overviewScene #albumOverviewFacts { display:none; }
+  & #overviewScene:has(#bannerBiography:not([hidden])) {
+    align-items:center;
+    &::before { background:#04070dd6; }
+    & .portrait-launch { display:contents; }
+    & #heroPortrait, & #overviewIdentity { display:none; }
+    & #artistInfoToggle { inset:5px 6px auto auto; z-index:1; }
+    & #artistInfoToggle::after { content:"×"; font-size:25px; }
+    & #bannerBiography {
+      position:absolute; inset:0; width:100%; max-height:100%; height:fit-content;
+      overflow-y:auto; overscroll-behavior:contain; padding:40px 24px 24px; margin:auto; color:white;
+      font:500 clamp(16px,1.75cqw,19px)/1.58 var(--face);
+      text-align:justify; text-justify:inter-word; hyphens:auto; overflow-wrap:anywhere; white-space:pre-line;
+    }
+  }
+  /* Artist Info is the single Apple biography. Keep any separate link to a
+     related Artist, without reserving an empty footer below the Albums. */
+  & #taskOverview #artistBiography,
+  & #taskOverview .hero-main:not(:has(.biography-related)) { display:none; }
+  & #taskOverview .hero-details, & #taskOverview .similar-heading { display:none; }
+  & #taskOverview #artistActions, & #artistLinks { display:flex; align-items:center; gap:10px; }
+  &:not([data-phone=true][data-split=true]) #overviewScene.halo-banner + #artistActions,
+  &[data-phone=true][data-split=true] #overviewScene.halo-banner + #artistActions #similarArtists {
+    position:relative; isolation:isolate; overflow:hidden;
+    &::before {
+      content:""; position:absolute; inset:0; z-index:-1; pointer-events:none;
+      background:var(--halo-art) center 78% / cover; filter:blur(22px) saturate(1.45); opacity:.46;
+    }
+  }
+  & #taskOverview #artistActions {
+    order:-2; padding:10px 2.5%; border-bottom:1px solid var(--hair); justify-content:flex-end;
+  }
+  & #artistLinks { margin-left:auto; justify-content:flex-end; }
+  & #albumActions { display:contents; }
+  & #taskOverview #artistLinks button {
+    display:flex; align-items:center; justify-content:center; flex:none; font-size:14px; line-height:1.15;
+    min-height:44px; height:auto; color:var(--ink); background:var(--soft); padding:6px 13px;
+    border:1px solid var(--hair); border-radius:24px; gap:7px; position:static; transform:none; aspect-ratio:auto;
+  }
+  & #taskOverview #artistLinks #artistArtEntry { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--studio)); font-weight:600; }
+  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue {
+    --stage-color:var(--stage-ready,var(--green)); color:var(--stage-color); font-weight:600;
+    border:1px solid color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio));
+    border-radius:22px; padding:5px 14px; min-height:44px;
+  }
+  & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue.has-staged {
+    --stage-color:color-mix(in srgb,#a45cff 76%,var(--ink));
+    border-color:color-mix(in srgb,currentColor 55%,transparent);
+    background:color-mix(in srgb,currentColor 16%,var(--studio)); font-weight:650;
+  }
+  & #taskOverview #artistFacts #embedAllAlbums { margin-top:8px; max-width:100%; white-space:normal; }
+  & #artistLinks #artistArtEntry { --action-rank:var(--artist-rank,var(--ink)); }
+  & #artistLinks #searchButton { --action-rank:var(--album-rank,var(--ink)); }
+  & #artistLinks #compReportButton { --action-rank:var(--comp-rank,var(--ink)); }
+  & .workspace #taskOverview #artistActions #artistLinks :is(#artistArtEntry,#compReportButton,#searchButton:not(.stop-in-nav)) {
+    color:var(--action-rank); border-color:color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio)); font-weight:600;
+  }
+  & #embedView .embed-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); gap:8px; }
+  & #embedView .embed-actions button { min-height:44px; height:auto; white-space:normal; }
+  & #taskChoices #candidateResultControls .candidate-source-radios { flex-wrap:wrap; max-width:100%; }
+  & #taskChoices .candidate-source-radio { min-height:34px; }
+  &[data-phone=true] .workspace #navLeft #displayQueue { font-size:12px; padding:4px 8px; }
+  &[data-phone=true] #navLeft:has(#displayQueue:not([hidden])) + #navTitle {
+    position:static; flex:1; transform:none; text-align:center;
+  }
+  & #navLeft #displayQueue { margin-left:6px; }
+  & #bannerBiography { cursor:pointer; }
+  & #taskOverview #artistActions #similarArtists {
+    display:flex; align-items:center; justify-content:flex-start; gap:8px; padding:0; margin:0;
+    flex:1; min-width:0; overflow:auto; scrollbar-width:none;
+  }
+  & #artistActions #similarArtists .similar-card {
+    display:grid; place-items:center; width:46px; height:46px; min-width:46px; padding:1px; position:relative;
+    border:0; background:transparent; contain:paint;
+  }
+  & #artistActions #similarArtists .similar-avatar { border-radius:50%; width:44px; height:44px; object-fit:cover; }
+  /* Keep grayscale inside each inactive circle, without nested filter
+     layers moving independently of the scrolling strip in WebKit. */
+  & #artistActions #similarArtists .similar-card:disabled {
+    border-radius:50%; background:#555; isolation:isolate; opacity:.64;
+  }
+  & #artistActions #similarArtists .similar-card:disabled .similar-avatar {
+    filter:none; mix-blend-mode:luminosity;
+  }
+  & #artistActions #similarArtists .similar-status { position:absolute; inset:auto 1px 1px auto; background:var(--green);
+    width:11px; height:11px; border:2px solid var(--studio); border-radius:50%; font-size:0; }
+  & #artistActions :is(.similar-name,.similar-unavailable), & #artistActions #similarArtists:not(:has(button)) { display:none; }
+  & #taskOverview .hero-lower { order:-1; padding:0 var(--pad); }
+  & #taskOverview #hero .hero-lower {
+    position:relative; isolation:isolate;
+    &::before, &::after {
+      content:""; position:absolute; inset:0 0 auto; height:clamp(220px,42cqw,62dvh);
+      pointer-events:none; z-index:-1;
+    }
+    &::before {
+      background:radial-gradient(ellipse 115% 62% at 88% 45%,color-mix(in srgb,var(--accent) 14%,transparent),transparent);
+    }
+    &::after {
+      inset:0 2% auto auto; width:min(46%,55dvh); max-height:100%;
+      background:url("/assets/splined-watermark.png") right center / contain no-repeat;
+      opacity:.12;
+    }
+  }
+  & #taskOverview .overview-meta {
+    display:flex; gap:9px; width:100%; margin:0; padding:0; min-height:62px; font-size:21px;
+    color:var(--ink); align-items:center; border:0; background:none; flex-wrap:wrap;
+  }
+  & #taskOverview .meta-heading { font-size:21px; font-weight:700; color:var(--ink); }
+  & #albumCount { font-size:12px; color:var(--sub); flex:1; min-width:0; white-space:normal; flex-wrap:wrap; height:auto; overflow:visible; }
+  & #taskOverview #albumStatusHelp { order:2; width:36px; }
+  & #taskOverview #albumListView { order:1; width:36px; font-size:20px; }
+  & #taskOverview #albumGrid {
+    width:100%; margin:0; height:auto; min-height:0; max-height:none; overflow:visible; padding:0;
+    display:grid; gap:19px 15px; grid-template-columns:repeat(4,minmax(0,1fr));
+  }
+  & #albumGrid .album-card.windows-card {
+    width:100%; min-width:0; max-width:none; height:auto; padding:0; position:relative; border-radius:11px;
+    background:none; text-align:left; box-shadow:none; border-width:0; display:block; overflow:visible;
+  }
+  & #albumGrid .album-card .album-card-body { display:block; width:100%; height:auto; padding:0; background:none; }
+  & #albumGrid .album-card .album-card-picture {
+    position:relative; display:block; width:100%; height:auto; aspect-ratio:1; overflow:hidden;
+    border:2px solid var(--frame-color,transparent); border-radius:11px;
+  }
+  & #albumGrid .album-card.mixed-frame .album-card-picture { border-color:var(--mixed-frame-a); outline:2px dashed var(--mixed-frame-b); }
+  & #albumGrid .album-card-picture img { width:100%; height:100%; object-fit:cover; }
+  & #albumGrid .album-card .album-type-banner { position:absolute; top:6px; left:6px; z-index:1; width:auto; max-width:90%; height:auto; padding:2px 6px; border-radius:5px; font-size:10px; }
+  & #albumGrid .album-card .album-card-body strong, & #albumGrid .album-card .album-card-foot {
+    display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left;
+    font:500 16px/1.25 var(--face); margin:9px 0 0; height:auto; padding:0; color:var(--ink);
+  }
+  & #albumGrid .album-card .album-card-foot {
+    display:flex; gap:6px; align-items:center; justify-content:flex-start; flex-wrap:wrap;
+    margin-top:2px; font:700 clamp(15px,2.5cqw,18px)/1.2 var(--face); color:var(--sub);
+  }
+  &[data-profile=desktop][data-layout=wide] {
+    & #taskOverview #albumGrid:not(.list-view) { grid-template-columns:repeat(auto-fill,minmax(min(220px,100%),1fr)); }
+    & #overviewScene { max-width:105dvh; margin-inline:auto; }
+    & #taskChoices #candidateGrid { grid-template-columns:repeat(auto-fill,minmax(min(168px,100%),1fr)); }
+  }
+  & #taskOverview #albumGrid.list-view { grid-template-columns:1fr; }
+  & #albumGrid.list-view .album-card .album-card-picture { width:90px; float:left; margin-right:14px; }
+  & #taskOverview :is(.hero-main,.hero-details,.overview-actions) {
+    display:flex; gap:8px; flex-wrap:wrap; position:static; padding:12px var(--pad);
+    margin:0; height:auto; width:100%; max-height:none; min-height:0; overflow:visible; background:none;
+  }
+  & #taskOverview .hero-copy { height:auto; min-height:0; width:100%; overflow:visible; }
+  & #artistFacts summary {
+    font-weight:500; color:var(--accent); cursor:pointer; font-size:14px; padding:13px 0; min-height:44px;
+  }
+  & #taskOverview #artistFacts .artist-info-rows {
+    width:100%; display:grid; grid-template-columns:repeat(auto-fit,minmax(min(245px,100%),1fr));
+    gap:12px 20px; background:transparent; border:0; padding:6px 0; max-height:none;
+  }
+  & #taskOverview #artistFacts .artist-info-rows > span { min-width:0; overflow-wrap:anywhere; }
+  & #taskOverview .overview-actions {
+    display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px;
+    align-items:stretch; padding-block:16px; border-top:1px solid var(--hair);
+  }
+  & #taskOverview .overview-actions:has(#artistFacts[open]) { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  @container (max-width:760px) {
+    & #taskOverview .overview-actions { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  }
+  @container (max-width:490px) {
+    & #taskOverview .overview-actions:has(#artistFacts[open]) { grid-template-columns:1fr; }
+  }
+  & #taskOverview .overview-actions #artistFacts { min-width:0; }
+  & #taskOverview .overview-actions #artistFacts[open] { grid-column:1/-1; }
+  & #taskOverview .overview-actions :is(button,#artistFacts summary) {
+    display:flex; align-items:center; justify-content:center; text-align:center; gap:6px;
+    width:100%; min-width:0; min-height:46px; height:100%; white-space:normal; overflow-wrap:anywhere;
+    border-radius:12px; padding:8px 5px; font:600 14px/1.25 var(--face); color:var(--accent);
+    border:1px solid color-mix(in srgb,currentColor 34%,transparent);
+    background:color-mix(in srgb,currentColor 10%,var(--studio));
+  }
+  & #taskOverview .overview-actions #artistFacts[open] summary { height:auto; }
+  & #taskOverview .overview-actions #artistFacts summary::before { content:"▸"; }
+  & #taskOverview .overview-actions #artistFacts[open] summary::before { content:"▾"; }
+  & #taskOverview .overview-actions #refreshArtistInfo { color:var(--green); }
+  & #taskOverview .overview-actions #musicbrainzArtistButton { color:color-mix(in srgb,#ad70ff 70%,var(--ink)); }
+  & #taskOverview .overview-actions #showAllAlbums[aria-expanded=true] { color:var(--yellow); }
+  & #taskOverview .similar-artists { max-width:100%; overflow:auto; }
+  & #artistHighlights { display:grid; gap:15px; margin-top:22px; grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr)); }
+  & #artistHighlights:has(#topSongs[hidden]) { display:none; }
+  & #artistHighlights :is(#topSongs,#topGenres) {
+    display:grid; gap:5px; align-content:start; white-space:normal; overflow-wrap:anywhere;
+    font:400 14px/1.55 var(--face); min-width:0; max-width:100%; margin:0; padding:0; height:auto; max-height:none;
+  }
+  & #artistHighlights :is(.top-songs-copy,.top-genres-copy) { font:inherit; color:var(--ink); white-space:normal; }
+  & #artistHighlights :is(.top-songs-heading,.top-genres-heading) { font:600 15px/1.3 var(--face); }
+  @container (max-width:820px) {
+    & #taskOverview #albumGrid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  }
+  @container (max-width:660px) {
+    & #overviewScene #artistName { font-size:clamp(20px,5.5cqw,26px); }
+    & #artistSummary { margin-bottom:2px; font-size:13px; }
+    & #taskOverview #artistActions { gap:8px; flex-wrap:wrap; }
+    & #taskOverview #artistActions #similarArtists { flex-basis:100%; }
+    & #taskOverview #artistLinks { width:100%; gap:7px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+    & #taskOverview #artistLinks button { font-size:14px; padding:4px; width:100%; }
+    & #taskOverview #albumGrid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px 13px; }
+    & #taskOverview .overview-meta { gap:2px 7px; padding:6px 0 12px; }
+    & #taskOverview #albumOrder { margin-left:auto; font-size:13px; }
+    & #taskOverview #albumCount { order:3; flex-basis:100%; }
+  }
+  &[data-phone=true][data-split=true] {
+    /* A full-width 7:3 banner would push every action below a short
+       landscape screen. Keep the frame intact and use the right edge. */
+    & #taskOverview #overviewContent:has(#bannerBiography[hidden]) {
+      display:grid; grid-template-columns:minmax(0,1fr) clamp(180px,30%,295px);
+      align-items:center;
+      & > * { grid-column:1/-1; }
+      & #overviewScene { grid-column:1; grid-row:1; }
+      & #artistActions { display:contents; }
+      & #artistActions #similarArtists { grid-column:1; grid-row:2; padding:6px 2.5%; width:100%; }
+      & #artistLinks { grid-column:2; grid-row:1/3; width:100%; display:grid; grid-template-columns:1fr;
+        align-self:center; padding:10px var(--pad); gap:8px; }
+      & #artistLinks button { width:100%; }
+    }
+    & #overviewScene #artistName { font-size:24px; }
+    & #taskOverview #artistActions { padding-block:7px; }
+    & #taskOverview #albumGrid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+    & #taskOverview .overview-meta { min-height:48px; }
+  }
+  /* Editors share the real review surface. Keep the commit row out of scrolling tools. */
+  & #taskEditor {
+    height:100%; min-width:0; min-height:0; padding:0 var(--pad); overflow:hidden; display:grid;
+    grid-template:"identity" auto "live" minmax(0,var(--preview-height,auto)) "resize" 6px "choices" minmax(110px,1fr) "commit" auto / minmax(0,1fr);
+  }
+  & #taskIdentity, & #previewLine, & #choicesTitle, & #componentChoice, & .group-head, & #taskCommit {
+    display:flex; gap:10px; align-items:center; justify-content:space-between; min-width:0;
+  }
+  & #taskIdentity { grid-area:identity; padding:14px 0; min-width:0; }
+  & #taskIdentity > div:first-of-type { flex:1; min-width:0; }
+  & #editorThumb { width:54px; height:54px; object-fit:cover; border-radius:50%; }
+  & #taskIdentity #taskTitle { font-size:25px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  & #editorByline, & #saveState, & #fileSizes { color:var(--sub); font-size:13px; }
+  & #taskEditor #partTabs { margin:0; }
+  & #albumSteps { display:flex; align-items:center; gap:14px; font-size:13px; color:var(--sub); }
+  & #taskIdentity #albumSteps button { font-size:25px; }
+  & #taskEditor #liveArtwork {
+    grid-area:live; min-height:0; min-width:0; display:flex; flex-direction:column;
+    align-items:stretch; overflow:auto; scrollbar-width:none; padding-bottom:10px;
+  }
+  & #previewLine { min-height:44px; font-size:16px; }
+  & #previewLine strong { font-weight:600; }
+  & #liveArtwork #review {
+    position:static; padding:0; margin:0; display:flex; flex-direction:column; align-items:stretch;
+    flex:none; width:100%; height:auto; max-height:none; min-width:0; min-height:0; border:0; overflow:visible; background:none;
+  }
+  & #review > .panel-title, & #review > .review-actions, & #review #embeddedRibbon { display:none; }
+  & #review .selected-frame-shell {
+    width:100%; height:auto; aspect-ratio:1; max-width:min(100%,41dvh); align-self:center;
+    margin:0; padding:0; border:0; border-radius:12px; overflow:hidden; flex:none;
+  }
+  & #review #selectedFrame { display:flex; justify-content:center; align-items:center; margin:0;
+    padding:0; width:100%; height:100%; border:0; background:transparent; overflow:hidden; }
+  & #review #selectedFrame :is(.portrait-viewport,.selected-package,.selected-image) {
+    max-width:none; width:100%; height:100%; padding:0; margin:0; position:relative; inset:auto; border:0;
+    border-radius:0; object-fit:contain; background:transparent; transform-origin:center;
+  }
+  & #review #selectedFrame .selected-package .banner-art { width:100%; height:100%; inset:0; object-fit:contain; }
+  & #review #selectedFrame .selected-package .portrait-viewport { position:absolute; inset:auto auto 6% 2.5%; transform:none; width:var(--portrait-size); height:auto; aspect-ratio:1; border-radius:50%; border:2px solid #fffb; overflow:hidden; }
+  & #review .portrait-viewport .portrait-art { height:100%; width:100%; object-fit:cover; }
+  & #review #artMetadata { width:100%; height:auto; min-height:0; display:flex; flex-wrap:wrap; gap:4px 10px;
+    justify-content:center; align-items:center; padding:6px 0; font-size:12px; background:none; color:var(--sub); border:0; }
+  & #review #artMetadata div { padding:0; border:0; background:none; }
+  & #review #artMetadata small { display:none; }
+  & #review #artMetadata span { font-size:12px; font-weight:400; color:var(--sub); }
+  & #review #reviewExtra { margin:0; padding:0; font-size:12px; }
+  & #review #reviewExtra:empty { display:none; }
+  &[data-task=art] #review :is(#artMetadata,#reviewExtra) { display:none; }
+  &[data-task=art] #review .selected-frame-shell { border-radius:0; max-width:min(100%,35dvh); }
+  &:is([data-subject=package],[data-subject=banner]) #review .selected-frame-shell {
+    --limit:33dvh; aspect-ratio:var(--banner-ratio,2.333);
+    width:min(100%,calc(var(--limit) * var(--banner-ratio,2.333))); max-width:100%; max-height:var(--limit);
+  }
+  & #taskEditor #previewLine { display:flex; justify-content:start; gap:8px; }
+  & #previewLine #compareButton { margin-left:auto; }
+  & #previewLine #saveState:is([data-status=Saved],[data-status=Staged]) { color:var(--green); }
+  & #previewLine #saveState[data-status=Unsaved] { color:var(--yellow); }
+  & #previewLine #saveState[data-status=Writing] { color:var(--accent); }
+  & #taskEditor #outputLine {
+    display:flex; flex:none; align-items:center; flex-wrap:wrap; justify-content:end; gap:2px 10px; padding:4px 0;
+  }
+  & #fileSizes { display:flex; flex:1; flex-wrap:wrap; align-items:center; gap:2px 12px; line-height:1.35; }
+  & #fileSizes > span { white-space:normal; }
+  & #fileSizes b { font-weight:600; }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-below-minimum { color:var(--danger); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-lower-range { color:var(--yellow); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-ideal { color:var(--green); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-upper-range { color:var(--cyan); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-ladder { color:var(--blue); }
+  & :is(#fileSizes,#taskChoices #candidateGrid .candidate-card) .metric-above-ladder { color:var(--violet); }
+  & #taskEditor #outputLine button {
+    position:static; width:auto; min-height:40px; border:1px solid var(--hair); border-radius:24px;
+    color:var(--accent); background:var(--soft); font:600 13px var(--face); padding:0 12px;
+  }
+  & #taskEditor #artFit { border-top:1px solid var(--hair); flex:none; }
+  & #taskEditor #toggleFit {
+    padding:0; min-height:44px; width:100%; font:650 16px var(--face); color:var(--ink);
+    display:flex; justify-content:space-between; align-items:center;
+  }
+  & #toggleFit::after { content:"＋"; color:var(--accent); }
+  & #toggleFit[aria-expanded=true]::after { content:"−"; }
+  & #fitControls { min-width:0; min-height:0; padding:0 6px 10px; }
+  & #taskEditor > #fitControls { grid-area:choices; overflow:auto; background:var(--surface); padding:8px 15px; border-radius:12px; }
+  & #taskEditor:has(> #fitControls:not([hidden])) #taskChoices { display:none; }
+  & #taskEditor #fitControls button { min-height:42px; padding:4px 10px; border-radius:24px; font-size:14px; }
+  & #fitControls button[aria-pressed=true] { background:var(--soft); box-shadow:inset 0 0 0 1px var(--accent); }
+  & #fitControls button[data-component=artist][aria-pressed=true] { box-shadow:inset 0 0 0 2px #409cff; }
+  & #fitControls button[data-component=banner][aria-pressed=true] { box-shadow:inset 0 0 0 2px #ff67ae; }
+  & #taskEditor #fitControls .art-range { min-height:40px; }
+  & #taskEditor #fitControls .position-controls { margin:0 0 6px; }
+  & #taskEditor #review #selectedFrame.fitted-cover .selected-image { object-fit:cover; }
+  & .touch-position #selectedFrame { cursor:grab; }
+  & .touch-position #selectedFrame:active { cursor:grabbing; }
+  &[data-task=art] #taskEditor #review .selected-frame-shell {
+    &::after { content:""; position:absolute; inset:0; z-index:3; border-radius:inherit;
+      pointer-events:none; box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--ink) 65%,transparent); }
+    background:var(--soft); position:relative;
+  }
+  &[data-subject=artist] #taskEditor #review .selected-frame-shell { border-radius:50%; }
+  &[data-subject=package] #selectedFrame .selected-package::after {
+    position:absolute; inset:0; content:""; pointer-events:none;
+    background:linear-gradient(transparent 15%,#06091044 45%,#060910ef);
+  }
+  &[data-subject=package] #selectedFrame .portrait-viewport { z-index:1; }
+  &[data-split=true][data-phone=false] #liveArtwork:has(#fitControls:not([hidden])) {
+    & #review { position:sticky; z-index:2; top:0; background:var(--studio); }
+    & #review .selected-frame-shell { --limit:30dvh; }
+  }
+  &[data-split=true][data-phone=false]:is([data-subject=artist],[data-task=album]) #liveArtwork:has(#fitControls:not([hidden])) #review .selected-frame-shell {
+    max-width:min(100%,32dvh);
+  }
+  & #fileSizes strong { color:var(--ink); font-weight:500; margin-right:5px; }
+  & #individualFiles { margin-top:16px; border-top:1px solid var(--hair); padding-top:12px; }
+  & #fileLinks { display:flex; gap:15px; margin:8px 0; }
+  & #fileLinks button { display:flex; align-items:center; flex:1; gap:9px; }
+  & #fileLinks img { width:25%; height:65px; object-fit:contain; }
+  & #taskChoices {
+    grid-area:choices; display:flex; min-width:0; min-height:0; flex-direction:column; padding:12px 22px;
+    background:var(--surface); border-radius:16px 16px 0 0; overflow:auto; scrollbar-width:none;
+    overscroll-behavior:contain; container-type:inline-size;
+  }
+  & #taskChoices > * { flex:none; }
+  & #taskChoices #artTools { gap:0; margin:0; justify-content:space-between; position:sticky; top:-12px; background:var(--surface); z-index:4; }
+  & #taskChoices #artTools button { font-size:14px; }
+  & #choicesTitle { min-height:44px; font-size:18px; }
+  &[data-task=art] #choicesTitle { display:none; }
+  & #componentChoice { font-size:14px; }
+  & #componentChoice b { margin-right:auto; }
+  & #taskChoices #componentChoice button[aria-pressed=false] { color:var(--sub); }
+  &:not([data-panel=images]) #taskChoices :is(#candidateDock,#sourceArea,#candidateActions,#choicesTitle) { display:none; }
+  & #taskChoices #candidateDock, & #taskChoices #musicbrainzReview {
+    display:block; padding:0; margin:0; overflow:visible; min-height:0; max-height:none;
+    height:auto; width:100%; min-width:0; background:none; border:0; position:static;
+  }
+  & #candidateDock > .candidate-heading { display:none; }
+  & #taskChoices #candidateGrid {
+    padding:5px 3px; background:none; flex:none; min-height:0; height:auto; max-height:none; border:0; margin:0;
+    display:grid; gap:11px; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%;
+    overflow:visible; white-space:normal;
+  }
+  & #candidateGrid > :is(p,.empty-copy) { grid-column:1/-1; }
+  & #taskChoices #candidateGrid .candidate-card {
+    display:flex; flex-direction:column; gap:3px; align-items:center;
+    flex:none; height:auto; width:auto; min-width:0; max-width:none; border:0; background:none; padding:0; margin:0;
+  }
+  & #candidateGrid .candidate-card .candidate-picture {
+    height:auto; width:100%; aspect-ratio:1; flex:none; position:relative; border:0; border-radius:8px;
+    padding:0; overflow:hidden; background:var(--studio);
+  }
+  & #taskChoices #candidateGrid .candidate-card .candidate-quality {
+    white-space:normal; overflow-wrap:anywhere; line-height:1.2; text-align:center;
+  }
+  & #candidateGrid .candidate-card.active .candidate-picture { outline:2px solid var(--accent); outline-offset:2px; }
+  & #taskChoices #candidateGrid .candidate-image-button { width:100%; height:100%; min-height:0; padding:0; display:block; }
+  & #taskChoices #candidateGrid .candidate-image-button img { width:100%; height:100%; object-fit:contain; }
+  & #candidateGrid .candidate-source-label { font-size:10px; background:#0b0c10b8; color:white; bottom:0; left:0; }
+  & #candidateGrid .candidate-recommended { display:none; }
+  & #taskChoices #candidateGrid .candidate-card-line { height:auto; width:100%; display:contents; }
+  & #taskChoices #candidateGrid :is(.candidate-card strong, .candidate-card small) {
+    flex:none; max-width:100%; width:100%; padding:0; font:400 11px/1.2 var(--face); text-align:center; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  }
+  & #taskChoices #candidateGrid .candidate-compare { font-size:11px; min-height:28px; order:4; }
+  & #taskChoices #candidateActions, & #taskChoices #sourceArea { margin-top:12px; display:flex; flex-wrap:wrap; align-items:center; gap:5px 15px; }
+  & #taskChoices #candidateActions button { min-height:40px; height:auto; display:block; font-size:13px; position:static; width:auto; transform:none; }
+  & #taskChoices #candidateActions .filter-tab { width:auto; flex:none; }
+  & #packageOptions #currentRadio:before { display:none; }
+  &:not([data-task=art]) #packageOptions, &:not([data-panel=images]) #taskChoices #packageOptions,
+  &:not([data-subject=package]) #packageOptions #themedPackaging { display:none !important; }
+  &[data-panel=images] #taskChoices.results > :not(#musicbrainzReview,#artTools,#artInfo),
+  &[data-panel=filters] #taskChoices #musicbrainzReview { display:none !important; }
+  & #taskChoices.results #artTools { justify-content:start; gap:22px; }
+  & #taskChoices #musicbrainzReview .musicbrainz-review-actions .review-upscale { margin-right:auto; }
+  & #taskChoices #musicbrainzReview :is(.musicbrainz-existing-card,.musicbrainz-release-row).selected {
+    box-shadow:inset 0 0 0 2px var(--accent);
+  }
+  & #taskChoices #musicbrainzReview { overflow:auto; max-width:100%; }
+  & #taskChoices #musicbrainzReview .musicbrainz-existing-grid { gap:10px; padding-block:10px; }
+  & #taskChoices #musicbrainzReview .musicbrainz-existing-card {
+    grid-template-columns:64px minmax(0,1fr); gap:3px 12px; padding:10px; align-items:center;
+  }
+  & #taskChoices .musicbrainz-existing-card img { width:64px; height:64px; border-radius:5px; }
+  & #taskChoices .musicbrainz-existing-card strong { font-size:15px; }
+  & #taskChoices .musicbrainz-existing-card :is(small,span) { font-size:13px; }
+  & #taskChoices #musicbrainzReview .musicbrainz-existing-card button,
+  & #taskChoices #musicbrainzReview .musicbrainz-review-actions button {
+    min-height:44px; font-size:13px; line-height:1.3; border-radius:9px; padding:6px 10px; background:var(--soft);
+  }
+  & #taskChoices #musicbrainzReview .musicbrainz-existing-card button {
+    grid-area:auto / 1 / auto / -1; margin-top:5px; font-weight:600;
+  }
+  & #taskChoices #musicbrainzReview .musicbrainz-existing-card button[aria-pressed=true] {
+    background:var(--accent); color:var(--studio);
+  }
+  @container (355px <= width < 580px) {
+    & #taskChoices #musicbrainzReview .musicbrainz-existing-card:has(button + button) {
+      grid-template-columns:64px minmax(0,2fr) minmax(0,3fr);
+      & :is(strong,span,small) { grid-column:2/-1; }
+      & button { grid-area:4 / 1 / 5 / 3; align-self:stretch; }
+      & button + button { grid-column:3; }
+    }
+  }
+  @container (min-width: 580px) {
+    & #taskChoices #musicbrainzReview .musicbrainz-existing-card:has(button) {
+      grid-template-columns:64px minmax(0,1fr) 134px;
+      &:has(button + button) { grid-template-columns:64px minmax(0,1fr) 124px clamp(162px,25%,220px); }
+      & :is(strong,span,small) { grid-column:2; }
+      & button { grid-area:1 / 3 / 4 / 4; margin:0; align-self:stretch; }
+      & button + button { grid-column:4; }
+    }
+  }
+  & #taskCommit {
+    grid-area:commit; border-top:1px solid var(--hair); min-height:var(--dock); flex-wrap:nowrap;
+    margin:0; background:var(--panel); padding:5px 14px; border-radius:0 0 16px 16px;
+    position:relative; gap:5px;
+  }
+  & #taskEditor #taskCommit button { min-width:0; padding:0; white-space:nowrap; font-size:13px; font-weight:500; flex:none; }
+  & #taskEditor #taskCommit #writeButton { background:var(--accent); color:#071618; padding:0 14px; border-radius:30px; min-height:34px; font-weight:700; }
+  & #taskEditor #taskCommit #writeButton { position:relative; }
+  & #taskEditor #taskCommit #writeButton::after {
+    content:""; position:absolute; inset:-4px 0;
+  }
+  &:is([data-task=album],[data-task=art],[data-task=report]) #taskEditor #taskCommit {
+    padding:7px 8px; justify-content:flex-end; flex-wrap:wrap; gap:6px;
+  }
+  &:is([data-task=album],[data-task=art],[data-task=report]) #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) {
+    padding:0 12px; min-height:42px; border-radius:24px; font-size:13px; font-weight:650;
+  }
+  & #taskEditor #taskCommit #previewFiles { background:var(--accent); color:#071618; }
+  & #taskEditor #taskCommit #revertArt { color:var(--danger); border:1px solid currentColor; background:transparent; }
+  & #taskEditor #taskCommit #embedBatchButton { border:1px solid var(--hair); }
+  &[data-task=album] #taskEditor #taskCommit { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+  &[data-task=album] #taskEditor #taskCommit button { width:100%; }
+  &[data-phone=true] #taskEditor #taskCommit #writeScope { flex:1 1 100%; font-size:12px; }
+  &[data-phone=true] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) { padding:0 9px; }
+  &[data-phone=true][data-split=false] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; margin:0; }
+  &[data-phone=true][data-split=false] #taskEditor #fileSizes { margin:0; }
+  &[data-phone=true][data-split=false][data-task=album] #taskEditor #review .selected-frame-shell { max-width:min(65vw,27dvh); }
+  @media(max-height:600px) {
+    & #taskEditor #previewLine { min-height:32px; }
+    & #taskEditor #outputLine { padding-block:1px; }
+    & #taskEditor #toggleFit { min-height:38px; }
+    & #taskEditor #fileSizes { margin:0; }
+    &[data-phone=true][data-split=true] #taskEditor #liveArtwork #review .selected-frame-shell { --limit:24dvh; max-height:24dvh; }
+    &[data-phone=true][data-split=true]:is([data-subject=package],[data-subject=banner]) #taskEditor #liveArtwork #review .selected-frame-shell { width:min(100%,56dvh); }
+    &[data-phone=true][data-split=true]:is([data-subject=artist],[data-task=album],[data-task=report]) #taskEditor #liveArtwork #review .selected-frame-shell { max-width:24dvh; }
+  }
+  & #taskCommit #overrideNotice { position:absolute; left:0; bottom:100%; background:var(--studio); }
+  & #taskChoices .group-head { min-height:50px; font-size:15px; gap:5px; }
+  & #effectPanel .effect-group + .effect-group { margin-top:14px; border-top:1px solid var(--hair); }
+  & .group-head small { margin-right:auto; color:var(--sub); font-weight:400; }
+  & #taskChoices .effect-rail { padding:5px; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:13px 10px; }
+  & #taskChoices .effect-rail button { min-width:0; display:flex; flex-direction:column; align-items:center; gap:7px; color:var(--ink); }
+  & .effect-thumb { width:100%; height:62px; position:relative; display:block; }
+  & .effect-thumb img { width:100%; height:100%; border-radius:7px; object-fit:cover; }
+  & .effect-thumb img.effect-banner { object-fit:contain; }
+  &[data-subject=artist] .effect-thumb { width:62px; height:62px; }
+  &[data-subject=artist] .effect-thumb, &[data-subject=artist] .effect-thumb img { border-radius:50%; }
+  & .effect-thumb img + img { position:absolute; left:9%; top:24%; width:34%; height:auto; aspect-ratio:1; border-radius:50%; border:1px solid #fff9; }
+  & .effect-thumb b { position:absolute; right:0; bottom:0; font-size:11px; border-radius:20px; padding:3px 5px; background:var(--accent); color:#061818; }
+  & .effect-name { font-size:12px; line-height:1.13; text-align:center; overflow-wrap:anywhere; }
+  & .effect-rail [aria-pressed=true] .effect-thumb { outline:2px solid var(--accent); outline-offset:3px; }
+  & .effect-rail [aria-pressed=true] .effect-name { color:var(--accent); }
+  & #effectPanel .effect-line { display:flex; align-items:start; gap:17px; position:relative; margin:16px 0 5px; }
+  & .effect-line .art-range { flex:1; display:grid; grid-template-columns:1fr auto; }
+  & .effect-line output { margin-right:64px; }
+  & .effect-line input { grid-column:1/-1; grid-row:2; }
+  & #effectPanel .effect-line button { position:absolute; top:-12px; right:0; }
+  & .art-range { display:flex; gap:8px; align-items:center; font-size:15px; min-height:44px; font-weight:500; }
+  & .art-range span { min-width:82px; }
+  & .art-range output { font-size:13px; color:var(--accent); min-width:48px; text-align:right; }
+  & :is(#taskChoices,#fitControls) .art-range input { flex:1; padding:0; margin:0; min-width:0; width:100%; appearance:none; border:0; background:linear-gradient(to right,var(--accent) var(--fill),#353943 var(--fill)) center/100% 4px no-repeat; height:38px; }
+  & .art-range input::-webkit-slider-thumb { appearance:none; width:20px; height:20px; background:#fbfbff; border-radius:50%; box-shadow:0 1px 4px #0007; }
+  & #taskChoices #effectPanel > button { margin-right:18px; }
+  & #taskChoices #effectPanel .preset-settings { color:var(--sub); font-size:12px; }
+  & .file-preview { display:block; width:100%; max-height:62dvh; object-fit:contain; }
+  &[data-split=true] {
+    & #taskEditor {
+      grid-template:"identity identity" auto "live choices" minmax(0,1fr) "live commit" auto /
+        minmax(0,1fr) var(--tablet-review); column-gap:18px; padding-bottom:var(--pad);
+    }
+    & #review .selected-frame-shell { max-width:min(100%,calc(var(--visible-height) - 245px)); }
+    & #taskEditor #reviewSplitter { display:block; position:static; width:12px; height:auto; grid-area:2/1/4; justify-self:end; margin-right:-15px; touch-action:none; background:none; }
+    &[data-phone=false][data-subject=artist] #review .selected-frame-shell {
+      max-width:min(100%,51dvh,504px);
+    }
+    &[data-phone=false]:is([data-subject=package],[data-subject=banner]) #review .selected-frame-shell {
+      --limit:min(490px,48dvh); max-width:100%;
+    }
+    & #taskChoices .effect-rail { gap:14px 9px; }
+    &[data-profile=ipad11] #taskChoices .effect-rail { grid-template-columns:repeat(5,minmax(0,1fr)); }
+    &[data-profile=ipad11] .effect-thumb { height:50px; }
+    &[data-profile=ipad11][data-subject=artist] .effect-thumb { width:50px; }
+  }
+  &[data-phone=false][data-split=false] {
+    &[data-subject=artist] #review .selected-frame-shell { max-width:min(52vw,46dvh,475px); }
+    &[data-profile=ipad11][data-subject=artist] #review .selected-frame-shell { max-width:min(45vw,31dvh); }
+    /* Leave the first pair of role buttons fully exposed when the Banner source is square. */
+    &[data-subject=package][data-panel=images] #review .selected-frame-shell { --limit:25dvh; }
+    & #taskChoices .effect-rail { grid-template-columns:repeat(7,minmax(0,1fr)); }
+    @media (max-width:780px) {
+      & #taskChoices .effect-rail { grid-template-columns:repeat(5,minmax(0,1fr)); }
+    }
+    & #taskChoices #candidateGrid { grid-template-columns:repeat(auto-fit,minmax(105px,1fr)); }
+    & #taskEditor { padding-bottom:20px; }
+    & #individualFiles { display:flex; align-items:center; gap:35px; }
+    & #fileLinks { flex:auto; }
+  }
+  &[data-phone=true] {
+    & #taskIdentity { flex-wrap:wrap; gap:0; padding:7px 0 12px; }
+    & #taskIdentity #taskTitle { font-size:25px; }
+    & #taskIdentity #partTabs { width:100%; margin-top:4px; }
+    & #taskIdentity #partTabs button { font-size:16px; }
+    & #editorThumb, & #individualFiles, & #albumSteps { display:none; }
+    & #taskEditor #taskChoices { padding:0; background:var(--studio); border-radius:0; }
+    & #taskChoices #artTools { top:0; background:var(--studio); }
+    & #taskChoices #artTools button { font-size:13px; }
+    & #taskChoices .effect-rail, & #taskChoices #candidateGrid { display:flex; overflow-x:auto; gap:11px; scrollbar-width:none; }
+    & #taskChoices #candidateGrid .candidate-card { width:18vw; }
+    &[data-task=album][data-split=false] #taskChoices #candidateGrid .candidate-card {
+      width:clamp(108px,29vw,142px);
+    }
+    & #taskChoices .effect-rail button { width:18.4vw; flex:none; }
+    & #taskChoices .effect-thumb { width:100%; height:16.4vw; }
+    &[data-subject=artist] #taskChoices .effect-thumb { width:16.4vw; }
+    &:is([data-subject=package],[data-subject=banner]) #taskChoices .effect-rail button { width:25vw; }
+    & .effect-name { font-size:12px; }
+    & #taskChoices .effect-line { margin-top:17px; }
+    & #taskCommit { margin:0 calc(-1 * var(--pad)); border-radius:0; padding:4px var(--pad); background:var(--surface); }
+    & #taskCommit #writeButton { font-size:13px; }
+    &[data-subject=artist] #review .selected-frame-shell { max-width:min(62vw,29dvh); }
+    & #fileSizes { margin:10px 0 0; font-size:12px; }
+    &[data-task=album] #taskIdentity { text-align:center; padding:14px 0 18px; }
+    &[data-task=album] #review .selected-frame-shell { max-width:min(85vw,43dvh); }
+    &[data-task=album] #previewLine { order:2; font-size:13px; min-height:36px; color:var(--sub); }
+    &[data-split=true] {
+      & #taskEditor { grid-template:"identity choices" auto "live choices" minmax(0,1fr) "live commit" auto /
+        minmax(0,1fr) var(--tablet-review); padding-bottom:5px; gap:0 18px; }
+      & #taskIdentity { padding:4px 0 7px; }
+      & #taskIdentity #taskTitle { font-size:18px; }
+      & #taskIdentity #partTabs { justify-content:space-between; min-height:36px; }
+      & #taskIdentity #partTabs button { font-size:14px; min-height:36px; }
+      & #taskCommit { margin:0; padding:0; background:none; }
+      & #taskChoices .effect-rail button { width:9.5vw; }
+      &:is([data-subject=package],[data-subject=banner]) #taskChoices .effect-rail button { width:12vw; }
+      & #taskChoices .effect-thumb { height:7.3vw; }
+      &[data-subject=artist] #taskChoices .effect-thumb { width:7.3vw; }
+      & #taskChoices .group-head { min-height:38px; }
+      & #taskChoices .effect-line { margin-top:8px; }
+      &[data-subject=artist] #review .selected-frame-shell { max-width:min(100%,calc(var(--visible-height) - 200px)); }
+      &:is([data-subject=package],[data-subject=banner]) #liveArtwork #review .selected-frame-shell {
+        --limit:max(96px,calc(var(--visible-height) - 221px)); max-width:100%;
+      }
+      &[data-task=album] #review .selected-frame-shell { max-width:min(100%,calc(var(--visible-height) - 159px)); }
+      &[data-task=album] #taskIdentity > div:first-of-type { display:flex; align-items:baseline; gap:7px; justify-content:center; }
+      &[data-task=album] #taskChoices #candidateGrid { display:grid; }
+      &[data-task=album] #taskChoices #candidateGrid .candidate-card { width:100%; }
+      &[data-task=album] #taskChoices #candidateGrid .candidate-picture { max-width:24dvh; }
+      & #liveArtwork { border-right:1px solid var(--hair); padding-right:16px; }
+      & #taskChoices #candidateGrid .candidate-card { width:10vw; }
+    }
+  }
+  /* An image's provider and shape never restrict its destination. Both roles
+     use the existing independent selection buttons on every candidate. */
+  &:is([data-task=art],[data-task=report]) {
+    & #taskChoices #candidateActions { margin-top:5px; gap:4px 12px; }
+    & #taskChoices #candidateDock { order:1; }
+    & #taskChoices #sourceArea, & #taskChoices #artInfo { order:2; }
+    & #taskEditor #taskChoices #sourceArea { margin:0; }
+    & #taskChoices #artInfo { padding:0; margin-top:5px; border-top:1px solid var(--hair); }
+    & #taskChoices #artInfo summary { min-height:44px; padding:13px 0; }
+    & #taskChoices #candidateResultControls { flex-wrap:wrap; height:auto; max-width:100%; }
+    & #taskChoices #candidateResultControls button { min-height:40px; }
+  }
+  & #taskCommit #writeScope:empty { display:none; }
+  & #taskCommit #writeScope { margin-right:auto; font-weight:500; color:var(--sub); font-size:13px; }
+  &[data-task=art] {
+    & #taskChoices #musicbrainzButton:disabled { display:none; }
+    & #taskEditor #packageOptions { display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; }
+    & #taskEditor #taskChoices #packageOptions { order:1; }
+    & #taskEditor #taskChoices #candidateDock { order:2; }
+    & #taskEditor #taskChoices :is(#sourceArea,#artInfo) { order:3; }
+    & #taskEditor #liveArtwork #packageOptions { margin-top:12px; border-top:1px solid var(--hair); padding-top:8px; gap:4px 22px; }
+    &[data-phone=true] #taskEditor #liveArtwork #packageOptions { margin-top:2px; padding-top:0; gap:4px 10px; }
+    &[data-phone=true][data-split=true] #taskEditor #candidateGrid .candidate-card .candidate-image-button { aspect-ratio:2.5; }
+    &[data-phone=true][data-split=true] #taskEditor #previewLine { min-height:34px; }
+    &[data-phone=true] #taskEditor #liveArtwork #packageOptions button { font-size:12px; }
+    & #taskEditor #packageOptions button { position:static; width:auto; aspect-ratio:auto; transform:none; font-size:13px; min-height:44px; }
+    @container (max-width:352px) {
+      & #taskEditor #taskChoices #packageOptions { justify-content:space-between; gap:3px; }
+      & #taskEditor #taskChoices #packageOptions button { font-size:12px; }
+    }
+    & #taskEditor #packageOptions #themedPackaging[aria-pressed=true] { box-shadow:inset 0 -2px var(--accent); }
+    & #taskEditor #taskChoices #candidateActions #searchButton {
+      min-height:44px; color:var(--accent); background:color-mix(in srgb,var(--accent) 11%,var(--surface));
+      padding:0 13px; font-weight:650; order:-2;
+    }
+    & #taskEditor #candidateActions #uploadArtwork { order:-1; }
+    & #taskChoices #componentChoice { gap:10px; margin:6px 0; flex-wrap:wrap; }
+    & #componentChoice [data-component=artist], & .candidate-radio.artist { --role:#409cff; }
+    & #componentChoice [data-component=banner], & .candidate-radio.banner { --role:#ff67ae; }
+    & #taskChoices #componentChoice button { padding:0 8px; font-size:13px; border-radius:20px; }
+    & #taskChoices #componentChoice button[aria-pressed=true] {
+      color:var(--ink); box-shadow:inset 0 0 0 1px var(--role); background:color-mix(in srgb,var(--role) 15%,transparent);
+    }
+    & #taskEditor #taskChoices #candidateGrid {
+      display:grid; overflow:visible; grid-template-columns:repeat(auto-fill,minmax(min(158px,100%),1fr));
+      gap:16px 12px; padding:12px 3px;
+    }
+    & #taskEditor #taskChoices #candidateGrid .candidate-card { width:100%; gap:3px; }
+    & #taskChoices #candidateGrid .candidate-card .candidate-picture {
+      display:grid; grid-template-columns:1fr 1fr; gap:0; height:auto; aspect-ratio:auto; background:var(--soft);
+    }
+    & #candidateGrid .candidate-picture:has(.candidate-radio.artist.active) { outline:3px solid #409cff; outline-offset:2px; }
+    & #candidateGrid .candidate-picture:has(.candidate-radio.banner.active) { outline:3px solid #ff67ae; outline-offset:2px; }
+    & #candidateGrid .candidate-picture:has(.candidate-radio.artist.active):has(.candidate-radio.banner.active) {
+      outline-color:#ff67ae; box-shadow:0 0 0 3px #409cff; outline-offset:3px;
+    }
+    & #taskChoices #candidateGrid .candidate-card .candidate-image-button {
+      grid-column:1/-1; aspect-ratio:1.35; height:auto; min-width:0; width:100%;
+      position:relative; background:var(--studio); border-radius:0;
+    }
+    &[data-phone=true][data-split=false] #taskChoices #candidateGrid .candidate-card .candidate-image-button { aspect-ratio:1.65; }
+    &[data-phone=true][data-split=false] #taskEditor #previewLine { min-height:34px; }
+    &[data-phone=true][data-split=false] #taskChoices #componentChoice { margin:2px 0; }
+    & #taskChoices #candidateGrid .candidate-image-button img { position:absolute; inset:0; }
+    & #taskChoices #candidateGrid .candidate-radio {
+      display:flex; align-items:center; justify-content:center; gap:4px; position:static; width:100%; height:44px;
+      min-width:0; aspect-ratio:auto; border:0; border-radius:0; background:none; color:var(--ink);
+      font:500 12px/1 var(--face); letter-spacing:0;
+    }
+    & #taskChoices #candidateGrid .candidate-radio::before {
+      content:""; width:14px; height:14px; border-radius:50%; border:2px solid var(--role); box-sizing:border-box;
+    }
+    & #taskChoices #candidateGrid .candidate-radio.active {
+      background:color-mix(in srgb,var(--role) 18%,transparent);
+    }
+    & #taskChoices #candidateGrid .candidate-radio.active::before {
+      background:var(--role); box-shadow:inset 0 0 0 2px var(--soft);
+    }
+    & #taskChoices #candidateGrid .candidate-radio::after { position:static; background:none; content:"Portrait"; }
+    & #taskChoices #candidateGrid .candidate-radio.banner::after { content:"Banner"; }
+    & #taskChoices #candidateGrid .candidate-compare { min-height:36px; font-size:13px; }
+    & #taskChoices #candidateGrid .candidate-card strong { color:var(--ink); font-size:13px; margin-top:4px; }
+    & #taskEditor #taskCommit { gap:8px; flex-wrap:wrap; }
+    & #taskEditor #taskCommit #writeScope { flex:1 1 100%; text-align:center; font-size:12px; }
+    & #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt) { flex:1 0 auto; }
+    & #taskEditor #taskCommit #writeButton { min-height:44px; margin-left:auto; }
+    & #taskEditor #taskCommit #writeButton::after { inset:0; }
+    & #artTools { border-bottom:1px solid var(--hair); }
+    & #taskEditor #taskChoices #artTools button { min-height:44px; }
+    & #taskEditor #partTabs button[aria-selected=true] { font-weight:650; }
+    &[data-phone=true][data-split=false] #liveArtwork #review .selected-frame-shell { --limit:21dvh; max-height:var(--limit); }
+    &[data-phone=true][data-subject=artist][data-split=false] #liveArtwork #review .selected-frame-shell { max-width:21dvh; }
+  }
+  & #taskChoices #reviewChoice { display:none; }
+  @container (max-width:355px) {
+    &[data-task=art] #taskEditor #taskChoices #candidateGrid {
+      grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 7px;
+    }
+    &[data-task=art] #taskChoices #candidateGrid .candidate-radio { font-size:11px; gap:2px; }
+    &[data-task=art] #taskChoices #candidateGrid .candidate-radio::before { width:12px; height:12px; }
+  }
+  @container (max-width:290px) {
+    &[data-task=art] #taskEditor #taskChoices #candidateGrid { grid-template-columns:1fr; }
+  }
+  /* One report scrolls from the scope through the selected Track and its review.
+     The editor stays outside the regenerated report DOM so probes cannot discard a decision. */
+  & #taskReport { height:100%; overflow:auto; display:flex; flex-direction:column; padding:0 var(--pad) 16px; }
+  & :is(#taskReport,#taskOverview,#artistList) { overflow-anchor:none; }
+  & #reportHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex:none; padding:14px 0; }
+  & #reportHeading > div { display:flex; gap:12px; align-items:center; min-width:0; overflow-wrap:anywhere; }
+  & #reportHeading section { flex:none; }
+  & #reportName { font-size:24px; }
+  & #reportThumb { height:52px; width:52px; border-radius:50%; object-fit:cover; }
+  & #reportScope { font-size:14px; color:var(--sub); }
+  & #trackProgress { font-size:14px; font-weight:600; }
+  & #trackMeter { width:100%; height:6px; accent-color:#75e4a9; }
+  & #trackList, & #trackList #fallbackReport { display:contents; }
+  & #trackList #fallbackReport > * { flex:none; }
+  & #trackScope { display:flex; flex:none; gap:22px; border-bottom:1px solid var(--hair); }
+  & #trackScope button { color:var(--sub); min-height:44px; font-size:15px; }
+  & #trackScope button[aria-pressed=true] { color:var(--accent); box-shadow:inset 0 -2px var(--accent); }
+  & #taskReport #trackList .fallback-toolbar {
+    position:sticky; top:0; z-index:5; gap:4px 8px; padding:5px 0;
+    height:auto; min-height:0; background:var(--studio); border-bottom:1px solid var(--hair);
+  }
+  & #taskReport #trackList .fallback-toolbar strong, & #taskReport:has(.fallback-launch) #searchButton { display:none; }
+  & #taskReport #trackList .fallback-toolbar button {
+    padding:4px 12px; min-height:44px; font-size:13px; flex:0 1 auto; width:auto;
+    background:var(--soft); color:var(--ink); border-radius:12px;
+  }
+  & #taskReport #trackList .fallback-toolbar .fallback-launch {
+    order:-1; color:var(--accent); font-weight:650; background:color-mix(in srgb,var(--accent) 12%,var(--studio));
+  }
+  & #taskReport #trackList .fallback-toolbar .fallback-close { margin-left:auto; background:none; color:var(--sub); }
+  & #taskReport #trackList .fallback-preview-radio {
+    display:inline-flex; align-items:center; gap:6px; aspect-ratio:auto; font-size:13px;
+  }
+  & #taskReport #trackList .fallback-preview-radio::before {
+    content:""; width:13px; height:13px; border:2px solid currentColor; border-radius:50%;
+  }
+  & #taskReport #trackList .fallback-preview-radio::after { content:"Preview saved"; position:static; border:0; background:none; width:auto; height:auto; }
+  & #taskReport #trackList .fallback-preview-radio.active { color:var(--accent); }
+  & #taskReport #trackList .fallback-preview-radio.active::before { background:var(--accent); box-shadow:inset 0 0 0 2px var(--soft); }
+  & #taskReport #trackList #fallbackReport .comp-report-counts { flex-wrap:wrap; height:auto; padding:6px 0; gap:4px 15px; }
+  & #taskReport #trackList #fallbackReport .comp-report-counts button { min-height:32px; }
+  & #taskReport #trackList .fallback-report-album { min-height:52px; height:auto; padding:7px 4px; }
+  & #trackList #fallbackReport .fallback-track {
+    width:100%; min-height:60px; height:auto; display:grid; grid-template-columns:44px minmax(0,1fr) minmax(72px,30%); padding:8px;
+    gap:10px; border-bottom:1px solid var(--hair); text-align:left;
+  }
+  & #trackList .fallback-track :is(.fallback-inline-thumb,.track-cover) { grid-area:1/1; width:42px; height:42px; object-fit:cover; border-radius:6px; }
+  & #trackList .fallback-track-spacer { grid-area:1/1; }
+  & #trackList .fallback-track .fallback-track-file { grid-area:1/2; font-size:15px; color:inherit; white-space:normal; }
+  & #trackList .fallback-track .fallback-track-status { grid-area:1/3; font-size:12px; white-space:normal; }
+  & #fallbackReport .fallback-report-columns { display:none; }
+  & #trackList #fallbackHelp { position:static; order:3; }
+  & #fallbackReport .fallback-track.selected ~ * { order:2; }
+  & #taskReport #taskEditor {
+    padding:12px 16px; margin-bottom:10px; order:1; background:var(--surface); border-radius:0 0 14px 14px;
+    height:auto; flex:none; min-height:0; overflow:visible; gap:4px 22px;
+    --result-min:320px;
+    grid-template:"identity identity" auto "live choices" auto "commit commit" auto / clamp(160px,var(--track-preview,30%),100% - var(--result-min) - 22px) minmax(0,1fr);
+  }
+  & #taskReport #taskEditor:has(#selectedFrame:empty) #taskChoices { grid-column:1/-1; }
+  & #taskReport #taskEditor #musicbrainzReview { overflow:visible; flex:none; }
+  & #taskReport #taskEditor #musicbrainzReview .musicbrainz-review-actions { position:static; margin-inline:0; }
+  @container (min-width:561px) {
+    & #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #reviewSplitter {
+      display:block; grid-area:2/1/3; position:static; justify-self:end; align-self:stretch;
+      width:22px; margin-right:-22px; height:auto; touch-action:none; cursor:col-resize;
+      background:linear-gradient(var(--hair),var(--hair)) center / 2px 100% no-repeat;
+      &::after {
+        content:""; display:block; width:5px; height:44px; margin:76px auto 0;
+        border-radius:5px; background:var(--sub);
+      }
+      &:is(:hover,:focus-visible,.dragging)::after { background:var(--accent); }
+    }
+  }
+  & #taskReport #taskEditor #reviewSplitter, & #taskReport #editorThumb,
+  & #taskReport:has(.fallback-track.selected) #taskIdentity { display:none; }
+  & #taskReport #taskIdentity { padding:6px 0; }
+  & #taskReport #taskIdentity #taskTitle { font-size:16px; white-space:normal; overflow-wrap:anywhere; }
+  & #taskReport #previewLine { flex-wrap:wrap; min-height:36px; font-size:15px; }
+  & #taskReport #previewLine #compareButton:disabled { display:none; }
+  & #taskReport #outputLine #fileSizes { flex-basis:auto; }
+  & #taskReport #taskEditor #outputLine button { min-height:44px; }
+  & #taskReport #taskEditor > #fitControls { align-self:start; }
+  & #taskReport #taskEditor #artFit { container-type:inline-size; }
+  @container (max-width:245px) {
+    & #taskReport #taskEditor #artFit .art-range { display:grid; grid-template-columns:1fr auto; gap:0; }
+    & #taskReport #artFit .art-range input { grid-area:2/1/3/3; }
+    & #taskReport #artFit .position-controls { flex-wrap:wrap; }
+  }
+  & #taskReport #taskEditor #taskChoices, & #taskReport #taskEditor #liveArtwork {
+    background:none; overflow:visible; padding:0; border:0; max-height:none; min-width:0;
+  }
+  & #taskReport #taskEditor #liveArtwork { align-self:start; position:sticky; top:68px; }
+  & #taskReport #taskEditor #review .selected-frame-shell {
+    max-width:min(100%,max(160px,calc(var(--visible-height) - 410px)));
+  }
+  & #taskReport #taskEditor #liveArtwork:has(#fitControls:not([hidden])) #review .selected-frame-shell {
+    max-width:min(100%,max(160px,calc(var(--visible-height) - 640px)));
+  }
+  & #taskReport #taskEditor #candidateGrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(102px,100%),1fr)); }
+  & #taskReport #taskEditor #candidateGrid .candidate-card { min-width:0; width:100%; }
+  & #taskReport #taskEditor #taskCommit {
+    justify-content:end; margin:0; padding:6px 0; position:sticky; bottom:-16px; background:var(--surface); z-index:4; border-radius:0;
+  }
+  & #taskReport #taskEditor #taskCommit #writeButton { min-height:44px; }
+  & #taskReport #taskChoices #artTools { position:static; }
+  & #taskReport #taskChoices #choicesTitle { font-size:16px; }
+  & #taskReport #taskEditor #taskChoices #candidateActions { margin-top:0; }
+  & #taskReport #taskEditor #candidateDock #compDecisionTools {
+    display:flex; flex-wrap:wrap; gap:6px 15px; align-items:center; overflow:visible; max-height:none; height:auto;
+    background:none; margin-top:10px; padding:10px 0; border-block:1px solid var(--hair);
+  }
+  & #compDecisionTools .comp-authority-copy { min-width:0; max-width:100%; gap:3px; }
+  & #compDecisionTools .comp-authority-copy strong { white-space:normal; overflow-wrap:anywhere; }
+  & #compDecisionTools .comp-authority-copy span { font-size:12px; }
+  & #compDecisionTools .comp-authority-actions { min-width:0; gap:4px 15px; }
+  & #compDecisionTools .comp-authority-editor { flex-wrap:wrap; min-width:0; max-width:100%; }
+  & #compDecisionTools .comp-authority-editor input { width:100%; font-size:16px; min-height:44px; }
+  & #compDecisionTools .comp-authority-editor summary, & #compDecisionTools .comp-mb-info { font-size:13px; padding:12px 0; }
+  & #compDecisionTools .comp-mb-info { background:none; border:0; color:var(--accent); }
+  & #taskReport:has(#musicbrainzButton:enabled) .comp-authority-actions > .comp-music-search { display:none; }
+  @container (max-width:760px) {
+    & #taskReport #trackList .fallback-toolbar { gap:4px; position:static; justify-content:start; }
+    & #taskReport #trackList .fallback-toolbar button { padding:4px 9px; font-size:12px; }
+    & #taskReport #trackList .fallback-toolbar .fallback-close { margin:0; }
+    & #taskReport #taskEditor { padding:10px; }
+    & #taskReport #taskEditor #liveArtwork { top:6px; }
+  }
+  @container (max-width:560px) {
+    & #reportHeading { gap:10px; padding:10px 0; }
+    & #reportHeading > div { gap:8px; }
+    & #reportName { font-size:19px; }
+    & #reportThumb { height:38px; width:38px; }
+    & #reportScope, & #trackProgress { font-size:12px; }
+    & #trackList #fallbackReport .fallback-track { grid-template-columns:44px minmax(0,1fr); gap:3px 9px; }
+    & #trackList .fallback-track :is(.fallback-inline-thumb,.track-cover,.fallback-track-spacer) { grid-row:1/3; }
+    & #trackList .fallback-track .fallback-track-status { grid-area:2/2; }
+    & #taskReport #taskEditor {
+      grid-template:"identity" auto "live" minmax(0,var(--preview-height,auto)) "resize" auto "choices" auto "commit" auto / minmax(0,1fr);
+    }
+    & #taskReport #taskEditor #liveArtwork { position:static; }
+    & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(45vw,20dvh); }
+    & #taskReport #taskEditor #candidateGrid { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  }
+  @container (min-width:320px) and (max-width:560px) {
+    & #taskReport #taskEditor #candidateGrid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; }
+
+  }
+  @media (max-height:560px) {
+    & #taskReport #trackList .fallback-toolbar { position:static; }
+    & #taskReport #taskEditor #liveArtwork { top:6px; }
+    & #taskReport #taskEditor #review .selected-frame-shell { max-width:min(100%,46dvh); }
+  }
+  & .workspace .display-nav, & #taskBody > section, & #taskOverview, & #embedView, & #catalogHome { animation:studio-enter .2s cubic-bezier(.22,.74,.15,1); }
+  & .workspace .library-body, & #taskChoices, & #taskOverview, & #artistList { -webkit-overflow-scrolling:touch; }
+  @media (prefers-reduced-motion:reduce) {
+    & .workspace * { animation-duration:0s !important; transition-duration:0s !important; }
+  }
+  @media (max-width:380px) {
+    & #taskEditor #taskCommit button { font-size:11px; }
+    & #taskChoices #artTools button { font-size:12px; }
+    & .workspace #taskCommit { padding-inline:7px; }
+  }
+  & body.authenticated .app-header { min-height:0; }
+  & #libraryHead .album-rail .recent-tile, & #catalogHome .album-rail .recent-tile { width:min(29.5vw,180px); }
+  & #libraryHead .recent-tile img, & #catalogHome .recent-tile img { min-width:0; height:auto; max-width:100%; }
+  & #taskOverview #overviewContent .hero-lower { padding:0 var(--pad); }
+  & #review > .panel-title { display:none !important; }
+  & #albumGrid .album-card .album-type-banner { writing-mode:horizontal-tb; letter-spacing:0; }
+  &:not([data-task=album]) #taskCommit #embedBatchButton { display:none !important; }
+  & #taskEditor #artTools [data-tool] { font-weight:500; }
+  & #taskEditor #effectPanel .effect-rail button[aria-pressed=false] { color:var(--sub); }
+  & #taskEditor #effectPanel .effect-rail button[aria-pressed=true] { color:var(--accent); }
+  & #taskEditor #review .selected-frame-shell { background:none; }
+  & #taskEditor #candidateDock { display:flex; flex-direction:column; }
+  &[data-task=album] #taskChoices #candidateResultControls { margin:6px 0 12px; flex-wrap:wrap; }
+  &[data-task=album] #selectedArt { padding:9px 0 12px; border-top:1px solid var(--hair); }
+  & #selectedArt .selected-cover {
+    margin-top:7px; display:grid; grid-template-columns:auto minmax(0,1fr); gap:4px 14px;
+    align-items:center; padding:6px; border:1px solid var(--accent); border-radius:12px; background:var(--studio);
+  }
+  & #selectedArt .selected-cover img {
+    grid-row:1/3; height:clamp(54px,8dvh,100px); aspect-ratio:1; object-fit:contain; border-radius:6px;
+  }
+  & #selectedArt .selected-cover strong { align-self:end; color:var(--accent); }
+  & #selectedArt .selected-cover span { align-self:start; color:var(--sub); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  & #taskChoices #candidateGrid .candidate-card .candidate-pick {
+    position:absolute; inset:0 auto auto 0; max-width:100%; background:#080b10cf;
+    color:white; font-size:11px; padding:3px 5px; pointer-events:none; border-radius:0 0 6px;
+  }
+  & #taskChoices #candidateGrid .candidate-card:has(.compare-marker) .candidate-pick { display:none; }
+  & .workspace #libraryHead .library-tabs { flex:none; }
+  & .workspace #taskEditor #taskChoices #candidateActions button { border-radius:20px; color:var(--accent); }
+  &[data-phone=true][data-split=true] #libraryHead .album-rail .recent-tile { width:10vw; }
+  &[data-phone=true][data-split=false] #taskEditor #previewLine { flex:none; }
+
+  &[data-phone=true] #taskChoices #candidateGrid .candidate-card { min-width:0; }
+  & #taskChoices #candidateGrid .candidate-card .candidate-picture { min-height:0; }
+  & #taskChoices #candidateGrid .candidate-card .candidate-image-button { border-radius:8px; }
+  &[data-phone=true] #taskReport #taskEditor #choicesTitle { height:38px; min-height:38px; }
+  & .workspace #candidateActions #searchButton { order:-1; }
+  & #taskChoices #candidateActions button:is(#searchButton,#uploadArtwork) { color:var(--accent); }
+  & #taskChoices #artInfo { font-size:14px; padding:12px 0; }
+  & #taskChoices #artInfo summary { color:var(--accent); cursor:pointer; padding:10px 0; }
+  & #taskEditor #taskChoices #artInfo :is(#artMetadata,#reviewExtra) {
+    display:flex; flex-wrap:wrap; gap:8px; margin-top:8px; height:auto; width:100%; font-size:13px;
+  }
+
+  & #taskChoices #resetEnhancements { position:static; align-self:start; width:auto; min-height:42px; border:0; }
+  & #taskChoices #resetEnhancements:after { content:"Reset preview adjustments"; font-size:13px; }
+  &[data-task=art] #taskChoices #resetEnhancements:after { content:"Reset filters and fitment"; }
+  &:not([data-panel=filters]) #taskChoices #resetEnhancements,
+  &[data-subject=package] #taskChoices #resetEnhancements,
+  &:not([data-panel=images]) #taskChoices #artInfo { display:none; }
+  & #coverSliders { margin-top:10px; border-top:1px solid var(--hair); }
+  & #coverSliders .group-head { justify-content:space-between; }
+  & #coverSliders .art-range { font-size:13px; font-weight:400; }
+  & #coverSliders .art-range span { min-width:115px; }
+  /* Each seam owns pointer capture. Keep the grip outside the scrollable content. */
+  &[data-library=drawer] .workspace #librarySplitter {
+    display:block; grid-area:2/2; position:static; justify-self:start; z-index:16;
+    width:22px; height:auto; margin-left:calc(var(--tablet-library) - 11px);
+  }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter) {
+    background:linear-gradient(var(--hair),var(--hair)) center / 2px 100% no-repeat;
+    align-content:center; touch-action:none; cursor:col-resize;
+  }
+  & .workspace #taskEditor #reviewSplitter { width:20px; margin-right:-19px; z-index:3; }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter)::after {
+    content:""; display:block; position:static; margin:auto; width:5px; height:52px;
+    background:var(--sub); border-radius:6px;
+  }
+  &[data-split=false] #taskBody > #taskEditor #liveArtwork { padding-bottom:0; }
+  &[data-split=false] #taskBody > #taskEditor #candidateSplitter {
+    display:grid; position:static; grid-area:resize; width:auto; height:18px; margin-block:-6px; place-items:center;
+  }
+  @container (max-width:560px) {
+    & #taskReport #taskEditor:has(#selectedFrame:not(:empty)) #candidateSplitter {
+      display:grid; position:static; grid-area:resize; width:auto; height:18px; place-items:center;
+    }
+    & #taskReport #taskEditor[data-sized] #liveArtwork { overflow:auto; align-self:stretch; }
+  }
+  & .workspace #taskEditor #candidateSplitter::after {
+    content:""; display:block; position:static; width:58px; height:5px; border-radius:6px; background:var(--sub);
+  }
+  & .workspace :is(#librarySplitter,#taskEditor #reviewSplitter,#taskEditor #candidateSplitter):is(:hover,:focus-visible,.dragging)::after {
+    background:var(--accent);
+  }
+  & #overviewRecent h2 { margin-block:20px; }
+  & #overviewRecent .recent-tile { width:min(16vw,180px); }
+
+}
+@keyframes studio-enter { from { opacity:.35; transform:translateX(12px); } }
+@keyframes searching-art { 50% { opacity:.42; } }
+
+/* Shared workspaces. The image occupies only the space left after metadata and fitment. */
+:root:not([data-layout=desktop]) {
+  &[data-profile=desktop] :is(#taskChoices,#taskOverview,#artistList,#taskReport) { scrollbar-width:thin; }
+  & #coverSpace { display:contents; }
+  &[data-artwork=compact][data-task=album] #taskEditor #liveArtwork #review #coverSpace .selected-frame-shell {
+    width:min(100cqh,76cqw,32dvh);
+  }
+  &[data-task=album] {
+    & #taskEditor #liveArtwork > * { flex:none; }
+    & #taskEditor #liveArtwork > #review { flex:1 0 auto; }
+    & #taskEditor #liveArtwork #review > :is(#artMetadata,#reviewExtra) { flex:none; }
+    & #taskEditor #liveArtwork #review #coverSpace {
+      display:grid; place-items:center; flex:1 0 84px; min-height:84px; container-type:size;
+    }
+    & #taskEditor #liveArtwork #review #coverSpace .selected-frame-shell {
+      width:min(100cqh,100cqw); max-width:100%; max-height:none; height:auto; aspect-ratio:1;
+    }
+    &:is([data-split=false]) #taskBody > #taskEditor:not([data-sized]) {
+      --preview-height:min(48dvh,calc(var(--visible-height) - 355px));
+    }
+    & #taskEditor #taskChoices #candidateActions {
+      display:flex; align-items:stretch; gap:7px; margin:0 0 6px; padding:6px 0;
+    }
+    & .workspace #taskEditor #taskChoices #candidateActions button {
+      flex:1 1 84px; min-width:0; min-height:42px; padding:6px 8px; line-height:1.25; white-space:normal;
+      border:1px solid color-mix(in srgb,var(--accent) 44%,transparent);
+      background:color-mix(in srgb,var(--accent) 11%,var(--surface));
+      color:var(--accent); font-weight:600;
+    }
+    & #choicesTitle strong { margin-right:auto; }
+    & #compareMode { display:flex; align-items:center; gap:6px; min-height:40px; color:var(--accent); font-size:14px; cursor:pointer; }
+    & #compareHint { margin:0 0 9px; font-size:14px; color:var(--accent); }
+    & #taskChoices #candidateGrid .candidate-picture { position:relative; }
+    & #taskChoices #candidateGrid .compare-marker {
+      position:absolute; top:0; left:50%; transform:translateX(-50%); width:42px; height:42px; z-index:2;
+      display:grid; place-items:center; border:0; border-radius:50%; background:none; padding:0;
+    }
+    & #taskChoices #candidateGrid .compare-marker::before {
+      content:""; width:22px; height:22px; border-radius:50%; border:3px solid #ff354a;
+      box-shadow:0 0 0 2px #fff9,0 1px 5px #0009; background:#0002;
+    }
+    & #taskChoices #candidateGrid .compare-marker[aria-pressed=true]::before { background:#ff354a; box-shadow:inset 0 0 0 3px white,0 1px 6px #0009; }
+    & .effect-option { display:flex; flex-direction:column; align-items:center; gap:5px; min-width:0; }
+    & #taskChoices :is(.effect-option input,#compareCovers) {
+      appearance:none; flex:none; width:20px; height:20px; border:2px solid var(--accent);
+      border-radius:50%; margin:4px; padding:0; background:none; cursor:pointer;
+    }
+    & #taskChoices :is(.effect-option input,#compareCovers):checked {
+      background:var(--accent); box-shadow:inset 0 0 0 3px var(--studio);
+    }
+    &[data-phone=true] .effect-option { flex:none; }
+    & #taskChoices #musicbrainzReview { overflow:visible; }
+    & #taskChoices #musicbrainzReview .musicbrainz-review-actions { position:static; }
+    & #taskChoices.results #artTools { position:static; }
+    & #taskChoices.results .musicbrainz-release-row { scroll-margin-block:10px; }
+    & #taskChoices.results .musicbrainz-release-actions { scroll-margin-block:6px; }
+    & #taskChoices.results { scrollbar-width:thin; overflow-anchor:none; }
+    & #taskChoices .musicbrainz-release-row { cursor:pointer; }
+  }
+  &[data-task=art] {
+    & #taskChoices #candidateResultControls { margin:6px 0 13px; flex-wrap:wrap; }
+    & #taskChoices #candidateGrid .candidate-radio { scroll-margin-block:6px; }
+    & #taskChoices #selectedArt :is(.selected-artist,.selected-banner) { color:#51aaff; }
+    & #taskChoices #selectedArt .selected-banner { color:#ff79b7; }
+    & #selectedArt { padding:9px 0 12px; border-top:1px solid var(--hair); }
+    & #selectedArt > div { display:grid; grid-template-columns:1fr 1.75fr; margin-top:7px; gap:12px; }
+    & #taskChoices #selectedArt button {
+      display:flex; gap:5px; flex-direction:column; align-items:center; padding:6px; font:600 13px var(--face);
+      border:1px solid currentColor; border-radius:12px; min-width:0; background:var(--studio);
+    }
+    & #selectedArt button[aria-pressed=true] { box-shadow:inset 0 0 0 1px currentColor; }
+    & #selectedArt button img { height:clamp(48px,9dvh,112px); width:100%; object-fit:contain; }
+  }
+  & #filterSheet { width:min(960px,96vw); }
+  & #filterSheet .filter-columns { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr)); gap:16px; overflow:auto; }
+  & #filterSheet section { min-width:0; }
+  & #filterSheet h3 { margin:0 auto 0 0; font-size:16px; }
+  & #filterSheet section header { margin-bottom:6px; border-bottom:1px solid var(--line); }
+  & #filterSheet #mediaScope { font-size:14px; margin-bottom:9px; }
+  & #filterSheet .filter-body { overflow:visible; }
+  & #filterSheet .filter-lock { display:block; width:44px; }
+  & .workspace #libraryHead .library-tabs button {
+    background:linear-gradient(170deg,#ffffff14,transparent 55%),color-mix(in srgb,currentColor 9%,var(--studio));
+    box-shadow:inset 0 1px #ffffff12;
+  }
+  & .workspace #libraryHead .library-tabs button.active {
+    background:linear-gradient(165deg,#ffffff2e,transparent 68%),color-mix(in srgb,currentColor 26%,var(--studio));
+    box-shadow:inset 0 0 0 1px currentColor,0 2px 9px #0002;
+  }
+  & .workspace #taskOverview #artistActions #artistLinks button {
+    box-sizing:border-box; height:44px; min-height:44px; max-height:none; margin-block:0;
+  }
+  & #taskOverview #artistHighlights { position:static; width:100%; flex:none; order:initial; padding:12px var(--pad); margin:0; }
+  & #taskOverview #artistHighlights :is(#topSongs,#topGenres) { position:static; transform:none; float:none; }
+  & .workspace .display-nav #navRight #fullscreenButton { color:var(--accent); }
+  & .workspace .display-nav #navRight #selectedQuality {
+    display:inline-flex; align-items:center; position:static; margin:0; font-size:12px;
+    color:var(--database-monitor-color); border-color:currentColor;
+  }
+  & #libraryActions #settingsButton { color:var(--accent); }
+  & .activity-status:is(#status,#dialogActivity,#settingsStatusPreview), & .activity-status {
+    border:0; border-radius:0; box-shadow:none; outline:0;
+  }
+  & body :is(#indexStopProcess,
+    .workspace .stop-process, .workspace .fallback-launch.stop-process,
+    .workspace #taskEditor #taskChoices #candidateActions #searchButton.stop-in-nav) {
+    color:#fff; background:#b72235; border:1px solid #ff5766;
+  }
+  & #launchWelcome {
+    width:100%; height:100%; display:flex; justify-content:center; align-items:center; flex-direction:column;
+    gap:16px; color:var(--sub);
+  }
+  & #launchWelcome img { width:min(26vw,27dvh,240px); }
+  & #launchWelcome h2 { margin:0; font:600 clamp(17px,2.5vw,30px) var(--face); }
+  & #libraryHead #launchWelcome { flex-direction:row; height:auto; padding:6px; gap:8px; }
+  & #libraryHead #launchWelcome img { width:32px; }
+  & #libraryHead #launchWelcome h2 { font-size:14px; }
+  & #taskOverview #overviewScene #bannerDisplay {
+    position:absolute; inset:0; width:100%; height:100%; object-fit:contain; z-index:-2; pointer-events:none;
+  }
+  & #taskOverview #overviewScene.stretch-banner {
+    max-width:none; height:min(45dvh,43cqw); aspect-ratio:auto; background-size:100% 100%;
+  }
+  & #taskOverview #overviewScene.stretch-banner #bannerDisplay { object-fit:fill; }
+  & #taskOverview #overviewScene.logo-banner { background-size:auto 75%; }
+  & #taskOverview #overviewScene.halo-banner::after {
+    content:""; position:absolute; top:0; bottom:0; left:50%; transform:translateX(-50%); width:100cqw;
+    pointer-events:none; z-index:-3; background-image:inherit; background-size:cover; background-position:center;
+    filter:blur(42px) saturate(1.45); opacity:.58;
+  }
+  & #launchBio { position:relative; isolation:isolate; overflow:auto; height:100%; text-align:center; padding-bottom:24px; }
+  & #launchBio::before {
+    content:""; position:absolute; z-index:-1; inset:0; background:var(--bio-image) center/cover;
+    opacity:.28; filter:blur(45px); pointer-events:none;
+  }
+  & #launchBio .launch-banner { height:min(40dvh,43cqw); background:no-repeat center; }
+  & #launchBio img { width:clamp(88px,19dvh,190px); aspect-ratio:1; object-fit:cover; border-radius:50%; margin-top:-4dvh; border:2px solid var(--ink); }
+  & #launchBio p { margin:1em auto; padding:0 24px; max-width:74ch; font-size:16px; line-height:1.55; white-space:pre-line; text-align:justify; }
+  & #launchBio button { color:var(--accent); font-weight:600; }
+  & #batchTransition { overflow:auto; flex-direction:row; justify-content:safe center; gap:clamp(16px,5vw,90px); }
+  & .batch-progress { display:grid; place-items:center; gap:12px; max-width:460px; flex:1; }
+  & #arrivingArt { flex:1.5; min-width:0; max-width:880px; }
+  & #arrivingArt h3 { text-align:left; color:var(--sub); margin-bottom:14px; }
+  & #arrivingArt > div { display:grid; gap:12px; grid-template-columns:repeat(4,minmax(0,1fr)); }
+  & #arrivingArt figure { margin:0; min-width:0; }
+  & #arrivingArt img { width:100%; aspect-ratio:1; object-fit:contain; border-radius:10px; }
+  & #arrivingArt figcaption { color:var(--accent); font-size:13px; overflow-wrap:anywhere; }
+  @container (max-width:670px) {
+    & #batchTransition { flex-direction:column; }
+    & #arrivingArt, & .batch-progress { width:100%; flex:none; }
+  }
+  & .workspace .display-nav #navRight #mediaFilterToggle { font-size:0; min-width:32px; padding:0; }
+  @media(max-width:780px) {
+    & .workspace .display-nav #navRight #fullscreenButton { min-width:32px; font-size:0; }
+    & .workspace .display-nav #navRight #selectedQuality { font-size:0; padding:0; width:16px; height:16px; border-radius:50%; background:var(--database-monitor-color); }
+    & .workspace .display-nav { gap:3px; }
+  }
+}

@@ -2498,6 +2498,79 @@ class Catalog:
             raise ValueError("Navidrome did not return library metadata")
         return envelope
 
+    def album_rating(self, row, *, change=None):
+        """Resolve a catalog Album to a unique Navidrome Album on the configured account."""
+        credential = self._read_thumbnail_credential()
+        if not credential.get("server_url"):
+            raise ValueError("Navidrome is not configured")
+        title = str(row["album_name"])
+        release = valid_mbid(str(row["musicbrainz_albumid"] or ""))
+        folder = Path(row["path"]).resolve().relative_to(self.music.resolve()).as_posix()
+        if folder == ".":
+            raise ValueError("Choose an indexed Album folder")
+
+        def call(method, **params):
+            try:
+                return self._navidrome_call(credential, method, params)
+            except (requests.RequestException, ValueError, KeyError, AttributeError, TypeError):
+                # Never propagate an authenticated request URL into an error or audit.
+                raise ValueError("Navidrome rating unavailable. Check the configured account.") from None
+
+        # A title is only a search hint. Even a previously stored appearance
+        # must still match this release or the indexed Album folder.
+        def verified(album):
+            if not isinstance(album, dict) or not album.get("id"):
+                return False
+            remote = valid_mbid(str(album.get("musicBrainzId") or ""))
+            if remote and release:
+                return remote == release
+            songs = album.get("song") or []
+            return any(isinstance(song, dict) and
+                       str(song.get("path") or "").replace("\\", "/").strip("/").rpartition("/")[0] == folder
+                       for song in ([songs] if isinstance(songs, dict) else songs))
+
+        with closing(self.connect()) as db:
+            ids = {str(item["navidrome_album_id"]) for item in db.execute(
+                "SELECT DISTINCT navidrome_album_id FROM artist_album_appearances WHERE album_key=?",
+                (row["album_key"],),
+            ).fetchall() if item["navidrome_album_id"]}
+        if not ids:
+            result = call("search3", query=release or title, artistCount="0", songCount="0",
+                          albumCount="100").get("searchResult3") or {}
+            matches = result.get("album") or []
+            if isinstance(matches, dict):
+                matches = [matches]
+            ids = {str(a["id"]) for a in matches if isinstance(a, dict) and a.get("id") and (
+                (release and valid_mbid(str(a.get("musicBrainzId") or "")) == release)
+                or (not release and normalized_album_identity(a.get("name", "")) == normalized_album_identity(title))
+            )}
+        if len(ids) != 1:
+            raise ValueError("No unique Navidrome Album match for this rating")
+        remote_id, = ids
+
+        def read():
+            album = call("getAlbum", id=remote_id).get("album")
+            if not verified(album) or album["id"] != remote_id:
+                raise ValueError("Cannot verify this Navidrome Album")
+            value = album.get("userRating", 0)
+            if type(value) is not int or not 0 <= value <= 5:
+                raise ValueError("Navidrome returned an invalid Album rating")
+            return value
+
+        rating = read()
+        if change is not None:
+            value = change.get("rating")
+            if type(value) is not int or not 0 <= value <= 5:
+                raise ValueError("Album ratings must be whole stars from 0 to 5")
+            if change.get("target") != remote_id or change.get("previous") != rating:
+                raise ValueError("Album or rating changed. Reopen the rating to review it.")
+            if value != rating:
+                call("setRating", id=remote_id, rating=str(value))
+                rating = read()
+                if rating != value:
+                    raise ValueError("Navidrome did not confirm this rating. Reopen it to check.")
+        return {"rating": rating, "target": remote_id}
+
     @staticmethod
     def _navidrome_song_has_artist(song, artist_id: str, artist_name: str) -> bool:
         artist_id = artist_id.strip().casefold()
@@ -2630,6 +2703,12 @@ class Catalog:
                     temporary.unlink(missing_ok=True)
             finally:
                 claim.unlink(missing_ok=True)
+
+    def _is_navidrome_artwork(self, path):
+        if path is None:
+            return False
+        directory = self.storage.path("navidrome") if self.storage else self._artist_portrait_directory()
+        return directory is not None and inside(path, directory)
 
     def _navidrome_thumbnail_path(self, artist, variant: str = "web-v1") -> Path | None:
         directory = self._artist_portrait_directory()
@@ -3477,6 +3556,7 @@ class Catalog:
             result.append({
                 "id": selection_id,
                 "portrait": portrait,
+                **({"portrait_source": "Navidrome"} if self._is_navidrome_artwork(portrait_path) else {}),
                 "missing_artist_art": not bool(portrait),
             })
         return result
@@ -4455,6 +4535,8 @@ class Catalog:
             "top_tracks": top_tracks,
             "genres": list(appearance.get("genres", [])),
             "roles": list(appearance.get("roles", [])),
+            **{role + "_source": "Navidrome" for role, path in (("portrait", portrait), ("banner", banner))
+               if self._is_navidrome_artwork(path)},
             "portrait": candidate_handles[portrait] if portrait in candidate_handles else self.image(portrait),
             "banner": candidate_handles[banner] if banner in candidate_handles else self.image(banner),
             "portrait_meta": (candidate_meta.get(portrait) or image_metadata(portrait)) if portrait and portrait.is_file() else None,
@@ -5318,6 +5400,8 @@ class Catalog:
                     path = store.artwork(local[role]) or store.artwork(provider[role])
                     if path is not None:
                         artist[role] = self.image(path)
+                        if self._is_navidrome_artwork(path):
+                            artist[role + "_source"] = "Navidrome"
                         artist[role + "_meta"] = image_metadata(path)
             artist["genres"] = sorted(set(artist.get("genres", [])) | set(provider["genres"]))
             result["artist"] = artist

@@ -190,7 +190,10 @@ class BrowserFallbackTests(unittest.TestCase):
         )
         self.assertIn('"label": "Include in Album Art Search"', contract)
         self.assertNotIn('"label": "Include In Artwork Search"', contract)
-        self.assertIn('[["default", "Default"], ["dark", "Dark"]', application)
+        theme = (static / "theme.js").read_text(encoding="utf-8")
+        self.assertIn(
+            'default: "Default", system: "System", dark: "Dark", light: "Light", custom: "Custom"', theme
+        )
 
         stylesheet = (static / "app.css").read_text(encoding="utf-8")
         self.assertIn("html[data-theme=default]", stylesheet)
@@ -203,7 +206,7 @@ class BrowserFallbackTests(unittest.TestCase):
             "async function stopCandidateWork(", 1
         )[0]
         self.assertIn(
-            'return state.workspace === "enhance" ? searchArtist(signal) : launchArtist()',
+            'return state.workspace === "enhance" ? searchArtist(signal) : launchArtist(signal)',
             launch,
         )
         self.assertIn('status: "check-error"', application)
