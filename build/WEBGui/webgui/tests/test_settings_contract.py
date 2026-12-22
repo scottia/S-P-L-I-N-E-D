@@ -201,7 +201,8 @@ class SettingsContractTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("albumSearchActive", app)
-        self.assertIn('$("searchButton").textContent = skipping ? "SKIP ALBUM"', app)
+        self.assertIn('const label = skipping ? "SKIP ALBUM"', app)
+        self.assertIn('if (button.textContent !== label) button.textContent = label', app)
         self.assertIn("function skipAlbumSearch()", operations)
         self.assertIn("return skipAlbumSearch()", operations)
 

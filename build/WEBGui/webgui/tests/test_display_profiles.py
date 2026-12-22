@@ -635,6 +635,12 @@ class DisplayTests(unittest.TestCase):
             track.update(status="blue", completed=False, repairable=False, artwork_present=False)
         groups = [dict(id=f"mix{i}", name=f"Collection {i}", year=2024-i, tracks=tracks)
                   for i, tracks in enumerate((fixture.tracks[:1], fixture.tracks[1:2], fixture.tracks[2:]))]
+        # Put the first pending result well below the fold. A refresh or
+        # closing the final editor should not send us back to the heading.
+        earlier = [dict(fixture.tracks[0], key=str(i), file=f"00 — Previous {i}.mp3",
+                        completed=True, artwork_present=True, status="green") for i in range(4, 36)]
+        groups[0]["tracks"] = earlier + groups[0]["tracks"]
+        fixture.tracks.extend(earlier)
         fixture.data["/api/artist/overview"]["comp_albums"] = groups
         fixture.data["/api/artist/comp-report"] = groups
         page, _, errors = open_fixture(self.browser, (3420, 1275), workflow=fixture)
@@ -642,12 +648,16 @@ class DisplayTests(unittest.TestCase):
         page.click("#artistList [data-artist-id=one]")
         page.click("#compReportButton")
         page.get_by_role("button", name="LAUNCH COMP", exact=True).click()
-        for track in fixture.tracks:
+        report = page.locator("#taskReport")
+        for track in fixture.tracks[:4]:
             expect(page.locator(".fallback-track.selected")).to_contain_text(track["file"])
+            expect(page.locator(".fallback-track.selected")).to_be_in_viewport()
             page.locator("#candidateGrid .candidate-image-button").first.click()
+            self.assertGreater(report.evaluate("el => el.scrollTop"), 500)
             page.get_by_role("button", name="EMBED Comp", exact=True).click()
         expect(page.locator("#taskEditor")).to_be_hidden()
         expect(page.locator("#statusText")).to_contain_text("COMP Report complete")
+        self.assertGreater(report.evaluate("el => el.scrollTop"), 500)
         self.assertEqual([b["nonce"] for _, b in fixture.commands], [f"track-{i}" for i in range(4)])
         self.assertFalse(errors)
 
@@ -762,6 +772,10 @@ class DisplayTests(unittest.TestCase):
                     expect(page.locator("#searchButton")).to_have_css("color", "rgb(116, 187, 238)")
                     expect(page.locator("#compReportButton")).to_have_css("color", "rgb(85, 187, 119)")
                     expect(page.locator("#displayQueue")).not_to_have_class("has-staged")
+                    for prop in ("color", "background-color", "border-top-color", "font-weight"):
+                        expected = page.locator("#compReportButton").evaluate(
+                            "(el, prop) => getComputedStyle(el).getPropertyValue(prop)", prop)
+                        expect(page.locator("#displayQueue")).to_have_css(prop, expected)
                     page.locator("#albumGrid .album-card", has_text="Beacon").click()
                     expect(page.get_by_role("tab", name="Images")).to_be_visible()
                     expect(page.get_by_role("tab", name="Filters")).to_be_visible()
@@ -1610,6 +1624,36 @@ class DisplayTests(unittest.TestCase):
         finally:
             page.close()
 
+    def test_overview_refresh_and_missing_album_identity(self):
+        from playwright.sync_api import expect
+        fixture = WorkflowFixture()
+        fixture.albums["a4"].update(album_mbid="")
+        page, _, errors = open_fixture(self.browser, (1280, 960), touch=True, workflow=fixture)
+        self.addCleanup(page.close)
+        page.locator("#artistList [data-artist-id=one]").tap()
+        page.locator("#albumGrid .album-card").first.wait_for()
+        positions = page.evaluate("""async () => {
+            const list = document.querySelector('#artistList'), overview = document.querySelector('#taskOverview');
+            const paint = () => new Promise(requestAnimationFrame);
+            await paint(); await paint();
+            list.scrollTop = 190;
+            overview.scrollTop = 220;
+            const before = [list.scrollTop, overview.scrollTop];
+            renderAll();
+            list.scrollTop += 65;
+            await paint(); await paint();
+            return [before, [list.scrollTop, overview.scrollTop]];
+        }""")
+        self.assertGreater(positions[0][1], 100)
+        self.assertEqual(positions[1], [positions[0][0]+65, positions[0][1]])
+        page.locator("#albumGrid .album-card", has_text="Transit").tap()
+        expect(page.locator("#embedBatchButton")).to_be_disabled()
+        expect(page.locator("#writeScope")).to_be_visible()
+        expect(page.locator("#writeScope")).to_contain_text("verified MusicBrainz release ID")
+        expect(page.locator("#writeButton")).to_be_enabled()
+        self.assertFalse(fixture.commands)
+        self.assertFalse(errors)
+
     def test_apple_album_group_staging_and_rating(self):
         from playwright.sync_api import expect
         for size in [(1280, 960), (393, 852)]:
@@ -1779,8 +1823,17 @@ class DisplayTests(unittest.TestCase):
     def test_apple_musicbrainz_automatic_thumbnail_and_matching_release(self):
         from tempfile import TemporaryDirectory
         from playwright.sync_api import expect
+        class LazyRelease(ReleaseReviewFixture):
+            def respond(self, request, path, query):
+                if path == "/api/musicbrainz/artwork-preview":
+                    self.lookups.append(request.post_data_json["release_id"])
+                    return dict(image="/api/image/0", width=1400, height=1400, bytes=34000)
+                return super().respond(request, path, query)
+
         with TemporaryDirectory() as folder:
-            fixture = ReleaseReviewFixture(Path(folder))
+            fixture = LazyRelease(Path(folder))
+            fixture.lookups = []
+            del fixture.releases[0]["artwork_preview_url"]
             page, _, errors = open_fixture(self.browser, (1280, 960), touch=True, workflow=fixture)
             try:
                 page.locator("#artistList .library-row", has_text="Signal House").first.tap()
@@ -1814,6 +1867,10 @@ class DisplayTests(unittest.TestCase):
                 existing = page.locator(".previous-releases")
                 expect(existing).to_contain_text("Evening Lines")
                 expect(existing.locator(".musicbrainz-existing-card")).to_have_count(1)
+                self.assertEqual(urlsplit(existing.locator("img").get_attribute("src")).path, "/api/image/0")
+                existing.get_by_role("button", name="SELECT EXISTING").tap()
+                expect(page.locator("#fileSizes")).to_contain_text("Downscaled")
+                self.assertEqual(fixture.lookups, ["release-0"])
                 existing.get_by_role("button", name="SELECT FOR FUTURE MATCHES").tap()
                 expect(page.locator(".musicbrainz-release-row.selected")).to_contain_text("release-0")
                 expect(page.locator("#fileSizes")).to_contain_text("Downscaled")
@@ -2741,6 +2798,30 @@ class DisplayTests(unittest.TestCase):
         page.emulate_media(color_scheme="dark")
         self.assertEqual(html.get_attribute("data-theme"), "default")
         self.assertEqual(requests.count("/api/artists"), 1)
+        self.assertFalse(errors)
+
+    def test_custom_theme_picker_coalesces_live_changes(self):
+        page, _, errors = open_fixture(self.browser, (1280, 960), touch=True, workflow=WorkflowFixture())
+        self.addCleanup(page.close)
+        page.click("#settingsButton")
+        page.click(".display-selected")
+        page.select_option("#theme-mode", "custom")
+        page.select_option("#theme-tint", "custom")
+        result = page.locator("#theme-color").evaluate("""async el => {
+            const root = document.documentElement, changes = [];
+            const watch = new MutationObserver(records => changes.push(...records));
+            watch.observe(root, {attributes:true, attributeFilter:['style']});
+            for (let i=0; i<20; i++) {
+                el.value = '#f0cc' + (130+i).toString(16);
+                el.dispatchEvent(new Event('input', {bubbles:true}));
+            }
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            watch.disconnect();
+            return [changes.length, root.style.getPropertyValue('--cyan'),
+                    JSON.parse(localStorage.getItem('splined.browser-preview.custom-theme.v1')).color];
+        }""")
+        self.assertEqual(result, [1, "#f0cc95", "#f0cc95"])
         self.assertFalse(errors)
 
     def test_custom_theme_is_local_and_reversible(self):

@@ -94,29 +94,49 @@ const workspaceTheme = (() => {
     for (const [value, label] of Object.entries(values)) menu.add(new Option(label, value));
   }
   options(quick, modes);
+  let defaultLine = "", colorFrame = 0;
+  function setFlag(key, value) {
+    if (value === undefined) {
+      if (Object.hasOwn(root.dataset, key)) delete root.dataset[key];
+    } else if (root.dataset[key] !== String(value)) root.dataset[key] = value;
+  }
+  function setColor(key, value) {
+    if (root.style.getPropertyValue(key) === value) return;
+    if (value) root.style.setProperty(key, value);
+    else root.style.removeProperty(key);
+  }
   function apply() {
     const active = mode === "custom";
     const base = active ? custom.base : mode;
     const palette = base === "system" ? (system.matches ? "dark" : "light") : base;
     state.theme = palette;
-    Object.assign(root.dataset, {theme: palette, themeMode: mode, icon: custom.icon});
+    const changed = root.dataset.theme !== palette || !defaultLine;
+    setFlag("theme", palette);
+    setFlag("themeMode", mode);
+    setFlag("icon", custom.icon);
     const tint = custom.tint === "custom" ? custom.color : colors[custom.tint];
     for (const [key, value] of Object.entries({glass: custom.glass, blur: custom.blur,
       artwork: custom.layout, background: custom.background, controls: custom.style, homeTint: custom.separate})) {
-      if (active) root.dataset[key] = value;
-      else delete root.dataset[key];
+      setFlag(key, active ? value : undefined);
     }
-    if (active && tint) root.style.setProperty("--cyan", readable(tint, palette === "light"));
-    else root.style.removeProperty("--cyan");
-    if (active && custom.separate) root.style.setProperty("--home-tint", readable(custom.home, palette === "light"));
-    else root.style.removeProperty("--home-tint");
-    if (active && custom.frame) root.style.setProperty("--line", custom.frame);
-    else root.style.removeProperty("--line");
-    quick.value = mode;
+    // Read palette defaults only on a base change, before any Custom frame
+    // override. Reading computed styles on every picker event forces layout
+    // across the entire library, including offscreen rows.
+    if (changed) {
+      setColor("--line", "");
+      const css = getComputedStyle(root);
+      defaultLine = css.getPropertyValue("--line").trim();
+      document.querySelector('meta[name="theme-color"]').content = css.getPropertyValue("--window").trim();
+    }
+    setColor("--cyan", active && tint ? readable(tint, palette === "light") : "");
+    setColor("--home-tint", active && custom.separate ? readable(custom.home, palette === "light") : "");
+    setColor("--line", active ? custom.frame : "");
+    if (quick.value !== mode) quick.value = mode;
     artworkBackground(active && custom.background === "artwork");
-    document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--window").trim();
   }
   function save() {
+    if (colorFrame) cancelAnimationFrame(colorFrame);
+    colorFrame = 0;
     apply();
     try {
       localStorage.setItem(customKey, JSON.stringify(custom));
@@ -124,6 +144,7 @@ const workspaceTheme = (() => {
       temporary = false;
     } catch { temporary = true; }
   }
+  window.addEventListener("pagehide", () => { if (colorFrame) save(); });
   quick.addEventListener("change", () => {
     mode = quick.value;
     save();
@@ -185,8 +206,16 @@ const workspaceTheme = (() => {
         }
         if (key === "mode") mode = control.value;
         else custom[key] = control.type === "checkbox" ? control.checked : control.value;
+        if (type === "color") {
+          label.style.setProperty("--swatch", control.value);
+          if (!colorFrame) colorFrame = requestAnimationFrame(() => { save(); refresh(); });
+          return;
+        }
         save();
         refresh();
+      });
+      if (type === "color") control.addEventListener("change", () => {
+        if (colorFrame) { save(); refresh(); }
       });
       label.append(icon, node("span", "", title), control);
       host.append(label);
@@ -236,8 +265,10 @@ const workspaceTheme = (() => {
     function refresh() {
       for (const [key, field] of Object.entries(fields)) {
         if (field.type === "checkbox") field.checked = launchspace.options[key] ?? custom[key];
-        else if (key === "frame") field.value = custom.frame || getComputedStyle(root).getPropertyValue("--line").trim();
-        else field.value = key === "mode" ? mode : custom[key];
+        else {
+          const value = key === "frame" ? custom.frame || defaultLine : key === "mode" ? mode : custom[key];
+          if (field.value !== value) field.value = value;
+        }
       }
       extras.hidden = mode !== "custom";
       fields.color.parentElement.style.setProperty("--swatch", custom.color);

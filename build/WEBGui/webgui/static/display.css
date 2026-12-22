@@ -520,6 +520,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & .workspace #artistList .library-row {
     flex:none; display:flex; align-items:center; gap:12px; text-align:left; margin:0;
+    /* Keep the row's minimum height while deferring off-screen descendants
+       when a theme changes the inherited colors of a large library. */
+    content-visibility:auto; contain-intrinsic-block-size:auto 0px;
     padding:7px 9px; min-height:69px; width:100%; border:0; background:none; position:relative;
     border-radius:10px; box-shadow:none; font-weight:500; font-size:16px; height:auto;
   }
@@ -678,13 +681,15 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   }
   & #taskOverview #artistLinks #artistArtEntry { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,var(--studio)); font-weight:600; }
   & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue {
-    --stage-color:var(--green); color:var(--stage-color); font-weight:650;
-    border:1px solid color-mix(in srgb,var(--stage-color) 55%,transparent);
-    background:color-mix(in srgb,var(--stage-color) 16%,var(--studio));
+    --stage-color:var(--stage-ready,var(--green)); color:var(--stage-color); font-weight:600;
+    border:1px solid color-mix(in srgb,currentColor 58%,transparent);
+    background:color-mix(in srgb,currentColor 13%,var(--studio));
     border-radius:22px; padding:5px 14px; min-height:44px;
   }
   & .workspace :is(#taskOverview #artistLinks,#navLeft) #displayQueue.has-staged {
     --stage-color:color-mix(in srgb,#a45cff 76%,var(--ink));
+    border-color:color-mix(in srgb,currentColor 55%,transparent);
+    background:color-mix(in srgb,currentColor 16%,var(--studio)); font-weight:650;
   }
   & #taskOverview #artistFacts #embedAllAlbums { margin-top:8px; max-width:100%; white-space:normal; }
   & #artistLinks #artistArtEntry { --action-rank:var(--artist-rank,var(--ink)); }
@@ -1082,7 +1087,9 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   & #taskEditor #taskCommit #revertArt { color:var(--danger); border:1px solid currentColor; background:transparent; }
   & #taskEditor #taskCommit #embedBatchButton { border:1px solid var(--hair); }
   &[data-task=album] #taskEditor #taskCommit { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
-  &[data-task=album] #taskEditor #taskCommit #writeScope { display:none; }
+  &[data-task=album] #taskEditor #taskCommit #writeScope:not(:empty) {
+    grid-column:1 / -1; font-size:12px; color:var(--yellow); white-space:normal;
+  }
   &[data-task=album] #taskEditor #taskCommit button { width:100%; }
   &[data-phone=true] #taskEditor #taskCommit #writeScope { flex:1 1 100%; font-size:12px; }
   &[data-phone=true] #taskEditor #taskCommit :is(#writeButton,#previewFiles,#revertArt,#embedBatchButton) { padding:0 9px; }
@@ -1320,6 +1327,7 @@ html:not([data-layout=desktop]) #taskOverview #albumGrid .album-card .album-card
   /* One report scrolls from the scope through the selected Track and its review.
      The editor stays outside the regenerated report DOM so probes cannot discard a decision. */
   & #taskReport { height:100%; overflow:auto; display:flex; flex-direction:column; padding:0 var(--pad) 16px; }
+  & :is(#taskReport,#taskOverview,#artistList) { overflow-anchor:none; }
   & #reportHeading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex:none; padding:14px 0; }
   & #reportHeading > div { display:flex; gap:12px; align-items:center; min-width:0; overflow-wrap:anywhere; }
   & #reportHeading section { flex:none; }

@@ -962,6 +962,7 @@ renderReview = function () {
     || !albumEmbeddingEligible(state.album) || !editableArtworkSource();
   $("embedBatchButton").classList.toggle("staged", staged);
   $("embedBatchButton").title = compContext ? "Album EMBED Batch is unavailable for track-scoped COMP artwork"
+    : state.album && !albumEmbeddingEligible(state.album) ? "Embedding requires indexed tracks and a verified MusicBrainz release ID"
     : staged ? "Already staged; press again to confirm the existing queue entry" : "Write the cover and stage track embedding";
   const canSearchComp = compContext && !!compTargetScope().track_key
     && !!compTargetScope().album_id && !state.launchStopping;
@@ -1652,8 +1653,9 @@ async function submitQueuedDecision(value, {embeddingComp = false, stagedAlbum =
   } finally {
     state.queuedDecisionPending = false;
     if (decision.jobKind === "scan") renderCandidateLaunchControl();
-    if (decision.jobKind === "direct-musicbrainz" && typeof displayProfiles !== "undefined")
-      displayProfiles.sync();
+    // Re-enable the editor as soon as the submission settles. An unchanged
+    // launch label no longer causes a second render on the next job poll.
+    if (typeof displayProfiles !== "undefined") displayProfiles.sync();
     if (typeof renderProcessingStatus === "function") renderProcessingStatus();
   }
 }

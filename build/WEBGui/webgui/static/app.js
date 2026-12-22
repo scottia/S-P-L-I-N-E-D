@@ -123,16 +123,27 @@ const scrollPositions = new Map(), scrollSurfaceKeys = new Map(), restoringScrol
 const SCROLL_SURFACES = ["artistList", "hero", "albumGrid", "findView"];
 function rememberScroll(id) {
   const element = $(id), key = scrollSurfaceKeys.get(id);
-  if (!key || restoringScroll.has(id) || !element.getClientRects().length) return;
+  // The Library stays mounted across workspace changes and can receive
+  // touch scrolling even while a prior refresh is waiting for paint.
+  if (!key || (id !== "artistList" && restoringScroll.has(id)) || !element.getClientRects().length) return;
   scrollPositions.set(key, {top: element.scrollTop, left: element.scrollLeft});
 }
 function restoreScroll(ids) {
   const keys = ids.map(id => scrollSurfaceKeys.get(id));
+  const applied = new Map();
   const restore = () => ids.forEach((id, index) => {
     if (scrollSurfaceKeys.get(id) !== keys[index]) return;
     const element = $(id), saved = scrollPositions.get(keys[index]);
     if (!saved || !element.getClientRects().length) return;
+    // A scroll or keyboard move between render and paint takes precedence
+    // over the deferred layout retry.
+    const last = applied.get(id);
+    if (last && (element.scrollTop !== last.top || element.scrollLeft !== last.left)) {
+      scrollPositions.set(keys[index], {top:element.scrollTop, left:element.scrollLeft});
+      return;
+    }
     element.scrollTop = saved.top; element.scrollLeft = saved.left;
+    applied.set(id, {top:element.scrollTop, left:element.scrollLeft});
   });
   ids.forEach(id => restoringScroll.add(id));
   restore();
@@ -2164,12 +2175,18 @@ function overviewActionColors(artist, albums) {
   links.setProperty("--artist-rank", artistDisplayNameRule(listed || artist, settings).hex);
   links.setProperty("--album-rank", keyNameRule("ALBUM", albumKeys, settings).hex);
   links.setProperty("--comp-rank", comp && !settings.disabled?.comp_track ? classificationColor(comp, "comp_track") : "");
+  $("displayQueue")?.style.setProperty("--stage-ready", settings.disabled?.comp_track ? "" : classificationColor("comp_complete", "comp_track"));
 }
 function renderHero() {
+  // The adaptive workspace scrolls the outer page. Rebuilding the album
+  // grid or report can briefly collapse it, clamping a long page to zero.
+  const page = $(state.compReportVisible || state.editorMode === "fallback" ? "taskReport" : "taskOverview");
+  const top = page?.scrollTop;
   const context = state.editorMode === "fallback" ? (state.album ? "fallback:" + state.album.id : "")
     : state.editorMode === "album" && state.album ? "album:" + state.album.id
     : state.artist ? "artist:" + state.artist.id : "";
   renderWithScrollMemory(["overviewContent", "albumGrid", "findView"], context, renderHeroContents);
+  if (top && page.scrollTop !== top) page.scrollTop = top;
 }
 function renderHeroPortrait(artist) {
   const current = $("heroPortrait");
@@ -2371,7 +2388,7 @@ function renderHeroContents() {
     ? "V/A OST Album Overview"
     : "Artist Overview & Album Selection";
   $("albumStatusHelp").hidden = false;
-  $("fallbackReport").hidden = true;
+  if (!state.compReportVisible) $("fallbackReport").hidden = true;
   document.querySelector(".overview-actions").hidden = false;
   document.querySelector(".meta-heading").textContent = albumOverview ? "Album" : "Albums";
   $("showAllAlbums").hidden = albumOverview;
@@ -2810,6 +2827,11 @@ function compReportSwapButton(tracks, processing) {
 }
 
 function renderArtistCompReport() {
+  const page = $("taskReport"), top = page?.scrollTop;
+  renderArtistCompRows();
+  if (top && page.scrollTop !== top) page.scrollTop = top;
+}
+function renderArtistCompRows() {
   const report = $("fallbackReport");
   if (state.editorMode !== "artist" || !state.compReportVisible || !state.compGroups.length) {
     report.hidden = true; return;
@@ -3336,10 +3358,12 @@ function renderMusicBrainzWorkspace() {
   const directAlbum = decision.jobKind === "direct-musicbrainz";
   // A synthetic hover/focus precedes a tap in Safari. Opening an empty
   // inline COMP preview then would move the action out from under the tap.
-  // The first explicit selection opens it. Hover still works once open.
+  // Focus returns to the selected row on a rebuild. Treating that as a
+  // hover would discard its prepared thumbnail on the next pointerleave.
   const canPreviewInPlace = () => decision.jobKind !== "comp"
     || typeof displayProfiles === "undefined" || !displayProfiles.adaptive()
-    || ($("selectedFrame").childElementCount > 0 && !editableArtworkSource());
+    || (decision.selectedResult == null && decision.selectedExisting == null
+      && $("selectedFrame").childElementCount > 0 && !editableArtworkSource());
   copy.append(node("span", "musicbrainz-kicker", "MusicBrainz"), node("h2", "", `${directAlbum ? "ALBUM" : "TRACK"}  ${trackArtist} — ${trackTitle}`));
   const artistId = String(identity.focused_artist_mbid || authority.artist_mbids || "").split(/[;,]/)[0].trim();
   const info = node("a", "musicbrainz-info-link", "MB INFO"); info.target = "_blank"; info.rel = "noopener";
@@ -3577,8 +3601,17 @@ function compReleaseHistory(decision) {
   const scope = decision.payload?.artist_id ? "artist:" + decision.payload.artist_id :
     "album:" + decision.context?.album_id;
   if (state.compReleaseReview?.scope !== scope)
-    state.compReleaseReview = {scope, picks:new Map(), preferred:null};
+    state.compReleaseReview = {scope, picks:new Map(), artwork:new Map(), pending:new Map(), preferred:null};
   return state.compReleaseReview;
+}
+// Carry only the source image across tracks. The new decision owns its
+// release index, identity evidence, adjustments and prepared thumbnail.
+function rememberReleaseImage(history, option) {
+  const source = musicBrainzArtworkSource(option);
+  if (!source) return;
+  const {artwork_preview_width, artwork_preview_height, artwork_preview_bytes, resolution} = option;
+  history.artwork.set(option.id, {artwork_preview_url:source, artwork_preview_width,
+    artwork_preview_height, artwork_preview_bytes, resolution});
 }
 function compReviewTrack(decision) {
   return JSON.stringify([decision.context?.album_id, decision.context?.track_key]);
@@ -3590,6 +3623,7 @@ function appendPreviousReleases(host, decision) {
   const cards = node("div", "musicbrainz-existing-grid");
   decision.options.forEach((option, index) => {
     if (!option.id || !previous.has(option.id)) return;
+    if (!musicBrainzArtworkSource(option)) Object.assign(option, history.artwork.get(option.id));
     const selected = decision.selectedResult === index;
     const card = node("div", "musicbrainz-existing-card" + (selected ? " selected" : ""));
     const url = musicBrainzArtworkSource(option);
@@ -3627,22 +3661,27 @@ function musicBrainzPreviewOption(decision = activeArtworkDecision()) {
 async function loadMusicBrainzArtworkPreview(decision, index) {
   const option = decision?.options?.[index];
   if (!option || musicBrainzArtworkSource(option) || option.artwork_preview_loading) return;
+  const history = decision.jobKind === "comp" && $("taskReport") && option.id ? compReleaseHistory(decision) : null;
   option.artwork_preview_loading = true;
   option.artwork_preview_error = "";
   if (musicBrainzPreviewOption(decision) === option) renderReview();
   try {
-    const result = await post("/api/musicbrainz/artwork-preview", {
+    const request = history?.pending.get(option.id) || post("/api/musicbrainz/artwork-preview", {
       release_id: option.id || "", release_group_id: option.release_group_id || "",
     });
+    history?.pending.set(option.id, request);
+    const result = await request;
     option.artwork_preview_url = result.image || "";
     option.artwork_preview_width = Number(result.width || 0);
     option.artwork_preview_height = Number(result.height || 0);
     option.artwork_preview_bytes = Number(result.bytes || 0);
     option.resolution = option.artwork_preview_width && option.artwork_preview_height
       ? `${option.artwork_preview_width} × ${option.artwork_preview_height}` : "";
+    if (history && history.picks.get(compReviewTrack(decision)) === option.id) rememberReleaseImage(history, option);
   } catch (error) {
     option.artwork_preview_error = error.message || "MusicBrainz artwork is unavailable";
   } finally {
+    history?.pending.delete(option.id);
     option.artwork_preview_loading = false;
     const current = activeArtworkDecision();
     if (current?.options?.[index] === option && musicBrainzPreviewOption(current) === option) {
@@ -3662,10 +3701,17 @@ function previewMusicBrainzResult(decision, index, selected = false) {
     decision.selectedResult = index;
     decision.selectedExisting = null;
     decision.hoveredResult = decision.hoveredExisting = null;
-    if (decision.jobKind === "comp" && $("taskReport") && decision.options[index]?.id)
-      compReleaseHistory(decision).picks.set(compReviewTrack(decision), decision.options[index].id);
+    if (decision.jobKind === "comp" && $("taskReport") && decision.options[index]?.id) {
+      const history = compReleaseHistory(decision);
+      history.picks.set(compReviewTrack(decision), decision.options[index].id);
+      rememberReleaseImage(history, decision.options[index]);
+    }
     renderMusicBrainzWorkspace();
-    $("musicbrainzReview").querySelector(".musicbrainz-release-actions")?.scrollIntoView({block:"nearest"});
+    const pane = $("taskChoices"), actions = $("musicbrainzReview").querySelector(".musicbrainz-release-actions");
+    if (actions && pane && pane.scrollHeight > pane.clientHeight && ["auto","scroll"].includes(getComputedStyle(pane).overflowY)) {
+      const box = pane.getBoundingClientRect(), target = actions.getBoundingClientRect();
+      pane.scrollTop += Math.min(0, target.top - box.top) || Math.max(0, target.bottom - box.bottom);
+    }
   } else decision.hoveredResult = index;
   renderReview();
   if (selected && musicBrainzArtworkSource(decision.options[index])) autoCompThumbnail(decision);
@@ -3748,10 +3794,14 @@ function activeLaunchJobs() {
 }
 function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const artist = artistArtworkActive();
+  const adaptive = typeof displayProfiles !== "undefined" && displayProfiles.adaptive();
+  // The header may finish searching while the Album control stays on Skip.
+  if (adaptive) displayProfiles.syncStop();
+  const button = $("searchButton");
   if (artist || findingAlbumArt()) {
     const searching = !artist || Boolean(state.artistArtSearch);
-    const button = $("searchButton");
-    button.textContent = searching ? "Searching Art" : "LAUNCH";
+    const label = searching ? "Searching Art" : adaptive ? "Find Images" : "LAUNCH";
+    if (button.textContent !== label) button.textContent = label;
     button.title = searching ? (artist ? "Stop Artist Art search" : "Stop Album artwork search") : "";
     button.disabled = false;
     return;
@@ -3765,11 +3815,13 @@ function renderCandidateLaunchControl(decision = activeArtworkDecision()) {
   const processing = !skipping && (state.launchActive || activeLaunchJobs().length > 0);
   const artistBatchLaunch = !skipping && !processing && !decision && !artistCompLaunch
     && state.editorMode === "artist" && state.workspace !== "enhance";
-  $("searchButton").textContent = skipping ? "SKIP ALBUM" : processing
-    ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
-  $("searchButton").title = processing ? "Click to stop the active processing run"
+  const label = skipping ? "SKIP ALBUM" : processing
+    ? (state.launchStopping ? "STOPPING" : "STOP PROCESS") : artistBatchLaunch && adaptive ? "Artist Albums"
+    : artistCompLaunch || fallbackCompLaunch ? "LAUNCH COMP" : "LAUNCH";
+  if (button.textContent !== label) button.textContent = label;
+  button.title = processing ? "Click to stop the active processing run"
     : artistBatchLaunch ? "Review the selected Artist's Albums" : "";
-  $("searchButton").disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
+  button.disabled = skipping ? Boolean(state.writePending || state.queuedDecisionPending)
     : processing && state.launchStopping;
 }
 function findingAlbumArt() {

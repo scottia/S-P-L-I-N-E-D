@@ -73,13 +73,17 @@ const displayProfiles = (() => {
     return {id, layout, automatic, width, height, physical, orientation, mode};
   }
 
+  function setFlags(values) {
+    for (const [key, value] of Object.entries(values))
+      if (root.dataset[key] !== String(value)) root.dataset[key] = value;
+  }
   function update() {
     const old = current;
     current = measure();
     const {id, width, height, physical, orientation, mode, layout} = current;
     const reflow = old && (old.mode !== mode || old.orientation !== orientation || old.id !== id);
     if (reflow) SCROLL_SURFACES.forEach(rememberScroll);
-    Object.assign(root.dataset, {profile: id, layout: mode, orientation, density: layout.density});
+    setFlags({profile: id, layout: mode, orientation, density: layout.density});
     const viewport = window.visualViewport;
     if (viewport && viewport.scale === 1) {
       root.style.setProperty("--visible-height", Math.min(height, viewport.height) + "px");
@@ -899,7 +903,7 @@ const displayProfiles = (() => {
     const active = report ? "report" : artistArtworkActive() ? "art" :
       state.editorMode === "album" && state.album ? "album" : "artist";
     const changed = task !== active;
-    task = root.dataset.task = active;
+    task = active;
     if (previousMode !== state.libraryMode) {
       if (previousMode) { history.length = 0; libraryOpen = true; home = false; }
       previousMode = state.libraryMode;
@@ -912,15 +916,12 @@ const displayProfiles = (() => {
     const side = hasSide() && sidebar && !queueOpen;
     const full = front && !drawer;
     const split = horizontal() && (phone() || current.width >= 960);
-    root.dataset.library = side ? "side" : front ? (drawer ? "drawer" : "full") : "closed";
-    root.dataset.split = String(split);
+    setFlags({task, library:side ? "side" : front ? (drawer ? "drawer" : "full") : "closed",
+      split, phone:phone(), queue:queueOpen, home});
     // In stacked and short windows keep the preview in view by borrowing
     // the results space for the expanded controls.
     const fitHost = split && current.height > 600 ? $("artFit") : $("taskEditor");
     if ($("fitControls").parentElement !== fitHost) fitHost.append($("fitControls"));
-    root.dataset.phone = String(phone());
-    root.dataset.queue = String(queueOpen);
-    root.dataset.home = String(home);
     // A narrowed Desktop browser keeps its live status beside the brand.
     // Manual Apple profiles and touch devices use the Library brand instead.
     const desktopBar = prefs.profile === "auto" && phone() && !navigator.maxTouchPoints && !coarse.matches;
@@ -1016,7 +1017,7 @@ const displayProfiles = (() => {
       button.disabled = state.mediaFilterLocked;
       button.setAttribute("aria-pressed", String(button.textContent === sheetMode));
     }
-    const key = report && track ? JSON.stringify([state.artist?.id, track.albumId || state.album?.id, track.key, decision?.nonce]) : "";
+    const key = report && track ? JSON.stringify([state.artist?.id, track.albumId || state.album?.id, track.key]) : "";
     if (key && lastTrack !== key) requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     lastTrack = key;
     if (changed || music !== ($("taskChoices").dataset.music === "true")) {
@@ -1099,9 +1100,6 @@ const displayProfiles = (() => {
     } else if (event.target.closest(".fallback-close") && history.length) {
       event.stopPropagation();
       back();
-    } else if (task === "report" && event.target.closest(".candidate-image-button, .musicbrainz-existing-select, .musicbrainz-release-row")) {
-      // Restore the Track after the decision DOM and status rail have changed height.
-      requestAnimationFrame(() => requestAnimationFrame(revealTrack));
     } else if (event.target.closest(".group-toggle")) {
       requestAnimationFrame(() => {
         if (mounted && current.mode === "single" && current.width < 700) $("taskChoices").scrollTop = 0;
@@ -1174,9 +1172,8 @@ const displayProfiles = (() => {
     state.compPendingOnly = false;
     renderHero(); renderPanes(); renderReview();
     sync();
-    $("taskReport").scrollTop = 0;
     return true;
   }
   function showLaunchArtist() { libraryOpen = false; sync(); }
-  return {settings, sync, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
+  return {settings, sync, syncStop, showLaunchArtist, ownsBatch, returnToArtist, enter, resumeEdit, written, finishBatch, finishCompResults, showStaged, sheet, adaptive: () => mounted, resizePane, savePanes: () => persist()};
 })();
