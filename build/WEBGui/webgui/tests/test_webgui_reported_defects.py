@@ -32,6 +32,62 @@ class _SqliteDatabase:
 
 
 class ReportedDefectTests(unittest.TestCase):
+    def test_release_recovery_matches_complete_lead_and_spelling_variants(self):
+        from webgui.comp_report_policy import artist_names_compatible, comp_report_policy, pin_comp_report_policy
+
+        release = "11111111-1111-4111-8111-111111111111"
+        with TemporaryDirectory() as directory:
+            files = [Path(directory) / name for name in ("1.mp3", "2.mp3")]
+            for path in files:
+                path.touch()
+            row = dict(musicbrainz_albumid="", track_count=2, path=directory,
+                       album_name="Test Album")
+
+            def verify(owner, credit, **second):
+                tags = dict(album_mbid=release, album="Test Album", track_artist=owner,
+                            album_artist=credit, album_artist_credits=credit)
+                with patch("webgui.catalog.read_album_tags", side_effect=[tags, {**tags, **second}]):
+                    return Catalog.album_release_id(dict(row, artist_name=owner), files)
+
+            lead, group = "Lead Artist", "Group"
+            combined = f"{lead} and The {group}"
+            for owner, credit in (
+                (f"{lead} & The {group}", combined),
+                (f"The {group}", group),
+                (combined, lead),
+                (combined, f"{lead}\x1fHis {group}"),
+                (f"{lead} with the {group}", lead),
+                (lead, f"{lead} with the {group}"),
+            ):
+                with self.subTest(owner=owner, credit=credit):
+                    self.assertEqual(verify(owner, credit), release)
+                    self.assertEqual(verify(owner, credit, album="Other Album"), "")
+                    self.assertEqual(verify(owner, credit, album_mbid=""), "")
+                    self.assertEqual(verify(owner, credit, album_mbid="invalid"), "")
+                    self.assertEqual(verify(owner, credit, album_mbid="2" + release[1:]), "")
+
+            self.assertEqual(verify(group, f"The {group}", album_artist_credits=group), release)
+            for credit in (lead[:4], lead[:-1], group, f"{lead} and Another Group", "Unrelated",
+                           f"The{lead}", f"{group}\x1f{lead}"):
+                self.assertEqual(verify(combined, credit), "", credit)
+            self.assertEqual(verify(lead, combined, album_artist_credits=f"{lead} and Another Group"), "")
+            self.assertEqual(verify(group, lead), "")
+            self.assertEqual(verify(lead, group), "")
+            self.assertEqual(verify("A & B", "AB"), "")
+            self.assertEqual(verify(f"{lead} with {group}", f"{lead} with Other Group"), "")
+
+            # Change only this test's pinned policy, leaving the active rules intact.
+            policy = json.loads(json.dumps(comp_report_policy()))
+            rules = policy["artist_identity"]["normalization"]
+            rules["remove_leading_articles"] = ["les"]
+            rules["word_equivalents"] = {"&": "et"}
+            with pin_comp_report_policy(policy):
+                for owner, credit in ((f"Les {group}", group), ("A & B", "A et B"),
+                                      (f"The {group}", group), ("A & B", "A and B")):
+                    self.assertEqual(bool(verify(owner, credit)), artist_names_compatible(owner, credit))
+                self.assertEqual(verify(f"{lead} et {group}", lead), release)
+                self.assertEqual(verify(combined, lead), "")
+
     def test_release_verification_accepts_ordered_native_album_artist_credits(self):
         from mutagen.id3 import ID3, TALB, TPE2, TXXX
 

@@ -41,6 +41,7 @@ from webgui.comp_report_policy import (
     comp_report_policy,
     focused_artist_name,
     normalize_artist_name,
+    primary_comp_credit as _primary_comp_credit,
 )
 
 
@@ -1073,10 +1074,6 @@ def _artist_similarity(left: Any, right: Any) -> int:
     if left_key == right_key:
         return int(local_policy["exact_score"])
     return round(SequenceMatcher(None, left_key, right_key).ratio() * 100)
-
-
-def _primary_comp_credit(credit: str) -> str:
-    return credit.partition(" & ")[0].strip() if " & " in credit else ""
 
 
 def _musicbrainz_artist_names(artist: dict) -> tuple[str, ...]:

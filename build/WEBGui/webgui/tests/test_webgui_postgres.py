@@ -3577,6 +3577,28 @@ class PostgreSQLBrowserTests(unittest.TestCase):
                 embed({"album_id": album_id})
         self.assertEqual([path.read_bytes() for path in self.files], before)
 
+    def test_album_lead_credit_survives_staging_and_revalidation(self):
+        album_id = self.row["album_key"]
+        # The fixture's two files credit only "Test Artist" and carry the
+        # same release. No additional group tags or band IDs are required.
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET musicbrainz_albumid='' WHERE album_key=?", (album_id,))
+            db.execute("UPDATE artists SET artist_name='Test Artist and The Band' WHERE artist_key=?",
+                       (self.row["artist_key"],))
+        before = [path.read_bytes() for path in self.files]
+        album = self.services.catalog.album(album_id)
+        self.assertEqual(album["album_mbid"], self.row["musicbrainz_albumid"])
+        staged = self.services.stage_album(self.payload())
+        self.assertEqual(staged["album_mbid"], album["album_mbid"])
+        self.services.validate_staged_album(staged)
+        self.assertEqual(self.services.album_row(album_id)["musicbrainz_albumid"], "")
+        with closing(self.db.connect()) as db, db:
+            db.execute("UPDATE albums SET album_name='Other Album' WHERE album_key=?", (album_id,))
+        self.assertEqual(self.services.catalog.album(album_id)["album_mbid"], "")
+        with self.assertRaisesRegex(ValueError, "no longer has a valid MusicBrainz Release ID"):
+            self.services.validate_staged_album(staged)
+        self.assertEqual([path.read_bytes() for path in self.files], before)
+
     def test_artist_album_batch_recovers_blank_release_from_verified_local_tracks(self):
         album_id = self.row["album_key"]
         for path in self.files:
